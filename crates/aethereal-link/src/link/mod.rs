@@ -2,25 +2,20 @@
 //! after each change, asks the engine's tools for each call the hub sends, and ends its program when the link ends
 //! (ADR-0038, ADR-0040, ADR-0053). An optional link started with no token links to no hub, and ends nothing.
 
-mod chat;
 mod settings;
 #[cfg(test)]
 mod tests;
 
-pub use chat::{Listen, Listening, SessionGrant};
 pub use settings::{LinkConfig, LinkSettings, LinkStart, NoToken, Unlinkable};
-
-use chat::Shown;
 
 use crate::frames::{self, Written};
 use crate::limits;
 use crate::{Down, Outcome, REVISION, Refusal, Up};
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Bytes, Due, Ended, Fault, Level, Number, Part, Speaks, Streams, Subscribers, Taken,
-    Turn, Unanswered, actor, path,
+    ActorRef, Answered, Beginning, Bytes, Due, Fault, Level, Number, Part, Streams, Taken, Turn, Unanswered, actor,
+    path,
 };
 use aethereal_data::{Bound, Plain, text, to_bytes};
-use aethereal_sessions::{Chat, ShowAsk, ShowDeclined, ShowEvents};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tcp::{Connect, Connected, Dialed, Framing, HungUp, Read, Reading, Shut, Tcp, Write, Writing, Wrote};
 use aethereal_tools::{CallTool, Called, Sheets, Subscribe, Tools};
@@ -105,10 +100,6 @@ const MOST_QUEUED_WRITES: usize = 64;
 /// Mail it cannot read never fails it (ADR-0017): a tool's answer past the engine's `read_limit` is written back
 /// refused. It will not start where a frame could be such mail, which would be dropped unread, and a program sets
 /// `read_limit` above what its tools answer, so that each is served.
-///
-/// A trusted engine's link carries chat too (ADR-0057): the sessions, events, and asks the hub shows the engine are
-/// handed to each actor that [`Listen`]s, the dev overlay's chat relay among them, and the sessions' [`Chat`] an actor
-/// tells it is written up as its frame.
 #[derive(Bound)]
 #[kind(name = "aether.link")]
 pub struct Link {
@@ -125,10 +116,6 @@ pub struct Link {
     /// Frames waiting to be written once an in-flight write finishes, ordered by their original write number.
     queued: BTreeMap<u64, Bytes>,
     next_write: u64,
-    /// What the hub has shown the engine of the chat, handed to a listener as it comes.
-    shown: Shown,
-    /// The actors shown the chat.
-    listeners: Subscribers<Listening>,
 }
 
 /// It stands up on every host, and refuses to where a frame it would read could not be read, or where its settings
@@ -172,8 +159,6 @@ impl Link {
             in_flight: BTreeMap::new(),
             queued: BTreeMap::new(),
             next_write: 0,
-            shown: Shown::Nothing,
-            listeners: Subscribers::new(),
         })
     }
 
@@ -214,8 +199,8 @@ impl Link {
         self.write_sheets(turn)
     }
 
-    /// A frame from the hub: a call, asked of the engine's tools; the chat it shows a trusted engine, handed to each
-    /// listener; or a refusal, which ends the link, as a frame that does not read does.
+    /// A frame from the hub: a call, asked of the engine's tools; or a refusal, which ends the link, as a frame that
+    /// does not read does.
     #[tell]
     fn part(&mut self, part: Part<Reading>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(Taken { number, value, .. }) = self.reading.part(turn, part)? else {
@@ -248,10 +233,6 @@ impl Link {
                 let due = within.due(turn.now());
                 self.call(turn, call, due, &CallTool { tool, revision, input, caller })
             }
-            Down::Sessions { list, now } => self.sessions(turn, list, now),
-            Down::Show { session, events } => self.events(turn, &ShowEvents { session, events }),
-            Down::Ask { ask, session, what } => self.ask(turn, ShowAsk { ask, session, what }),
-            Down::Declined { chat, why } => self.declined(turn, &ShowDeclined { chat, why }),
         }
     }
 
@@ -330,34 +311,6 @@ impl Link {
         };
 
         self.answer(turn, call, called)
-    }
-
-    /// Adds the sender, and shows it the list and the asks that wait as they stand: nothing, when it listens already or
-    /// the hub has shown nothing.
-    #[tell]
-    fn listen(&mut self, listen: Listen, turn: &mut Turn<'_, Self, Speaks<Listening>>) -> Result<(), Fault> {
-        self.handle_listen(listen, turn)
-    }
-
-    /// What the engine's owner did, written up as its frame when the link is open: the hub takes it only from a trusted
-    /// engine. A frame too large for the link is not written, and logged.
-    #[tell]
-    fn chat(&mut self, chat: Chat, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_chat(chat, turn)
-    }
-
-    /// Grants or revokes a session's access to this engine, written up when the link is open: the hub takes it only
-    /// from a trusted engine.
-    #[tell]
-    fn session_grant(&mut self, grant: SessionGrant, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_session_grant(grant, turn)
-    }
-
-    /// A listener has ended, and is let go.
-    #[ended]
-    fn ended(&mut self, ended: Ended) -> Result<(), Fault> {
-        self.handle_ended(&ended);
-        Ok(())
     }
 }
 

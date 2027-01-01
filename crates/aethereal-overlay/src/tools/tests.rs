@@ -7,7 +7,7 @@ use aethereal_tools::{Sheets, unfit_sheets};
 #[test]
 fn every_sheet_is_fit_to_offer() {
     // Catches a flag that fits no field of its input, and a list no limit bounds (ADR-0037).
-    let sheets: Vec<ToolSheet> = OverlayTools::sheets().into_iter().chain(chat_sheets()).collect();
+    let sheets = OverlayTools::sheets();
 
     // `memory` already bounds its top-N meters with `most`; `set_theme` and `set_opacity` return fixed built-in lists.
     assert_eq!(unfit_sheets(&sheets, &["memory", "set_theme", "set_opacity"]), []);

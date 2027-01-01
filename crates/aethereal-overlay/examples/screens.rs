@@ -1,12 +1,9 @@
 //! A desktop engine hosting [`Screens`] beneath the dev [`Overlay`], linked to a hub with guest WASM execution,
-//! `Library` (`publish` / `upgrades`), clipboard and sleep guest jobs, and chat relay (ADR-0054, ADR-0056, ADR-0057,
-//! ADR-0059).
+//! `Library` (`publish` / `upgrades`), and clipboard and sleep guest jobs (ADR-0054, ADR-0056, ADR-0059).
 //!
-//! Spawn this binary through the hub's `spawn_engine` so it links as a `Trusted` engine with its own `Code` directory
-//! for `place_modules`, then grant a Claude session access with `grant_session` in the overlay console (backtick) or
-//! `grant_engine` on the hub. The session can then `check_in` a `wasm32-unknown-unknown` `aethereal-ui::view!` guest,
-//! call `place_modules`, `publish`, and `pin_screen <name> <kind>` to display and hot-reload live screens in the
-//! window.
+//! Spawn this binary through the hub's `spawn_engine` so it links with its own `Code` directory for `place_modules`.
+//! Then `check_in` a `wasm32-unknown-unknown` `aethereal-ui::view!` guest, and call `place_modules`, `publish`, and
+//! `pin_screen <name> <kind>` to display and hot-reload live screens in the window.
 
 #![allow(clippy::print_stdout, clippy::print_stderr)] // An example prints how it ended.
 
@@ -18,7 +15,7 @@ use aethereal_chassis_headless::native::{Launched, NativeLayers};
 use aethereal_files::Files;
 use aethereal_library::{Library, LibraryTool};
 use aethereal_link::{Link, LinkSettings};
-use aethereal_overlay::{ChatRelay, Overlay};
+use aethereal_overlay::Overlay;
 use aethereal_pace::{PaceTool, Pacer};
 use aethereal_render::{CaptureTool, RecordTool, Renderer, StatsTool, TargetTool};
 use aethereal_substrate::{EngineSettings, Host};
@@ -56,7 +53,7 @@ fn main() -> ExitCode {
 }
 
 /// Launches the desktop `Screens` with the dev overlay on top, guest WASM runtime and `Library`, clipboard and sleep
-/// guest jobs, hub link + chat relay, and the standard inspection/control tools.
+/// guest jobs, hub link, and the standard inspection/control tools.
 fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
     let workers = NonZeroU32::try_from(
         thread::available_parallelism().map_or(NonZeroUsize::MIN, |cores| cores.min(MOST_WORKERS)),
@@ -86,7 +83,6 @@ fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
         .root::<Tools>()
         .root::<Tcp>()
         .root_with::<Link>(link)
-        .root::<ChatRelay>()
         .root::<Screens<(Overlay,)>>()
         .root::<Toolbox<
             (

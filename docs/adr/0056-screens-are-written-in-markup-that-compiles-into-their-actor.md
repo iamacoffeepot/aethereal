@@ -616,7 +616,7 @@ Dropdowns, action menus, context menus, and modal dialogs are written as `widget
 
 ### Markdown
 
-Claude's replies are markdown, and the overlay's chat shows them (ADR-0057). The library builds markdown into its own widgets, so a reply is laid out, drawn, kept, and reached by input as any other part of a screen.
+An agent's replies are markdown, and a screen that talks with one shows them. The library builds markdown into its own widgets, so a reply is laid out, drawn, kept, and reached by input as any other part of a screen.
 
 ```text
 markdown ──> Document (read again only from its last blocks as it grows) ──> Blocks, each keyed by its place

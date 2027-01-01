@@ -5,9 +5,7 @@
 //! tools at its typed path, `path::<Tools>(())`, as it would `Mcp` in a hub (ADR-0053). [`Link`] subscribes to it,
 //! hands its hub each set it hears, and asks it for each call the hub sends. It dials its hub once, as it begins, with
 //! the [`Token`] its hub minted for it, its required setting `--link.hub-token`, and ends its program when the link
-//! ends: no engine outlives its link. A trusted engine's link carries chat as well (ADR-0057): an actor of the engine,
-//! the dev overlay's chat relay in an engine that lists one, [`Listen`]s to what the hub shows it of the sessions, and
-//! tells `Link` the sessions' `Chat` its owner did, which it writes up.
+//! ends: no engine outlives its link.
 //!
 //! In a hub, [`Engines`] listens for engines, mints the tokens they link with, and keeps an [`Engine`] beneath itself
 //! for each one linked, keyed by its id. A token is good for one `Hello`: an engine is listed only once `Engines` has
@@ -17,12 +15,6 @@
 //! [`TerminateEngine`], [`GrantEngine`], or [`RevokeEngine`], and ask an engine at `path::<Engine>(id)` to
 //! [`DescribeEngine`] or to [`CallEngine`]. For a session, they first ask `Engines` for [`AccessOf`], reaching the
 //! engines that session started and any trusted engine the owner granted it access to.
-//!
-//! A trusted engine's chat reaches the sessions through [`ChatToSessions`], a root a hub that runs sessions lists after
-//! `Engines` and `Sessions`: it asks `Engines` to [`HearTrusted`], is told each [`TrustedEngine`], those linked already
-//! among them, and tells each [`ChatTo`] the sessions, which the engine then tells that it joined and each chat frame,
-//! from its own actor. `Engines` and its engines name nothing that hears them, so a hub that runs no sessions lists no
-//! such root.
 //!
 //! Each token and spawn is asked for by a caller of the hub's tools, the owner or a session, and the engine that links
 //! with it is [`Trust`]ed only when the owner asked (ADR-0057). `Engines` decides it as the engine's token is taken,
@@ -70,7 +62,6 @@
 //! [`Offer`]: aethereal_tools::Offer
 //! [`Tools`]: aethereal_tools::Tools
 
-mod chat_to_sessions;
 mod engines;
 mod frames;
 mod limits;
@@ -80,22 +71,18 @@ mod token;
 mod tools;
 mod trust;
 
-pub use chat_to_sessions::ChatToSessions;
 pub use engines::{
-    AccessOf, Binding, Booting, CallEngine, ChatTo, Chatting, DescribeEngine, Described, Engine, EngineAccess,
-    EngineConfig, EngineGranted, EngineList, EngineListing, Engines, EnginesSettings, ExitedEngine, Fetching,
-    GrantEngine, Granting, HearTrusted, Hearing, Lapsing, LinkedAs, ListEngines, MintFor, MintToken, Minted, Minting,
-    Origin, Patience, PlaceModules, Placing, RevokeEngine, Runs, Sent, Shown, Spawn, SpawnEngine, SpawnFor, Spawned,
-    SpawnedConfig, TakeToken, TerminateEngine, Terminated, TokenFor, TrustedEngine, Unlistened, Vouching,
+    AccessOf, Binding, Booting, CallEngine, DescribeEngine, Described, Engine, EngineAccess, EngineConfig,
+    EngineGranted, EngineList, EngineListing, Engines, EnginesSettings, ExitedEngine, Fetching, GrantEngine, Lapsing,
+    LinkedAs, ListEngines, MintFor, MintToken, Minted, Minting, Origin, Patience, PlaceModules, Placing, RevokeEngine,
+    Runs, Sent, Shown, Spawn, SpawnEngine, SpawnFor, Spawned, SpawnedConfig, TakeToken, TerminateEngine, Terminated,
+    TokenFor, Unlistened, Vouching,
 };
 #[cfg(feature = "fuzz")]
 pub use frames::read as read_frame;
 pub use frames::{Down, Outcome, PORT, REVISION, Refusal, Up, Within};
 pub use limits::{BlobBytesTooLow, ReadLimitTooLow};
-pub use link::{
-    Calling, Connecting, Link, LinkConfig, LinkSettings, LinkStart, Listen, Listening, NoToken, Sending, SessionGrant,
-    Unlinkable,
-};
+pub use link::{Calling, Connecting, Link, LinkConfig, LinkSettings, LinkStart, NoToken, Sending, Unlinkable};
 pub use token::Token;
 #[cfg(feature = "tools")]
 pub use tools::{

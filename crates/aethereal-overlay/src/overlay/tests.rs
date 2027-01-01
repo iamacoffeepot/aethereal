@@ -5,27 +5,22 @@
 use super::stats::{Columns, MOST_COLUMNS};
 use super::view::OverlayNode;
 use super::{Overlay, OverlayHost};
-use crate::chat::Open;
 use crate::console::Shade;
 use crate::layout::Scale;
 use crate::meters::{MOST_METER_COLUMNS, Meter};
 use crate::stop::Stop;
-use crate::tools::{ChooseOpacity, ChooseTheme, GrantSession, NewSession, OverlayTools};
+use crate::tools::{ChooseOpacity, ChooseTheme};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Held, Prepare, Render, Reply, Tick, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Json, Plain, Schema, SchemaNodes, Str, fixed, text, to_bytes};
+use aethereal_data::{Bound, Plain, Schema, SchemaNodes, Str, text, to_bytes};
 use aethereal_lattice::palette::Opacity;
 use aethereal_lattice::palette::{Palette, Theme};
 use aethereal_render::shape::ColourFormat;
 use aethereal_render::stats::FrameBudget;
 use aethereal_render::surface::{Front, WindowFormat};
 use aethereal_render::{Gpu, Renderer, RendererConfig};
-use aethereal_sessions::{
-    Chat, Connection, Entry, Grew, Numbered, Refusal, SessionRow, ShowDeclined, ShowEvents, ShowSessions, Speaker,
-    State,
-};
 use aethereal_substrate::harness::{Harness, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
-use aethereal_tools::{Call, Called, Caller, Done, Offer, Offered, Output, ToolScope, ToolSheet, Tools};
+use aethereal_tools::{Call, CallTool, Called, Caller, Done, ListTools, Offer, Offered, Output, ToolSheet, Tools};
 use aethereal_ui::widgets::Scroll;
 use aethereal_ui::{ItemKey, Stand};
 use aethereal_window::{InitialWindows, KeyEvent, Keyed, Mode, Opening, Surface, WindowFeed, WindowId, Windows};
@@ -259,147 +254,12 @@ fn the_scrollback_keeps_to_its_end_as_rows_are_printed_and_pages_back_and_down_t
     Ok(())
 }
 
-#[test]
-fn with_a_session_listed_a_line_goes_to_it_and_in_bang_mode_runs_here_and_escape_keeps_the_console()
--> Result<(), Unheard> {
-    // Catches a console that shows no chat once the hub lists the sessions; a line typed in chat mode run as one of the
-    // engine's tools; `!` on an empty line typed into it rather than putting the tab in `!` mode, or a mode that does
-    // not show as the prompt's mark or does not last past a line; a line in `!` mode not run here; a transcript that
-    // does not build in the console's view; Escape that closes the console rather than emptying the line, leaving
-    // `!` mode, or stopping the turn; and Backspace, which the overlay takes first, that no longer deletes, or that
-    // leaves `!` mode while the line holds text.
-    let (mut harness, on) = program()?;
-    run(&mut harness, 3);
-    for _ in 0..2 {
-        key(&mut harness, on, down("Backquote", "`"))?;
-        key(&mut harness, on, typed("`"))?;
-        run(&mut harness, 3);
-    }
-    let overlay = overlay_of(&mut harness)?;
-    let console_sign = harness.state(overlay)?.sign();
-    let tab = idle(1, "work");
-    harness.tell(overlay, &ShowSessions { list: vec![tab] })?;
-    let reply = Json::parse(
-        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"A **reply**."}]},"parent_tool_use_id":null}"#,
-        &mut Budget::new(1 << 12),
-    )
-    .expect("the reply is JSON");
-    let said = Entry::Said { by: Speaker::Engine { engine: 4 }, text: text!("hi") };
-    let events = vec![Numbered { number: 1, entry: said }, Numbered { number: 2, entry: Entry::Claude(reply) }];
-    harness.tell(overlay, &ShowEvents { session: 1, events })?;
-    run(&mut harness, 3);
-    let chat_sign = harness.state(overlay)?.sign();
-
-    key(&mut harness, on, typed("hello"))?;
-    key(&mut harness, on, down("Enter", "Enter"))?;
-    key(&mut harness, on, typed("!"))?;
-    let bang_line = String::from(harness.state(overlay)?.console.line());
-    let bang_sign = harness.state(overlay)?.sign();
-    key(&mut harness, on, typed("memory"))?;
-    key(&mut harness, on, down("Enter", "Enter"))?;
-    run(&mut harness, 3);
-    let kept_sign = harness.state(overlay)?.sign();
-    key(&mut harness, on, typed("half"))?;
-    key(&mut harness, on, down("Escape", "Escape"))?;
-    let emptied = String::from(harness.state(overlay)?.console.line());
-    let emptied_sign = harness.state(overlay)?.sign();
-    key(&mut harness, on, down("Escape", "Escape"))?;
-    let left_sign = harness.state(overlay)?.sign();
-    key(&mut harness, on, down("Escape", "Escape"))?;
-    run(&mut harness, 3);
-
-    let state = harness.state(overlay)?;
-    let rows: Vec<String> = state.console.rows().map(super::super::console::Row::text).collect();
-    assert_eq!((console_sign, chat_sign, bang_sign, kept_sign), ("!", ">", "!", "!"));
-    assert_eq!(bang_line, "", "the `!` that puts the tab in `!` mode is not typed");
-    assert_eq!(state.chats.open(), Open::Session(1));
-    assert_eq!(state.chats.rows().len(), 2, "the line and the reply are rows");
-    assert!(!rows.iter().any(|row| row.ends_with(" hello")), "a line said is not run here: {rows:?}");
-    assert!(rows.iter().any(|row| row == "local ! memory"), "a line in `!` mode runs here: {rows:?}");
-    assert_eq!((emptied.as_str(), emptied_sign), ("", "!"), "Escape empties the line typed, and keeps the mode");
-    assert_eq!(left_sign, ">", "Escape on an empty line leaves `!` mode");
-    assert_eq!(state.stop, Stop::Console, "Escape keeps the console open with a session's tab open");
-
-    key(&mut harness, on, down("KeyN", "n"))?;
-    key(&mut harness, on, typed("!"))?;
-    key(&mut harness, on, typed("ab"))?;
-    key(&mut harness, on, down("Backspace", "Backspace"))?;
-    let erased = String::from(harness.state(overlay)?.console.line());
-    let erased_sign = harness.state(overlay)?.sign();
-    key(&mut harness, on, down("Backspace", "Backspace"))?;
-    key(&mut harness, on, down("Backspace", "Backspace"))?;
-    let back_sign = harness.state(overlay)?.sign();
-
-    assert_eq!((erased.as_str(), erased_sign), ("a", "!"), "Backspace deletes while the line holds text");
-    assert_eq!(back_sign, ">", "Backspace on an empty line leaves `!` mode");
-
-    Ok(())
-}
-
-/// A session's row, `session`, named `name`, idle in its container.
-fn idle(session: u32, name: &str) -> SessionRow {
-    let name = Str::copy_str(name);
-
-    SessionRow { session, name, state: State::Idle, container: Connection::Attached, grew: Grew::Unseen, asking: 0 }
-}
-
-/// The key at `code`, meaning `key`, let up.
-fn up(code: &str, key: &str) -> KeyEvent {
-    KeyEvent::KeyUp { code: Str::copy_str(code), key: Str::copy_str(key) }
-}
-
 /// Types `line` at the open console and enters it, its answer settled.
 fn entered(harness: &mut Harness<Desk>, on: WindowId, line: &str) -> Result<(), Unheard> {
     key(harness, on, down("KeyN", "n"))?;
     key(harness, on, typed(line))?;
     key(harness, on, down("Enter", "Enter"))?;
     run(harness, 3);
-
-    Ok(())
-}
-
-#[test]
-fn the_chat_s_words_are_tools_once_the_hub_lists_the_sessions_and_a_session_made_opens_as_it_lists()
--> Result<(), Unheard> {
-    // Catches the chat's words served by an engine the hub has not shown the chat; words that are not the engine's
-    // tools, so the console's own tab cannot run them; Alt-1 that does not open the console's own tab, or types into
-    // the line; and a session made at the console left closed once it lists.
-    let (mut harness, on) = program()?;
-    run(&mut harness, 3);
-    for _ in 0..2 {
-        key(&mut harness, on, down("Backquote", "`"))?;
-        key(&mut harness, on, typed("`"))?;
-        run(&mut harness, 3);
-    }
-    let overlay = overlay_of(&mut harness)?;
-    let unknown = |harness: &mut Harness<Desk>| -> Result<usize, Unheard> {
-        let rows =
-            harness.state(overlay)?.console.rows().filter(|row| row.text().contains("no tool is named `new_session`"));
-        Ok(rows.count())
-    };
-
-    entered(&mut harness, on, "new_session work")?;
-    let untrusted = unknown(&mut harness)?;
-    let old = idle(1, "old");
-    harness.tell(overlay, &ShowSessions { list: vec![old.clone()] })?;
-    run(&mut harness, 3);
-    key(&mut harness, on, down("AltLeft", "Alt"))?;
-    key(&mut harness, on, down("Digit1", "1"))?;
-    key(&mut harness, on, typed("1"))?;
-    key(&mut harness, on, up("AltLeft", "Alt"))?;
-    let chosen = harness.state(overlay)?.chats.open();
-    let line = String::from(harness.state(overlay)?.console.line());
-    entered(&mut harness, on, "new_session work")?;
-    let trusted = unknown(&mut harness)?;
-    let made = SessionRow { container: Connection::Starting, ..idle(2, "work") };
-    harness.tell(overlay, &ShowSessions { list: vec![old, made] })?;
-    run(&mut harness, 3);
-
-    assert_eq!(untrusted, 1, "an engine the hub shows no chat has no `new_session`");
-    assert_eq!(chosen, Open::Console, "Alt-1 opens the console's own tab");
-    assert_eq!(line, "", "Alt-1 types nothing into the line");
-    assert_eq!(trusted, 1, "once the hub lists the sessions, `new_session` is a tool the console's own tab runs");
-    assert_eq!(harness.state(overlay)?.chats.open(), Open::Session(2), "the session made opens as it lists");
 
     Ok(())
 }
@@ -443,57 +303,17 @@ fn a_long_line_wraps_at_the_scrollback_s_width_and_the_charts_fill_the_boxes_lai
     Ok(())
 }
 
-#[test]
-fn a_chat_frame_the_hub_declines_is_printed_in_the_console_s_open_tab() -> Result<(), Unheard> {
-    // Catches a frame the hub declined only logged, so the owner never learns it went nowhere, and one printed in a tab
-    // that is not open, where the owner is not looking.
-    let (mut harness, on) = program()?;
-    run(&mut harness, 3);
-    for _ in 0..2 {
-        key(&mut harness, on, down("Backquote", "`"))?;
-        key(&mut harness, on, typed("`"))?;
-        run(&mut harness, 3);
-    }
-    let overlay = overlay_of(&mut harness)?;
-    harness.tell(overlay, &ShowSessions { list: vec![idle(1, "work")] })?;
-    run(&mut harness, 3);
-    let declined = ShowDeclined { chat: Chat::Wake { session: 1 }, why: Refusal::Archived };
-    let said = "the hub could not wake `work`: the session is archived";
-    let printed = |harness: &mut Harness<Desk>| -> Result<(usize, usize), Unheard> {
-        let state = harness.state(overlay)?;
-        let in_tab = state.chats.rows().iter().filter(|row| row.text().contains(said)).count();
-        let in_console = state.console.rows().filter(|row| row.text().contains(said)).count();
-        Ok((in_tab, in_console))
-    };
-
-    harness.tell(overlay, &declined)?;
-    run(&mut harness, 3);
-    let with_session_open = printed(&mut harness)?;
-    key(&mut harness, on, down("AltLeft", "Alt"))?;
-    key(&mut harness, on, down("Digit1", "1"))?;
-    key(&mut harness, on, up("AltLeft", "Alt"))?;
-    harness.tell(overlay, &declined)?;
-    run(&mut harness, 3);
-
-    assert_eq!(with_session_open, (1, 0), "printed in the session's tab, open");
-    assert_eq!(harness.state(overlay)?.chats.open(), Open::Console);
-    assert_eq!(printed(&mut harness)?.1, 1, "printed in the console's own scrollback, open");
-
-    Ok(())
-}
-
-/// Calls the overlay's tool `tool` of its tools' worker as `caller`, with `input`, and answers whether it answered a
+/// Calls the overlay's tool `tool` through the engine's tools root, with `input`, and answers whether it answered a
 /// value or why it refused.
-fn called<K: Plain>(
-    harness: &mut Harness<Desk>,
-    caller: Caller,
-    tool: &str,
-    input: &K,
-) -> Result<Result<(), Str>, Unheard> {
-    let overlay = overlay_of(harness)?;
-    let worker = OverlayTools::worker(harness.state(overlay)?.tools);
+fn called<K: Plain>(harness: &mut Harness<Desk>, tool: &str, input: &K) -> Result<Result<(), Str>, Unheard> {
+    let tools = harness.root::<Tools>();
+    let listed = harness.ask(tools, &ListTools)?;
+    let Answered::Yes(sheets) = harness.answer(listed)? else {
+        panic!("`Tools` answers `ListTools`");
+    };
     let input = harness.put(to_bytes(input)?)?;
-    let asked = harness.ask(worker, &Call { tool: Str::copy_str(tool), input, caller })?;
+    let call = CallTool { tool: Str::copy_str(tool), revision: sheets.revision, input, caller: Caller::Owner };
+    let asked = harness.ask(tools, &call)?;
     let answered = match harness.answer(asked)? {
         Answered::Yes(Called::Output(_)) => Ok(()),
         Answered::Yes(Called::Refused(why)) => Err(why),
@@ -503,64 +323,20 @@ fn called<K: Plain>(
     Ok(answered)
 }
 
-/// What [`Scoper`] is made from: nothing.
-#[derive(Debug, Plain)]
-#[kind(name = "aether.overlay.test.scoper_config")]
-struct ScoperConfig;
-
-/// Mints a scope, as only an actor may.
-#[derive(Debug, Plain)]
-#[kind(name = "aether.overlay.test.scoper")]
-struct Scoper {
-    scope: ToolScope,
-}
-
-#[actor]
-impl Scoper {
-    fn begin(_: ScoperConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        Ok(Self { scope: ToolScope::beginning(turn, fixed!("run")) })
-    }
-}
-
-/// What each of the chat's words answers `caller`.
-fn worded(harness: &mut Harness<Desk>, caller: Caller) -> Result<Vec<Result<(), Str>>, Unheard> {
-    let mut answered = vec![called(harness, caller, "new_session", &NewSession { name: text!("more") })?];
-    // The rest read one input: the session named, the one whose tab is open when none is.
-    let open = GrantSession { session: None };
-    for word in ["interrupt", "hibernate", "wake", "archive", "grant", "revoke"] {
-        answered.push(called(harness, caller, &format!("{word}_session"), &open)?);
-    }
-
-    Ok(answered)
-}
-
 #[test]
-fn the_worker_asks_the_overlay_for_a_session_s_theme_and_refuses_it_the_chat_s_words() -> Result<(), Unheard> {
-    // Catches a theme the worker asks of the overlay never answered to its caller, or never switching the palette; a
-    // `set_theme` refused to a session, though it changes only how the overlay looks; and any one of the chat's words
-    // a session or a scoped caller calls asked of the overlay, where the sessions are the owner's.
+fn the_worker_asks_the_overlay_for_a_theme_and_an_opacity_and_the_palette_switches() -> Result<(), Unheard> {
+    // Catches a theme or an opacity the worker asks of the overlay never answered to its caller, or never switching
+    // the palette.
     let (mut harness, _) = program()?;
-    harness.add_root::<Scoper>(&(), ScoperConfig)?;
     run(&mut harness, 3);
-    let overlay = overlay_of(&mut harness)?;
-    let tab = idle(1, "work");
-    harness.tell(overlay, &ShowSessions { list: vec![tab] })?;
-    run(&mut harness, 3);
-    let session = Caller::Session { session: 1 };
-    let minter = harness.root::<Scoper>();
-    let scoped = Caller::Scoped { scope: harness.state(minter)?.scope };
 
-    let themed = called(&mut harness, session, "set_theme", &ChooseTheme::naming(Theme::Stone))?;
-    let opacitied = called(&mut harness, session, "set_opacity", &ChooseOpacity::naming(Opacity::Solid))?;
-    let palette = *harness.state(overlay)?.palette.palette();
+    let themed = called(&mut harness, "set_theme", &ChooseTheme::naming(Theme::Stone))?;
+    let opacitied = called(&mut harness, "set_opacity", &ChooseOpacity::naming(Opacity::Solid))?;
+    let overlay = overlay_of(&mut harness)?;
 
     assert_eq!(themed, Ok(()));
     assert_eq!(opacitied, Ok(()));
-    assert_eq!(palette, Palette::of(Theme::Stone, Opacity::Solid));
-    let not_a_session_s = Err(text!("the chat's words are the owner's, not session 1's"));
-    assert_eq!(worded(&mut harness, session)?, vec![not_a_session_s; 7]);
-    let not_a_scoped_caller_s = Err(text!("the chat's words are the owner's, not a scoped caller's"));
-    assert_eq!(worded(&mut harness, scoped)?, vec![not_a_scoped_caller_s; 7]);
+    assert_eq!(harness.state(overlay)?.palette, Palette::of(Theme::Stone, Opacity::Solid));
 
     Ok(())
 }

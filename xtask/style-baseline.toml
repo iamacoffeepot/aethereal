@@ -1531,18 +1531,6 @@ visibility = 1
 guards = 0
 actor_options = 0
 
-["crates/aethereal-link/src/engines/engine.rs"]
-glued = 0
-visibility = 0
-guards = 1
-actor_options = 0
-
-["crates/aethereal-link/src/engines/hearing.rs"]
-glued = 0
-visibility = 1
-guards = 0
-actor_options = 0
-
 ["crates/aethereal-link/src/engines/placing.rs"]
 glued = 0
 visibility = 1
@@ -1561,18 +1549,6 @@ visibility = 6
 guards = 0
 actor_options = 0
 
-["crates/aethereal-link/src/link/chat.rs"]
-glued = 0
-visibility = 12
-guards = 1
-actor_options = 0
-
-["crates/aethereal-link/src/link/mod.rs"]
-glued = 0
-visibility = 0
-guards = 0
-actor_options = 1
-
 ["crates/aethereal-mcp/src/front/mod.rs"]
 glued = 0
 visibility = 0
@@ -1585,18 +1561,6 @@ visibility = 0
 guards = 1
 actor_options = 0
 
-["crates/aethereal-overlay/src/chat/mod.rs"]
-glued = 0
-visibility = 0
-guards = 1
-actor_options = 0
-
-["crates/aethereal-overlay/src/chat/read.rs"]
-glued = 1
-visibility = 0
-guards = 0
-actor_options = 0
-
 ["crates/aethereal-overlay/src/lines/figures.rs"]
 glued = 0
 visibility = 1
@@ -1606,12 +1570,6 @@ actor_options = 0
 ["crates/aethereal-overlay/src/meters/bars.rs"]
 glued = 0
 visibility = 3
-guards = 0
-actor_options = 0
-
-["crates/aethereal-overlay/src/overlay/chat.rs"]
-glued = 0
-visibility = 9
 guards = 0
 actor_options = 0
 
@@ -1635,20 +1593,14 @@ actor_options = 0
 
 ["crates/aethereal-overlay/src/overlay/tools.rs"]
 glued = 0
-visibility = 6
+visibility = 4
 guards = 0
 actor_options = 0
 
 ["crates/aethereal-overlay/src/overlay/view.rs"]
 glued = 0
-visibility = 47
+visibility = 26
 guards = 0
-actor_options = 0
-
-["crates/aethereal-overlay/src/relay/mod.rs"]
-glued = 0
-visibility = 0
-guards = 3
 actor_options = 0
 
 ["crates/aethereal-pace/src/host/clockwork.rs"]
@@ -2892,4 +2844,3 @@ glued = 0
 visibility = 0
 guards = 1
 actor_options = 0
-

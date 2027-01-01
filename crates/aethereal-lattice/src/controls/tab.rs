@@ -1,5 +1,4 @@
-//! [`TabButton`]: a tab, pressed to open what it names, as a session tab of the overlay's console is (ADR-0057: The
-//! console is the chat). Its children are its label, stacked in its box over its style's background, which is the open
+//! [`TabButton`]: a tab, pressed to open what it names. Its children are its label, stacked in its box over its style's background, which is the open
 //! tab's surface while it is open. The library's button shows the pointer over it as a fixed light tint, too bright for
 //! a dark strip of tabs; a tab shows it as a soft shade of the palette's instead, a step between the strip and the open
 //! tab, and only while it is closed, as the open tab is already lit. The open tab's line along its bottom edge is drawn

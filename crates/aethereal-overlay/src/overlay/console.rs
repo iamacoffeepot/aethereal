@@ -3,7 +3,6 @@
 //! of the overlay's own tools refused is logged.
 
 use super::Overlay;
-use super::chat::Reports;
 use crate::console::Command;
 use aethereal_actor::{Answered, Fault, Level, Turn, Unanswered, path};
 use aethereal_data::{Plain, Str};
@@ -14,45 +13,37 @@ use core::time::Duration;
 pub(super) const CALL_DEADLINE: Duration = Duration::from_secs(30);
 
 /// A tool was called from the console's line: its name, so the call stops showing as running once it is answered,
-/// what it answers with, so its answer is printed in its forms, and where what it printed is reported.
+/// and what it answers with, so its answer is printed in its forms.
 #[derive(Plain)]
 #[kind(name = "aether.overlay.calling")]
 pub struct Calling {
     tool: Str,
     output: Output,
-    reports: Reports,
 }
 
-/// The overlay's own tools, or the chat's words, were offered to the engine's tools root.
+/// The overlay's own tools were offered to the engine's tools root.
 #[derive(Plain)]
 #[kind(name = "aether.overlay.offering")]
 pub struct Offering;
 
 impl Overlay {
-    /// Asks the engine's tools root for `command` when it names a tool, shown as running until it is answered, and
-    /// what it prints reported as `reports` says once it is; any other command was printed as the console took it, and
-    /// is reported at once.
-    pub(super) fn call(&mut self, command: Command, reports: Reports, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Asks the engine's tools root for `command` when it names a tool, shown as running until it is answered;
+    /// any other command was printed as the console took it.
+    pub(super) fn call(&mut self, command: Command, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let (tool, revision, input, output) = match command {
             Command::Call { tool, revision, input, output } => (tool, revision, input, output),
-            Command::Blank => return Ok(()),
-            Command::Shown(text) | Command::Refused(text) => return self.report(turn, reports, &text),
-            Command::Clear => return self.report(turn, reports, ""),
+            Command::Blank | Command::Shown(_) | Command::Refused(_) | Command::Clear => return Ok(()),
         };
         match turn.put(input) {
             Ok(input) => {
                 self.console.called(&tool);
-                let calling = Calling { tool: tool.clone(), output, reports };
+                let calling = Calling { tool: tool.clone(), output };
                 let due = turn.now() + CALL_DEADLINE;
                 turn.to(path::<Tools>(()))
                     .within(due)
                     .ask(&CallTool { tool, revision, input, caller: Caller::Owner }, &calling)?;
             }
-            Err(refused) => {
-                let why = format!("the input was not put: {refused:?}");
-                self.console.refused(&why);
-                self.report(turn, reports, &why)?;
-            }
+            Err(refused) => self.console.refused(&format!("the input was not put: {refused:?}")),
         }
 
         Ok(())
@@ -70,38 +61,26 @@ impl Overlay {
     }
 
     /// A tool's answer to the console's line, printed: a value in the forms its flags read, an image as one line, and a
-    /// refusal in the error's ink, and reported to the session whose tab was open as it was typed. The call stops
-    /// showing as running, whichever came.
+    /// refusal in the error's ink. The call stops showing as running, whichever came.
+    #[allow(clippy::unnecessary_wraps, reason = "its handler's body, which answers a fault as every handler does")]
     pub(super) fn handle_called(
         &mut self,
-        (answered, Calling { tool, output, reports }): (Answered<Called>, Calling),
+        (answered, Calling { tool, output }): (Answered<Called>, Calling),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.console.settled(&tool);
-        let printed = match answered {
+        match answered {
             Answered::Yes(Called::Output(bytes)) => self.console.answered(&output, turn.read(&bytes)),
             Answered::Yes(Called::Image { png, text }) => self.console.answered_image(turn.read(&png), &text),
-            Answered::Yes(Called::Refused(why)) => {
-                self.console.refused(&why);
-                why.to_string()
-            }
-            Answered::No(Unanswered::Expired) => {
-                let why = String::from("the tool did not answer in time");
-                self.console.refused(&why);
-                why
-            }
-            Answered::No(why) => {
-                let why = format!("the tools root did not answer: {why:?}");
-                self.console.refused(&why);
-                why
-            }
-        };
+            Answered::Yes(Called::Refused(why)) => self.console.refused(&why),
+            Answered::No(Unanswered::Expired) => self.console.refused("the tool did not answer in time"),
+            Answered::No(why) => self.console.refused(&format!("the tools root did not answer: {why:?}")),
+        }
 
-        self.report(turn, reports, &printed)
+        Ok(())
     }
 
-    /// An offer of the overlay's own tools, or the chat's words, that the tools root refused is logged: the console
-    /// works on without them.
+    /// An offer of the overlay's own tools that the tools root refused is logged: the console works on without them.
     #[allow(clippy::unnecessary_wraps, reason = "its handler's body, which answers a fault as every handler does")]
     #[allow(clippy::unused_self, reason = "its handler's body, which takes the actor as every handler does")]
     pub(super) fn handle_offered(

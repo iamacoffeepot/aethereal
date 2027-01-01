@@ -3,9 +3,8 @@
 //! an engine it spawned, and terminate one (ADR-0037, ADR-0038, ADR-0040, ADR-0054),
 //! and check binaries into its store, list them, and pin them (ADR-0039). It lists `Processes`, which starts each
 //! engine it spawns, and `actor_logs`, which reads what its own actors logged (ADR-0044). It runs the Claude sessions
-//! its caller opens, each in a Docker container of its own, and offers them as the `session_*` tools (ADR-0057), puts
-//! each trusted engine's chat through to them with `ChatToSessions`, and tells them where its repository stands with
-//! `GitToSessions`, so a start the repository cannot serve is refused. Its own tool `describe_hub` answers the
+//! its caller opens, each in a Docker container of its own, and offers them as the `session_*` tools (ADR-0057),
+//! and tells them where its repository stands with `GitToSessions`, so a start the repository cannot serve is refused. Its own tool `describe_hub` answers the
 //! commit it was built from and the link revision it speaks (ADR-0038). It runs no cycle: its sockets wake it as they
 //! are ready (ADR-0033).
 //!
@@ -54,7 +53,7 @@ use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_files::Files;
 use aethereal_git::Git;
 use aethereal_http::{Http, HttpSettings};
-use aethereal_link::{ChatToSessions, EngineTools, Engines, EnginesSettings};
+use aethereal_link::{EngineTools, Engines, EnginesSettings};
 use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
 use aethereal_sessions::{Docker, Sessions, SessionsTools};
@@ -84,14 +83,8 @@ type Roots = (
             (
                 GitToSessions,
                 (
-                    ChatToSessions,
-                    (
-                        Sessions,
-                        (
-                            Docker,
-                            (BuildCache, (Files, (Git, (Processes, (Store, (Engines, (Mcp, (Http, (Tcp, ()))))))))),
-                        ),
-                    ),
+                    Sessions,
+                    (Docker, (BuildCache, (Files, (Git, (Processes, (Store, (Engines, (Mcp, (Http, (Tcp, ())))))))))),
                 ),
             ),
         ),
@@ -120,7 +113,6 @@ fn hub() -> Program<Headless, Roots> {
         .root::<BuildCache>()
         .root::<Docker>()
         .root::<Sessions>()
-        .root::<ChatToSessions>()
         .root::<GitToSessions>()
         .root::<HubTools>()
         .root_with::<LocalStack>(local)

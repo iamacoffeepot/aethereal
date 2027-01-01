@@ -1,44 +1,26 @@
 //! One engine linked: the hub's actor for one connection `Engines` accepted (ADR-0038, ADR-0040).
 
-use super::{
-    CallEngine, DescribeEngine, Described, EngineGranted, Engines, GrantEngine, RevokeEngine, Shown, TakeToken,
-    TokenFor,
-};
+use super::{CallEngine, DescribeEngine, Described, Engines, Shown, TakeToken, TokenFor};
 use crate::frames::{self, Written};
-use crate::{Down, REVISION, Refusal, SessionGrant, Token, Trust, Up, Within};
+use crate::{Down, REVISION, Refusal, Token, Trust, Up, Within};
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Due, Ended, Fault, Held, JobId, Later, Level, Number, Part, ProtocolRef, Sleep,
-    Slept, Streams, Subscribers, Taken, Time, Turn, actor, path,
+    ActorRef, Answered, Beginning, Due, Fault, Held, JobId, Later, Level, Number, Part, Sleep, Slept, Streams, Taken,
+    Time, Turn, actor, path,
 };
 use aethereal_data::{Bound, Plain, Str, text, to_bytes};
-use aethereal_sessions::{Chat, Chatted, Joined, Numbered, ShowAsk, ShowDeclined, ShowEvents, ShowSessions};
 use aethereal_tcp::{Accepted, HungUp, Read, Reading, Shut, Write, Writing, Wrote};
 use aethereal_tools::Called;
 use core::mem;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-/// What an engine is made from: its id, which is its key, the connection accepted for it, and its limits.
+/// What an engine is made from: the connection accepted for it, and its limits.
 #[derive(Debug, Bound)]
 #[kind(name = "aether.link.engine_config")]
 pub struct EngineConfig {
-    pub id: u32,
     pub connection: ActorRef<Accepted>,
     pub most_calls: u32,
     pub most_bytes: u32,
-}
-
-/// What a trusted engine's chat is told to: the sessions' [`Joined`] as it is trusted, and [`Chatted`] for each chat
-/// frame, from the engine's own actor (ADR-0057).
-pub type Chatting = (Joined, Chatted);
-
-/// Tells an engine where its chat goes: to `to`, which is told [`Joined`] once the hub trusts the engine, at once when
-/// it does already, and each chat frame after as [`Chatted`], both from the engine's own actor, so the sessions take
-/// them as that engine's and no other's. An untrusted engine holds `to` and tells it nothing.
-#[derive(Debug, Bound)]
-#[kind(name = "aether.link.chat_to")]
-pub struct ChatTo {
-    pub to: ProtocolRef<Chatting>,
 }
 
 /// What a write from an engine carries, so its answer knows how to handle `Sent` and `Full`.
@@ -48,12 +30,9 @@ enum SendingKind {
     Call { call: u64 },
     /// A refusal before closing: closes the connection once sent or refused.
     Closing,
-    /// A chat or session notice: `Wrote::Full` logs and drops the notice without ending the link.
-    Notice,
 }
 
-/// What an engine keeps for a write: what it carried, so `Wrote::Full` can refuse one call or drop a notice without
-/// ending the link, and a closing refusal shuts the connection once written.
+/// What an engine keeps for a write: what it carried, so `Wrote::Full` can refuse one call without ending the link, and a closing refusal shuts the connection once written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.sent")]
 pub struct Sent {
@@ -64,11 +43,6 @@ pub struct Sent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.vouching")]
 pub struct Vouching;
-
-/// What an engine keeps for a grant or revoke it asked of `Engines`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.link.granting")]
-pub struct Granting;
 
 /// What an engine keeps for the sleep that bounds a call it wrote: the call's number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -129,18 +103,10 @@ const READING_WINDOW: NonZeroU32 = NonZeroU32::MIN.saturating_add(3);
 /// is out of turn, and each call it holds is then answered `No`. Asked to [`Shut`] by `Engines`, it shuts the
 /// connection and closes.
 ///
-/// It keeps whether the hub trusts the engine, as `Engines` answers the take of its token (ADR-0057). It depends on no
-/// sessions: an actor that takes the chat, in a hub that runs sessions, hears of each trusted engine from `Engines`
-/// and tells it [`ChatTo`] where its chat goes, and the engine keeps each place it is told. A trusted engine tells
-/// each that it [`Joined`], as it links or as it is told the place, and tells each chat frame it sends to them as
-/// [`Chatted`], with the engine's id added, so a frame names no engine and none can claim to be another; what the
-/// sessions show it is written down as [`Down::Sessions`], [`Down::Show`], [`Down::Ask`], and [`Down::Declined`]. A
-/// chat frame from an engine not trusted, or not yet, or with nowhere to go, is dropped and logged, and nothing of the
-/// chat is written to one not trusted.
+/// It keeps whether the hub trusts the engine, as `Engines` answers the take of its token (ADR-0057).
 #[derive(Bound)]
 #[kind(name = "aether.link.engine")]
 pub struct Engine {
-    id: u32,
     connection: ActorRef<Accepted>,
     most_calls: u32,
     most_bytes: u32,
@@ -149,8 +115,6 @@ pub struct Engine {
     /// Each call written and not yet answered, nor its deadline come, by its number.
     calls: BTreeMap<u64, Out>,
     next: u64,
-    /// Where its chat goes, as each actor that told it [`ChatTo`] named: told only once the hub trusts it.
-    chat_to: Subscribers<Chatting>,
 }
 
 impl Engine {
@@ -178,7 +142,6 @@ impl Engine {
         reading.open(turn, config.connection.protocol(), Read, ())?;
 
         Ok(Self {
-            id: config.id,
             connection: config.connection,
             most_calls: config.most_calls,
             most_bytes: config.most_bytes,
@@ -186,11 +149,10 @@ impl Engine {
             said: Said::Nothing,
             calls: BTreeMap::new(),
             next: 0,
-            chat_to: Subscribers::new(),
         })
     }
 
-    /// A frame from the engine, in the order the link has them: `Hello` first, then sets, answers, and chat. A set that
+    /// A frame from the engine, in the order the link has them: `Hello` first, then sets and answers. A set that
     /// comes while its token is being taken is kept, and told once it is.
     #[tell]
     fn part(&mut self, part: Part<Reading>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -206,12 +168,6 @@ impl Engine {
                 turn.log(Level::Warn, format_args!("a frame from an engine did not read: {why:?}"));
                 return self.shut(turn);
             }
-        };
-        let up = match up.into_chat() {
-            Ok(chat) => return self.chatted(turn, chat),
-            Err(Up::Grant { session }) => return self.session_grant(turn, SessionGrant::Grant { session }),
-            Err(Up::Revoke { session }) => return self.session_grant(turn, SessionGrant::Revoke { session }),
-            Err(up) => up,
         };
         match (up, &mut self.said) {
             (Up::Hello { revision, name, token, build }, Said::Nothing) => {
@@ -262,12 +218,11 @@ impl Engine {
     }
 
     /// A write that was not sent ends the connection, except `Wrote::Full`, which is backpressure: a call whose write
-    /// was refused `Full` is refused without ending the link, and a notice is logged and dropped. A closing write
-    /// shuts the connection once sent or refused.
+    /// was refused `Full` is refused without ending the link. A closing write shuts the connection once sent or refused.
     #[answer]
     fn wrote(&mut self, (answered, sent): (Answered<Wrote>, Sent), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match (answered, sent.kind) {
-            (Answered::Yes(Wrote::Sent), SendingKind::Call { .. } | SendingKind::Notice) => Ok(()),
+            (Answered::Yes(Wrote::Sent), SendingKind::Call { .. }) => Ok(()),
             (Answered::Yes(Wrote::Full), SendingKind::Call { call }) => {
                 if let Some(Out { held, deadline }) = self.calls.remove(&call) {
                     if let Deadline::Sleeping { sleep } = deadline {
@@ -277,16 +232,11 @@ impl Engine {
                 }
                 Ok(())
             }
-            (Answered::Yes(Wrote::Full), SendingKind::Notice) => {
-                turn.log(Level::Warn, format_args!("a frame to engine {} was dropped: the link is busy", self.id));
-                Ok(())
-            }
             _ => self.shut(turn),
         }
     }
 
-    /// Its token taken, the engine is linked, trusted as `Engines` says, and `Engines` told what it shows; a trusted
-    /// engine joins wherever its chat goes, to be shown the sessions. A token `Engines` does not hold is refused, and
+    /// Its token taken, the engine is linked, trusted as `Engines` says, and `Engines` told what it shows. A token `Engines` does not hold is refused, and
     /// the connection shut once the refusal is sent.
     #[answer]
     fn token_for(
@@ -306,24 +256,6 @@ impl Engine {
         let shown = shown(revision, &name, build.as_ref(), &tools);
         self.said = Said::Linked { revision, name, build, tools, trust };
         turn.to(turn.parent()).send(&shown)?;
-        if trust.is_trusted() {
-            turn.to(&self.chat_to).send(&Joined { engine: self.id })?;
-        }
-
-        Ok(())
-    }
-
-    /// What `Engines` answered to a grant or revoke sent by this trusted engine.
-    #[answer]
-    #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
-    fn granted(
-        &mut self,
-        (answered, Granting): (Answered<EngineGranted>, Granting),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        if answered != Answered::Yes(EngineGranted::Done) {
-            turn.log(Level::Warn, format_args!("engine {} grant update did not complete: {answered:?}", self.id));
-        }
 
         Ok(())
     }
@@ -400,92 +332,6 @@ impl Engine {
 
         self.shut(turn)
     }
-
-    /// Every session, written down as `Sessions` with the hub's time, to a trusted engine alone.
-    #[tell]
-    fn show_sessions(&mut self, shown: ShowSessions, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.is_trusted() {
-            turn.log(Level::Warn, format_args!("the sessions were not shown to engine {}, not trusted", self.id));
-            return Ok(());
-        }
-
-        self.write_down(turn, &Down::Sessions { list: shown.list, now: turn.now() })
-    }
-
-    /// Events of a session's transcript, written down as `Show`, to a trusted engine alone: as many to a frame as fit
-    /// in one, and an event that fits in none, which a long tool's output can be, left out and logged.
-    #[tell]
-    fn show_events(&mut self, shown: ShowEvents, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.is_trusted() {
-            turn.log(Level::Warn, format_args!("a transcript was not shown to engine {}, not trusted", self.id));
-            return Ok(());
-        }
-        let ShowEvents { session, events } = shown;
-        let mut pending: Vec<Vec<Numbered>> = vec![events];
-        while let Some(events) = pending.pop() {
-            let frame = Down::Show { session, events };
-            let bytes = match frames::written(&frame, self.most_bytes)? {
-                Written::Fits(bytes) => bytes,
-                Written::TooLarge => {
-                    let Down::Show { events, .. } = frame else {
-                        continue;
-                    };
-                    pending.extend(halves(events, self.id, turn));
-                    continue;
-                }
-            };
-            self.write(turn, bytes, SendingKind::Notice)?;
-        }
-
-        Ok(())
-    }
-
-    /// An ask that waits for the owner, written down as `Ask`, to a trusted engine alone.
-    #[tell]
-    fn show_ask(&mut self, ask: ShowAsk, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.is_trusted() {
-            turn.log(Level::Warn, format_args!("an ask was not shown to engine {}, not trusted", self.id));
-            return Ok(());
-        }
-        let ShowAsk { ask, session, what } = ask;
-
-        self.write_down(turn, &Down::Ask { ask, session, what })
-    }
-
-    /// A chat frame of the engine's that the hub could not do, written down as `Declined`, to a trusted engine alone.
-    #[tell]
-    fn show_declined(&mut self, declined: ShowDeclined, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.is_trusted() {
-            turn.log(Level::Warn, format_args!("a decline was not shown to engine {}, not trusted", self.id));
-            return Ok(());
-        }
-        let ShowDeclined { chat, why } = declined;
-
-        self.write_down(turn, &Down::Declined { chat, why })
-    }
-
-    /// Keeps where its chat goes, and joins there at once when the hub trusts the engine already; a place it keeps
-    /// already is not joined again. An engine not trusted, or not yet, keeps the place and tells it nothing: it joins
-    /// as it is trusted, and an untrusted engine never does.
-    #[tell]
-    fn chat_to(&mut self, chat_to: ChatTo, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let ChatTo { to } = chat_to;
-        let added = self.chat_to.subscribe(turn, to);
-        let trusted = self.is_trusted();
-        if added && trusted {
-            turn.to(to).send(&Joined { engine: self.id })?;
-        }
-
-        Ok(())
-    }
-
-    /// A place its chat went to has ended, and is let go.
-    #[ended]
-    fn ended(&mut self, ended: Ended) -> Result<(), Fault> {
-        self.chat_to.ended(&ended);
-
-        Ok(())
-    }
 }
 
 /// What becomes of a call asked: the frame written for it, or why it is refused.
@@ -557,86 +403,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Whether the hub trusts the engine, its token taken.
-    fn is_trusted(&self) -> bool {
-        self.trust().is_some_and(Trust::is_trusted)
-    }
-
-    /// What the owner did at the engine, as a chat frame says: told wherever its chat goes, with the engine's id, when
-    /// the engine is trusted, and dropped and logged otherwise, so code an untrusted engine runs never acts on a session
-    /// (ADR-0057). A chat frame before `Hello` is out of turn, as any frame is.
-    fn chatted(&self, turn: &mut Turn<'_, Self>, chat: Chat) -> Result<(), Fault> {
-        let id = self.id;
-        match &self.said {
-            Said::Linked { trust: Trust::Trusted, .. } => {
-                if self.chat_to.references().is_empty() {
-                    turn.log(Level::Info, format_args!("a chat frame from engine {id} was dropped: nothing takes it"));
-                    return Ok(());
-                }
-                turn.to(&self.chat_to).send(&Chatted { engine: id, chat })?;
-            }
-            Said::Linked { trust: Trust::Scoped { scope }, .. } => {
-                turn.log(Level::Warn, format_args!("a chat frame from engine {id}, scope {scope:?}'s, was dropped"));
-            }
-            Said::Linked { trust: Trust::Untrusted { session }, .. } => {
-                turn.log(Level::Warn, format_args!("a chat frame from engine {id}, session {session}'s, was dropped"));
-            }
-            Said::Vouching { .. } => {
-                turn.log(Level::Warn, format_args!("a chat frame from engine {id}, not yet trusted, was dropped"));
-            }
-            Said::Refused => {}
-            Said::Nothing => {
-                turn.log(Level::Warn, format_args!("an engine sent a chat frame before its `Hello`: {chat:?}"));
-                return self.shut(turn);
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Grants or revokes a session's access to this engine: asked of `Engines` when trusted, dropped and logged
-    /// otherwise, and out of turn before `Hello` (ADR-0057).
-    fn session_grant(&self, turn: &mut Turn<'_, Self>, grant: SessionGrant) -> Result<(), Fault> {
-        let id = self.id;
-        match &self.said {
-            Said::Linked { trust: Trust::Trusted, .. } => match grant {
-                SessionGrant::Grant { session } => {
-                    turn.to(path::<Engines>(())).ask(&GrantEngine { engine: id, session }, &Granting)?;
-                }
-                SessionGrant::Revoke { session } => {
-                    turn.to(path::<Engines>(())).ask(&RevokeEngine { engine: id, session }, &Granting)?;
-                }
-            },
-            Said::Linked { trust: Trust::Scoped { scope }, .. } => {
-                turn.log(Level::Warn, format_args!("a grant frame from engine {id}, scope {scope:?}'s, was dropped"));
-            }
-            Said::Linked { trust: Trust::Untrusted { session }, .. } => {
-                turn.log(Level::Warn, format_args!("a grant frame from engine {id}, session {session}'s, was dropped"));
-            }
-            Said::Vouching { .. } => {
-                turn.log(Level::Warn, format_args!("a grant frame from engine {id}, not yet trusted, was dropped"));
-            }
-            Said::Refused => {}
-            Said::Nothing => {
-                turn.log(Level::Warn, format_args!("an engine sent a grant frame before its `Hello`: {grant:?}"));
-                return self.shut(turn);
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Writes `frame` down the link, unless it is too large for one, which is logged and left out.
-    fn write_down(&self, turn: &mut Turn<'_, Self>, frame: &Down) -> Result<(), Fault> {
-        match frames::written(frame, self.most_bytes)? {
-            Written::Fits(bytes) => self.write(turn, bytes, SendingKind::Notice),
-            Written::TooLarge => {
-                turn.log(Level::Warn, format_args!("a frame too large for the link was not written to {}", self.id));
-                Ok(())
-            }
-        }
-    }
-
     /// Shuts the connection, and closes.
     fn shut(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.to(self.connection).send(&Shut)?;
@@ -644,19 +410,6 @@ impl Engine {
 
         Ok(())
     }
-}
-
-/// `events`, too many for one frame, as the halves to write in their place, the later first, as they are taken from
-/// the end: none for one event alone, which no frame holds, and which is logged as left out.
-fn halves(mut events: Vec<Numbered>, engine: u32, turn: &mut Turn<'_, Engine>) -> Vec<Vec<Numbered>> {
-    if events.len() < 2 {
-        let numbers: Vec<u64> = events.iter().map(|numbered| numbered.number).collect();
-        turn.log(Level::Warn, format_args!("events {numbers:?} were too large to show engine {engine}, and left out"));
-        return Vec::new();
-    }
-    let later = events.split_off(events.len() / 2);
-
-    vec![later, events]
 }
 
 /// What an engine named `name`, holding `tools`, shows the agent.

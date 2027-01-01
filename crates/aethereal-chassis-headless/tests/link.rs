@@ -10,8 +10,8 @@ use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_link::{
     CallEngine, DescribeEngine, Described, Down, Engine, EngineList, EngineListing, Engines, EnginesSettings, Link,
-    LinkSettings, ListEngines, MintFor, Minted, Origin, Outcome, REVISION, Refusal, SessionGrant, TakeToken, Token,
-    TokenFor, Trust, Up, Within,
+    LinkSettings, ListEngines, MintFor, Minted, Origin, Outcome, REVISION, Refusal, TakeToken, Token, TokenFor, Trust,
+    Up, Within,
 };
 use aethereal_process::Processes;
 use aethereal_store::{Store, StoreSettings};
@@ -1274,47 +1274,6 @@ fn a_full_connection_refuses_one_call_on_the_hub_without_ending_the_link() -> Re
     send(&mut hub_stream, &Up::Called { call: *call, called: Outcome::Output(ok_bytes.clone()) });
     let final_result = hub_harness.answer(final_call)?;
     assert_eq!(outcome(&mut hub_harness, final_result), Answered::Yes(Outcome::Output(ok_bytes)));
-
-    Ok(())
-}
-
-#[test]
-fn a_trusted_engine_grants_and_revokes_sessions_over_the_link_and_an_untrusted_engine_cannot() -> Result<(), Unheard> {
-    // Catches `Up::Grant` and `Up::Revoke` dropped on a trusted engine, accepted on an untrusted engine, or `Link`
-    // failing to write `SessionGrant` up the wire (ADR-0057).
-    let dir = Dir::new("link_grants");
-    let (mut harness, port) = hub(&dir)?;
-    let mut trusted = linked_engine(&mut harness, port, 1, vec![sheet("say")])?;
-
-    let engines = harness.root::<Engines>();
-    let minting = harness.ask(engines, &MintFor { by: Caller::Session { session: 4 } })?;
-    let Answered::Yes(Minted { token: untrusted_token, .. }) = harness.answer(minting)? else {
-        panic!("`Engines` mints a token for session 4");
-    };
-    let mut untrusted = dialed(port);
-    send(&mut untrusted, &hello("work", untrusted_token));
-    send(&mut untrusted, &Up::Sheets { revision: 1, tools: vec![sheet("say")] });
-    listed_once(&mut harness, |list| list.engines.len() == 2)?;
-
-    send(&mut untrusted, &Up::Grant { session: 5 });
-    send(&mut trusted, &Up::Grant { session: 5 });
-    let list = listed_once(&mut harness, |list| list.engines[0].granted == vec![5])?;
-    assert_eq!(list.engines[1].granted, Vec::<u32>::new(), "untrusted engine cannot grant sessions");
-
-    send(&mut trusted, &Up::Revoke { session: 5 });
-    let list = listed_once(&mut harness, |list| list.engines[0].granted.is_empty())?;
-    assert_eq!(list.engines[0].granted, Vec::<u32>::new());
-
-    // Engine side: `Link` writes `SessionGrant` up as `Up::Grant` and `Up::Revoke`.
-    let (listener, link_port) = hub_socket();
-    let mut engine_harness = linking(link_port, LinkSettings::default())?;
-    let stream = accepted(&mut engine_harness, &listener);
-    let (_, stream) = frames::<Up>(&mut engine_harness, stream, 2);
-    let link = engine_harness.root::<Link>();
-    engine_harness.tell(link, &SessionGrant::Grant { session: 5 })?;
-    engine_harness.tell(link, &SessionGrant::Revoke { session: 5 })?;
-    let (sent, _stream) = frames::<Up>(&mut engine_harness, stream, 2);
-    assert_eq!(sent, vec![Up::Grant { session: 5 }, Up::Revoke { session: 5 }]);
 
     Ok(())
 }

@@ -108,10 +108,8 @@ impl Alerts {
 
     /// The gutter's line of the counts: `alerts` dim, then each count that is not zero flush right as the rows'
     /// values are, `! N` in the warning's ink and `× N` in the error's, as IBM Plex Mono has no `⚠` or `✕`; and
-    /// `no alerts` dim when both are zero, so the line is never blank; and `after` at its end, the counts padded short
-    /// by as much, so the line stays the gutter's width and the gutter, sized to its lines, as wide as every other.
-    pub fn pieces(self, after: Vec<Piece>) -> Vec<Piece> {
-        let trailing: usize = after.iter().map(|piece| piece.text.chars().count()).sum();
+    /// `no alerts` dim when both are zero, so the line is never blank.
+    pub fn pieces(self) -> Vec<Piece> {
         let mut counts = Vec::new();
         if self.warnings > 0 {
             counts.push(Piece::new(text!("! {}", self.warnings), Ink::Warn));
@@ -124,13 +122,13 @@ impl Alerts {
             counts.push(Piece::new(text!("× {}", self.errors), Ink::Error));
         }
         if counts.is_empty() {
-            return [vec![Piece::new(text!("no alerts"), Ink::Dim)], after].concat();
+            return vec![Piece::new(text!("no alerts"), Ink::Dim)];
         }
         let written: usize = counts.iter().map(|piece| piece.text.chars().count()).sum();
-        let pad = GUTTER_CHARACTERS.saturating_sub(ALERTS_LABEL.len() + written + trailing);
+        let pad = GUTTER_CHARACTERS.saturating_sub(ALERTS_LABEL.len() + written);
         let pieces =
             vec![Piece::new(Str::from_static(ALERTS_LABEL), Ink::Dim), Piece::new(text!("{:pad$}", ""), Ink::Dim)];
 
-        [pieces, counts, after].concat()
+        [pieces, counts].concat()
     }
 }

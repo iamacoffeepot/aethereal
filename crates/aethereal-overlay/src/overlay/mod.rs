@@ -9,31 +9,25 @@
 //! Prepare ──> view (`view`): the band's primitives and the console's widgets ──> the library lays out and draws
 //! the backtick, Escape, Tab, Up, Down, Page Up, Page Down ──> Controls::key;  the line's edit and submit ──> events
 //! the line submitted ──> CallTool to the tools root ──> Called ──> printed into the scrollback
-//! a relay's Relays ──> kept;  its ShowSessions, ShowEvents, ShowAsk ──> the chat ──> Chat to the relay (ADR-0057);
-//!   its ShowDeclined ──> printed in the console's open tab
-//! begun ──> spawn OverlayTools ──> Offer `mark`, `memory`, `set_theme` with it as their worker
-//! first listed ──> Offer the chat's words with the same worker
+//! begun ──> spawn OverlayTools ──> Offer `mark`, `memory`, `set_theme`, `set_opacity` with it as their worker
 //! the worker's Marked ──> a mark kept;  Choice ──> the palette of the theme named, ThemesShown;
-//!   ChatWord ──> Chat to the link, Worded
+//!   OpacityChoice ──> the palette at the opacity named, OpacitiesShown
 //! ```
 
 #[cfg(all(test, feature = "bundled", not(target_arch = "wasm32")))]
 mod bundled_tests;
-mod chat;
 mod console;
 mod controls;
 mod host;
 mod stats;
 #[cfg(test)]
 mod tests;
-mod themed;
 mod tools;
 mod view;
 
 pub use console::{Calling, Offering};
 pub use host::{OverlayHost, OverlayHostConfig};
 
-use crate::chat::Chats;
 use crate::console::{Alerts, Console};
 use crate::frames::{Figures, FrameTimes};
 use crate::gpu::{GpuFigures, GpuTiming};
@@ -41,23 +35,19 @@ use crate::layout::CONSOLE_SHARE;
 use crate::lines::FrameLines;
 use crate::marks::Marks;
 use crate::meters::{EngineMemory, MeterHistories};
-use crate::relay::{ChatRelay, Relaying, Relays, SubscribeChat};
 use crate::stop::Stop;
-use crate::tools::{ChatWord, Choice, Marked, OpacitiesShown, OpacityChoice, OverlayTools, ThemesShown, Worded};
+use crate::tools::{Choice, Marked, OpacitiesShown, OpacityChoice, OverlayTools, ThemesShown};
 use aethereal_actor::{
-    ActorRef, Answered, Anywhere, Beginning, Fault, Portability, Portable, Speaks, TakeOverError, Tick, Turn, Upgrade,
-    Upgrades, actor, path,
+    Answered, Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor,
+    path,
 };
-use aethereal_data::{ActorPath, Bound, Kind, PathSegment};
+use aethereal_data::Bound;
 use aethereal_lattice::palette::Palette;
 use aethereal_render::pass::Interface;
 use aethereal_render::stats::{FrameBudget, FrameStats, GpuTimes};
-use aethereal_sessions::{ShowAsk, ShowDeclined, ShowEvents, ShowSessions};
 use aethereal_tools::{Called, Offered, Sheets, Tools};
 use aethereal_ui::{PinConfig, Screen, Target, Unpin};
-use chat::Linking;
 use stats::Columns;
-use themed::Themed;
 
 /// How often the figures beneath the chart, and the engine's memory for the meters, are worked out again while the
 /// overlay is shown: four times a second. The library writes a text again only when what it shows changes.
@@ -109,21 +99,11 @@ pub struct Overlay {
     logs_since: u64,
     /// The program's time from which the log is next read.
     logs_due_nanos: u64,
-    /// The chat the engine's link shows it through its relay, which the console shows once the hub lists the sessions
-    /// (ADR-0057).
-    chats: Chats,
-    /// What carries the chat to the engine's link, once an actor says it does.
-    linking: Linking,
     /// The share of the window's height the console takes, as its grip was last dragged: the engine's own, never sent.
     console_share: f32,
-    /// The program's time as the latest `Tick` told it, which the session tabs' status icons pulse by.
-    now_nanos: u64,
     /// The colours the overlay draws in, of the theme `set_theme` last named, lichen grey until it names one: the
     /// engine's own, as the console's height is, never sent and not kept past the engine's end.
-    palette: Themed,
-    /// The worker of every tool the overlay offers, spawned as it begins: the chat's words are offered with it too,
-    /// once the hub lists the sessions.
-    tools: ActorRef<OverlayTools>,
+    palette: Palette,
 }
 
 #[cfg(all(feature = "bundled", not(target_arch = "wasm32")))]
@@ -135,17 +115,13 @@ impl aethereal_ui::DefaultPin for Overlay {
 
 #[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen), depends(Tools), spawns(OverlayTools))]
 impl Overlay {
-    /// Begins its screen in the window's interface pass, hidden (hearing backtick), subscribes to `Tools`, spawns and
-    /// offers its [`OverlayTools`] worker, and attaches to [`ChatRelay`] if the program lists one.
+    /// Begins its screen in the window's interface pass, hidden (hearing backtick), subscribes to `Tools`, and spawns
+    /// and offers its [`OverlayTools`] worker.
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let target = Target::of::<Interface>(config.frame);
         let ui = Screen::begin(target, config.viewport, turn)?;
         turn.to(path::<Tools>(())).send(&aethereal_tools::Subscribe)?;
-        let tools = Self::spawn_tools(turn)?;
-        let relay_path = ActorPath::from_root(&PathSegment::new(ChatRelay::NAME, &()));
-        if let Some(relay) = turn.resolve(&relay_path).and_then(|found| turn.cast::<(SubscribeChat,)>(found)) {
-            turn.to(relay).send(&SubscribeChat)?;
-        }
+        Self::spawn_tools(turn)?;
 
         Ok(Self {
             stop: Stop::Hidden,
@@ -165,12 +141,8 @@ impl Overlay {
             histories: MeterHistories::default(),
             logs_since: 0,
             logs_due_nanos: 0,
-            chats: Chats::default(),
-            linking: Linking::Unlinked,
             console_share: CONSOLE_SHARE,
-            now_nanos: 0,
-            palette: Themed::default(),
-            tools,
+            palette: Palette::default(),
         })
     }
 
@@ -218,31 +190,6 @@ impl Overlay {
         self.handle_marked(marked)
     }
 
-    #[tell]
-    fn show_sessions(&mut self, shown: ShowSessions, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_show_sessions(shown, turn)
-    }
-
-    #[tell]
-    fn show_events(&mut self, shown: ShowEvents) -> Result<(), Fault> {
-        self.handle_show_events(shown)
-    }
-
-    #[tell]
-    fn show_ask(&mut self, ask: ShowAsk, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_show_ask(ask, turn)
-    }
-
-    #[tell]
-    fn show_declined(&mut self, declined: ShowDeclined, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_show_declined(&declined, turn)
-    }
-
-    #[tell]
-    fn relays(&mut self, mail: Relays, turn: &mut Turn<'_, Self, Speaks<Relaying>>) -> Result<(), Fault> {
-        self.handle_relays(mail, turn)
-    }
-
     #[request]
     fn choice(&mut self, choice: Choice) -> Result<ThemesShown, Fault> {
         self.handle_choice(choice)
@@ -251,11 +198,6 @@ impl Overlay {
     #[request]
     fn opacity_choice(&mut self, choice: OpacityChoice) -> Result<OpacitiesShown, Fault> {
         self.handle_opacity_choice(choice)
-    }
-
-    #[request]
-    fn chat_word(&mut self, word: ChatWord, turn: &mut Turn<'_, Self>) -> Result<Worded, Fault> {
-        self.handle_chat_word(word, turn)
     }
 }
 
@@ -267,9 +209,6 @@ impl Upgrades for Overlay {
     fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
         let Some(ui) = old.form.ui? else {
             return Err(TakeOverError::missing("ui"));
-        };
-        let Some(tools) = old.form.tools? else {
-            return Err(TakeOverError::missing("tools"));
         };
 
         Ok(Self {
@@ -290,16 +229,11 @@ impl Upgrades for Overlay {
             histories: old.form.histories?.unwrap_or_default(),
             logs_since: old.form.logs_since?.unwrap_or(0),
             logs_due_nanos: old.form.logs_due_nanos?.unwrap_or(0),
-            chats: old.form.chats?.unwrap_or_default(),
-            linking: old.form.linking?.unwrap_or(Linking::Unlinked),
             console_share: old.form.console_share?.unwrap_or(CONSOLE_SHARE),
-            now_nanos: old.form.now_nanos?.unwrap_or(0),
-            palette: old.form.palette?.map_or_else(Themed::default, |saved| {
-                let saved = saved.palette();
-
-                Themed::new(&Palette::of(saved.theme(), saved.opacity()))
-            }),
-            tools,
+            palette: old
+                .form
+                .palette?
+                .map_or_else(Palette::default, |saved| Palette::of(saved.theme(), saved.opacity())),
         })
     }
 }

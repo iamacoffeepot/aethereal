@@ -53,7 +53,7 @@ Called::Output ── schema ── Form, printed ──> scrollback
     - a meter with a limit writes the bytes it holds alone, as its bar shows their share of the limit, so every value fits the gutter and nothing is cut as a value changes; the backlog's actor is not in the band, which has no room for it in a fixed gutter: the `memory` tool names it;
     - the engine's figures are read at the figures' pace, four times a second, each reading of process and guests kept in its meter's history, and the GPU meter from each frame's statistics, every kind of its memory summed, each frame kept in its history and the newest shown as the figures are read; a text is written again only when what it shows changes;
     - the column ends after the meters: the GPU adapter, its backend, and its driver do not change while the program runs, so the band does not keep them in view; `render_stats` answers them, called from the console or by an agent (see Frame statistics).
-- **The band and the console:** the console beneath the band, a third of the window: scrollback, the line being typed, and a grey completion ahead of the cursor. The scrollback keeps a row for each line printed, wrapped at the console's width as the widget library lays it out, by the font's measure, as a session's transcript is; the completion shows only while the line and it fit the line's width unbroken, as measured. The charts and the meters' graphs are cut into as many columns as the boxes the library last laid them out in hold (ADR-0056: Layout is Taffy), each found by the name the overlay's markup gives it (ADR-0056: Named nodes), as its line, its scrollback, and its transcript are, and the gutters are as wide as their lines; nothing in the overlay restates the library's sizes or the font's metrics. While the console is open the overlay holds the keys: it declares in its list `Keys { frame, keys: KeySet::All, blocks: true }` while the console is open, and only the backtick while it is not, and a `Hit` over the console that blocks the pointer, so the wheel over it scrolls the console alone.
+- **The band and the console:** the console beneath the band, a third of the window: scrollback, the line being typed, and a grey completion ahead of the cursor. The scrollback keeps a row for each line printed, wrapped at the console's width as the widget library lays it out, by the font's measure; the completion shows only while the line and it fit the line's width unbroken, as measured. The charts and the meters' graphs are cut into as many columns as the boxes the library last laid them out in hold (ADR-0056: Layout is Taffy), each found by the name the overlay's markup gives it (ADR-0056: Named nodes), as its line and its scrollback are, and the gutters are as wide as their lines; nothing in the overlay restates the library's sizes or the font's metrics. While the console is open the overlay holds the keys: it declares in its list `Keys { frame, keys: KeySet::All, blocks: true }` while the console is open, and only the backtick while it is not, and a `Hit` over the console that blocks the pointer, so the wheel over it scrolls the console alone.
 
 ### Commands are tools
 
@@ -82,7 +82,7 @@ Called::Output ── schema ── Form, printed ──> scrollback
 - **A tool with no flags** takes its input as one JSON word: `present {"window":"main"}`. JSON is also the escape hatch for any field whose `Form` is JSON.
 - **`help <tool>`** prints the tool's description and each flag with its field's doc comment. **Tab** completes tool names, flag names, and a variant's name.
 - **The overlay's own commands are tools it offers:** `mark <text>`, which pins a mark at this moment on the band's axis and in the scrollback; `memory`, which prints `EngineStats`' largest guests and longest backlogs (see Memory), and `set_theme <theme>`, which tints the overlay's greys by a theme of the palette and, named none, lists them (see Colours). An agent may call them as well, so an agent's mark shows on the owner's screen.
-- **One worker serves every tool the overlay offers,** `OverlayTools`, which the overlay spawns as it begins, as every other crate fronts its work with a worker of its own; the overlay itself serves none. It offers `mark`, `memory`, and `set_theme` with it then, in every engine, trusted or not, as `set_theme` changes only how that engine's overlay looks. The worker reads each call's input and keeps none of the overlay's state: it answers `memory` from the engine's figures, tells the overlay a mark, which pins it at the newest moment it has heard, and asks the overlay to switch its palette, answering the call once the overlay answers the themes.
+- **One worker serves every tool the overlay offers,** `OverlayTools`, which the overlay spawns as it begins, as every other crate fronts its work with a worker of its own; the overlay itself serves none. It offers `mark`, `memory`, and `set_theme` with it then. The worker reads each call's input and keeps none of the overlay's state: it answers `memory` from the engine's figures, tells the overlay a mark, which pins it at the newest moment it has heard, and asks the overlay to switch its palette, answering the call once the overlay answers the themes.
 
 ### Answers are printed as they would be typed
 
@@ -98,7 +98,7 @@ Called::Output ── schema ── Form, printed ──> scrollback
 - **A turn reads the rings since a step,** merged by step, oldest first: within one step, turns ran at once, so the step is the only order between two actors' entries, and none is made up. The read answers the step to read on from, and how many entries had left the rings before it.
 - **The logs tool gains this read,** `read_recent`, which needs no actor. The overlay reads it once a second while the console is open, and an agent reads it to see what the whole engine said without knowing which actor to ask.
 - **A line shows its time, its level, its actor, and its text.** Errors and warnings are shown in the band as well, as a count since the console was last opened, in the gutter beside the frame chart.
-- **The scrollback and a transcript are selected and copied across their rows** (ADR-0056: Copy and paste). The scrollback's rows are `Selectable`: a press on one takes the focus from the line and starts a selection, a drag runs it through the rows between, sliding the scrollback on past its view's edge, and Control or Command with C copies the rows' plain text, whatever their colours, joined by newlines, with the rows scrolled out of view that the scrollback does not build; with A it selects the whole scrollback. A transcript selects every text it shows: the owner's lines, each turn's tag and text, Claude's replies, as the text their markdown is drawn as (prose, code, lists, tables, headings), a fold's header, and a compaction's label; a press on a reply's text, or a divider's, starts a selection there, a press on a link follows it, and a press on a fold opens or closes it. The selection is drawn in `dim`, the scrollback's and the transcript's own colour, beneath its text, which stands apart from the `sheet` and from the owner's lines on `raised` alike. While a selection stands, or one is being dragged out, the line leaves the focus where it is; the line takes it back at the next frame once nothing is selected, or at the next key that types, whose own character is not typed.
+- **The scrollback is selected and copied across its rows** (ADR-0056: Copy and paste). Its rows are `Selectable`: a press on one takes the focus from the line and starts a selection, a drag runs it through the rows between, sliding the scrollback on past its view's edge, and Control or Command with C copies the rows' plain text, whatever their colours, joined by newlines, with the rows scrolled out of view that the scrollback does not build; with A it selects the whole scrollback. The selection is drawn in `dim`, the scrollback's own colour, beneath its text, which stands apart from the `sheet` and from the owner's lines on `raised` alike. While a selection stands, or one is being dragged out, the line leaves the focus where it is; the line takes it back at the next frame once nothing is selected, or at the next key that types, whose own character is not typed.
 
 ### Key focus
 
@@ -146,11 +146,11 @@ The greys share one hue and a low chroma, set by the theme; their lightness is f
 
 | Surface   | L     | For                                                                   |
 | --------- | ----- | --------------------------------------------------------------------- |
-| `deepest` | 0.160 | the tabs' strip                                                       |
+| `deepest` | 0.160 | a strip of tabs                                                       |
 | `hover`   | 0.174 | a closed tab with the pointer over it                                 |
-| `inset`   | 0.188 | the prompt's well, the grip's well, and the open tab                  |
+| `inset`   | 0.188 | the prompt's well, the grip's well, and an open tab                   |
 | `band`    | 0.207 | the band's panel, at 85% opacity, so the game shows behind it         |
-| `sheet`   | 0.255 | the scrollback and the transcript, at 96%, as every console panel is  |
+| `sheet`   | 0.255 | the scrollback, at 96%, as every console panel is                     |
 | `raised`  | 0.300 | the owner's sent lines                                                |
 
 The inks:
@@ -160,7 +160,7 @@ The inks:
 | `divider` | 0.360 | every rule and divider, opaque                                        |
 | `faint`   | 0.520 | hints: the completion ahead of the line                               |
 | `dim`     | 0.680 | labels, timestamps, info lines, tool output, a tab not open; a selection, faint beneath its text |
-| `text`    | 0.910 | text, Claude's replies, the open tab; the chart's budget line         |
+| `text`    | 0.910 | text, an open tab; the chart's budget line                            |
 
 The themes, each a hue and the chroma of its surfaces and of its inks; `set_theme` switches them live, and the choice is the engine's own, as the console's height is, kept until the engine ends:
 
@@ -178,19 +178,19 @@ The accents are the same in every theme:
 | `pass2`  | 0.650, 0.060, 300    | the GPU graph's second pass in each three, and its figure           |
 | `pass3`  | 0.650, 0.060, 340    | the GPU graph's third pass in each three, and its figure            |
 | `fast`   | 0.450, 0.035, 188    | the chart's fastest bar                                             |
-| `median` | 0.775, 0.045, 167    | the chart's median bar; code in Claude's replies                    |
+| `median` | 0.775, 0.045, 167    | the chart's median bar; code in markdown                            |
 | `slow`   | 0.500, 0.035, 80     | the chart's slowest bar                                             |
-| `lichen` | 0.775, 0.045, 167    | healthy lines and meters; the owner's sent lines; the open tab's underline; a session starting, working, or compacting |
+| `lichen` | 0.775, 0.045, 167    | healthy lines and meters; the owner's sent lines; an open tab's underline |
 | `input`  | 0.880, 0.055, 167    | the line being typed: its sign, its text, and its caret             |
-| `label`  | 0.650, 0.060, 250    | the engine's tag on the owner's sent lines                          |
-| `link`   | 0.740, 0.070, 245    | a link in Claude's replies                                          |
-| `mark`   | 0.800, 0.100, 87     | marks; a session waiting on the owner; an ask; a compaction         |
+| `label`  | 0.650, 0.060, 250    | the tag on the owner's sent lines                                   |
+| `link`   | 0.740, 0.070, 245    | a link in markdown                                                  |
+| `mark`   | 0.800, 0.100, 87     | marks                                                               |
 | `warn`   | 0.700, 0.115, 60     | warnings; a meter past 75%                                          |
 | `error`  | 0.630, 0.140, 29     | errors and refusals; a meter past 90%                               |
 
 The GPU's passes share one lightness and chroma, so they are told apart by hue alone, cycling in the order their labels were first heard; none is a bar of the frame chart, whose three keep their one meaning each. The frame chart's three keep their lightness apart on purpose, so the median stays brightest. Mark, warn, and error climb in chroma and fall in lightness as trouble grows. Every text is `Font::Mono`, so figures line up.
 
-The owner's sent lines read the same in the console's own tab and a session's: `lichen` text on the `raised` band, the tag (`local`, or another engine's name, dimmed) in `label`. The tabs keep their natural widths, each with 18 pixels either side of its label and 4 between one tab and the next, and either side of the line that parts them. The open tab is on `inset`, the tabs filling the strip's height, with a 2-pixel `lichen` underline along its bottom edge, stopping 10 pixels short of either side so two tabs never read as joined; a closed tab under the pointer is shaded `hover`; the dividers between tabs stand in from the strip's top and foot. Each session's tab marks its status with a small shape in a fixed 8-pixel slot before its title, so the title never moves: a ring in `lichen` while its container starts, a ring in `dim` while it is idle, a dot in `lichen` while a turn runs, a `lichen` ring half filled while it compacts, a dot in `mark` while an ask waits on the owner (over every other status), a short `faint` dash once it is stopped, and a small `error` square once its container is gone by no word of the hub's. Only starting and working move, a slow pulse of opacity, 1.4 seconds round. The console's own tab has none. A compaction is a divider across the transcript, its label centred, `compacted · 182k → 31k tokens`, in `mark`, with a thin line either side in `mark` at 35%, and a conversation cleared is one labelled `cleared`. The prompt's mark is its tab's mode's (ADR-0057: The console is the chat): `!` on the console's own tab and on a session's in `!` mode, `>` on a session's in chat mode, and an owner's line in a transcript is tagged with the mark of the mode it was typed in, `local !` before a command run, `local >` before a line said.
+The owner's sent lines are `lichen` text on the `raised` band, the tag, `local`, in `label`, and the prompt's mark, `!`, before the line typed and after the tag of each one sent.
 
 ### Where it lives
 
