@@ -62,6 +62,8 @@ pub use actor::{
     VaultAppending, VaultDescribing, VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening,
     VaultPaging, VaultReadingStats, VaultStating, VaultStatingMany, VaultStats, VaultTracing,
 };
+#[cfg(feature = "memory")]
+pub use actor::{OverlayBase, OverlayVault};
 pub use batch::{BYTES_PER_WRITTEN, Batch, StageErasedError, StagedArtifact, StagedEvent};
 pub use boundary::{Citations, Cite, Journaled};
 pub use dispatch::{DispatchOutcome, EntryDispatch};

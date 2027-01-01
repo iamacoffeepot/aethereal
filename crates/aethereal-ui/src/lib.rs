@@ -123,7 +123,6 @@ mod desk;
 mod drag;
 mod draw;
 mod edit;
-pub mod env;
 mod fonts;
 mod input;
 mod layout;
@@ -164,15 +163,6 @@ pub use drag::{
     Carried, DRAG_THRESHOLD, DragSource, DropAnswered, DropMethod, DropOutcome, DropTarget, Dropped, Drops, Payload,
     dropped,
 };
-pub use env::{
-    AgentDriveTelemetry, CaptureEnv, CloseEnv, DEFAULT_ENV_HEIGHT_PIXELS, DEFAULT_ENV_SCALE, DEFAULT_ENV_WIDTH_PIXELS,
-    DEFAULT_MAX_ENVS, DriveEnv, EnvActivity, EnvBranchId, EnvCaptureReply, EnvDriveReply, EnvId, EnvInfo,
-    EnvInspectReply, EnvList, EnvOverlayEntry, EnvOverlayReply, EnvPinSpec, EnvReply, EnvironmentsControl, InspectEnv,
-    ListEnvs, MAX_ENV_DIMENSION_PIXELS, ModuleOrigin, OpenEnv, PinEnvScreen, ResizeEnv, SeedMode, SetEnvActivity,
-    StageEnvOverlay, UnpinEnvScreen,
-};
-#[cfg(feature = "board")]
-pub use env::{EnvBoard, EnvBoardPin, EnvHost, EnvHostConfig, Environments, EnvironmentsConfig};
 pub use fonts::{Measuring, Unmeasured};
 pub use input::{
     Clip, DefaultWith, Erased, Event, First, Hears, Held, Input, Key, KeyCode, MAX_SHORTCUT_CODE_BYTES, Pointing,

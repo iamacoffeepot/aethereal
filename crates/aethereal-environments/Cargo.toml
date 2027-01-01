@@ -1,0 +1,43 @@
+[package]
+name = "aethereal-environments"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "App-supplied sandboxed child-Engine environments protocol and host runtime (ADR-0077)"
+
+[features]
+default = ["host"]
+# Host-side child-Engine runner, built-in capability providers, OverlayMount, SteppedJobs, and fair-scheduled
+# `Environments` root actor. Without it the crate exposes only `no_std` protocol, spec, and marker types so WASM
+# guests can declare scenarios and call `Environments` without linking host runtime code (ADR-0001, ADR-0006, ADR-0077).
+host = [
+    "dep:aethereal-daemons",
+    "dep:aethereal-files",
+    "dep:aethereal-library",
+    "dep:aethereal-substrate",
+    "dep:pollster",
+]
+# Compiles the sample WASM scenario guest crate for native integration tests.
+test-guest = []
+
+[build-dependencies]
+aethereal-guest-build = { path = "../aethereal-guest-build" }
+
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor" }
+aethereal-data = { path = "../aethereal-data" }
+aethereal-daemons = { path = "../aethereal-daemons", optional = true }
+aethereal-files = { path = "../aethereal-files", optional = true }
+aethereal-library = { path = "../aethereal-library", optional = true }
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
+pollster = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
+aethereal-environments = { path = ".", features = ["test-guest"] }
+aethereal-guest-environments-sample = { path = "guests/sample" }
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+
+[lints]
+workspace = true

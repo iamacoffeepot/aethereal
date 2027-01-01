@@ -10,6 +10,8 @@ mod lane;
 mod mail;
 #[cfg(any(test, feature = "memory"))]
 pub mod memory;
+#[cfg(any(test, feature = "memory"))]
+pub mod overlay;
 mod settings;
 mod vault;
 
@@ -27,3 +29,6 @@ pub use vault::{
     VaultDescribing, VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging,
     VaultReadingStats, VaultStating, VaultStatingMany, VaultStats, VaultTracing,
 };
+
+#[cfg(any(test, feature = "memory"))]
+pub use overlay::{OverlayBase, OverlayVault};

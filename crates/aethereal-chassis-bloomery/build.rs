@@ -195,4 +195,20 @@ fn build_driver_test_guests() {
             println!("cargo::rustc-env={variable}={}", module.display());
         }
     }
+
+    let env_scenario_watch = [
+        "guests/env-scenario/src",
+        "../aethereal-actor/src",
+        "../aethereal-bloomery-journal/src",
+        "../aethereal-data/src",
+        "../aethereal-environments/src",
+        "../aethereal-files/src",
+    ];
+    if let Some(module) = aethereal_guest_build::build_crate(
+        "guests/env-scenario/Cargo.toml",
+        "aethereal_guest_env_scenario",
+        &env_scenario_watch,
+    ) {
+        println!("cargo::rustc-env=AETHEREAL_GUEST_ENV_SCENARIO={}", module.display());
+    }
 }

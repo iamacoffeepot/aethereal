@@ -1,0 +1,372 @@
+//! Declarative specifications, capability requests, and outcomes for sandboxed environments (ADR-0042, ADR-0077).
+
+use aethereal_actor::Bytes;
+use aethereal_data::{Bound, Digest, FilePath, KindName, Plain, Str, text};
+use alloc::vec::Vec;
+
+/// Default maximum step count when [`StepBudget::Default`] is selected under [`ClockMode::Stepped`].
+pub const DEFAULT_MAX_STEPS: u32 = 10_000;
+
+/// Default wall-clock timeout in milliseconds when [`EnvironmentSpec::new`] builds a specification.
+pub const DEFAULT_TIMEOUT_MILLIS: u32 = 30_000;
+
+/// Default maximum number of CPU-only child environments executing concurrently under one [`Environments`](crate::Environments) root.
+pub const DEFAULT_MAX_CONCURRENT_CPU: u32 = 2;
+
+/// Unique identifier assigned to a single environment execution by the host [`Environments`](crate::Environments) root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[kind(name = "aether.env.id")]
+pub struct EnvironmentId(pub u64);
+
+/// Step limit for deterministic [`ClockMode::Stepped`] execution, avoiding a zero-default footgun (ADR-0077).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.step_budget")]
+pub enum StepBudget {
+    /// Uses [`DEFAULT_MAX_STEPS`] (`10_000`).
+    #[default]
+    Default,
+    /// Caps deterministic execution at an explicit maximum step count.
+    Max(u32),
+}
+
+impl StepBudget {
+    /// Resolves this budget into a concrete maximum step count.
+    #[must_use]
+    pub const fn max_steps(self) -> u32 {
+        match self {
+            Self::Default => DEFAULT_MAX_STEPS,
+            Self::Max(limit) => limit,
+        }
+    }
+}
+
+/// Clock progression mode for a child environment (ADR-0077).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.clock_mode")]
+pub enum ClockMode {
+    /// Deterministic fast-forward stepping capped by [`StepBudget`].
+    Stepped(StepBudget),
+    /// Real-time paced stepping for interactive playtest sessions.
+    Realtime {
+        /// Target frame cadence in frames per second.
+        target_fps: u32,
+    },
+}
+
+impl Default for ClockMode {
+    fn default() -> Self {
+        Self::Stepped(StepBudget::Default)
+    }
+}
+
+/// Behavior when a host does not vendor one of the capabilities requested in [`EnvironmentSpec::capabilities`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.missing_capability_policy")]
+pub enum MissingCapabilityPolicy {
+    /// Rejects the run immediately with [`EnvironmentOutcome::Failed`].
+    #[default]
+    Fail,
+    /// Returns [`EnvironmentOutcome::Skipped`] immediately naming the unvendored capability.
+    Skip,
+}
+
+/// Whether writes made to a child environment's in-memory file overlay are discarded or returned on pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.overlay_persistence")]
+pub enum OverlayPersistence {
+    /// Drops all child file overlay writes on exit.
+    #[default]
+    Discard,
+    /// Returns recorded file writes and removals in [`EnvironmentOutcome::Passed::diff`].
+    ReturnDiff,
+}
+
+/// Read-only vs copy-on-write RAM overlay access policy for a mounted file source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.files_access")]
+pub enum FilesAccess {
+    /// Allows reads, stats, and path listings; refuses writes and removals.
+    ReadOnly,
+    /// Allows copy-on-write mutations strictly in RAM over the initial base files.
+    #[default]
+    WritableOverlay,
+}
+
+/// Zero-byte unit configuration accepted by scenario actors that take no startup parameters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.no_config")]
+pub struct NoConfig;
+
+/// Encoded startup config handed to the scenario actor's `begin` (ADR-0042, Rule 7: explicit enum, no `Option`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Bound)]
+#[kind(name = "aether.env.scenario_config")]
+pub enum ScenarioConfig {
+    /// Unit `()` configuration (zero bytes).
+    #[default]
+    Empty,
+    /// Encoded `Actors`-boundary configuration bytes held in a zero-copy blob.
+    Bytes(Bytes),
+}
+
+/// One file seeded into an environment's in-memory file mount or returned inside an [`OverlayDiff`].
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.env.seeded_file")]
+pub struct SeededFile {
+    /// Path inside the mount.
+    pub path: FilePath,
+    /// Complete file contents held in a zero-copy engine blob (ADR-0042).
+    pub bytes: Bytes,
+}
+
+/// Generic file capability specification for a child environment (ADR-0077).
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.env.files_capability")]
+pub enum FilesCapability {
+    /// Empty writable in-memory filesystem across the standard mounts (`Assets`, `Save`, `Code`, `Cache`).
+    EmptyMemory,
+    /// In-memory filesystem pre-populated with explicit [`SeededFile`] entries under the `Save` mount.
+    SeededFiles {
+        /// Initial base files exposed to the child universe.
+        files: Vec<SeededFile>,
+        /// Whether child actors may mutate files in RAM or only read them.
+        access: FilesAccess,
+    },
+    /// Host-supplied mount provider addressed by capability `kind` name and opaque `Bytes` parameters.
+    HostMount {
+        /// Provider identifier registered with the host application.
+        kind: KindName,
+        /// Provider-specific encoded parameters held in an engine blob.
+        params: Bytes,
+        /// Whether child actors may mutate mounted files in RAM or only read them.
+        access: FilesAccess,
+    },
+}
+
+/// Source of a guest `.wasm` module to load into the child environment.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.env.module_source")]
+pub enum ModuleSource {
+    /// Raw WebAssembly bytes supplied inline as a zero-copy engine blob (ADR-0042).
+    Inline(Bytes),
+    /// Content-addressed digest resolved through the host's module resolver.
+    Digest(Digest),
+}
+
+/// One capability requested by an [`EnvironmentSpec`] (ADR-0077).
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.env.capability_spec")]
+pub enum CapabilitySpec {
+    /// In-memory `Library` root publishing `spec.modules` as live heads inside the child universe.
+    Library,
+    /// In-memory `Daemons` supervisor root inside the child universe.
+    Daemons,
+    /// Isolated `Files` root backed by [`FilesCapability`].
+    Files(FilesCapability),
+    /// Silent no-op audio sink marker for scenarios that declare an audio requirement without audio hardware.
+    AudioSilent,
+    /// Host-application capability provider addressed by `kind` name and opaque `Bytes` config.
+    Custom {
+        /// Unique capability kind registered on the host.
+        kind: KindName,
+        /// Provider-specific encoded configuration held in an engine blob.
+        config: Bytes,
+    },
+}
+
+impl CapabilitySpec {
+    /// Canonical display label for duplicate detection and capability-gate diagnostics.
+    #[must_use]
+    pub fn label(&self) -> Str {
+        match self {
+            Self::Library => text!("library"),
+            Self::Daemons => text!("daemons"),
+            Self::Files(_) => text!("files"),
+            Self::AudioSilent => text!("audio.silent"),
+            Self::Custom { kind, .. } => Str::copy_str(kind.as_str()),
+        }
+    }
+}
+
+/// Complete declarative specification for spawning and running one sandboxed child environment over actor mail
+/// (ADR-0042, ADR-0077).
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.env.spec")]
+pub struct EnvironmentSpec {
+    /// Guest actor kind exported by one of [`Self::modules`] that drives the scenario (`parent = TestControl`).
+    pub scenario_kind: KindName,
+    /// Startup config passed when spawning [`Self::scenario_kind`].
+    pub scenario_config: ScenarioConfig,
+    /// Guest `.wasm` modules loaded into the child `Engine`.
+    pub modules: Vec<ModuleSource>,
+    /// Capabilities requested from the host application.
+    pub capabilities: Vec<CapabilitySpec>,
+    /// Deterministic stepped or real-time clock policy.
+    pub clock: ClockMode,
+    /// Whether an unvendored capability returns `Failed` or `Skipped`.
+    pub missing_capability: MissingCapabilityPolicy,
+    /// Whether overlay file mutations are discarded or returned on pass.
+    pub persistence: OverlayPersistence,
+    /// Hard wall-clock timeout in milliseconds (`0` falls back to [`DEFAULT_TIMEOUT_MILLIS`]).
+    pub timeout_millis: u32,
+}
+
+impl EnvironmentSpec {
+    /// Creates a minimal stepped specification targeting `scenario_kind` with safe defaults.
+    #[must_use]
+    pub fn new(scenario_kind: KindName) -> Self {
+        Self {
+            scenario_kind,
+            scenario_config: ScenarioConfig::Empty,
+            modules: Vec::new(),
+            capabilities: Vec::new(),
+            clock: ClockMode::default(),
+            missing_capability: MissingCapabilityPolicy::default(),
+            persistence: OverlayPersistence::default(),
+            timeout_millis: DEFAULT_TIMEOUT_MILLIS,
+        }
+    }
+
+    /// Sets encoded config bytes for the scenario actor's `begin`.
+    #[must_use]
+    pub fn with_config(mut self, scenario_config: Bytes) -> Self {
+        self.scenario_config = ScenarioConfig::Bytes(scenario_config);
+        self
+    }
+
+    /// Appends one guest module source to load into the child environment.
+    #[must_use]
+    pub fn with_module(mut self, module: ModuleSource) -> Self {
+        self.modules.push(module);
+        self
+    }
+
+    /// Appends one requested capability.
+    #[must_use]
+    pub fn with_capability(mut self, capability: CapabilitySpec) -> Self {
+        self.capabilities.push(capability);
+        self
+    }
+
+    /// Sets the child environment's clock mode.
+    #[must_use]
+    pub const fn with_clock(mut self, clock: ClockMode) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Sets how missing host capabilities are reported.
+    #[must_use]
+    pub const fn with_missing_capability(mut self, policy: MissingCapabilityPolicy) -> Self {
+        self.missing_capability = policy;
+        self
+    }
+
+    /// Sets whether overlay file changes are discarded or returned on pass.
+    #[must_use]
+    pub const fn with_persistence(mut self, persistence: OverlayPersistence) -> Self {
+        self.persistence = persistence;
+        self
+    }
+
+    /// Sets the wall-clock timeout in milliseconds.
+    #[must_use]
+    pub const fn with_timeout_millis(mut self, timeout_millis: u32) -> Self {
+        self.timeout_millis = timeout_millis;
+        self
+    }
+
+    /// Effective timeout in milliseconds, resolving `0` to [`DEFAULT_TIMEOUT_MILLIS`].
+    #[must_use]
+    pub const fn effective_timeout_millis(&self) -> u32 {
+        if self.timeout_millis == 0 {
+            DEFAULT_TIMEOUT_MILLIS
+        } else {
+            self.timeout_millis
+        }
+    }
+}
+
+/// Overlay file mutations captured when [`OverlayPersistence::ReturnDiff`] is requested.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Bound)]
+#[kind(name = "aether.env.overlay_diff")]
+pub struct OverlayDiff {
+    /// Files created or overwritten inside the child's RAM overlay, sorted by path.
+    pub written: Vec<SeededFile>,
+    /// Base files removed inside the child's RAM overlay, sorted by path.
+    pub removed: Vec<FilePath>,
+}
+
+impl OverlayDiff {
+    /// Whether no files were written or removed in the overlay.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.written.is_empty() && self.removed.is_empty()
+    }
+}
+
+/// One labeled binary evidence payload emitted by a scenario via [`RecordEvidence`](crate::RecordEvidence).
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.env.evidence_item")]
+pub struct EvidenceItem {
+    /// Human- or tool-readable label naming the evidence artifact.
+    pub label: Str,
+    /// Raw evidence payload held in an engine blob (ADR-0042).
+    pub bytes: Bytes,
+}
+
+/// Terminal outcome of running one sandboxed child environment over actor mail (ADR-0042, ADR-0077).
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.env.outcome")]
+pub enum EnvironmentOutcome {
+    /// The scenario reported [`ReportPass`](crate::ReportPass).
+    Passed {
+        /// Human-readable pass summary reported by the scenario.
+        summary: Str,
+        /// Number of child `Engine` steps executed.
+        steps_run: u32,
+        /// Elapsed wall-clock time in milliseconds according to the host clock.
+        elapsed_millis: u64,
+        /// Evidence payloads recorded before passing.
+        evidence: Vec<EvidenceItem>,
+        /// Captured file overlay diff (empty unless [`OverlayPersistence::ReturnDiff`] was requested).
+        diff: OverlayDiff,
+    },
+    /// The scenario reported [`ReportFail`](crate::ReportFail), trapped/faulted, or failed capability/module setup.
+    Failed {
+        /// Failure diagnostic message.
+        reason: Str,
+        /// Number of child `Engine` steps executed before failing.
+        steps_run: u32,
+        /// Elapsed wall-clock time in milliseconds according to the host clock.
+        elapsed_millis: u64,
+        /// Evidence payloads recorded before failing.
+        evidence: Vec<EvidenceItem>,
+    },
+    /// One or more requested capabilities are not vendored by the host under [`MissingCapabilityPolicy::Skip`].
+    Skipped {
+        /// Reason naming the missing capability.
+        reason: Str,
+    },
+    /// Execution exceeded [`EnvironmentSpec::timeout_millis`] or was cancelled.
+    TimedOut {
+        /// Number of child `Engine` steps executed before timeout.
+        steps_run: u32,
+        /// Elapsed wall-clock time in milliseconds.
+        elapsed_millis: u64,
+    },
+    /// Deterministic stepped execution exhausted [`StepBudget`] without a pass or fail verdict.
+    StepBudgetExceeded {
+        /// Number of child `Engine` steps executed.
+        steps_run: u32,
+    },
+    /// Child `Engine` became completely quiescent (no pending mail, blocking work, or timers) without a verdict.
+    Stalled {
+        /// Number of child `Engine` steps executed before stalling.
+        steps_run: u32,
+    },
+    /// Specification contained duplicate or conflicting capability entries.
+    DuplicateCapability {
+        /// Canonical name of the duplicated capability.
+        kind: Str,
+    },
+}

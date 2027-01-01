@@ -537,8 +537,10 @@ dependencies = [
  "aethereal-chassis-headless",
  "aethereal-daemons",
  "aethereal-data",
+ "aethereal-environments",
  "aethereal-files",
  "aethereal-guest-build",
+ "aethereal-guest-env-scenario",
  "aethereal-guest-program",
  "aethereal-guest-reactor",
  "aethereal-guest-session-program",
@@ -711,6 +713,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-environments"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-chassis-headless",
+ "aethereal-daemons",
+ "aethereal-data",
+ "aethereal-environments",
+ "aethereal-files",
+ "aethereal-guest-build",
+ "aethereal-guest-environments-sample",
+ "aethereal-library",
+ "aethereal-substrate",
+ "pollster",
+]
+
+[[package]]
 name = "aethereal-files"
 version = "0.1.0"
 dependencies = [
@@ -754,6 +773,28 @@ version = "0.0.0"
 dependencies = [
  "aethereal-actor",
  "aethereal-data",
+]
+
+[[package]]
+name = "aethereal-guest-env-scenario"
+version = "0.0.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-journal",
+ "aethereal-data",
+ "aethereal-environments",
+ "aethereal-files",
+]
+
+[[package]]
+name = "aethereal-guest-environments-sample"
+version = "0.0.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-daemons",
+ "aethereal-data",
+ "aethereal-environments",
+ "aethereal-files",
 ]
 
 [[package]]
