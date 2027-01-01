@@ -6,27 +6,36 @@
 //! layer, and a launch whose heads already point at them appends nothing. Seeding new files keeps each blob the
 //! journal does not hold yet, and moves the heads.
 //!
+//! When launched with a local workspace source directory (`--boot.source-dir` or `--sabi.source-dir`) alongside a
+//! configured toolchain and prebuilt libraries bundle whose `.sources.toml` sidecar carries a `[repack]` recipe,
+//! [`SabiSeed`] incrementally recompiles only stale workspace `wasm32` libraries through Bloomery's embedded [`Wasi`]
+//! root, atomically replaces the bundle and sidecar, and seeds the refreshed base layer.
+//!
 //! ```text
-//! SabiSeed ─ PrepareSabiSeed ─> compute ─> SabiSeed ─ ReadEntries ─> Journal   (heads already in place: done)
-//!                                                   ─ Stage × blobs, Append { toolchain, base, head moves } ─> Journal
+//! SabiSeed ─ RunBaseRepack ───> BaseRepacker ─ RunWasi ─> Wasi ─> atomic WRB1 + sidecar write
+//!          ─ PrepareSabiSeed ─> SabiSeedPreparer ─> SabiSeed ─ ReadEntries ─> Journal
+//!                                                            ─ Stage × blobs, Append ─> Journal
 //! ```
 
 mod abi;
 mod freshness;
+mod repack;
 mod source;
 #[cfg(test)]
 pub mod tests;
 
-pub use abi::{AbiDifference, AbiStamp};
+pub use abi::{AbiDifference, AbiStamp, HOST_ABI};
 pub use freshness::{BaseFreshness, FreshnessSource, check_base_freshness};
-
+pub use repack::{BaseRepackOutcome, BaseRepackProgress, BaseRepacker, BaseRepackerConfig, RunBaseRepack};
 pub use source::{
     BaseSource, Bundle, MOST_UNPACKED_BYTES, Programs, ProgramsFile, SeedSource, Seeded, SetSource, ToolchainSource,
     gunzip, load, seeded,
 };
 
 use crate::splash::{self, UpdateBootSplash};
-use aethereal_actor::{Answered, Beginning, BlockingTurn, Bytes, Fault, Held, Level, Reply, Top, Turn, actor, path};
+use aethereal_actor::{
+    Answered, Beginning, BlockingTurn, Bytes, Fault, Held, Level, Reply, Spawn, Top, Turn, actor, path,
+};
 use aethereal_bloomery_build::{BaseLayer, SabiToolchain};
 use aethereal_bloomery_journal::{
     Append, Appended, EntriesRead, Entry, HeadMoved, Journal, ReadEntries, Ref, Seq, Stage as Keep, StagePayload,
@@ -35,6 +44,7 @@ use aethereal_bloomery_journal::{
 use aethereal_bloomery_views::{BASE_LAYER, SABI_TOOLCHAIN};
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use aethereal_wasi::Wasi;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -72,6 +82,10 @@ pub struct SabiSeedSettings {
     /// The target triple the base layer was compiled for.
     #[flag]
     pub triple: String,
+    /// Optional workspace source directory for incremental self-repacking of stale prebuilt base bundles on launch
+    /// (also supplied automatically from `--boot.source-dir` when `Boot` starts).
+    #[flag]
+    pub source_dir: String,
 }
 
 impl Default for SabiSeedSettings {
@@ -82,6 +96,7 @@ impl Default for SabiSeedSettings {
             sysroot_bundle: String::new(),
             libraries_bundle: String::new(),
             triple: String::from(DEFAULT_TRIPLE),
+            source_dir: String::new(),
         }
     }
 }
@@ -127,14 +142,26 @@ impl SabiSeedSettings {
 
         Ok(has_source.then(|| SeedSource { toolchain, base, triple: Str::copy_str(&self.triple) }))
     }
+
+    /// Configured workspace source directory for incremental self-repack, or [`FreshnessSource::Standalone`] if empty.
+    #[must_use]
+    pub fn freshness_source(&self) -> FreshnessSource {
+        if self.source_dir.is_empty() {
+            FreshnessSource::Standalone
+        } else {
+            FreshnessSource::Directory(Str::copy_str(&self.source_dir))
+        }
+    }
 }
 
-/// What [`SabiSeed`] begins with: what to seed, if anything.
+/// What [`SabiSeed`] begins with: what to seed, if anything, and an optional workspace directory for self-repack.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.sabi_seed.config")]
 pub struct SabiSeedConfig {
     /// What to seed; none when nothing is.
     pub source: Option<SeedSource>,
+    /// Optional workspace source directory from `--sabi.source-dir`.
+    pub source_dir: FreshnessSource,
 }
 
 /// A seed laid out, its blobs in the engine's store: what is kept in the journal, and what its heads move to.
@@ -177,13 +204,22 @@ pub enum SabiSeedPrepared {
 #[kind(name = "bloomery.sabi_seed.preparer_config")]
 pub struct SabiSeedPreparerConfig;
 
-/// Asks [`SabiSeed`] to run a non-blocking freshness check of its configured libraries bundle against this binary's
-/// guest ABI and `source`.
+/// Asks [`SabiSeed`] to check freshness (and incrementally self-repack when a workspace directory and Sabi toolchain
+/// are available) for its configured prebuilt libraries bundle.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.sabi_seed.check_freshness")]
 pub struct CheckBaseFreshness {
     /// The local workspace sources to compare too, when the launch names any.
     pub source: FreshnessSource,
+}
+
+/// Explicitly asks [`SabiSeed`] to check and incrementally self-repack its configured prebuilt libraries bundle from
+/// `source_dir`, answering with the repack outcome and re-seeding the journal if the bundle was updated.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.repack_base")]
+pub struct RepackSabiBase {
+    /// Local workspace source root containing the modified workspace crates.
+    pub source_dir: Str,
 }
 
 /// Configuration for [`BaseFreshnessChecker`]: the bundle file and what to compare it with.
@@ -273,7 +309,7 @@ impl BaseFreshnessChecker {
 #[kind(name = "bloomery.sabi_seed.preparer")]
 pub struct SabiSeedPreparer;
 
-#[actor(blocking, parent = SabiSeed)]
+#[actor(blocking, key = u64, parent = SabiSeed)]
 impl SabiSeedPreparer {
     fn begin(_: SabiSeedPreparerConfig) -> Result<Self, Fault> {
         Ok(Self)
@@ -348,6 +384,11 @@ pub enum SeedOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.sabi_seed.stage")]
 pub enum SeedStage {
+    /// Incrementally self-repacking stale workspace crates in the prebuilt base bundle via embedded Sabi.
+    Repacking {
+        /// Workspace source directory being repacked from.
+        source_dir: Str,
+    },
     /// The seed is read and laid out on the compute runner.
     Preparing,
     /// The log is read from `since` for where the heads point: each is current when it points at what the seed lays
@@ -395,10 +436,21 @@ pub struct Keeping;
 #[kind(name = "bloomery.sabi_seed.appending")]
 pub struct Appending;
 
-/// What the seed keeps for its preparation: nothing.
+/// What the seed keeps for its preparation: its generation so superseded prepares are ignored cleanly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.sabi_seed.preparing")]
-pub struct Preparing;
+pub struct Preparing {
+    /// Generation of the prepare run.
+    pub generation: u64,
+}
+
+/// What the seed keeps for an in-flight base-bundle repack run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.repacking")]
+pub struct Repacking {
+    /// Generation of the repack run.
+    pub generation: u64,
+}
 
 /// Asks [`SabiSeed`] to answer once startup seeding has settled (or immediately if it has already settled).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -439,7 +491,16 @@ impl SettledRefs {
     }
 }
 
-/// Prebuilt libraries bundle path retained by [`SabiSeed`] for non-blocking startup freshness checks.
+/// Seed configuration retained by [`SabiSeed`] so it can re-prepare after incremental self-repacking.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.configured_source")]
+enum ConfiguredSource {
+    #[default]
+    Unconfigured,
+    Configured(SeedSource),
+}
+
+/// Prebuilt libraries bundle path retained by [`SabiSeed`] for freshness checks and incremental self-repacking.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.sabi_seed.libraries_bundle")]
 enum LibrariesBundle {
@@ -448,14 +509,27 @@ enum LibrariesBundle {
     Path(Str),
 }
 
+/// Tracks whether startup self-repack has already run for a given workspace source directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.repack_history")]
+enum RepackHistory {
+    #[default]
+    None,
+    Attempted(Str),
+}
+
 /// Seeds Sabi's toolchain and a base layer in the journal as a launch begins, when `--sabi.…` names where from.
 #[derive(Bound)]
 #[kind(name = "bloomery.sabi_seed")]
 pub struct SabiSeed {
     stage: SeedStage,
+    source: ConfiguredSource,
     settled: SettledRefs,
     waiters: Vec<Held<SabiSeedReady>>,
+    repack_waiters: Vec<Held<BaseRepackOutcome>>,
     libraries_bundle: LibrariesBundle,
+    repacked_for: RepackHistory,
+    generation: u64,
 }
 
 impl SabiSeed {
@@ -466,7 +540,7 @@ impl SabiSeed {
     }
 }
 
-/// It stands up on every host that lists the journal before it.
+/// It stands up on every host that lists the journal and WASI root before it.
 impl<H: Host> Bootstrap<H> for SabiSeed {
     const SECTION: &'static str = "sabi";
     type Settings = SabiSeedSettings;
@@ -475,56 +549,162 @@ impl<H: Host> Bootstrap<H> for SabiSeed {
 
     async fn bootstrap(settings: SabiSeedSettings, (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
         let source = settings.source().map_err(|why| Unbuilt::Failed(why.as_str().into()))?;
-        cx.begin(&(), SabiSeedConfig { source })?;
+        let source_dir = settings.freshness_source();
+        cx.begin(&(), SabiSeedConfig { source, source_dir })?;
 
         Ok(())
     }
 }
 
-#[actor(parent = Top, depends(Journal), spawns(SabiSeedPreparer, BaseFreshnessChecker))]
+#[actor(parent = Top, depends(Journal, Wasi), spawns(SabiSeedPreparer, BaseFreshnessChecker, BaseRepacker))]
 impl SabiSeed {
-    /// Reads and lays out the seed when one is named.
+    /// Reads and lays out the seed when one is named, running incremental self-repack first when a workspace source
+    /// directory and Sabi toolchain are both configured.
     fn begin(config: SabiSeedConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let Some(source) = config.source else {
             return Ok(Self {
                 stage: SeedStage::Done(SeedOutcome::Unconfigured),
+                source: ConfiguredSource::Unconfigured,
                 settled: SettledRefs::Unset,
                 waiters: Vec::new(),
+                repack_waiters: Vec::new(),
                 libraries_bundle: LibrariesBundle::Unconfigured,
+                repacked_for: RepackHistory::None,
+                generation: 0,
             });
         };
         let libraries_bundle = match source.base.as_ref().and_then(|base| base.libraries.as_ref()) {
             Some(SetSource::Bundle(path)) => LibrariesBundle::Path(path.clone()),
             Some(SetSource::Sabi(_)) | None => LibrariesBundle::Unconfigured,
         };
-        let Ok(preparer) = turn.spawn::<SabiSeedPreparer>(&(), SabiSeedPreparerConfig) else {
+
+        if let (FreshnessSource::Directory(dir), LibrariesBundle::Path(bundle_path)) =
+            (&config.source_dir, &libraries_bundle)
+            && source.toolchain.is_some()
+        {
+            if let Ok(repacker) = turn.spawn::<BaseRepacker>(&1, BaseRepackerConfig) {
+                splash::notify_beginning(
+                    turn,
+                    &UpdateBootSplash::seeding_sabi(
+                        Str::from_static("Checking compiler toolchain and libraries"),
+                        None,
+                    ),
+                )?;
+                turn.to(repacker).ask(
+                    &RunBaseRepack {
+                        source: source.clone(),
+                        bundle_path: bundle_path.clone(),
+                        source_dir: dir.clone(),
+                    },
+                    &Repacking { generation: 1 },
+                )?;
+                return Ok(Self {
+                    stage: SeedStage::Repacking { source_dir: dir.clone() },
+                    source: ConfiguredSource::Configured(source),
+                    settled: SettledRefs::Unset,
+                    waiters: Vec::new(),
+                    repack_waiters: Vec::new(),
+                    libraries_bundle,
+                    repacked_for: RepackHistory::Attempted(dir.clone()),
+                    generation: 1,
+                });
+            }
+        }
+
+        let Ok(preparer) = turn.spawn::<SabiSeedPreparer>(&1, SabiSeedPreparerConfig) else {
             return Ok(Self {
                 stage: SeedStage::Done(SeedOutcome::Failed { detail: text!("the seed preparer could not start") }),
+                source: ConfiguredSource::Configured(source),
                 settled: SettledRefs::Unset,
                 waiters: Vec::new(),
+                repack_waiters: Vec::new(),
                 libraries_bundle,
+                repacked_for: RepackHistory::None,
+                generation: 0,
             });
         };
         splash::notify_beginning(
             turn,
             &UpdateBootSplash::seeding_sabi(Str::from_static("Checking compiler toolchain and libraries"), None),
         )?;
-        turn.to(preparer).ask(&PrepareSabiSeed { source }, &Preparing)?;
+        turn.to(preparer).ask(&PrepareSabiSeed { source: source.clone() }, &Preparing { generation: 1 })?;
 
-        Ok(Self { stage: SeedStage::Preparing, settled: SettledRefs::Unset, waiters: Vec::new(), libraries_bundle })
+        Ok(Self {
+            stage: SeedStage::Preparing,
+            source: ConfiguredSource::Configured(source),
+            settled: SettledRefs::Unset,
+            waiters: Vec::new(),
+            repack_waiters: Vec::new(),
+            libraries_bundle,
+            repacked_for: RepackHistory::None,
+            generation: 1,
+        })
     }
 
-    /// Runs a lightweight non-blocking freshness check of the configured prebuilt libraries bundle against this binary's
-    /// guest ABI and the check's `source` on a background blocking child.
+    /// Runs a freshness check — and when a workspace source directory and embedded Sabi toolchain are both available,
+    /// incrementally self-repacks stale workspace libraries before seeding settles.
     #[tell]
     fn check_freshness(&mut self, check: CheckBaseFreshness, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let LibrariesBundle::Path(bundle_path) = self.libraries_bundle.clone() else {
             return Ok(());
         };
+        if let FreshnessSource::Directory(dir) = &check.source
+            && let ConfiguredSource::Configured(seed_source) = &self.source
+            && seed_source.toolchain.is_some()
+        {
+            if matches!(&self.repacked_for, RepackHistory::Attempted(prev) if prev == dir) {
+                return Ok(());
+            }
+            let seed_source = seed_source.clone();
+            self.repacked_for = RepackHistory::Attempted(dir.clone());
+            return self.start_repack(seed_source, bundle_path, dir.clone(), turn);
+        }
+
         let config = BaseFreshnessCheckerConfig { bundle_path, source: check.source };
         if let Ok(checker) = turn.spawn::<BaseFreshnessChecker>(&(), config) {
             turn.to(checker).send(&RunFreshnessCheck)?;
         }
+
+        Ok(())
+    }
+
+    /// Explicitly triggers an incremental self-repack of the configured libraries bundle from `request.source_dir`.
+    #[request]
+    fn repack_base(
+        &mut self,
+        request: RepackSabiBase,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<BaseRepackOutcome>, Fault> {
+        let (ConfiguredSource::Configured(seed_source), LibrariesBundle::Path(bundle_path)) =
+            (self.source.clone(), self.libraries_bundle.clone())
+        else {
+            return Ok(Reply::Now(BaseRepackOutcome::Failed {
+                abi_mismatch: false,
+                detail: text!("cannot self-repack: no prebuilt Sabi libraries bundle is configured"),
+            }));
+        };
+        if seed_source.toolchain.is_none() {
+            return Ok(Reply::Now(BaseRepackOutcome::Failed {
+                abi_mismatch: false,
+                detail: text!("cannot self-repack: no Sabi toolchain is configured"),
+            }));
+        }
+
+        let (held, later) = turn.hold();
+        self.repack_waiters.push(held);
+        self.repacked_for = RepackHistory::Attempted(request.source_dir.clone());
+        self.start_repack(seed_source, bundle_path, request.source_dir, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    /// Updates [`BootSplash`](crate::splash::BootSplash) with live crate-by-crate repack progress from [`BaseRepacker`].
+    #[tell]
+    fn repack_progress(&mut self, progress: BaseRepackProgress, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        splash::notify(
+            turn,
+            &UpdateBootSplash::repacking_sabi_base(progress.completed, progress.total, progress.current_crate.as_str()),
+        )?;
 
         Ok(())
     }
@@ -542,14 +722,87 @@ impl SabiSeed {
         Ok(Reply::Later(later))
     }
 
+    /// Handles [`BaseRepacker`] settling: answers explicit callers, logs diagnostics, and proceeds to prepare & seed.
+    #[answer]
+    fn repacked(
+        &mut self,
+        (answered, Repacking { generation }): (Answered<BaseRepackOutcome>, Repacking),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if generation != self.generation || !matches!(self.stage, SeedStage::Repacking { .. }) {
+            return Ok(());
+        }
+        let outcome = match answered {
+            Answered::Yes(outcome) => outcome,
+            Answered::No(why) => BaseRepackOutcome::Failed {
+                abi_mismatch: false,
+                detail: text!("Sabi base repacker did not answer: {why:?}"),
+            },
+        };
+        for held in self.repack_waiters.drain(..) {
+            let _ = turn.answer(held, &outcome);
+        }
+
+        match outcome {
+            BaseRepackOutcome::UpToDate => self.start_prepare(turn),
+            BaseRepackOutcome::Repacked { crates_rebuilt } => {
+                turn.log(
+                    Level::Info,
+                    format_args!("Sabi base bundle repacked ({crates_rebuilt} crate(s)); seeding refreshed base layer"),
+                );
+                splash::notify(
+                    turn,
+                    &UpdateBootSplash::seeding_sabi(
+                        Str::from_static("Installing refreshed compiler libraries"),
+                        Some(0.95),
+                    ),
+                )?;
+                self.start_prepare(turn)
+            }
+            BaseRepackOutcome::Refused { abi_mismatch, detail, .. } => {
+                let bundle = match &self.libraries_bundle {
+                    LibrariesBundle::Path(path) => path.as_str(),
+                    LibrariesBundle::Unconfigured => "<libraries bundle>",
+                };
+                if abi_mismatch {
+                    let full = text!(
+                        "Sabi base bundle `{bundle}` cannot be self-repacked across a guest ABI change: {detail}"
+                    );
+                    self.fail(full, turn);
+                    Ok(())
+                } else {
+                    turn.log(
+                        Level::Warn,
+                        format_args!("Sabi base bundle `{bundle}` skipped incremental self-repack: {detail}"),
+                    );
+                    self.start_prepare(turn)
+                }
+            }
+            BaseRepackOutcome::Failed { abi_mismatch, detail } => {
+                if abi_mismatch {
+                    self.fail(detail, turn);
+                    Ok(())
+                } else {
+                    turn.log(
+                        Level::Error,
+                        format_args!(
+                            "Sabi base incremental self-repack failed (falling back to existing ABI-compatible bundle): {detail}"
+                        ),
+                    );
+                    self.start_prepare(turn)
+                }
+            }
+        }
+    }
+
     /// The seed, laid out: the log is read for where its heads point.
     #[answer]
     fn prepared(
         &mut self,
-        (answered, Preparing): (Answered<SabiSeedPrepared>, Preparing),
+        (answered, Preparing { generation }): (Answered<SabiSeedPrepared>, Preparing),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        if self.stage != SeedStage::Preparing {
+        if generation != self.generation || self.stage != SeedStage::Preparing {
             return Ok(());
         }
         let laid = match answered {
@@ -685,6 +938,47 @@ impl SabiSeed {
 }
 
 impl SabiSeed {
+    /// Spawns [`BaseRepacker`] under a fresh generation and transitions `self.stage` to [`SeedStage::Repacking`].
+    fn start_repack(
+        &mut self,
+        source: SeedSource,
+        bundle_path: Str,
+        source_dir: Str,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let Ok(repacker) = turn.spawn::<BaseRepacker>(&generation, BaseRepackerConfig) else {
+            let outcome =
+                BaseRepackOutcome::Failed { abi_mismatch: false, detail: text!("the base repacker could not start") };
+            for held in self.repack_waiters.drain(..) {
+                let _ = turn.answer(held, &outcome);
+            }
+            return self.start_prepare(turn);
+        };
+        self.stage = SeedStage::Repacking { source_dir: source_dir.clone() };
+        turn.to(repacker).ask(&RunBaseRepack { source, bundle_path, source_dir }, &Repacking { generation })?;
+
+        Ok(())
+    }
+
+    /// Spawns [`SabiSeedPreparer`] under a fresh generation to load the configured seed from disk.
+    fn start_prepare(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let ConfiguredSource::Configured(source) = self.source.clone() else {
+            return self.finish(SeedOutcome::Unconfigured, None, None, turn);
+        };
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let Ok(preparer) = turn.spawn::<SabiSeedPreparer>(&generation, SabiSeedPreparerConfig) else {
+            self.fail(text!("the seed preparer could not start"), turn);
+            return Ok(());
+        };
+        self.stage = SeedStage::Preparing;
+        turn.to(preparer).ask(&PrepareSabiSeed { source }, &Preparing { generation })?;
+
+        Ok(())
+    }
+
     /// Reads the log from its first entry for where the seed's heads point.
     fn check(&mut self, laid: Laid, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.to(path::<Journal>(())).ask(&ReadEntries { since: Seq::ZERO, limit: PAGE_ENTRIES }, &Paging)?;
@@ -752,7 +1046,8 @@ impl SabiSeed {
 /// Actionable error message naming a mismatched Sabi base bundle, both guest ABI hashes, and the repack command.
 fn abi_mismatch_detail(bundle_path: &str, bundle: &AbiStamp, host: &AbiStamp) -> Str {
     text!(
-        "Sabi base bundle `{bundle_path}` was built with another guest ABI than this bloomery binary: {}; guests built          over it will not load; run `cargo xtask pack-sabi-base` from this binary's commit to rebuild it",
+        "Sabi base bundle `{bundle_path}` was built with another guest ABI than this bloomery binary: {}; guests built \
+         over it will not load; run `cargo xtask pack-sabi-base` from this binary's commit to rebuild it",
         AbiDifference { bundle, host },
     )
 }

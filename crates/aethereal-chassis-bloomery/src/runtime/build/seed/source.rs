@@ -10,13 +10,14 @@
 //!   the programs as framed `Module`s, the `LibrarySet` of the sysroot, and the `LibrarySet` of prebuilt third-party
 //!   crates and procedural macros, each with every artifact it reaches.
 //! - **A bundle**: `WRB1`, the digest of a `LibrarySet`, a count, then each framed artifact of its closure as its
-//!   digest, its length, and its bytes, as Sabi packs its sysroot for the browser, raw or gzipped
-//!   (`sysroot.bundle.gz`). The prebuilt libraries' bundle, as `cargo xtask pack-sabi-base` packs it, is laid out alike.
+//!   digest, its length, and its bytes, read via the shared [`Bundle`] seam in `aethereal-bloomery-build`.
 //!
 //! A program or a bundle that begins with gzip's magic is unpacked as it is read, within [`MOST_UNPACKED_BYTES`], so a
 //! small file that unpacks without end is refused before it fills memory. Store entries are read raw, as each is
 //! checked against its digest. Reading a layout is pure, over bytes it is handed or a lookup of the store; only
-//! [`load`] touches the disk, on the compute runner, as genesis does.
+//! [`load`] and the bundle/program loaders touch the disk, on the compute runner, as genesis does.
+
+pub use aethereal_bloomery_build::Bundle;
 
 use aethereal_bloomery_build::{BaseLayer, LaidBase, SabiToolchain, lay_base};
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Ref};
@@ -24,11 +25,13 @@ use aethereal_bloomery_views::{BASE_LAYER, SABI_TOOLCHAIN};
 use aethereal_data::{Digest, Plain, Str, text};
 use core::fmt::Display;
 use core::str;
+use flate2::Compression;
 use flate2::read::MultiGzDecoder;
-use sabi_contracts::{Module, unframe};
+use flate2::write::GzEncoder;
+use sabi_contracts::{LibrarySet, Module, unframe};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 
 /// The most bytes a gzipped program or bundle unpacks to: room for Sabi's largest release artifact, its front end of
@@ -36,16 +39,7 @@ use std::path::{Path, PathBuf};
 pub const MOST_UNPACKED_BYTES: u64 = 1 << 30;
 
 /// The two bytes a gzip stream begins with.
-const GZIP_MAGIC: [u8; 2] = [0x1F, 0x8B];
-
-/// The four bytes a bundle begins with.
-const BUNDLE_MAGIC: &[u8; 4] = b"WRB1";
-
-/// The bytes of a digest, as a bundle writes one.
-const DIGEST_BYTES: usize = 32;
-
-/// The bytes of a count or a length, as a bundle writes one: a little-endian `u32`.
-const LENGTH_BYTES: usize = 4;
+pub(crate) const GZIP_MAGIC: [u8; 2] = [0x1F, 0x8B];
 
 /// Where Sabi's three programs are read from.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -144,68 +138,6 @@ impl ProgramsFile {
     }
 }
 
-/// A bundle, read: the digest of its `LibrarySet`, and each framed artifact of its closure by its digest.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Bundle {
-    /// The bundle's `LibrarySet`.
-    pub set: Digest,
-    /// Every artifact the bundle holds, each checked to be the bytes its digest names.
-    pub artifacts: BTreeMap<Digest, Vec<u8>>,
-}
-
-impl Bundle {
-    /// Reads the bundle `bytes`, as Sabi packs one.
-    ///
-    /// # Errors
-    ///
-    /// Why it is not one: another magic, a count or an artifact cut short, bytes left past the last, or an artifact
-    /// whose bytes are not those its digest names.
-    pub fn read(bytes: &[u8]) -> Result<Self, Str> {
-        let Some(rest) = bytes.strip_prefix(BUNDLE_MAGIC) else {
-            return Err(text!("the bundle does not begin `WRB1`; a gzipped bundle is unpacked first"));
-        };
-        let (set, rest) = digest_at(rest)?;
-        let (count, mut rest) = length_at(rest)?;
-        let mut artifacts = BTreeMap::new();
-        for _ in 0..count {
-            let (digest, after) = digest_at(rest)?;
-            let (length, after) = length_at(after)?;
-            let Some((framed, after)) = after.split_at_checked(length) else {
-                return Err(text!("the bundle's artifact {digest} is cut short"));
-            };
-            if Digest::of(framed) != digest {
-                return Err(text!("the bundle's artifact {digest} is not the bytes its digest names"));
-            }
-            artifacts.insert(digest, framed.to_vec());
-            rest = after;
-        }
-        if !rest.is_empty() {
-            return Err(text!("the bundle holds {} bytes past its last artifact", rest.len()));
-        }
-
-        Ok(Self { set, artifacts })
-    }
-}
-
-/// The digest at the front of `bytes`, and what follows it.
-fn digest_at(bytes: &[u8]) -> Result<(Digest, &[u8]), Str> {
-    let Some((digest, rest)) = bytes.split_first_chunk::<DIGEST_BYTES>() else {
-        return Err(text!("the bundle is cut short in a digest"));
-    };
-
-    Ok((Digest::from_bytes(*digest), rest))
-}
-
-/// The little-endian `u32` at the front of `bytes`, as a length, and what follows it.
-fn length_at(bytes: &[u8]) -> Result<(usize, &[u8]), Str> {
-    let Some((length, rest)) = bytes.split_first_chunk::<LENGTH_BYTES>() else {
-        return Err(text!("the bundle is cut short in a length"));
-    };
-    let length = usize::try_from(u32::from_le_bytes(*length)).map_err(|_| text!("a length does not fit"))?;
-
-    Ok((length, rest))
-}
-
 /// The reference the journal names the blob of `bytes` by.
 fn blob_ref(bytes: &[u8]) -> Result<Ref<Blob>, Str> {
     Batch::new().stage(&Blob(bytes.to_vec())).map_err(|error| text!("a blob does not stage: {error}"))
@@ -279,6 +211,91 @@ fn unstaged(error: impl Display) -> Str {
     text!("the seed does not stage: {error}")
 }
 
+/// Reads Sabi's `analyse.wasm`, `emit.wasm`, and `link.wasm` from `source`.
+///
+/// # Errors
+///
+/// A file does not read, unpack, or decode as a Sabi `Module`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a seed or repacker reads toolchain programs on a blocking worker outside actor turns"
+)]
+pub(crate) fn load_programs(source: &ToolchainSource) -> Result<Programs, Str> {
+    match source {
+        ToolchainSource::Programs(dir) => {
+            let read = |name: &str| read_program(Path::new(dir.as_str()), name);
+            Ok(Programs { analyse: read("analyse.wasm")?, emit: read("emit.wasm")?, link: read("link.wasm")? })
+        }
+        ToolchainSource::Sabi(dir) => {
+            let (file, store) = sabi_directory(dir)?;
+            let module = |digest| {
+                unframe::<Module>(&stored(&store, digest)?)
+                    .map(|module| module.0)
+                    .map_err(|error| text!("the program {digest} is not a module: {error}"))
+            };
+            Ok(Programs { analyse: module(file.analyse)?, emit: module(file.emit)?, link: module(file.link)? })
+        }
+    }
+}
+
+/// Reads a `WRB1` bundle file from `path`, raw or gzipped, and returns both the parsed [`Bundle`] and whether the
+/// on-disk bytes were gzipped.
+///
+/// # Errors
+///
+/// The file does not read, unpack, or validate as `WRB1`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a seed or repacker reads bundle files on a blocking worker outside actor turns"
+)]
+pub(crate) fn load_bundle_file(path: &Path) -> Result<(Bundle, bool), Str> {
+    let raw = read_file(path)?;
+    let was_gzipped = raw.starts_with(&GZIP_MAGIC);
+    let unpacked = unpacked(path, raw)?;
+    let bundle = Bundle::read(&unpacked).map_err(|why| text!("{}: {why}", path.display()))?;
+
+    Ok((bundle, was_gzipped))
+}
+
+/// Reads the sysroot `LibrarySet` and every `CrateMetadata` artifact it cites from `source`, omitting `.o` objects.
+///
+/// # Errors
+///
+/// The bundle or Sabi store does not read or validate.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a repacker reads the sysroot set on a blocking worker outside actor turns"
+)]
+pub(crate) fn load_sysroot_for_compile(source: &SetSource) -> Result<(LibrarySet, BTreeMap<Digest, Vec<u8>>), Str> {
+    match source {
+        SetSource::Bundle(path) => {
+            let (bundle, _) = load_bundle_file(Path::new(path.as_str()))?;
+            let set = bundle.library_set()?;
+            let mut needed = BTreeMap::new();
+            for library in &set.libraries {
+                let meta_digest = aethereal_bloomery_build::sabi::from_sabi(library.metadata.digest());
+                if let Some(bytes) = bundle.artifacts.get(&meta_digest) {
+                    needed.insert(meta_digest, bytes.clone());
+                }
+            }
+            Ok((set, needed))
+        }
+        SetSource::Sabi(dir) => {
+            let (file, store) = sabi_directory(dir)?;
+            let set_digest = file.libraries.ok_or_else(|| text!("the programs file of {dir} names no `libraries`"))?;
+            let set_bytes = stored(&store, set_digest)?;
+            let set = unframe::<LibrarySet>(&set_bytes)
+                .map_err(|error| text!("the sysroot set {set_digest} does not read: {error}"))?;
+            let mut needed = BTreeMap::new();
+            for library in &set.libraries {
+                let meta_digest = aethereal_bloomery_build::sabi::from_sabi(library.metadata.digest());
+                needed.insert(meta_digest, stored(&store, meta_digest)?);
+            }
+            Ok((set, needed))
+        }
+    }
+}
+
 /// Reads what `source` names from the disk, and lays it out.
 ///
 /// # Errors
@@ -290,19 +307,7 @@ fn unstaged(error: impl Display) -> Str {
 )]
 pub fn load(source: &SeedSource) -> Result<Seeded, Str> {
     let programs = match &source.toolchain {
-        Some(ToolchainSource::Programs(dir)) => {
-            let read = |name: &str| read_program(Path::new(dir.as_str()), name);
-            Some(Programs { analyse: read("analyse.wasm")?, emit: read("emit.wasm")?, link: read("link.wasm")? })
-        }
-        Some(ToolchainSource::Sabi(dir)) => {
-            let (file, store) = sabi_directory(dir)?;
-            let module = |digest| {
-                unframe::<Module>(&stored(&store, digest)?)
-                    .map(|module| module.0)
-                    .map_err(|error| text!("the program {digest} is not a module: {error}"))
-            };
-            Some(Programs { analyse: module(file.analyse)?, emit: module(file.emit)?, link: module(file.link)? })
-        }
+        Some(toolchain) => Some(load_programs(toolchain)?),
         None => None,
     };
     let base = match &source.base {
@@ -421,6 +426,18 @@ fn unpacked(path: &Path, bytes: Vec<u8>) -> Result<Vec<u8>, Str> {
     }
 
     gunzip(&bytes, MOST_UNPACKED_BYTES).map_err(|why| text!("{} {why}", path.display()))
+}
+
+/// Compresses `bytes` as deterministic gzip (no filename, no mtime).
+///
+/// # Errors
+///
+/// The gzip encoder failed.
+pub(crate) fn gzip_bytes(bytes: &[u8]) -> Result<Vec<u8>, Str> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(bytes).map_err(|error| text!("gzip write failed: {error}"))?;
+
+    encoder.finish().map_err(|error| text!("gzip finish failed: {error}"))
 }
 
 /// What the gzip stream `packed`, of one member or several, unpacks to, when that is at most `most_bytes`.

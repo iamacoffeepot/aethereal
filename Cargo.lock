@@ -149,6 +149,7 @@ dependencies = [
  "aethereal-wasi",
  "sabi-contracts",
  "sabi-digest",
+ "toml 1.1.8+spec-1.1.0",
 ]
 
 [[package]]
@@ -6190,6 +6191,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "aethereal-actor",
+ "aethereal-bloomery-build",
  "aethereal-bloomery-tree",
  "aethereal-data",
  "aethereal-files",

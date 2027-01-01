@@ -1,5 +1,6 @@
 //! Bloomery's Sabi build (ADR-0071), as its runtime stands it up: the WASI root and the build driver beside the
-//! journal, [`SabiSeed`], which lays Sabi's toolchain and a base layer down as a launch begins, and [`BuildTools`],
+//! journal, [`SabiSeed`], which lays Sabi's toolchain and a base layer down as a launch begins (and incrementally
+//! self-repacks stale prebuilt base bundles when launched against a local workspace), and [`BuildTools`],
 //! the engine's `request_build` and `build_status`, which an agent calls to build a crate graph and read how it went
 //! through `BuildView`. The modules a build linked go live through `publish_build`, a deploy of the commit they were
 //! built from, which [`SourceTools`](crate::runtime::SourceTools) serves.
@@ -20,9 +21,10 @@ mod tests;
 mod tools;
 
 pub use seed::{
-    AbiStamp, Appending as SeedAppending, BaseFreshness, BaseSource, Bundle, CheckBaseFreshness, FreshnessSource,
-    Keeping, Laid, MOST_UNPACKED_BYTES, Paging, PrepareSabiSeed, Preparing, Programs, ProgramsFile, SabiSeed,
-    SabiSeedConfig, SabiSeedPrepared, SabiSeedReady, SabiSeedSettings, SeedOutcome, SeedSource, SeedStage, Seeded,
-    SetSource, ToolchainSource, WaitSabiSeed, gunzip, load, seeded,
+    AbiStamp, Appending as SeedAppending, BaseFreshness, BaseRepackOutcome, BaseRepackProgress, BaseRepacker,
+    BaseRepackerConfig, BaseSource, Bundle, CheckBaseFreshness, FreshnessSource, HOST_ABI, Keeping, Laid,
+    MOST_UNPACKED_BYTES, Paging, PrepareSabiSeed, Preparing, Programs, ProgramsFile, RepackSabiBase, Repacking,
+    RunBaseRepack, SabiSeed, SabiSeedConfig, SabiSeedPrepared, SabiSeedReady, SabiSeedSettings, SeedOutcome,
+    SeedSource, SeedStage, Seeded, SetSource, ToolchainSource, WaitSabiSeed, gunzip, load, seeded,
 };
 pub use tools::{Appending, BuildTools, BuildToolsConfig, Querying, Reading};
