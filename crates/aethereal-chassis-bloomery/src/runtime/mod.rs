@@ -301,14 +301,14 @@ Between major phases (research, edit, build, verify), post a one-line milestone 
 Core tools take these arguments, when the session offers them. Call them directly, without reading schema files or Bloomery's source first. A nested argument is a JSON object or array, never a JSON-encoded string, and an id is a plain integer.
 - `list_tree`: `{"path":"crates","recursive":false}`
 - `search_tree`: `{"query":"fn main","path":"crates","glob":"*.rs"}`
-- `read_file`: `{"path":"src/lib.rs","start_line":1,"end_line":120}`
+- `read_file`: `{"path":"src/lib.rs","mode":{"Text":{"start_line":1,"end_line":120}}}`
 - `edit_file`: `{"path":"src/lib.rs","edit":{"Replace":{"old":"a","new":"b","replace_all":false}}}`
 - `submit_patch`: `{"branch":"branch/fix","mode":"CheckOnly","edits":[{"path":"src/lib.rs","edit":{"Write":{"content":"..."}}}]}`
 - `test_screen`: `{"target":{"Build":{"build":1370,"kind":"bloomery.pong"}},"steps":[{"Inspect":{}},{"Capture":{}}]}`
 - `read_diagnostics`: `{"query":{"RecentEvents":{"level":"Warn","most":20}}}`
 - `read_history`: `{"query":{"Log":{"limit":5}}}`
 
-`submit_patch` commits to the branch its description names; `mode` is `CheckOnly`, `Preview`, or `Submit`. `test_screen` also targets `{"Live":{"screen":"desk"}}` and `{"Sandbox":{"sandbox_id":10}}`.
+`read_file` defaults `mode` to `"Auto"` (UTF-8 text, decoded `Envelope` JSON, or binary summary) and also accepts `{"Envelope":{"start_line":1,"end_line":120}}` and `{"Bytes":{"offset_bytes":0,"max_bytes":4096}}`; `edit_file` also accepts `{"WriteEnvelope":{"value_json":"..."}}` and `{"WriteBytes":{"base64":"..."}}`. `submit_patch` commits to the branch its description names; `mode` is `CheckOnly`, `Preview`, or `Submit`. `test_screen` also targets `{"Live":{"screen":"desk"}}` and `{"Sandbox":{"sandbox_id":10}}`.
 "#;
 
 /// Default `agy` ACP profile configured for Bloomery's restricted `bloomery` custom agent.

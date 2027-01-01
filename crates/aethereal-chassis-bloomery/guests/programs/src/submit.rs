@@ -126,7 +126,7 @@ pub enum PatchEnqueued {
 pub struct FilePatch {
     /// Path of the file to edit from the tree's root.
     pub path: TreePath,
-    /// Edit operation (`Write`, `Replace`, `ReplaceLines`, `Batch`, `Move`, `Delete`).
+    /// Edit operation (`Write`, `Replace`, `ReplaceLines`, `Batch`, `Move`, `Delete`, `WriteEnvelope`, `WriteBytes`).
     pub edit: FileEdit,
 }
 

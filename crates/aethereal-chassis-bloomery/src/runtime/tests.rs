@@ -731,7 +731,7 @@ pub mod booting {
         use aethereal_bloomery_journal::{Cause, HeadMoved, Symbol};
         use aethereal_bloomery_programs::{ListTreeProgram, ReadFileProgram};
         use aethereal_bloomery_tree::programs::{
-            BranchName, DirectoryPath, ListTreeInput, ReadFileInput, ReadFileResult,
+            BranchName, DirectoryPath, ListTreeInput, ReadFileInput, ReadFileOutput, ReadFileResult,
         };
         use aethereal_bloomery_tree::{BranchLink, Commit, LinkTarget, Name, Node, Tree, TreePath};
         use aethereal_data::text;
@@ -782,11 +782,13 @@ pub mod booting {
             branch: named("world"),
             path: Some(TreePath::parse("zephyr-assets/zephyr.sculpt").expect("a path")),
             paths: None,
-            start_line: None,
-            end_line: None,
+            mode: None,
         };
         let read = ran::<ReadFileProgram>(&mut harness, &reading)?.expect("the branch reads");
-        assert!(matches!(read, ReadFileResult::File(file) if file.content == "1 | zephyr mesh"));
+        assert!(matches!(
+            read,
+            ReadFileResult::File(ReadFileOutput::Text { content, .. }) if content == "1 | zephyr mesh"
+        ));
 
         let missed = ran::<ListTreeProgram>(&mut harness, &listing(None))?.expect_err("the workspace mounts nothing");
         assert!(missed.contains("nothing is at zephyr-assets"), "{missed}");

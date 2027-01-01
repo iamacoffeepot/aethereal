@@ -147,7 +147,7 @@ impl Builder {
 
 /// A read of the whole file at `at` in `tree`.
 pub fn reading(tree: Ref<Tree>, at: &str) -> ReadFileInput {
-    ReadFileInput { tree, branch: None, path: Some(path(at)), paths: None, start_line: None, end_line: None }
+    ReadFileInput { tree, branch: None, path: Some(path(at)), paths: None, mode: None }
 }
 
 /// The one file a read of a single path answers with.
@@ -155,6 +155,14 @@ pub fn one_file(read: ReadFileResult) -> ReadFileOutput {
     match read {
         ReadFileResult::File(file) => file,
         ReadFileResult::Files(files) => panic!("one path reads one file, not {files:?}"),
+    }
+}
+
+/// The line-numbered text of a `ReadFileOutput::Text`, panicking for other variants.
+pub fn text_content(output: ReadFileOutput) -> Str {
+    match output {
+        ReadFileOutput::Text { content, .. } => content,
+        other => panic!("expected Text output, got {other:?}"),
     }
 }
 

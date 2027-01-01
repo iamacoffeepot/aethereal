@@ -6,8 +6,8 @@ use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{HeadRef, Ref};
 use aethereal_bloomery_program::{Env, FaultError, Sampled, program};
 use aethereal_bloomery_tree::programs::{
-    CommitLogOutput, ReadFileOutput, ShowCommitOutput, commit_log_from, commit_ref_from_digest, read_commit_file,
-    show_commit_in,
+    CommitLogOutput, ReadFileOutput, ReadMode, ShowCommitOutput, commit_log_from, commit_ref_from_digest,
+    read_commit_file, show_commit_in,
 };
 use aethereal_bloomery_tree::{Commit, TreePath};
 use aethereal_data::{Digest, Plain, Str, text};
@@ -98,7 +98,11 @@ pub async fn read_history(input: &ReadHistoryInput, env: &mut Env<_>) -> Result<
         }
         HistoryQuery::ReadFileAt { revision, path, start_line, end_line } => {
             let target = resolve_revision(revision.as_str(), env).await?;
-            let file = read_commit_file(env, target, path, *start_line, *end_line).await?;
+            let mode = match (*start_line, *end_line) {
+                (None, None) => ReadMode::Auto,
+                (start, end) => ReadMode::Text { start_line: start.unwrap_or(1), end_line: end.unwrap_or(u32::MAX) },
+            };
+            let file = read_commit_file(env, target, path, mode).await?;
             HistoryOutput::File(file)
         }
     };

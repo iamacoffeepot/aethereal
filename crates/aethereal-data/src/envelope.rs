@@ -30,7 +30,9 @@ use crate::{
     MigrateError, NamedSchema, Plain, SchemaNodes, from_bytes, peek_kind, to_bytes, to_framed_bytes, unframe_kind,
 };
 #[cfg(feature = "json")]
-use crate::{Json, JsonError, JsonFault, SchemaFault, to_json};
+use crate::{
+    Json, JsonError, JsonFault, SchemaFault, SchemaNode, Str, frame_bytes, from_json, text, to_json, to_json_pretty,
+};
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
@@ -158,6 +160,19 @@ pub fn from_envelope_bytes<K: Plain + Kind + Migrate<Bare>>(
     K::migrate(&named, payload, budget).map_err(EnvelopeError::Migrate)
 }
 
+/// Pretty-printed JSON rendering of an [`Envelope`] together with its inner kind head and root schema name
+/// (ADR-0007, ADR-0063).
+#[cfg(feature = "json")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvelopeJson {
+    /// The 16-byte inner kind head (`key` and `id`) peeled from the envelope.
+    pub head: KindHead,
+    /// Root type name recorded in the embedded [`SchemaNodes`], or a hex key fallback for unnamed root shapes.
+    pub kind_name: Str,
+    /// Pretty-printed JSON text of the inner value.
+    pub json: Json,
+}
+
 /// Renders any encoded [`Envelope`] blob to [`Json`] using its embedded [`SchemaNodes`], without requiring the inner
 /// Rust type (ADR-0007, ADR-0063).
 ///
@@ -180,6 +195,97 @@ pub fn envelope_to_json(bytes: &[u8], budget: &mut Budget) -> Result<Json, Envel
 
     Ok(Json::written(text))
 }
+
+/// Renders any encoded [`Envelope`] blob to pretty-printed [`Json`] alongside its inner [`KindHead`] and root schema
+/// name (ADR-0007, ADR-0063).
+///
+/// Allocations for decoding the embedded schema and formatting the resulting JSON text are charged to `budget`.
+///
+/// # Errors
+///
+/// As [`envelope_to_json`].
+#[cfg(feature = "json")]
+pub fn envelope_to_pretty_json(bytes: &[u8], budget: &mut Budget) -> Result<EnvelopeJson, EnvelopeError> {
+    let parts = split_envelope(bytes)?;
+    let payload = inner_payload(parts.inner)?;
+    let nodes = from_bytes::<SchemaNodes>(parts.schema, budget).map_err(EnvelopeError::Schema)?;
+    let root = nodes.count().saturating_sub(1);
+    let kind_name = schema_root_name(&nodes, parts.head);
+    let json = to_json_pretty(&nodes, payload, budget).map_err(|error| json_fault(&error, root))?;
+
+    Ok(EnvelopeJson { head: parts.head, kind_name, json })
+}
+
+/// Validates replacement `json` against `existing_envelope`'s embedded [`SchemaNodes`] and re-encodes it into a
+/// canonical [`Envelope`] blob preserving the exact inner [`KindHead`] and embedded schema bytes (ADR-0007, ADR-0063).
+///
+/// Allocations for decoding the embedded schema, parsing `json`, and verifying round-trip integrity of the newly
+/// encoded envelope are charged to `budget`.
+///
+/// # Errors
+///
+/// - [`EnvelopeJsonError::Envelope`] when `existing_envelope` is malformed, its embedded schema cannot be decoded
+///   within `budget`, or encoding the resulting envelope exceeds plain-data count limits.
+/// - [`EnvelopeJsonError::Json`] when `json` is malformed or fails schema validation (preserving the exact
+///   [`JsonPath`](crate::JsonPath) and [`JsonFault`]).
+#[cfg(feature = "json")]
+pub fn reencode_envelope_from_json(
+    existing_envelope: &[u8],
+    json: &str,
+    budget: &mut Budget,
+) -> Result<Vec<u8>, EnvelopeJsonError> {
+    let parts = split_envelope(existing_envelope)?;
+    let _ = inner_payload(parts.inner)?;
+    let nodes = from_bytes::<SchemaNodes>(parts.schema, budget).map_err(EnvelopeError::Schema)?;
+    let payload = from_json(&nodes, json, budget)?;
+    let inner = frame_bytes(parts.head.key, parts.head.id, &payload);
+    let envelope = Envelope { schema: parts.schema.to_vec(), inner };
+    let encoded = to_framed_bytes(&envelope).map_err(EnvelopeError::Encode)?;
+
+    // Verify round-trip framing and schema readability before handing back the canonical bytes.
+    let verified = split_envelope(&encoded)?;
+    let verified_payload = inner_payload(verified.inner)?;
+    let _ = to_json(&nodes, verified_payload, budget)?;
+
+    Ok(encoded)
+}
+
+/// Why re-encoding an [`Envelope`] from JSON text failed (ADR-0007, ADR-0063).
+#[cfg(feature = "json")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnvelopeJsonError {
+    /// The existing envelope frame, embedded schema, or resulting envelope encoding failed.
+    Envelope(EnvelopeError),
+    /// The replacement JSON text is malformed or does not conform to the envelope's embedded schema.
+    Json(JsonError),
+}
+
+#[cfg(feature = "json")]
+impl From<EnvelopeError> for EnvelopeJsonError {
+    fn from(error: EnvelopeError) -> Self {
+        Self::Envelope(error)
+    }
+}
+
+#[cfg(feature = "json")]
+impl From<JsonError> for EnvelopeJsonError {
+    fn from(error: JsonError) -> Self {
+        Self::Json(error)
+    }
+}
+
+#[cfg(feature = "json")]
+impl fmt::Display for EnvelopeJsonError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Envelope(error) => fmt::Display::fmt(error, f),
+            Self::Json(error) => fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+#[cfg(feature = "json")]
+impl Error for EnvelopeJsonError {}
 
 /// Why a self-describing [`Envelope`] blob could not be peeled, wrapped, decoded, or rendered (ADR-0063).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,6 +337,18 @@ const fn outer_decode(error: DecodeError) -> EnvelopeError {
 /// Wraps a decode error from the inner framed payload.
 const fn inner_decode(error: DecodeError) -> EnvelopeError {
     EnvelopeError::Inner(FrameError::Decode(error))
+}
+
+/// Returns the root type name recorded in `nodes`, or a hex key fallback for unnamed root shapes.
+#[cfg(feature = "json")]
+fn schema_root_name(nodes: &SchemaNodes, head: KindHead) -> Str {
+    match nodes.root() {
+        SchemaNode::Struct { name, .. } | SchemaNode::Enum { name, .. } => name.clone(),
+        _ => {
+            let bits = u64::from_le_bytes(head.key.plain_bytes());
+            text!("kind:{bits:016x}")
+        }
+    }
 }
 
 /// Maps a JSON walk failure over the inner bytes to the matching [`EnvelopeError`].
@@ -608,5 +726,75 @@ mod tests {
             Err(EnvelopeError::Schema(DecodeError::BudgetExceeded { .. })) => {}
             other => panic!("expected schema budget error, got {other:?}"),
         }
+    }
+
+    #[cfg(feature = "json")]
+    #[test]
+    fn envelope_to_pretty_json_returns_kind_head_schema_name_and_formatted_json() {
+        // Catches wrong root name extraction, broken pretty formatting, or dropped KindHead metadata.
+        let mut budget = Budget::new(16_384);
+        let note_env = to_envelope_bytes(&sample_note()).expect("encode note");
+        let rendered = envelope_to_pretty_json(&note_env, &mut budget).expect("pretty note json");
+        assert_eq!(rendered.head, KindHead::of::<Note>());
+        assert_eq!(rendered.kind_name, text!("Note"));
+        assert_eq!(rendered.json.as_str(), "{\n  \"pitch\": 440,\n  \"tags\": \"010203\"\n}");
+
+        let event_env = to_envelope_bytes(&EventOld::Created { id: 5 }).expect("encode event");
+        let rendered_event = envelope_to_pretty_json(&event_env, &mut budget).expect("pretty event json");
+        assert_eq!(rendered_event.head, KindHead::of::<EventOld>());
+        assert_eq!(rendered_event.kind_name, text!("EventOld"));
+    }
+
+    #[cfg(feature = "json")]
+    #[test]
+    fn reencode_envelope_from_json_preserves_head_and_schema_and_rejects_invalid_json() {
+        // Catches head/schema drift during JSON round-trip, broken Plain re-encoding, or swallowed JSON validation
+        // paths.
+        use alloc::string::ToString as _;
+
+        let mut budget = Budget::new(32_768);
+        let original = to_envelope_bytes(&sample_note()).expect("encode note");
+        let original_parts = split_envelope(&original).expect("split original");
+
+        let updated_json = r#"{"pitch": 880, "tags": "0a0b"}"#;
+        let updated = reencode_envelope_from_json(&original, updated_json, &mut budget).expect("reencode note");
+        let updated_parts = split_envelope(&updated).expect("split updated");
+        assert_eq!(updated_parts.head, original_parts.head);
+        assert_eq!(updated_parts.schema, original_parts.schema);
+
+        let decoded: Note = from_envelope_bytes(&updated, &mut budget).expect("decode updated note");
+        assert_eq!(decoded, Note { pitch: 880, tags: vec![0x0a, 0x0b] });
+
+        let migrated: MigratedNote = from_envelope_bytes(&updated, &mut budget).expect("migrate updated note");
+        assert_eq!(migrated, MigratedNote { tags: vec![0x0a, 0x0b], pitch: 880, label: Str::default(), weight: 7 });
+
+        let event_env = to_envelope_bytes(&EventOld::Created { id: 5 }).expect("encode event");
+        let edited_event =
+            reencode_envelope_from_json(&event_env, r#"{"Deleted":"gone"}"#, &mut budget).expect("reencode event");
+        let decoded_event: EventOld = from_envelope_bytes(&edited_event, &mut budget).expect("decode updated event");
+        assert_eq!(decoded_event, EventOld::Deleted(text!("gone")));
+
+        let bad_type = reencode_envelope_from_json(&original, r#"{"pitch":"wrong","tags":"01"}"#, &mut budget);
+        let Err(EnvelopeJsonError::Json(type_error)) = bad_type else {
+            panic!("expected Json error for wrong field type, got {bad_type:?}");
+        };
+        assert!(type_error.to_string().contains("pitch"), "{type_error}");
+
+        let missing_field = reencode_envelope_from_json(&original, r#"{"pitch":440}"#, &mut budget);
+        let Err(EnvelopeJsonError::Json(missing_error)) = missing_field else {
+            panic!("expected Json error for missing field, got {missing_field:?}");
+        };
+        assert_eq!(missing_error.fault(), JsonFault::MissingField);
+        assert!(missing_error.to_string().contains("tags"), "{missing_error}");
+
+        let bad_variant = reencode_envelope_from_json(&event_env, r#"{"Bogus":1}"#, &mut budget);
+        let Err(EnvelopeJsonError::Json(variant_error)) = bad_variant else {
+            panic!("expected Json error for unknown variant, got {bad_variant:?}");
+        };
+        assert_eq!(variant_error.fault(), JsonFault::UnknownVariant);
+        assert!(variant_error.to_string().contains("Bogus"), "{variant_error}");
+
+        let not_envelope = reencode_envelope_from_json(b"plain text", r#"{}"#, &mut budget);
+        assert!(matches!(not_envelope, Err(EnvelopeJsonError::Envelope(EnvelopeError::Outer(_)))));
     }
 }
