@@ -1,9 +1,9 @@
 use crate::hand::Hand;
-use aethereal_data::Plain;
+use aethereal_data::{Migrate, Plain};
 use aethereal_math::Vec3;
 
 /// The light a scene is painted in, on characters and world alike.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain, Migrate)]
 #[kind(name = "ichor.render.mood")]
 pub enum StorybookMood {
     /// Cool north light on cream paper.

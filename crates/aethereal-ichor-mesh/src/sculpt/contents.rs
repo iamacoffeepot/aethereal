@@ -4,51 +4,59 @@ use super::blocks::{Block, Rows};
 use super::lattice::Lattice;
 use super::{Level, Piece, Run, Sculpt, SculptRefused};
 use crate::Layer;
-use aethereal_data::{Plain, Str};
+use aethereal_data::{Migrate, Plain, Str};
 use aethereal_ichor_sdf::{ExpressionId, MaterialId};
 
 /// The most bytes a sculpt's rows may take unpacked, so that a file of a few does not ask for all there are.
 const MOST_BYTES: u64 = 1 << 28;
 
 /// All of a sculpt but its rows. Its shape is the file's alone: it names no type that changes for another's sake.
-#[derive(Debug, Plain)]
+#[derive(Debug, Plain, Migrate)]
 #[kind(name = "ichor.mesh.sculpt_contents")]
 pub struct Contents {
+    #[migrate(default)]
     pub bones: Vec<Str>,
+    #[migrate(default)]
     pub expressions: Vec<Str>,
+    #[migrate(nested)]
     pub pieces: Vec<KeptPiece>,
     /// How many bytes each block takes deflated, in the order of [`Contents::cut`].
     pub blocks: Vec<u32>,
 }
 
-#[derive(Debug, Plain)]
+#[derive(Debug, Plain, Migrate)]
 pub struct KeptPiece {
     pub name: Str,
+    #[migrate(nested)]
     pub layer: KeptLayer,
     pub material: u16,
+    #[migrate(nested)]
     pub lattice: Lattice,
     pub vertices: u32,
+    #[migrate(nested)]
     pub levels: Vec<KeptLevel>,
+    #[migrate(nested, default)]
     pub runs: Vec<KeptRun>,
+    #[migrate(default)]
     pub moves: u32,
 }
 
 /// A [`Layer`] as files know it, so that the baker's may gain one and every file kept before is still read.
-#[derive(Debug, Clone, Copy, Plain)]
+#[derive(Debug, Clone, Copy, Plain, Migrate)]
 pub enum KeptLayer {
     Solid,
     Sheet,
     Veil,
 }
 
-#[derive(Debug, Clone, Copy, Plain)]
+#[derive(Debug, Clone, Copy, Plain, Migrate)]
 pub struct KeptLevel {
     pub error_meters: f32,
     pub vertices: u32,
     pub indices: u32,
 }
 
-#[derive(Debug, Clone, Copy, Plain)]
+#[derive(Debug, Clone, Copy, Plain, Migrate)]
 pub struct KeptRun {
     pub expression: u16,
     pub first_vertex: u32,

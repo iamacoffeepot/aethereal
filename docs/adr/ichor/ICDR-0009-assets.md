@@ -30,17 +30,23 @@ form.bin            named by slots.form, and so on
 - **What an asset is, and whom it fits, are types**: `AssetKind`, and `RigFamily`, whose `Custom` is the one name an author makes up.
 - **`AssetSlots` names files from the bundle's own directory.** A name that leads out of it is refused by whoever reads the files (`AssetSource::read`). A tree does so because no `TreePath` holds `..`.
 
-### 2. A slot says its kind
+### 2. A slot is a self-describing `Envelope`
 
-**A slot's file is `aethereal-data`'s typed blob, the same bytes as an artifact of the journal** (ADR-0063; `encode_slot`, `decode_slot`):
+**A slot's file is `aethereal-data`'s self-describing `Envelope`** (ADR-0063; `encode_slot`, `decode_slot`, `slot_to_json`):
 
 ```text
-[KindKey (8 bytes)][KindId (8 bytes)][Plain payload bytes]
+Envelope {
+    schema: Plain(SchemaNodes),
+    inner:  [KindKey (8 bytes)][KindId (8 bytes)][Plain payload bytes],
+}
 ```
 
-- **A file of this kind laid out by another release is outdated** (`FrameError::OutdatedLayout`: the same `KindKey`, another `KindId`), and is made again from its source. There are no versions and no migrations: the source is kept, and what is made from it is not worth converting. `AssetError::is_outdated` is so of this alone, and of a sculpt of another layout.
-- **A file of another kind is not** (`FrameError::WrongKind`). A `RigSpec` in the form's slot is a mistake in the bundle, and making it again would only repeat it. Neither is a file that is damaged.
-- **A sculpt keeps the file it has** (`Sculpt::to_file`), whose head already says its layout. It is not wrapped again.
+- **Fast path when the layout matches.** When the inner `KindId` matches the current Rust type, `decode_slot` skips the embedded schema completely and decodes the inner payload directly, and `load_character` slices out the inner `Plain` bytes for `Form` and `RigSpec` without decoding or re-encoding.
+- **Compatible prior layouts migrate automatically.** Persisted Ichor asset types (`Form`, `Terrain`, `RigSpec`, `Intent`, `Likeness`, `Material`, `Materials`, `AssetManifest`, `AssetSlots`, `SculptContents`) derive `#[derive(Migrate)]` with `#[migrate(nested)]` and explicit `#[migrate(default)]` where optional fields have natural defaults. When a slot carries the right `KindKey` under a prior `KindId`, `decode_slot` and `load_character` project it field-by-field through its embedded `SchemaNodes`.
+- **An unmigratable layout is outdated.** When migration fails because a required field is missing, a field type changed incompatibly, or an unknown enum variant appears (`EnvelopeError::Migrate(Missing | Mismatch | UnknownVariant)`), the file is outdated and must be rebuilt from its source. `AssetError::is_outdated` is true of this alone and of an unmigratable or column-mismatched sculpt (`SculptRefused::Layout`).
+- **A file of another kind is not outdated** (`EnvelopeError::Inner(FrameError::WrongKind)`). A `RigSpec` in the form's slot is a mistake in the bundle, and rebuilding it would only repeat it. Neither is a damaged file.
+- **Any slot inspects to JSON without its Rust type.** `slot_to_json` wraps `envelope_to_json` so tools can inspect any current or historical slot file from its embedded schema alone.
+- **A sculpt keeps its slabbed columnar file (`Sculpt::to_file`) with an `Envelope`-wrapped header.** Its 20-byte head begins with `[SculptContents::KEY (8)][COLUMNS (4)][deflated_len (4)][unpacked_len (4)]`, followed by the zlib-compressed `Envelope<SculptContents>` header and the raw deflated columnar blocks. Header evolution migrates via `Envelope` + `Migrate` without bumping `COLUMNS`, while `COLUMNS` continues to guard incompatible columnar block layouts.
 - **A bake says what it was made from.** `slots.baked_from` is the digest of the form's whole file, and `AssetManifest::is_bake_fresh` compares it with the file as it now is. A stale bake is passed over, and never refuses the asset.
 
 ### 3. Loading
@@ -60,7 +66,7 @@ form.bin            named by slots.form, and so on
 
 - A viewer links the branches it wants to show, and has their characters and motions with nothing copied. A link that follows its branch shows an edit once it is synced.
 - A search reads every directory it reaches. A branch linked at two paths is searched twice, and its assets are found at both.
-- A change to the layout of `Form`, `RigSpec`, `Likeness`, or `Material` outdates every slot that holds one. Each bundle's source has to be at hand, so a bundle whose author keeps none is lost.
+- Additive, reordered, or field-retiring changes to `Form`, `Terrain`, `RigSpec`, `Intent`, `Likeness`, `Material`, `SculptContents`, or `AssetManifest` migrate transparently on read via `Envelope` + `Migrate`. Only incompatible layout changes (renamed/retyped required fields or bumped `.sculpt` `COLUMNS`) require rebuilding from source.
 - **`is_bake_fresh` answers for the form alone.** A bake also depends on its `Detail` and on the baker's own revision, which the manifest does not record.
 - **Nothing reads `baked` or `motion` yet.** A `BakedForm` holds blobs and is not plain data, and ICDR-0008 has no type for a performance so far. The slots are there for the kinds those will be, and `decode_slot` reads either.
 
@@ -71,6 +77,7 @@ None.
 ## Alternatives considered
 
 - **One file for a whole asset.** An edit of a likeness would write the sculpts again, and two branches could not share a form by its digest.
-- **A version number in each slot.** Somebody has to remember to raise it. The `KindId` changes with the layout by itself, and the `KindKey` beside it says that the kind is still the same.
+- **Bare 16-byte framed blobs without an embedded schema.** Standalone asset files in Git/Bloomery trees have no sidecar journal `schemas` table, so any additive field change would outdate every existing asset bundle. Wrapping slots and `.sculpt` headers in `Envelope` preserves O(1) fast-path decoding while enabling automatic named-field migration and type-erased JSON inspection.
+- **A version number in each slot.** Somebody has to remember to raise it. The `KindId` changes with the layout by itself, the `KindKey` beside it says that the kind is still the same, and the embedded `SchemaNodes` describes the exact layout written.
 - **An index of assets, kept beside the tree.** Quicker to search, and wrong whenever a link moves and the index does not.
 - **Copying an asset into the branch that uses it.** It then has two authors, and an edit of one is not seen in the other.

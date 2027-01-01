@@ -1,10 +1,10 @@
-use aethereal_data::Plain;
+use aethereal_data::{Migrate, Plain};
 use aethereal_ichor_sdf::{BoneId, ExpressionId};
 use aethereal_math::Vec3;
 use alloc::vec::Vec;
 
 /// How a form's bones move: what is authored of a character beside its form.
-#[derive(Debug, Clone, PartialEq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain, Migrate)]
 #[kind(name = "ichor.rig.spec")]
 pub struct RigSpec {
     /// The bone that all but the legs is carried by, which leans.
@@ -13,21 +13,27 @@ pub struct RigSpec {
     pub mass_kilograms: f32,
     /// Its legs, in the order left, right, and from the front back. Those that step together are every other one of the
     /// first pair, and the other two of the next.
+    #[migrate(nested, default)]
     pub legs: Vec<Leg>,
     /// The bones that turn to what it looks at.
+    #[migrate(nested, default)]
     pub gaze: Vec<GazeJoint>,
     /// What hangs from it and swings.
+    #[migrate(nested, default)]
     pub chains: Vec<Chain>,
     /// The bones that its expressions turn.
+    #[migrate(nested, default)]
     pub hinges: Vec<Hinge>,
     /// The bones that go with its stride.
+    #[migrate(nested, default)]
     pub sways: Vec<Sway>,
     /// What it does unasked.
+    #[migrate(nested, default)]
     pub habits: Vec<Habit>,
 }
 
 /// A leg of two bones, and a foot of two that hinges at its ball. Each bone's parent is the one before it.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub struct Leg {
     /// The thigh.
     pub hip: BoneId,
@@ -44,7 +50,7 @@ pub struct Leg {
 }
 
 /// A bone that takes part in a look.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub struct GazeJoint {
     /// The bone.
     pub bone: BoneId,
@@ -57,7 +63,7 @@ pub struct GazeJoint {
 /// Hair, cloth, or a prop: bones that hang one from the next. The first moves as its parent does, exactly.
 ///
 /// It hangs in the form as it would with its parent at rest, so nothing sags until something moves.
-#[derive(Debug, Clone, PartialEq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain, Migrate)]
 pub struct Chain {
     /// The bones, root to tip, each the next one's parent.
     pub bones: Vec<BoneId>,
@@ -73,7 +79,7 @@ pub struct Chain {
 /// A bone that an expression turns: an eyelid, a beak, or a jaw, which goes round where no surface could be followed.
 ///
 /// Nothing else moves it, and no leg hangs from it.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub struct Hinge {
     /// The bone, which turns about its own joint.
     pub bone: BoneId,
@@ -88,7 +94,7 @@ pub struct Hinge {
 ///
 /// It turns from rest by three turns, each an axis in its parent's space as long as the turn is in radians, at most half
 /// round. A chain may hang from it.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub struct Sway {
     /// The bone, which turns about its own joint.
     pub bone: BoneId,
@@ -103,7 +109,7 @@ pub struct Sway {
 }
 
 /// What a character does unasked, played by the rig over whatever its intent weighs.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub enum Habit {
     /// It swells and sinks.
     Breath {

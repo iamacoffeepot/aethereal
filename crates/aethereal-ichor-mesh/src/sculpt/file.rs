@@ -3,7 +3,7 @@
 use super::blocks::Block;
 use super::contents::Contents;
 use super::{Progress, Sculpt, SculptRead, SculptRefused};
-use aethereal_data::{Budget, KindId, from_bytes, to_bytes};
+use aethereal_data::{Budget, EnvelopeError, FrameError, Kind, MigrateError, from_envelope_bytes, to_envelope_bytes};
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use miniz_oxide::inflate::TINFLStatus;
 use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
@@ -21,8 +21,8 @@ const MOST_CONTENTS_ROOM: usize = 8 * MOST_CONTENTS_BYTES;
 /// How hard the bytes are packed: a sculpt is written once.
 const EFFORT: u8 = 9;
 
-/// The kind of the contents, the columns, and how many bytes the contents take deflated and then unpacked: 8, 4, 4, and
-/// 4 bytes, little-endian.
+/// The kind key of the contents, the columns revision, and how many bytes the contents envelope takes deflated and
+/// unpacked: 8, 4, 4, and 4 bytes, little-endian.
 const HEAD_BYTES: usize = 20;
 
 impl Sculpt {
@@ -72,7 +72,7 @@ impl Packed {
 
     /// The file of it.
     pub fn sealed(&self) -> Result<Vec<u8>, SculptRefused> {
-        let contents = to_bytes(&self.contents).map_err(|_| too_large(usize::MAX))?;
+        let contents = to_envelope_bytes(&self.contents).map_err(|_| too_large(usize::MAX))?;
         if contents.len() > MOST_CONTENTS_BYTES {
             return Err(too_large(contents.len()));
         }
@@ -106,8 +106,7 @@ pub fn opened(file: &[u8]) -> Result<(Contents, usize), SculptRefused> {
     }
 
     let contents = inflated(rest.get(..deflated).ok_or(SculptRefused::Unreadable)?, unpacked)?;
-    let contents =
-        from_bytes(&contents, &mut Budget::new(MOST_CONTENTS_ROOM)).map_err(|_| SculptRefused::Unreadable)?;
+    let contents = from_envelope_bytes(&contents, &mut Budget::new(MOST_CONTENTS_ROOM)).map_err(envelope_refused)?;
     Ok((contents, HEAD_BYTES + deflated))
 }
 
@@ -132,13 +131,26 @@ pub fn block_bytes(file: &[u8], start: usize, deflated: u32, block: &Block) -> R
     Ok((bytes, end))
 }
 
-/// What a file begins with when this release can read it.
+/// What a file begins with when this release can read it: [`Contents::KEY`] (stable across header layout evolution)
+/// followed by [`COLUMNS`].
 fn layout() -> [u8; 12] {
     let mut layout = [0; 12];
     let (kind, columns) = layout.split_at_mut(8);
-    kind.copy_from_slice(&KindId::of::<Contents>().plain_bytes());
+    kind.copy_from_slice(&Contents::KEY.plain_bytes());
     columns.copy_from_slice(&COLUMNS.to_le_bytes());
     layout
+}
+
+/// Maps an [`EnvelopeError`] from decoding the deflated [`Contents`] envelope to [`SculptRefused`].
+const fn envelope_refused(error: EnvelopeError) -> SculptRefused {
+    match error {
+        EnvelopeError::Outer(FrameError::OutdatedLayout { .. })
+        | EnvelopeError::Inner(FrameError::OutdatedLayout { .. })
+        | EnvelopeError::Migrate(
+            MigrateError::Missing { .. } | MigrateError::Mismatch { .. } | MigrateError::UnknownVariant { .. },
+        ) => SculptRefused::Layout,
+        _ => SculptRefused::Unreadable,
+    }
 }
 
 fn length(bytes: &[u8]) -> usize {

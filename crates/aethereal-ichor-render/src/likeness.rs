@@ -1,6 +1,6 @@
 //! What tells one sitter from another in the hand's own media (ICDR-0004).
 use crate::stage::Block;
-use aethereal_data::Plain;
+use aethereal_data::{Migrate, Plain};
 use aethereal_math::{Vec2, Vec3};
 
 /// The most washes a tattoo has.
@@ -8,19 +8,24 @@ pub const MOST_WASHES: usize = 3;
 
 /// The numbers a character's skin, hair, and eyes are painted by. A woman is a row of these and never a branch of a
 /// shader. Lengths are in the metres of her [`Canvas`], but for a tattoo's, which are in widths of her eye.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 #[kind(name = "ichor.render.likeness")]
 pub struct Likeness {
+    #[migrate(nested)]
     pub canvas: Canvas,
+    #[migrate(nested)]
     pub face: Face,
+    #[migrate(nested)]
     pub skin: Complexion,
+    #[migrate(nested)]
     pub hair: Mane,
     /// Laid in this order. One of no strength is not there, nor is any after it.
+    #[migrate(default = [Wash::NONE; MOST_WASHES])]
     pub tattoo: [Wash; MOST_WASHES],
 }
 
 /// The frame a sitter was painted in. Its `+Y` is up, and she looks down its `-Z`.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub struct Canvas {
     /// Where at rest the foot of the canvas is.
     pub foot: Vec3,
@@ -29,7 +34,7 @@ pub struct Canvas {
 }
 
 /// Where on the canvas the parts of a face are that light and pigment are laid by.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub struct Face {
     /// The middle of her left eye, out and up.
     pub eye: Vec2,
@@ -44,7 +49,7 @@ pub struct Face {
 }
 
 /// How skin is washed. All but `moles_moved` are from 0 to 1.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub struct Complexion {
     /// How far her vertices say where she is made up. At 0 lips are told by their redness.
     pub told: f32,
@@ -60,7 +65,7 @@ pub struct Complexion {
 }
 
 /// How hair is washed, each from 0 to 1.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub struct Mane {
     /// How far locks, and brows, keep their own hue in shade. What does not is warmed as brown hair is.
     pub own_hue: f32,
@@ -71,7 +76,7 @@ pub struct Mane {
 }
 
 /// One transparent wash of a tattoo, from the middle of either eye, outward and up.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub struct Wash {
     pub at: Vec2,
     /// The way its length runs: a unit vector.

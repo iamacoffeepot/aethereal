@@ -6,7 +6,7 @@ use crate::state::{
 };
 use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Portability, Reply, Tick, Turn, Upgrades, actor, path};
 use aethereal_bloomery_stage::{OpenTarget, PinContext, ProbePin, ProbePinReply, StageRect, ViewerTargetKind, stage};
-use aethereal_data::{Bound, Budget, FilePath, Plain, Str, from_bytes, text, unframe_kind};
+use aethereal_data::{Bound, Budget, FilePath, Plain, Str, from_envelope_bytes, text};
 use aethereal_files::{FileRead, Files, ReadFile};
 use aethereal_ichor_mesh::{BakerConfig, Sculpt, SculptContents};
 use aethereal_ichor_render::{
@@ -291,7 +291,7 @@ impl SculptViewer {
         };
         let bytes = turn.read(&bytes).to_vec();
 
-        // Support both raw `.sculpt` mesh files (`Sculpt::to_file`) and ADR-0063 framed `SculptContents` headers.
+        // Support both full `.sculpt` mesh files (`Sculpt::to_file`) and standalone `Envelope<SculptContents>` blobs.
         if let Ok(sculpt) = Sculpt::from_file(&bytes) {
             let vertices: u32 = sculpt.pieces.iter().map(|piece| piece.vertices.len() as u32).sum();
             let first_piece = sculpt.pieces.first().map_or_else(Str::empty, |piece| piece.name.clone());
@@ -324,21 +324,19 @@ impl SculptViewer {
             return Ok(());
         }
 
-        if let Ok(body) = unframe_kind::<SculptContents>(&bytes) {
-            let mut contents_budget = Budget::new(8 * 1024 * 1024);
-            if let Ok(contents) = from_bytes::<SculptContents>(body, &mut contents_budget) {
-                let vertices: u32 = contents.pieces.iter().map(|piece| piece.vertices).sum();
-                let first_piece = contents.pieces.first().map_or_else(Str::empty, |piece| piece.name.clone());
-                self.meta = SculptMeta {
-                    pieces: contents.pieces.len() as u32,
-                    vertices,
-                    bones: contents.bones.len() as u32,
-                    expressions: contents.expressions.len() as u32,
-                    first_piece,
-                };
-                self.viewport.state_mut().set_asset(AssetStatus::Loaded);
-                return Ok(());
-            }
+        let mut contents_budget = Budget::new(8 * 1024 * 1024);
+        if let Ok(contents) = from_envelope_bytes::<SculptContents>(&bytes, &mut contents_budget) {
+            let vertices: u32 = contents.pieces.iter().map(|piece| piece.vertices).sum();
+            let first_piece = contents.pieces.first().map_or_else(Str::empty, |piece| piece.name.clone());
+            self.meta = SculptMeta {
+                pieces: contents.pieces.len() as u32,
+                vertices,
+                bones: contents.bones.len() as u32,
+                expressions: contents.expressions.len() as u32,
+                first_piece,
+            };
+            self.viewport.state_mut().set_asset(AssetStatus::Loaded);
+            return Ok(());
         }
 
         self.viewport

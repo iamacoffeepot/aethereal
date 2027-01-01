@@ -2,7 +2,7 @@
 
 use crate::{AssetKind, MANIFEST_FILE};
 use aethereal_actor::Refused;
-use aethereal_data::{DecodeError, EncodeError, FrameError, JsonError, Str};
+use aethereal_data::{DecodeError, EncodeError, EnvelopeError, FrameError, JsonError, MigrateError, Str};
 use aethereal_ichor_mesh::SculptRefused;
 use alloc::boxed::Box;
 use core::error::Error;
@@ -52,9 +52,9 @@ pub enum AssetError {
     EmptySlot(CharacterSlot),
     /// The manifest names a file that is not there.
     MissingFile,
-    /// A slot's file is not one of the kind asked for: it holds another, or the same one laid out by another release,
-    /// or is damaged.
-    Slot(FrameError),
+    /// A slot's envelope could not be decoded or migrated: it holds another kind, an unmigratable prior layout, or is
+    /// damaged.
+    Slot(EnvelopeError),
     /// The manifest's JSON is of the right shape, and not a manifest's value.
     Decode(DecodeError),
     /// The value cannot be written.
@@ -94,11 +94,22 @@ impl AssetError {
         cause
     }
 
-    /// Whether the file holds the kind asked for as another release laid it out, so that it is to be made again from
-    /// its source. One that is damaged, or that holds another kind, is not outdated.
+    /// Whether the file holds the kind asked for under an unmigratable layout from another release, so that it is to
+    /// be made again from its source. One that is damaged, or that holds another kind, is not outdated.
     #[must_use]
     pub fn is_outdated(&self) -> bool {
-        matches!(self.cause(), Self::Slot(FrameError::OutdatedLayout { .. }) | Self::Sculpt(SculptRefused::Layout))
+        matches!(
+            self.cause(),
+            Self::Slot(
+                EnvelopeError::Outer(FrameError::OutdatedLayout { .. })
+                    | EnvelopeError::Inner(FrameError::OutdatedLayout { .. })
+                    | EnvelopeError::Migrate(
+                        MigrateError::Missing { .. }
+                            | MigrateError::Mismatch { .. }
+                            | MigrateError::UnknownVariant { .. },
+                    )
+            ) | Self::Sculpt(SculptRefused::Layout)
+        )
     }
 }
 
@@ -138,8 +149,8 @@ impl From<DecodeError> for AssetError {
     }
 }
 
-impl From<FrameError> for AssetError {
-    fn from(error: FrameError) -> Self {
+impl From<EnvelopeError> for AssetError {
+    fn from(error: EnvelopeError) -> Self {
         Self::Slot(error)
     }
 }

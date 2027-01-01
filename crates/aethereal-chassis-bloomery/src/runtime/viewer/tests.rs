@@ -112,6 +112,44 @@ fn inspect_blob_detects_registered_framed_kind_utf8_text_and_binary() {
 }
 
 #[test]
+fn inspect_blob_extracts_inner_kind_from_envelopes_and_truncated_prefixes() {
+    // Catches persisted `Envelope` files (both complete and truncated to the 4 KiB sniff cap) failing to route by
+    // their inner `KindKey`.
+    use aethereal_data::to_envelope_bytes;
+
+    #[derive(Debug, Plain)]
+    #[kind(name = "bloomery.test.large_envelope")]
+    struct LargeEnvelopeBlob {
+        payload: Vec<u8>,
+    }
+
+    let known = BTreeSet::from([SampleSculptBlob::KEY, LargeEnvelopeBlob::KEY]);
+
+    let small = to_envelope_bytes(&SampleSculptBlob { vertex_count: 1024 }).expect("encode small envelope");
+    let inspected_small = inspect_blob_bytes(&TreePath::parse("assets/slot.bin").expect("path"), &small, &known);
+    assert_eq!(
+        inspected_small.matchers,
+        vec![
+            ViewerMatcher::Kind(SampleSculptBlob::KEY),
+            ViewerMatcher::Extension(FileExtension::parse("bin").expect("bin")),
+        ]
+    );
+
+    let large = to_envelope_bytes(&LargeEnvelopeBlob { payload: vec![7_u8; UTF8_SNIFF_BYTES * 2] })
+        .expect("encode large envelope");
+    assert!(large.len() > UTF8_SNIFF_BYTES);
+    let prefix = &large[..UTF8_SNIFF_BYTES];
+    let inspected_large = inspect_blob_bytes(&TreePath::parse("assets/large.bin").expect("path"), prefix, &known);
+    assert_eq!(
+        inspected_large.matchers,
+        vec![
+            ViewerMatcher::Kind(LargeEnvelopeBlob::KEY),
+            ViewerMatcher::Extension(FileExtension::parse("bin").expect("bin")),
+        ]
+    );
+}
+
+#[test]
 fn inspect_blob_matches_a_bundle_by_its_descriptor_and_no_other_json() {
     // Catches a bundle's descriptor opened as plain JSON, its matcher ranked below its extension's, or any JSON file with
     // a `"kind"` taken for a bundle.
@@ -1459,7 +1497,7 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
     use aethereal_bloomery_ichor::{CharacterViewer, SculptViewer};
     use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet};
     use aethereal_data::FixedStr;
-    use aethereal_ichor_mesh::SculptContents;
+    use aethereal_ichor_mesh::Sculpt;
 
     let mut harness = bridged()?;
 
@@ -1502,14 +1540,13 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
     };
     let root_json = aethereal_ichor_asset::encode_manifest_json(&root_manifest).expect("encode root manifest");
     let root_json_ref = batch.stage(&Blob(root_json.as_bytes().to_vec()))?;
-    let sculpt_contents = SculptContents {
+    let sculpt = Sculpt {
         bones: vec![Str::from_static("root")],
         expressions: vec![Str::from_static("smile")],
         pieces: Vec::new(),
-        blocks: Vec::new(),
     };
-    let framed_sculpt = to_framed_bytes(&sculpt_contents).expect("frame SculptContents");
-    let sculpt_ref = batch.stage(&Blob(framed_sculpt))?;
+    let sculpt_file = sculpt.to_file().expect("encode sculpt file");
+    let sculpt_ref = batch.stage(&Blob(sculpt_file))?;
 
     let mut char_entries = BTreeMap::new();
     char_entries

@@ -1,16 +1,18 @@
 use crate::number::{are_sizes, is_direction, is_fraction, is_length, is_place, is_pose, is_size};
 use crate::{BoneId, MOST_SHARPNESS, MaterialId, NodeId, RigidPose};
-use aethereal_data::Plain;
+use aethereal_data::{Migrate, Plain};
 use aethereal_math::Vec3;
 
 /// One step in making a solid: a shape, or something done to nodes before it.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub enum SdfNode {
     /// A shape, moved by one bone.
     Shape {
         /// What it is.
+        #[migrate(nested)]
         shape: Shape,
         /// What it is made of.
+        #[migrate(nested)]
         paint: Paint,
         /// The bone that moves it.
         bone: BoneId,
@@ -38,12 +40,13 @@ pub enum SdfNode {
         /// What is worked.
         base: NodeId,
         /// How.
+        #[migrate(nested)]
         stroke: Stroke,
     },
 }
 
 /// A solid shape, in rest space.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub enum Shape {
     /// Two balls and all that lies between them: a limb, a finger, or, with one radius of 0, a claw.
     RoundCone {
@@ -59,6 +62,7 @@ pub enum Shape {
     /// A ball stretched along each axis of a pose.
     Ellipsoid {
         /// Its centre and its turn.
+        #[migrate(nested)]
         at: RigidPose,
         /// How far it reaches along each of the pose's axes, in metres.
         radii_meters: Vec3,
@@ -66,6 +70,7 @@ pub enum Shape {
     /// A box with rounded edges.
     RoundBox {
         /// Its centre and its turn.
+        #[migrate(nested)]
         at: RigidPose,
         /// How far each face is from the centre, in metres.
         half_extents_meters: Vec3,
@@ -82,7 +87,7 @@ pub enum Shape {
 }
 
 /// A mark worked into a surface. It acts only within its width or its radii.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub enum Stroke {
     /// Clay laid along a line: a brow, a tendon, or the roll of a lip.
     Strip {
@@ -123,7 +128,7 @@ pub enum Stroke {
 }
 
 /// What a surface is made of.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub struct Paint {
     /// Its material, among the document's own.
     pub material: MaterialId,

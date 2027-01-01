@@ -8,7 +8,10 @@
 
 use aethereal_bloomery_stage::{AssetBundleKind, FileExtension, ViewerMatcher};
 use aethereal_bloomery_tree::TreePath;
-use aethereal_data::{Budget, JsonView, KIND_PREFIX_BYTES, KindKey, Plain, peek_kind, read_json};
+use aethereal_data::{
+    Budget, Envelope, JsonView, KIND_PREFIX_BYTES, Kind, KindId, KindKey, Plain, peek_envelope_kind, peek_kind,
+    read_json,
+};
 use core::str;
 use std::collections::BTreeSet;
 
@@ -58,18 +61,17 @@ pub fn inspected_bytes(path: &TreePath) -> u64 {
 }
 
 /// Inspects a file blob's bytes using only bounded header checks:
-/// - checks the 16-byte ADR-0063 framed header against `known_kind_keys` (avoiding spurious matches on plain text),
+/// - checks the 16-byte ADR-0063 framed header (or inner [`Envelope`] header) against `known_kind_keys` (avoiding
+///   spurious matches on plain text),
 /// - reads the [`AssetBundleKind`] of a bundle's descriptor (`ichor.asset.json` or `asset.json`),
 /// - extracts the normalized [`FileExtension`] from `path`, and
 /// - sniffs whether the first [`UTF8_SNIFF_BYTES`] bytes are valid UTF-8 text without NUL bytes.
 #[must_use]
 pub fn inspect_blob_bytes(path: &TreePath, bytes: &[u8], known_kind_keys: &BTreeSet<KindKey>) -> InspectedTarget {
     let mut matchers = Vec::new();
-    if bytes.len() >= KIND_PREFIX_BYTES {
-        if let Ok(head) = peek_kind(&bytes[..KIND_PREFIX_BYTES]) {
-            if known_kind_keys.contains(&head.key) {
-                matchers.push(ViewerMatcher::Kind(head.key));
-            }
+    if let Some(kind_key) = peek_blob_kind_key(bytes) {
+        if known_kind_keys.contains(&kind_key) {
+            matchers.push(ViewerMatcher::Kind(kind_key));
         }
     }
     if is_bundle_descriptor(path) {
@@ -80,6 +82,32 @@ pub fn inspect_blob_bytes(path: &TreePath, bytes: &[u8], known_kind_keys: &BTree
     }
     let is_utf8_text = sniff_utf8_text(bytes);
     InspectedTarget { matchers, is_utf8_text }
+}
+
+/// Peeks the [`KindKey`] of a bare 16-byte framed blob, a `.sculpt` file, or an [`Envelope`]-wrapped blob (ADR-0063),
+/// including when `bytes` is a bounded prefix shorter than the full file.
+fn peek_blob_kind_key(bytes: &[u8]) -> Option<KindKey> {
+    if bytes.len() < KIND_PREFIX_BYTES {
+        return None;
+    }
+    let head = peek_kind(&bytes[..KIND_PREFIX_BYTES]).ok()?;
+    if head.key != Envelope::KEY {
+        return Some(head.key);
+    }
+    if head.id != KindId::of::<Envelope>() {
+        return None;
+    }
+    if let Ok(inner) = peek_envelope_kind(bytes) {
+        return Some(inner.key);
+    }
+    // Larger envelopes are truncated to `UTF8_SNIFF_BYTES` during inspection; skip the outer frame, schema slice, and
+    // inner length prefix to peek the inner 16-byte `KindHead`.
+    let body = bytes.get(KIND_PREFIX_BYTES..)?;
+    let schema_length = u32::from_le_bytes(body.get(..4)?.try_into().ok()?) as usize;
+    let inner_start = 4_usize.checked_add(schema_length)?.checked_add(4)?;
+    let inner_head = body.get(inner_start..inner_start.checked_add(KIND_PREFIX_BYTES)?)?;
+
+    peek_kind(inner_head).ok().map(|inner| inner.key)
 }
 
 /// Inspects a bounded `asset.json` file inside a directory bundle and extracts its normalized [`AssetBundleKind`].
