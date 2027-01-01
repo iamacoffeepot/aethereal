@@ -755,6 +755,44 @@ fn fresh_launch_clean_empty_state_escape_cancels_new_project_and_popover_stays_o
     assert!(harness.state(desk)?.ui.popup_open(&create_popup), "clicking Agent tab inside + popover must NOT close it");
     assert!(harness.state(desk)?.is_project_create_agent_tab());
 
+    // Every archetype row inside the + popover must stack name cleanly above description with zero overlap.
+    {
+        let items = harness.state(desk)?.project_create_archetype_items(1);
+        assert!(items.iter().any(|item| item.name.as_str() == "General"), "DefaultAgent should display as General");
+        assert!(items.len() >= 4, "expected at least 4 archetypes in + popover");
+        let report = inspect(&mut harness, desk)?;
+        for item in &items {
+            let title = item.name.as_str();
+            let desc = item.description.as_str();
+            let Some(title_node) = report
+                .nodes
+                .iter()
+                .find(|node| node.path.starts_with(create_prefix.as_str()) && node.text.as_str() == title)
+            else {
+                return Err(Unheard::Program(format!("expected `{title}` text inside `{create_prefix}`")));
+            };
+            let Some(desc_node) = report
+                .nodes
+                .iter()
+                .find(|node| node.path.starts_with(create_prefix.as_str()) && node.text.as_str() == desc)
+            else {
+                return Err(Unheard::Program(format!("expected `{desc}` text inside `{create_prefix}`")));
+            };
+            assert!(
+                desc_node.rect.min.y >= title_node.rect.max.y - 0.5,
+                "archetype `{title}` title {:?} overlaps description {:?}",
+                title_node.rect,
+                desc_node.rect
+            );
+            assert!(
+                (desc_node.rect.min.x - title_node.rect.min.x).abs() <= 1.0,
+                "archetype `{title}` title {:?} and description {:?} should be left-aligned",
+                title_node.rect,
+                desc_node.rect
+            );
+        }
+    }
+
     // Press Escape -> closes popover and clears any transient filters.
     super::key(
         &mut harness,
