@@ -4,7 +4,7 @@
 use super::diff::{DiffFile, diff_trees_in};
 use super::fault;
 use super::fetched::Fetched;
-use super::read::{ReadFileOutput, read_file_in_tree};
+use super::read::{ReadFileOutput, ReadMode, read_file_in_tree};
 use crate::{Commit, Tree, TreePath, lookup};
 use aethereal_bloomery_journal::{ErasedRef, Ref};
 use aethereal_bloomery_program::{Env, FaultError, ProgramMode, program};
@@ -112,7 +112,7 @@ pub async fn show_commit(input: &ShowCommitInput, env: &mut Env<_>) -> Result<Sh
         .await
 }
 
-/// Input of [`ReadFileAt`]: read a bounded, line-numbered slice of a file from a historical commit.
+/// Input of [`ReadFileAt`]: read a bounded slice of a file from a historical commit.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.tree.program.read_file_at_input")]
 pub struct ReadFileAtInput {
@@ -120,18 +120,17 @@ pub struct ReadFileAtInput {
     pub commit: Digest,
     /// Path from the tree's root (such as `src/lib.rs`).
     pub path: TreePath,
-    /// First 1-indexed line to return (defaults to `1`).
-    pub start_line: Option<u32>,
-    /// Last 1-indexed line to return, inclusive (defaults to up to 400 lines / 32 KiB from `start_line`).
-    pub end_line: Option<u32>,
+    /// How to read `path` (`"Auto"` when omitted). Kept `Option` so JSON callers may omit `"mode"`.
+    pub mode: Option<ReadMode>,
 }
 
-/// Reads a file from a historical `commit` (64-character hex digest) as 1-indexed line-numbered UTF-8 text
-/// (`1 | ...`), bounded to 400 lines or 32 KiB per call with optional `start_line` and `end_line`.
+/// Reads a file from a historical `commit` (64-character hex digest) at `path`, auto-detecting UTF-8 text, `Envelope`,
+/// or opaque binary files when `mode` is omitted, or reading an explicit [`ReadMode`] slice bounded to 500 lines or
+/// 48 KiB per call.
 #[program(name = "bloomery.tree.read_file_at")]
 pub async fn read_file_at(input: &ReadFileAtInput, env: &mut Env<_>) -> Result<ReadFileOutput, FaultError> {
     let target = commit_ref_from_digest(input.commit);
-    read_commit_file(env, target, &input.path, input.start_line, input.end_line).await
+    read_commit_file(env, target, &input.path, input.mode.unwrap_or_default()).await
 }
 
 /// Types `digest` as a [`Ref<Commit>`] for reading through [`Env::read`], which verifies the artifact exists and holds
@@ -229,17 +228,16 @@ pub async fn show_commit_in<M: ProgramMode>(
     })
 }
 
-/// Reads `path` from `commit_ref`'s tree as bounded, line-numbered UTF-8 text.
+/// Reads `path` from `commit_ref`'s tree according to `mode`.
 pub async fn read_commit_file<M: ProgramMode>(
     env: &mut Env<M>,
     commit_ref: Ref<Commit>,
     path: &TreePath,
-    start_line: Option<u32>,
-    end_line: Option<u32>,
+    mode: ReadMode,
 ) -> Result<ReadFileOutput, FaultError> {
     let commit = read_commit(env, commit_ref).await?;
 
-    read_file_in_tree(env, commit.tree, path, start_line, end_line).await
+    read_file_in_tree(env, commit.tree, path, mode).await
 }
 
 /// Reads `commit_ref` from the journal, turning missing/unreadable commits into a clear [`FaultError`].

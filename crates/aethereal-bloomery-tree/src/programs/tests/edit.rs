@@ -1,10 +1,10 @@
 //! `EditFile`, run over a stock.
 
-use super::{Builder, Sample, Stock, listing, one_file, reading};
+use super::{Builder, Sample, Stock, listing, one_file, reading, text_content};
 use crate::SymlinkTarget;
 use crate::programs::{
     ChangeStatus, DiffTrees, DiffTreesInput, DirectoryPath, EditFile, EditFileInput, EditFileOutput, EntryKind,
-    FileEdit, ListTree, ListTreeInput, ListedEntry, ReadFile, TextEdit,
+    FileEdit, ListTree, ListTreeInput, ListedEntry, ReadFile, ReadFileInput, ReadFileOutput, ReadMode, TextEdit,
 };
 use crate::samples::{name, path};
 use aethereal_bloomery_journal::Ref;
@@ -19,7 +19,10 @@ fn edited(stock: &mut Stock, tree: Ref<crate::Tree>, at: &str, edit: FileEdit) -
 
 /// Numbered text of the file at `at` in `tree`.
 fn text_at(stock: &mut Stock, tree: Ref<crate::Tree>, at: &str) -> Result<Str, Str> {
-    stock.run::<ReadFile>(&reading(tree, at)).map(|read| one_file(read).content)
+    stock.run::<ReadFile>(&reading(tree, at)).map(|read| match one_file(read) {
+        ReadFileOutput::Text { content, .. } => content,
+        other => panic!("expected Text at {at}, got {other:?}"),
+    })
 }
 
 /// The entry at `at` in `tree`, if any.
@@ -342,11 +345,11 @@ mod link_tests {
         let (mut stock, root, head) = linked_stock();
 
         let read_shader =
-            stock.run::<ReadFile>(&reading(root, "assets/zephyr/shader.wgsl")).map(|read| one_file(read).content);
+            stock.run::<ReadFile>(&reading(root, "assets/zephyr/shader.wgsl")).map(|read| text_content(one_file(read)));
         assert!(read_shader.as_ref().is_ok_and(|out| out.contains("fn fs_main()")));
 
         let read_zephyr =
-            stock.run::<ReadFile>(&reading(root, "assets/hero.sculpt")).map(|read| one_file(read).content);
+            stock.run::<ReadFile>(&reading(root, "assets/hero.sculpt")).map(|read| text_content(one_file(read)));
         assert!(read_zephyr.as_ref().is_ok_and(|out| out.contains("zephyr-sculpt-v1")));
 
         let listed_zephyr = stock
@@ -397,10 +400,10 @@ mod link_tests {
         stock.forge(looped, &Tree::new([(name("loop"), Node::Link(link)), (name("note.txt"), note)].into()));
 
         let beneath = |links: usize| ["loop/".repeat(links).as_str(), "note.txt"].concat();
-        let deep = stock.run::<ReadFile>(&reading(looped, &beneath(16))).map(|read| one_file(read).content);
+        let deep = stock.run::<ReadFile>(&reading(looped, &beneath(16))).map(|read| text_content(one_file(read)));
         assert_eq!(deep, Ok(text!("1 | note")));
         let refused = Err(text!("{}loop is a cross-branch link nested past the 16 a walk follows", "loop/".repeat(16)));
-        let deeper = stock.run::<ReadFile>(&reading(looped, &beneath(17))).map(|read| one_file(read).content);
+        let deeper = stock.run::<ReadFile>(&reading(looped, &beneath(17))).map(|read| text_content(one_file(read)));
         assert_eq!(deeper, refused);
 
         let shallow = stock.run::<ListTree>(&ListTreeInput { max_depth: Some(3), ..listing(looped) });
@@ -569,4 +572,226 @@ fn edit_files_in_vault_applies_batched_edits_stages_batch_and_infers_crate_dir()
     ))
     .expect("search deleted file");
     assert!(deleted.matches.is_empty());
+}
+
+/// Sample `Plain + Migrate` record stored in an `Envelope` file to verify `WriteEnvelope` round-trips.
+#[derive(Debug, Clone, PartialEq, Eq, aethereal_data::Plain, aethereal_data::Migrate)]
+#[kind(name = "test.bloomery.tree.edit.form_doc")]
+struct FormDoc {
+    name: Str,
+    steps: u32,
+    enabled: bool,
+}
+
+#[test]
+fn write_envelope_roundtrips_through_read_file_and_rejects_invalid_json_or_non_envelopes() {
+    // Catches schema corruption on Envelope re-encoding, lost KindHead identity, or missing validation errors.
+    use aethereal_data::{Budget, base64, from_envelope_bytes, to_envelope_bytes};
+    use alloc::string::String;
+
+    let initial = FormDoc { name: text!("vase"), steps: 12, enabled: true };
+    let initial_bytes = to_envelope_bytes(&initial).expect("encode initial envelope");
+
+    let mut built = Builder::new();
+    let form = built.file(&initial_bytes);
+    let assets = built.directory([("form.bin", form)]);
+    let plain = built.file(b"not an envelope\n");
+    let root = built.directory([("assets", crate::Node::Directory(assets)), ("notes.txt", plain)]);
+    let mut stock = Stock::of(&built.into_batch());
+
+    // Step 1: read_file Auto decodes the Envelope into line-numbered pretty JSON.
+    let read_before = stock.run::<ReadFile>(&reading(root, "assets/form.bin")).map(one_file);
+    let Ok(ReadFileOutput::Envelope { kind_name, content, .. }) = read_before else {
+        panic!("expected Envelope output, got {read_before:?}");
+    };
+    assert_eq!(kind_name, text!("FormDoc"));
+
+    // Strip the "{line} | " prefixes and mutate the JSON like an agent editing the file.
+    let raw_json: String = content
+        .lines()
+        .map(|line| line.split_once(" | ").map_or(line, |(_, body)| body))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let edited_json = raw_json.replace("\"vase\"", "\"chalice\"").replace("12", "24");
+
+    // Step 2: write the mutated JSON back via FileEdit::WriteEnvelope.
+    let edit_result = edited(
+        &mut stock,
+        root,
+        "assets/form.bin",
+        FileEdit::WriteEnvelope { value_json: Str::from_owned(edited_json) },
+    );
+    let updated = edit_result.expect("WriteEnvelope must succeed on valid JSON");
+    assert!(updated.bytes_written > 0);
+    assert_eq!(updated.total_lines, 0);
+
+    // Step 3: read back via ReadMode::Bytes and decode with from_envelope_bytes to prove exact canonical Envelope.
+    let raw_read = stock
+        .run::<ReadFile>(&ReadFileInput {
+            mode: Some(ReadMode::Bytes { offset_bytes: 0, max_bytes: 4096 }),
+            ..reading(updated.new_tree, "assets/form.bin")
+        })
+        .map(one_file);
+    let Ok(ReadFileOutput::Bytes { base64: encoded, truncated: false, .. }) = raw_read else {
+        panic!("expected full Bytes read, got {raw_read:?}");
+    };
+    let roundtrip_bytes = base64::decode(&encoded).expect("valid base64");
+    let decoded: FormDoc = from_envelope_bytes(&roundtrip_bytes, &mut Budget::new(16_384)).expect("decode FormDoc");
+    assert_eq!(decoded, FormDoc { name: text!("chalice"), steps: 24, enabled: true });
+
+    // Step 4: read_file Auto reflects the updated JSON immediately.
+    let read_after = stock.run::<ReadFile>(&reading(updated.new_tree, "assets/form.bin")).map(one_file);
+    let Ok(ReadFileOutput::Envelope { content: after_content, .. }) = read_after else {
+        panic!("expected Envelope output after edit");
+    };
+    assert!(after_content.contains("\"chalice\""), "{after_content}");
+    assert!(after_content.contains("24"), "{after_content}");
+
+    // Refusals: schema type mismatch, missing file, non-Envelope file.
+    let bad_schema = edited(
+        &mut stock,
+        root,
+        "assets/form.bin",
+        FileEdit::WriteEnvelope { value_json: Str::from_static(r#"{"name":"x","steps":"bad","enabled":true}"#) },
+    );
+    let Err(schema_err) = bad_schema else {
+        panic!("bad schema JSON must be refused");
+    };
+    assert!(schema_err.contains("steps"), "{schema_err}");
+
+    let missing =
+        edited(&mut stock, root, "assets/absent.bin", FileEdit::WriteEnvelope { value_json: Str::from_static("{}") });
+    assert!(missing.is_err());
+
+    let non_env = edited(&mut stock, root, "notes.txt", FileEdit::WriteEnvelope { value_json: Str::from_static("{}") });
+    let Err(non_env_err) = non_env else {
+        panic!("non-Envelope file must be refused");
+    };
+    assert!(non_env_err.contains("Envelope"), "{non_env_err}");
+}
+
+#[test]
+fn write_bytes_creates_binary_files_and_rejects_invalid_base64() {
+    // Catches base64 decoding bugs, missing parent directory creation, or silent acceptance of malformed base64.
+    use aethereal_data::base64;
+    use alloc::string::String;
+
+    let sample = Sample::new();
+    let mut stock = sample.stock();
+    let payload: [u8; 8] = [0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff, b'A', b'Z'];
+    let mut encoded = String::new();
+    base64::encode(&payload, &mut encoded);
+
+    let write_result = edited(
+        &mut stock,
+        sample.root,
+        "assets/textures/tile.bin",
+        FileEdit::WriteBytes { base64: Str::copy_str(&encoded) },
+    );
+    let written = write_result.expect("WriteBytes must create missing parent dirs and write blob");
+    assert_eq!((written.bytes_written, written.total_lines), (8, 0));
+
+    let read_back = stock
+        .run::<ReadFile>(&ReadFileInput {
+            mode: Some(ReadMode::Bytes { offset_bytes: 0, max_bytes: 64 }),
+            ..reading(written.new_tree, "assets/textures/tile.bin")
+        })
+        .map(one_file);
+    assert_eq!(
+        read_back,
+        Ok(ReadFileOutput::Bytes { bytes: 8, offset_bytes: 0, truncated: false, base64: Str::from_owned(encoded) })
+    );
+
+    let bad =
+        edited(&mut stock, sample.root, "assets/bad.bin", FileEdit::WriteBytes { base64: text!("not base64!!!") });
+    let Err(reason) = bad else {
+        panic!("invalid base64 must be refused");
+    };
+    assert!(reason.contains("invalid base64"), "{reason}");
+
+    let dir = edited(&mut stock, sample.root, "src", FileEdit::WriteBytes { base64: text!("AAAA") });
+    assert_eq!(dir, Err(text!("src is a directory")));
+}
+
+#[cfg(feature = "vault")]
+#[test]
+fn edit_files_in_vault_supports_write_envelope_and_write_bytes() {
+    // Catches vault-direct edits diverging from pure EditFile on WriteEnvelope or WriteBytes.
+    use crate::programs::edit_files_in_vault;
+    use crate::{Node, Tree};
+    use aethereal_bloomery_journal::memory::Memory;
+    use aethereal_bloomery_journal::{Batch, Blob, Found, Seq, Vault};
+    use aethereal_data::{
+        Budget, Kind, KindId, base64, from_bytes, from_envelope_bytes, to_envelope_bytes, verify_framed,
+    };
+    use alloc::collections::BTreeMap;
+    use alloc::string::String;
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+
+    fn block_ready<F: core::future::Future>(future: F) -> F::Output {
+        let mut context = Context::from_waker(Waker::noop());
+        match pin!(future).poll(&mut context) {
+            Poll::Ready(out) => out,
+            Poll::Pending => panic!("Memory vault future unexpectedly yielded Pending"),
+        }
+    }
+
+    let initial = FormDoc { name: text!("bowl"), steps: 4, enabled: false };
+    let initial_env = to_envelope_bytes(&initial).expect("encode initial envelope");
+    let mut batch = Batch::new();
+    let form_blob = batch.stage(&Blob(initial_env)).expect("stage form blob");
+    let base =
+        batch.stage(&Tree::new(BTreeMap::from([(name("form.bin"), Node::File(form_blob))]))).expect("stage root");
+
+    let vault = Memory::default();
+    let _ = block_ready(vault.open()).expect("vault opens");
+    let (artifacts, events, schemas) = batch.into_parts();
+    let _ = block_ready(vault.append(Seq::ZERO, 1, events, artifacts, schemas)).expect("seed appends");
+
+    let raw_payload: [u8; 5] = [0x10, 0x20, 0x30, 0xfe, 0xff];
+    let mut encoded = String::new();
+    base64::encode(&raw_payload, &mut encoded);
+
+    let edits = vec![
+        (
+            path("form.bin"),
+            FileEdit::WriteEnvelope { value_json: Str::from_static(r#"{"name":"plate","steps":9,"enabled":true}"#) },
+        ),
+        (path("raw.bin"), FileEdit::WriteBytes { base64: Str::from_owned(encoded) }),
+    ];
+
+    let (new_tree, edit_batch, _) =
+        block_ready(edit_files_in_vault(&vault, base, &edits)).expect("vault envelope and bytes edits succeed");
+    let (edit_artifacts, edit_events, edit_schemas) = edit_batch.into_parts();
+    let _ = block_ready(vault.append(Seq::ZERO, 2, edit_events, edit_artifacts, edit_schemas)).expect("edit appends");
+
+    let read_tree = |digest| {
+        let Found::Found(stored) = block_ready(vault.read_artifact(digest)).expect("read tree") else {
+            panic!("tree missing");
+        };
+        let payload = verify_framed(&stored.framed, digest, Tree::KEY, KindId::of::<Tree>()).expect("verify tree");
+        from_bytes::<Tree>(payload, &mut Budget::new(1 << 20)).expect("decode tree")
+    };
+    let read_blob = |digest| {
+        let Found::Found(stored) = block_ready(vault.read_artifact(digest)).expect("read blob") else {
+            panic!("blob missing");
+        };
+        let payload = verify_framed(&stored.framed, digest, Blob::KEY, KindId::of::<Blob>()).expect("verify blob");
+        from_bytes::<Blob>(payload, &mut Budget::new(1 << 20)).expect("decode blob")
+    };
+
+    let tree = read_tree(new_tree.digest());
+    let Some(Node::File(form_ref)) = tree.get("form.bin") else {
+        panic!("form.bin missing");
+    };
+    let updated_form_blob = read_blob(form_ref.digest());
+    let decoded: FormDoc =
+        from_envelope_bytes(&updated_form_blob.0, &mut Budget::new(16_384)).expect("decode updated FormDoc");
+    assert_eq!(decoded, FormDoc { name: text!("plate"), steps: 9, enabled: true });
+
+    let Some(Node::File(raw_ref)) = tree.get("raw.bin") else {
+        panic!("raw.bin missing");
+    };
+    assert_eq!(read_blob(raw_ref.digest()).0, raw_payload);
 }

@@ -2,12 +2,12 @@
 
 use super::fetched::Fetched;
 use super::lines::{apply_batch, count_lines, replace_lines};
-use super::{byte_count, fault, file_contents, present, text_of};
+use super::{ENVELOPE_BUDGET_BYTES, byte_count, fault, file_contents, present, text_of};
 use crate::store::reference_of;
 use crate::{MemoryError, Node, Tree, TreeError, TreePath, find_enclosing_link, lookup, remove, write};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_program::{Env, FaultError, ProgramMode, program};
-use aethereal_data::{Plain, Str, text};
+use aethereal_data::{Budget, Plain, Str, base64, reencode_envelope_from_json, text};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -89,6 +89,17 @@ pub enum FileEdit {
     },
     /// Removes the file, and each directory that removal leaves empty, up to the nearest that holds another entry.
     Delete,
+    /// Validates `value_json` against the existing `Envelope` file's embedded schema and writes the re-encoded
+    /// canonical `Envelope` blob.
+    WriteEnvelope {
+        /// Replacement JSON matching the existing `Envelope`'s embedded schema.
+        value_json: Str,
+    },
+    /// Decodes padded RFC 4648 `base64` and writes the raw binary blob, creating missing directories.
+    WriteBytes {
+        /// Standard padded base64 payload (no whitespace).
+        base64: Str,
+    },
 }
 
 /// The tree with the file edited.
@@ -99,18 +110,21 @@ pub struct EditFileOutput {
     pub new_tree: Ref<Tree>,
     /// How many bytes the file holds as edited (`0` for `Delete` and zero-read `Move`).
     pub bytes_written: u64,
-    /// Total number of lines in the file as edited (`0` for `Delete` and zero-read `Move`).
+    /// Total number of lines in the file as edited (`0` for `Delete`, zero-read `Move`, `WriteEnvelope`, and
+    /// `WriteBytes`).
     pub total_lines: u32,
 }
 
-/// Edits a file of the tree, by its path from the tree's root: `Write` writes it whole (making missing directories);
-/// `Replace` replaces unique `old` text (or all occurrences with `replace_all`); `ReplaceLines` replaces 1-indexed
-/// inclusive `start_line..=end_line` (pass `end_line = start_line - 1` to insert before `start_line`, or empty
-/// `content` to delete lines); `Batch` applies multiple `ReplaceLines`/`Replace` edits in one call (non-overlapping
-/// `ReplaceLines` use original line numbers); `Move` renames a file or symlink to `to` without reading its contents;
-/// `Delete` removes it and prunes empty directories. Pass `edit` as a JSON object (never a JSON-encoded string), e.g.
-/// `{"Replace":{"old":"...","new":"...","replace_all":false}}` or
-/// `{"Batch":{"edits":[{"Replace":{"old":"...","new":"...","replace_all":false}}]}}`, or the bare string `"Delete"`.
+/// Edits a file of the tree, by its path from the tree's root: `Write` writes UTF-8 text whole (making missing
+/// directories); `Replace` replaces unique `old` text (or all occurrences with `replace_all`); `ReplaceLines` replaces
+/// 1-indexed inclusive `start_line..=end_line` (pass `end_line = start_line - 1` to insert before `start_line`, or
+/// empty `content` to delete lines); `Batch` applies multiple `ReplaceLines`/`Replace` edits in one call
+/// (non-overlapping `ReplaceLines` use original line numbers); `Move` renames a file or symlink to `to` without
+/// reading its contents; `Delete` removes it and prunes empty directories; `WriteEnvelope` validates `value_json`
+/// against an existing `Envelope` file's embedded schema and writes canonical `Envelope` bytes; `WriteBytes` decodes
+/// padded RFC 4648 `base64` and writes raw binary bytes (making missing directories). Pass `edit` as a JSON object
+/// (never a JSON-encoded string), e.g. `{"Replace":{"old":"...","new":"...","replace_all":false}}`,
+/// `{"WriteEnvelope":{"value_json":"..."}}`, `{"WriteBytes":{"base64":"..."}}`, or the bare string `"Delete"`.
 #[program(name = "bloomery.tree.edit_file")]
 pub async fn edit_file(input: &EditFileInput, env: &mut Env<_>) -> Result<EditFileOutput, FaultError> {
     edit_file_in(env, input).await
@@ -198,6 +212,25 @@ pub async fn edit_file_in<M: ProgramMode>(
             }
             (remove(&mut fetched, input.tree, path).map_err(fault)?.root, 0, 0)
         }
+        FileEdit::WriteEnvelope { value_json } => {
+            let node = present(path, existing)?;
+            let existing_blob = env.read(file_contents(path, &node)?).await?;
+            let encoded = reencode_envelope(path, &existing_blob, value_json)?;
+            let bytes = byte_count(encoded.len());
+            let blob = Blob(encoded);
+            let new_tree = put(env, &mut fetched, input.tree, path, Some(&node), &blob)?;
+            (new_tree, bytes, 0)
+        }
+        FileEdit::WriteBytes { base64 } => {
+            if let Some(node) = &existing {
+                file_contents(path, node)?;
+            }
+            let decoded = decode_base64(path, base64)?;
+            let bytes = byte_count(decoded.len());
+            let blob = Blob(decoded);
+            let new_tree = put(env, &mut fetched, input.tree, path, existing.as_ref(), &blob)?;
+            (new_tree, bytes, 0)
+        }
     };
     fetched.stage_written(env, new_tree)?;
 
@@ -282,12 +315,31 @@ pub(super) fn replaced(
     }
 }
 
+/// Validates `value_json` against `existing`'s embedded `Envelope` schema and returns canonical `Envelope` bytes.
+fn reencode_envelope(path: &TreePath, existing: &Blob, value_json: &str) -> Result<Vec<u8>, FaultError> {
+    let mut budget = Budget::new(ENVELOPE_BUDGET_BYTES);
+    reencode_envelope_from_json(&existing.0, value_json, &mut budget)
+        .map_err(|error| fault(format_args!("{path}: failed to update Envelope: {error}")))
+}
+
+/// Decodes standard padded RFC 4648 base64 for `path`.
+fn decode_base64(path: &TreePath, encoded: &str) -> Result<Vec<u8>, FaultError> {
+    base64::decode(encoded).ok_or_else(|| {
+        fault(format_args!(
+            "{path}: invalid base64 payload (expected standard padded RFC 4648 base64 with no whitespace)"
+        ))
+    })
+}
+
 #[cfg(feature = "vault")]
 pub use vault_edit::edit_files_in_vault;
 
 #[cfg(feature = "vault")]
 mod vault_edit {
-    use super::{FileEdit, apply_batch, fault, file_contents, keeping_mode, present, replace_lines, replaced, text_of};
+    use super::{
+        FileEdit, apply_batch, decode_base64, fault, file_contents, keeping_mode, present, reencode_envelope,
+        replace_lines, replaced, text_of,
+    };
     use crate::store::reference_of;
     use crate::{
         MemoryError, Node, Tree, TreeError, TreePath, TreeRead, TreeWrite, find_enclosing_link, lookup, remove, write,
@@ -535,6 +587,19 @@ mod vault_edit {
                     return Err(fault(format_args!("{path} is a directory")));
                 }
                 Ok(remove(overlay, current_tree, path).map_err(fault)?.root)
+            }
+            FileEdit::WriteEnvelope { value_json } => {
+                let node = present(path, existing)?;
+                let existing_blob = overlay.fetch_blob(vault, file_contents(path, &node)?).await?;
+                let encoded = reencode_envelope(path, &existing_blob, value_json)?;
+                overlay.put_blob(current_tree, path, Some(&node), Blob(encoded))
+            }
+            FileEdit::WriteBytes { base64 } => {
+                if let Some(node) = &existing {
+                    file_contents(path, node)?;
+                }
+                let decoded = decode_base64(path, base64)?;
+                overlay.put_blob(current_tree, path, existing.as_ref(), Blob(decoded))
             }
         }
     }

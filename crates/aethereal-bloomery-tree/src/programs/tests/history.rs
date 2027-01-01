@@ -2,7 +2,8 @@
 
 use super::Stock;
 use crate::programs::{
-    ChangeStatus, CommitLog, CommitLogInput, ReadFileAt, ReadFileAtInput, ShowCommit, ShowCommitInput,
+    ChangeStatus, CommitLog, CommitLogInput, ReadFileAt, ReadFileAtInput, ReadFileOutput, ReadMode, ShowCommit,
+    ShowCommitInput,
 };
 use crate::{Commit, Name, Node, Tree, TreePath};
 use aethereal_bloomery_journal::{Batch, Blob, Ref};
@@ -151,21 +152,25 @@ fn read_file_at_reads_historical_file_after_later_edit_and_delete() {
         .run::<ReadFileAt>(&ReadFileAtInput {
             commit: fixture.c1_edit_a.digest(),
             path: path("a.rs"),
-            start_line: Some(2),
-            end_line: Some(3),
+            mode: Some(ReadMode::Text { start_line: 2, end_line: 3 }),
         })
         .unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(read.total_lines, 3);
-    assert_eq!(read.start_line, 2);
-    assert_eq!(read.end_line, 3);
-    assert!(!read.truncated);
-    assert_eq!(read.content, Str::from_static("2 |     1\n3 | }"));
+    assert_eq!(
+        read,
+        ReadFileOutput::Text {
+            bytes: 17,
+            total_lines: 3,
+            start_line: 2,
+            end_line: 3,
+            truncated: false,
+            content: Str::from_static("2 |     1\n3 | }"),
+        }
+    );
 
     let missing = fixture.stock.run::<ReadFileAt>(&ReadFileAtInput {
         commit: Digest::of(b"no-such-commit"),
         path: path("a.rs"),
-        start_line: None,
-        end_line: None,
+        mode: None,
     });
     assert!(missing.is_err());
 }

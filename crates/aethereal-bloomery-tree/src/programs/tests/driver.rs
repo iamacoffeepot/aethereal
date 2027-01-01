@@ -2,7 +2,7 @@
 //! out, every compiler's blocking turn pumped as the test settles, and an executor that replays each run through its
 //! program's [`Run`] (ADR-0036, ADR-0064, ADR-0072).
 
-use super::{Sample, listing, one_file, reading};
+use super::{Sample, listing, one_file, reading, text_content};
 use crate::Tree;
 use crate::programs::{
     DiffTrees, DiffTreesInput, DirectoryPath, EditFile, EditFileInput, FileEdit, ListTree, ListTreeInput, ReadFile,
@@ -320,7 +320,7 @@ fn an_edit_commits_a_tree_the_journal_holds_whole_which_later_runs_read() -> Res
     assert_eq!(new_tree.len(), 5);
 
     let request = engine.request::<ReadFile>(&reading(edited.new_tree, "docs/notes/today.md"))?;
-    assert_eq!(one_file(engine.result::<ReadFile>(request)?).content, text!("1 | today"));
+    assert_eq!(text_content(one_file(engine.result::<ReadFile>(request)?)), text!("1 | today"));
     let request = engine.request::<DiffTrees>(&DiffTreesInput {
         base: sample.root,
         target: edited.new_tree,

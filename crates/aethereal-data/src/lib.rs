@@ -45,11 +45,13 @@ pub use boundary::{Bare, Boundary, Decode, Element, Encode, Reader, Writer};
 pub use bounded_str::BoundedStr;
 pub use budget::Budget;
 pub use digest::Digest;
-#[cfg(feature = "json")]
-pub use envelope::envelope_to_json;
 pub use envelope::{
     Envelope, EnvelopeError, EnvelopeParts, from_envelope_bytes, peek_envelope_kind, split_envelope, to_envelope_bytes,
     wrap_in_envelope,
+};
+#[cfg(feature = "json")]
+pub use envelope::{
+    EnvelopeJson, EnvelopeJsonError, envelope_to_json, envelope_to_pretty_json, reencode_envelope_from_json,
 };
 pub use ephemeral::Ephemeral;
 pub use error::{DecodeError, EncodeError};

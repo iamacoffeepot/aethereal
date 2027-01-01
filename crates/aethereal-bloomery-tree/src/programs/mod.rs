@@ -37,7 +37,9 @@ pub use history::{
 };
 pub use list::{ListTree, ListTreeInput, ListTreeOutput, ListedEntry, list_tree_in};
 pub use patch::{UnifiedPatch, unified_diff};
-pub use read::{FileRead, ReadFile, ReadFileInput, ReadFileOutput, ReadFileResult, read_file_in_tree, read_files_in};
+pub use read::{
+    FileRead, ReadFile, ReadFileInput, ReadFileOutput, ReadFileResult, ReadMode, read_file_in_tree, read_files_in,
+};
 #[cfg(feature = "vault")]
 pub use search::search_tree_in_vault;
 pub use search::{SearchMatch, SearchTree, SearchTreeInput, SearchTreeOutput, TextMatcher};
@@ -54,6 +56,8 @@ use core::str;
 pub(super) const MAX_TEXT_BLOB_BYTES: usize = 1024 * 1024;
 /// Number of file blobs fetched per batched journal read during search or diff.
 pub(super) const BLOB_BATCH_SIZE: usize = 32;
+/// Decode and JSON budget for inspecting or re-encoding a single `Envelope` file.
+const ENVELOPE_BUDGET_BYTES: usize = 16 * 1024 * 1024;
 
 /// Compact kind of a tree entry, without raw Merkle hashes.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
