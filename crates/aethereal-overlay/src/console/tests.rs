@@ -164,9 +164,10 @@ fn the_scrollback_keeps_two_thousand_rows_a_row_for_each_line() {
     assert_eq!(lines, [long.as_str(), "", "last"]);
 }
 
-/// Warnings and errors are counted, in the warning's and the error's inks, flush right in the gutter's line after `alerts`, and nothing
-/// else is; and clearing forgets them, leaving `no alerts` rather than a blank line, so a count of the wrong level, one
-/// the console's opening does not clear, counts out of line with the gutter's values, or a blank line, is caught.
+/// Warnings and errors are counted, in the warning's and the error's inks, flush right in the gutter's line after
+/// `alerts`, and nothing else is; and clearing forgets them, leaving `no alerts` rather than a blank line, so a count
+/// of the wrong level, one the console's opening does not clear, counts out of line with the gutter's values, or a
+/// blank line, is caught.
 #[test]
 fn warnings_and_errors_are_counted_until_cleared() {
     let mut alerts = Alerts::default();

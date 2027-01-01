@@ -2,8 +2,8 @@
 //!
 //! `Mcp` is a handler (ADR-0035): a program serves it on a port with a stack of its own, whose last layer is
 //! [`McpRoutes`], `POST /mcp` to `Mcp`, and whose layers before it attach who sent each request, a [`Caller`]. On a
-//! port on the loopback, every request is the owner's, which [`MarkOwner`] attaches; on the sessions' port an actor
-//! layer that holds their bearers attaches the session each names (ADR-0057).
+//! port on the loopback, every request is the owner's, which [`MarkOwner`] attaches; on one that serves others an actor
+//! layer that holds their bearers attaches whom each names (ADR-0035).
 //!
 //! The root names no tool. It is a tools [`Holder`]: any actor may [`Offer`] it tools at its typed path,
 //! `path::<Mcp>(())`, naming a worker that speaks [`Tooling`], and the root forwards each call to the worker, as bytes

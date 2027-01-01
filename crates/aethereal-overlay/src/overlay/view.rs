@@ -6,8 +6,8 @@
 //! only the rows it shows and keeps to its newest, and the prompt's strip: the prompt, the line's text input with the
 //! completion of the word before its caret shown ahead of it, and what is running at its right end. Its panels fill
 //! their boxes, so the console blocks the pointer from the program beneath, and the wheel over it scrolls it. The band
-//! is a see-through HUD over the scene and the console a sheet laid over it: the console's panels are nearly opaque, and
-//! the grip, a seam whose shadow the sheet casts on the band, parts the two, so the band's graphs never read as the
+//! is a see-through HUD over the scene and the console a sheet laid over it: the console's panels are nearly opaque,
+//! and the grip, a seam whose shadow the sheet casts on the band, parts the two, so the band's graphs never read as the
 //! console's text. Every colour is a role of the overlay's palette, tinted by its theme (`colour`): each panel of the
 //! console is a surface of the ladder, the sheet a step lighter than the band for the scrollback, raised again for the
 //! owner's lines, and inset for the prompt and the grip; and every rule is the one divider ink.
@@ -68,8 +68,8 @@ const PROMPT_LINES: u32 = 6;
 const HANDLE_OPACITY: f32 = 0.35;
 
 /// The padding inside a scrollback's row: either side of one of the owner's lines, so its text stands clear of its
-/// shade's edge, and none around any other. A line the owner entered is printed as one row for each of its lines, so none
-/// is padded above or below, which would part its rows.
+/// shade's edge, and none around any other. A line the owner entered is printed as one row for each of its lines, so
+/// none is padded above or below, which would part its rows.
 fn sides(row: &Shown<'_>) -> Edges<Space> {
     match row.shade() {
         Shade::Raised => padded(GAP_PIXELS, GAP_PIXELS, 0.0, 0.0),

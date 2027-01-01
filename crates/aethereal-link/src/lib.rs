@@ -10,20 +10,15 @@
 //! In a hub, [`Engines`] listens for engines, mints the tokens they link with, and keeps an [`Engine`] beneath itself
 //! for each one linked, keyed by its id. A token is good for one `Hello`: an engine is listed only once `Engines` has
 //! taken the token its `Hello` brought. It spawns engines from the hub's store too, a [`Spawned`] beneath itself for
-//! each, which launches its binary from the `Store` and starts it through `Processes`, so a hub that spawns lists
-//! both. The hub's tools ask `Engines` to [`ListEngines`], to [`MintFor`], to [`SpawnFor`], or to
-//! [`TerminateEngine`], [`GrantEngine`], or [`RevokeEngine`], and ask an engine at `path::<Engine>(id)` to
-//! [`DescribeEngine`] or to [`CallEngine`]. For a session, they first ask `Engines` for [`AccessOf`], reaching the
-//! engines that session started and any trusted engine the owner granted it access to.
-//!
-//! Each token and spawn is asked for by a caller of the hub's tools, the owner or a session, and the engine that links
-//! with it is [`Trust`]ed only when the owner asked (ADR-0057). `Engines` decides it as the engine's token is taken,
-//! and its [`Engine`] keeps it; the engine never says what it is.
+//! each, which launches its binary from the `Store` and starts it through `Processes`, so a hub that spawns lists both.
+//! The hub's tools ask `Engines` to [`ListEngines`], to [`MintToken`], to [`SpawnEngine`], to [`TerminateEngine`], or
+//! to [`PlaceModules`], and ask an engine at `path::<Engine>(id)` to [`DescribeEngine`] or to [`CallEngine`]. They are
+//! the owner's alone, and refuse every other caller (ADR-0038).
 //!
 //! Behind the `tools` feature, `EngineTools` is the hub's tools for the agent: `list_engines`, `describe_engine`,
-//! `call_tool`, `mint_token`, `spawn_engine`, `place_modules`, `terminate_engine`, `grant_engine`, and
-//! `revoke_engine`, which a hub lists in its toolbox after `Engines`.
-//! It converts JSON to an engine's bytes with the sheets the engine sent, so the hub needs no kind of the engine's.
+//! `call_tool`, `mint_token`, `spawn_engine`, `place_modules`, and `terminate_engine`, which a hub lists in its toolbox
+//! after `Engines`. It converts JSON to an engine's bytes with the sheets the engine sent, so the hub needs no kind of
+//! the engine's.
 //!
 //! Only tools cross the link: each frame is one plain kind's bytes in a `LengthPrefixed` frame of `Tcp`'s, an [`Up`]
 //! from the engine or a [`Down`] from the hub. A connection opens with [`Up::Hello`], which names the [`REVISION`] the
@@ -69,14 +64,12 @@ mod link;
 mod token;
 #[cfg(feature = "tools")]
 mod tools;
-mod trust;
 
 pub use engines::{
-    AccessOf, Binding, Booting, CallEngine, DescribeEngine, Described, Engine, EngineAccess, EngineConfig,
-    EngineGranted, EngineList, EngineListing, Engines, EnginesSettings, ExitedEngine, Fetching, GrantEngine, Lapsing,
-    LinkedAs, ListEngines, MintFor, MintToken, Minted, Minting, Origin, Patience, PlaceModules, Placing, RevokeEngine,
-    Runs, Sent, Shown, Spawn, SpawnEngine, SpawnFor, Spawned, SpawnedConfig, TakeToken, TerminateEngine, Terminated,
-    TokenFor, Unlistened, Vouching,
+    Binding, Booting, CallEngine, DescribeEngine, Described, Engine, EngineConfig, EngineList, EngineListing, Engines,
+    EnginesSettings, ExitedEngine, Fetching, Lapsing, LinkedAs, ListEngines, MintToken, Minted, Minting, Origin,
+    Patience, PlaceModules, Placing, Runs, Sent, Shown, Spawn, SpawnEngine, Spawned, SpawnedConfig, TakeToken,
+    TerminateEngine, Terminated, TokenFor, Unlistened, Vouching,
 };
 #[cfg(feature = "fuzz")]
 pub use frames::read as read_frame;
@@ -89,4 +82,3 @@ pub use tools::{
     DescribeTools, DescribedTools, EngineCall, EngineDescription, EngineTools, EngineToolsConfig, JsonSheet,
     PlacedModules, SpawnedEngine, ToolSummary, ToolsShown,
 };
-pub use trust::Trust;

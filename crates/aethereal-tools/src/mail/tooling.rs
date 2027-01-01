@@ -10,8 +10,8 @@ use aethereal_data::{Bound, Json, Plain, Schema, SchemaNodes, Str, text};
 #[protocol(Call(answers = Called))]
 pub struct Tooling;
 
-/// A call of `tool`, named as one worker may serve many, with `input` a value of the tool's input schema, as its
-/// bytes in a blob (ADR-0042), and who called, as its holder knows it (ADR-0057).
+/// A call of `tool`, named as one worker may serve many, with `input` a value of the tool's input schema, as its bytes
+/// in a blob (ADR-0042), and who called, as its holder knows it (ADR-0037).
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "aether.tools.call")]
 pub struct Call {
@@ -20,7 +20,7 @@ pub struct Call {
     pub caller: Caller,
 }
 
-/// Who a call came from, as the holder that forwards it knows it (ADR-0057). Its holder says it, never the caller: a
+/// Who a call came from, as the holder that forwards it knows it (ADR-0037). Its holder says it, never the caller: a
 /// tool's input names no caller, so none can claim to be another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Plain)]
 #[kind(name = "aether.tools.caller")]
@@ -28,7 +28,8 @@ pub enum Caller {
     /// The holder's own side: a call on the hub's own port, which stays on the loopback, or one an engine's `Tools`
     /// forwards from its console or its link.
     Owner,
-    /// The Claude session numbered `session`, by its own route to the hub's tools, whose bearer names it.
+    /// The session numbered `session`, as a stack's layer names it by the credential it bears. It is not the owner, so
+    /// a tool kept to the owner refuses it.
     Session { session: u32 },
     /// A caller a stack's layers placed in `scope`, a table apart from the global one, minted by the actor that
     /// offers to it ([`ToolScope::of`]): it sees and calls only the tools offered with [`OfferScoped`] to that scope,

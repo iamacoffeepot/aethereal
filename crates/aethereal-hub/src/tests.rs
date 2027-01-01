@@ -9,8 +9,8 @@ use aethereal_tools::{Call, Called, Caller, Tool, ToolScope, unfit_sheets};
 
 #[test]
 fn the_hub_reads_its_sections_and_flags_with_no_two_of_one_name() {
-    // Catches a bare name the hub gives one of its flags that another of its flags already has: the hub would refuse
-    // to start.
+    // Catches a bare name the hub gives one of its flags that another of its flags already has: the hub would refuse to
+    // start.
     let invocation = Invocation::new([NAME], Vec::<(String, String)>::new());
 
     let read = hub().read(NAME, invocation);
@@ -117,6 +117,6 @@ fn a_tool_that_is_not_its_caller_s_to_call_refuses_it_before_it_reads_its_input(
     let minter = harness.root::<Scoper>();
     let scoped = Caller::Scoped { scope: harness.state(minter)?.scope };
 
-    let not_the_stores = "the store is reached only by the owner and its sessions";
+    let not_the_stores = "the store is reached only by the owner";
     assert_refuses_every_tool::<StoreTools>(&mut harness, scoped, not_the_stores)
 }

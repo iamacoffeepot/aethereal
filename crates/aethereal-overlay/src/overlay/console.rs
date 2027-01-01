@@ -12,8 +12,8 @@ use core::time::Duration;
 /// How long a console tool call waits before expiring if its worker never answers.
 pub(super) const CALL_DEADLINE: Duration = Duration::from_secs(30);
 
-/// A tool was called from the console's line: its name, so the call stops showing as running once it is answered,
-/// and what it answers with, so its answer is printed in its forms.
+/// A tool was called from the console's line: its name, so the call stops showing as running once it is answered, and
+/// what it answers with, so its answer is printed in its forms.
 #[derive(Plain)]
 #[kind(name = "aether.overlay.calling")]
 pub struct Calling {
@@ -27,8 +27,8 @@ pub struct Calling {
 pub struct Offering;
 
 impl Overlay {
-    /// Asks the engine's tools root for `command` when it names a tool, shown as running until it is answered;
-    /// any other command was printed as the console took it.
+    /// Asks the engine's tools root for `command` when it names a tool, shown as running until it is answered; any
+    /// other command was printed as the console took it.
     pub(super) fn call(&mut self, command: Command, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let (tool, revision, input, output) = match command {
             Command::Call { tool, revision, input, output } => (tool, revision, input, output),

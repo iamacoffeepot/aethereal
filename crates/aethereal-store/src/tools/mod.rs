@@ -5,7 +5,7 @@ mod spec;
 #[cfg(test)]
 mod tests;
 
-use crate::{CheckIn, CheckInDropped, CheckedIn, DROP_BOX, DropName, ListStored, Pin, Pinned, Store, Stored, Unpin};
+use crate::{CheckIn, CheckedIn, ListStored, Pin, Pinned, Store, Stored, Unpin};
 use aethereal_actor::{Answered, Anywhere, Fault, Reply, Turn, actor, path};
 use aethereal_data::{Plain, Str, text};
 use aethereal_tools::{Call, Called, Caller, Done, ForwardedCall, tools};
@@ -21,11 +21,11 @@ const UNANSWERED: Str = text!("the store did not answer");
 #[kind(name = "aether.store.store_tools_config")]
 pub struct StoreToolsConfig;
 
-/// The store's four tools for the agent (ADR-0039), served by one worker: `check_in` asks [`Store`] to copy the file
-/// at a path on the host's machine in under a name, or, called by a session, the file at a path in its drop box
-/// (ADR-0057), `list_stored` asks it for every entry, and `pin` and `unpin` ask it
-/// to keep an entry from pruning or to clear that. Each takes the store's own ask as its input, and answers what the
-/// store answers, as both are plain (ADR-0037); each case short of done is refused with a reason the agent reads.
+/// The store's four tools for the agent (ADR-0039), served by one worker: `check_in` asks [`Store`] to copy the file at
+/// a path on the host's machine in under a name, `list_stored` asks it for every entry, and `pin` and `unpin` ask it to
+/// keep an entry from pruning or to clear that. Each takes the store's own ask as its input, and answers what the store
+/// answers, as both are plain (ADR-0037); each case short of done is refused with a reason the agent reads. They are
+/// the owner's alone, as a path on the host's machine is the owner's to name.
 #[derive(Debug, Plain)]
 #[kind(name = "aether.store.store_tools")]
 pub struct StoreTools;
@@ -36,14 +36,14 @@ impl StoreTools {
         Ok(Self)
     }
 
-    /// Serves the call, unless its caller is a scoped one, neither the owner nor a session: every tool is refused it,
-    /// as the store is theirs.
+    /// Serves the call, when its caller is the owner, whose the store is: every tool is refused to any other.
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        match call.caller {
-            Caller::Owner | Caller::Session { .. } => self.dispatch_tool(&call, turn),
-            Caller::Scoped { .. } => Ok(refused(text!("the store is reached only by the owner and its sessions"))),
+        if call.caller != Caller::Owner {
+            return Ok(Reply::Now(Called::Refused(text!("the store is reached only by the owner"))));
         }
+
+        self.dispatch_tool(&call, turn)
     }
 
     /// The check-in's hash, size, and freshness, or its refusal.
@@ -100,19 +100,9 @@ impl StoreTools {
 
 #[tools(host, flagged, async)]
 impl StoreTools {
-    /// A session's check-in is of the file its path names in the session's drop box, and refused when it names any
-    /// other path, as a path on the hub's machine is the owner's to name (ADR-0057).
     #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn check_in(check_in: CheckIn, caller: Caller, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let Caller::Session { session } = caller else {
-            return ForwardedCall::ask(turn, path::<Store>(()), &check_in);
-        };
-        let CheckIn { path: dropped, name } = check_in;
-        let Some(file) = DropName::of_container_path(&dropped) else {
-            return Ok(refused(text!("a session checks in a file it put directly in `{DROP_BOX}`, by its path there")));
-        };
-
-        ForwardedCall::ask(turn, path::<Store>(()), &CheckInDropped { session, file, name })
+    fn check_in(check_in: CheckIn, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, path::<Store>(()), &check_in)
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
@@ -129,9 +119,4 @@ impl StoreTools {
     fn unpin(unpin: Unpin, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         ForwardedCall::ask(turn, path::<Store>(()), &unpin)
     }
-}
-
-/// A refusal saying `why`.
-const fn refused(why: Str) -> Reply<Called> {
-    Reply::Now(Called::Refused(why))
 }

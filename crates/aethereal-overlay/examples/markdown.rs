@@ -1,6 +1,7 @@
 //! A reply of Claude's in markdown, streamed into a window a few characters a frame and drawn as widgets (ADR-0056:
-//! Markdown): every construct a reply uses, each block a `MarkdownBlock` kept by `memo`. A press on a link logs its target; nothing is opened. The reply's image names a PNG, which the example decodes
-//! once, as it begins, and hands the reply's blocks as the picture of that source.
+//! Markdown): every construct a reply uses, each block a `MarkdownBlock` kept by `memo`. A press on a link logs its
+//! target; nothing is opened. The reply's image names a PNG, which the example decodes once, as it begins, and hands
+//! the reply's blocks as the picture of that source.
 //!
 //! `cargo run --release -p aethereal-overlay --example markdown`. With `REPLY_SHOT` naming a file, once the reply
 //! has streamed in, the window's frame is read back and written there as a PPM, which any image tool converts.

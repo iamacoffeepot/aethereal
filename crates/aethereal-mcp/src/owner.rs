@@ -1,4 +1,4 @@
-//! The pure layer of a stack whose port is the owner's (ADR-0035, ADR-0057).
+//! The pure layer of a stack whose port is the owner's (ADR-0035, ADR-0037).
 
 use aethereal_data::Plain;
 use aethereal_http::stack::{Head, Layer, LayerForm, Step};

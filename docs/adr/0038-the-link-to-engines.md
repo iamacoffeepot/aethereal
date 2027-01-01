@@ -163,6 +163,7 @@ describe_engine { engine: u32, show: { Sheets: [String] } }
 call_tool { engine: u32, tool: String, input: Json }     -> { output: Json }, or the image and text the tool answered (ADR-0043: `ValueOrImage`)
 ```
 
+- **They are the owner's alone.** `EngineTools` refuses every call whose caller is not `Caller::Owner` (ADR-0037) in its one handler of `Call`, before it looks the tool up, so no tool is served without the check. An engine runs as the owner's own user, and whoever drives one, starts one, or puts code in one acts as that user. So the hub tells engines apart by nothing but their ids: it keeps no record of who asked for an engine, and no list of who may reach one.
 - **An engine's id is a `u32`,** as `Engines` counts them, and an engine's key is that id. A 64-bit integer's JSON form is a string (ADR-0007), and an agent writes the `3` it was listed, not `"3"`. Once every id is given, `Engines` shuts each new connection.
 
 - **`describe_engine` writes each tool's input and output as JSON Schema**, as `tools/list` does for the hub's own (ADR-0037).

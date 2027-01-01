@@ -2,12 +2,11 @@
 //! spawns as it begins: `mark`, which pins a mark at this moment on the band's chart and in the scrollback; `memory`,
 //! which prints the engine's memory against its limits with its largest guests and longest backlogs; `set_theme`
 //! (`theme`), which tints the overlay's greys; and `set_opacity` (`opacity`), which sets how opaque its panels are. A
-//! person at the console and an agent through the hub call them alike,
-//! and an agent's mark shows on the owner's screen.
+//! person at the console and an agent through the hub call them alike, and an agent's mark shows on the owner's screen.
 //!
 //! The worker reads each call's input and keeps no state of the overlay's: what needs it, a mark, a theme, or an
-//! opacity, is mailed to the overlay, told when the answer does not hang on it and asked when it does, and the call
-//! is answered once the overlay has answered.
+//! opacity, is mailed to the overlay, told when the answer does not hang on it and asked when it does, and the call is
+//! answered once the overlay has answered.
 //!
 //! ```text
 //! Call ──> OverlayTools ──> the input read ──> refused, or:

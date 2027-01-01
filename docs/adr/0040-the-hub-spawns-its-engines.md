@@ -159,8 +159,7 @@ Engines
 ```
 
 ```rust
-impl Carries<SpawnFor> for Engines { type Answers = (Spawn,); }
-pub struct SpawnFor { pub spawn: SpawnEngine, pub by: Caller }      // `by`: who called `spawn_engine` (ADR-0057)
+impl Carries<SpawnEngine> for Engines { type Answers = (Spawn,); }
 pub struct SpawnEngine { pub binary: Binary, pub args: Vec<String> }
 pub enum Spawn {
     Linked { engine: u32 },                              // started, and linked as engine `engine`
@@ -170,8 +169,8 @@ pub enum Spawn {
     Unlinked,                                            // it ran, and did not link within `link_within_millis`
 }
 
-impl Carries<MintFor> for Engines { type Answers = (Minted,); }
-pub struct MintFor { pub by: Caller }                               // `by`: who called `mint_token` (ADR-0057)
+impl Carries<MintToken> for Engines { type Answers = (Minted,); }
+pub struct MintToken;
 pub struct Minted { pub token: [u8; 16], pub args: Vec<String> }   // `args`: --link.hub, --link.port, --link.hub-token
 
 impl Carries<TerminateEngine> for Engines { type Answers = (Terminated,); }
@@ -179,11 +178,11 @@ pub struct TerminateEngine { pub engine: u32 }
 pub enum Terminated { Stopping, NotLinked }                      // `NotLinked`: no engine of that id is linked
 ```
 
-- **`Engines` spawns a `Spawned` for each `SpawnFor`,** handing it a token it mints for it. `Engines` keeps the held request, as only the actor that holds a request can answer it, and answers it with the `Spawn` the `Spawned` tells it. The `Spawned` asks the store to `Launch`, so the build is held while it lives, then asks `Processes` to `Start` the copy with the agent's arguments and the link's own: `--link.hub`, `--link.port`, and `--link.hub-token`. These are the names the `link` section suggests (ADR-0028), so any engine listing `Link` reads them as they are, and no engine renames them: a program that gave one of them a bare name of its own would not read the hub's arguments.
+- **`Engines` spawns a `Spawned` for each `SpawnEngine`,** handing it a token it mints for it. `Engines` keeps the held request, as only the actor that holds a request can answer it, and answers it with the `Spawn` the `Spawned` tells it. The `Spawned` asks the store to `Launch`, so the build is held while it lives, then asks `Processes` to `Start` the copy with the agent's arguments and the link's own: `--link.hub`, `--link.port`, and `--link.hub-token`. These are the names the `link` section suggests (ADR-0028), so any engine listing `Link` reads them as they are, and no engine renames them: a program that gave one of them a bare name of its own would not read the hub's arguments.
 - **The `Hello` that brings its token is its link:** `Engines` tells the `Spawned` its engine's id, and the `Spawned` answers `Linked`.
 - **The agent is answered once the engine is usable:** `Linked` when it has said `Hello`, `Exited` with its status and the head and tail of its stderr if it ended first, `Unlinked` if it did not link within `link_within_millis` (the process is then stopped), and `NotStored` and `Refused` at once.
 - **A `Spawned` lives as long as its process,** and ends when told `Exited`, so the store's hold and the launch copy go with it. `TerminateEngine` asks the engine's `Spawned` to `Stop` its process, and answers `Stopping`.
-- **An engine started outside the hub** links with a token from `MintFor`, whose `args` are what to start it with: `--link.hub` names the setting `EnginesSettings.host`, where the hub listens. The hub holds no process of it, so `TerminateEngine` shuts its link and answers `Stopping`, and the engine then ends by the rule above.
+- **An engine started outside the hub** links with a token from `MintToken`, whose `args` are what to start it with: `--link.hub` names the setting `EnginesSettings.host`, where the hub listens. The hub holds no process of it, so `TerminateEngine` shuts its link and answers `Stopping`, and the engine then ends by the rule above.
 
 ### What the agent sees
 
@@ -198,7 +197,7 @@ list_engines {}                                   -> { engines: [{ engine, name,
                                                   // origin: { Spawned: { binary, hash } } | "External"
 ```
 
-- `place_modules` answers the `<hash>.wasm` paths placed in `Code`, in input order, ready to pass straight to the engine's `publish { paths }` and carrying each build's hash directly. It reaches an engine as `describe_engine`, `call_tool`, and `terminate_engine` do: a session only the engines it started (ADR-0057).
+- `place_modules` answers the `<hash>.wasm` paths placed in `Code`, in input order, ready to pass straight to the engine's `publish { paths }` and carrying each build's hash directly.
 - `exited` keeps the last few engines the hub spawned that have ended, with how, bounded by the setting `most_exited`, so an engine that crashed after linking is not just gone from the list. Each one's stderr is its head and its tail, bounded as above, so the list stays a few kilobytes per ended engine.
 
 ## Consequences

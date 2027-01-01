@@ -16,8 +16,7 @@ use aethereal_tools::{ToolAnswered, ToolSpec};
     doc = "Describes an engine's tools. Ask with `\"show\": \"Names\"` first, or leave `show` out, for every \
            tool's name and the first sentence of what it does; then with `\"show\": {\"Sheets\": [...]}`, naming \
            the tools you will call, for each one's full description and its input and output as JSON Schema. A \
-           name the engine has no tool of is refused, and so is an engine a session neither started nor was \
-           granted.",
+           name the engine has no tool of is refused.",
 )]
 pub struct DescribeTools {
     /// The engine to describe, by its id.
@@ -84,8 +83,7 @@ pub struct JsonSheet {
     output = ToolAnswered,
     doc = "Calls an engine's tool and answers its output. The input is of the tool's input schema, and the \
            answer is its output, or the image and text it answers when its output is `\"image\"`. Describe the \
-           engine again when a call is refused because its tools changed. A session may call only the engines \
-           it started or was granted access to.",
+           engine again when a call is refused because its tools changed.",
 )]
 pub struct EngineCall {
     /// The engine, by its id.
@@ -132,8 +130,7 @@ impl ToolSpec for PlaceModules {
     const DOC: &'static str = "Places guest modules checked into the store in the `Code` of an engine this hub spawned, \
         each as `<hash>.wasm`, so the engine's own `publish` can take the returned paths directly. Each module is a \
         stored binary, by a name or its 64-digit hash. Answers the paths placed in `Code`, in the order \
-        asked. Refused, placing nothing, for a module not stored or an engine the hub did not spawn, and \
-        when a session neither started nor was granted it.";
+        asked. Refused, placing nothing, for a module not stored or an engine the hub did not spawn.";
     type Input = Self;
     type Output = PlacedModules;
 }

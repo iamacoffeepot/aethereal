@@ -31,7 +31,8 @@ pub const GUTTER_CHARACTERS: usize = 20;
 /// How many characters of a gutter's line its label is given, its value the rest, flush right.
 pub const GUTTER_LABEL_CHARACTERS: usize = 10;
 
-/// The space after the prompt's mark, and between a meter's graph and its gutter, in logical pixels: about a character of the overlay's text, so what follows reads as the next word.
+/// The space after the prompt's mark, and between a meter's graph and its gutter, in logical pixels: about a character
+/// of the overlay's text, so what follows reads as the next word.
 pub const WORD_GAP_PIXELS: f32 = 8.0;
 
 /// How far a meter's graph or bar stands in from its row's top and foot, in logical pixels, so the rows read apart.

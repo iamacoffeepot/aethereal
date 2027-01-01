@@ -2,7 +2,7 @@
 
 use super::{CallEngine, DescribeEngine, Described, Engines, Shown, TakeToken, TokenFor};
 use crate::frames::{self, Written};
-use crate::{Down, REVISION, Refusal, Token, Trust, Up, Within};
+use crate::{Down, REVISION, Refusal, Token, Up, Within};
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Due, Fault, Held, JobId, Later, Level, Number, Part, Sleep, Slept, Streams, Taken,
     Time, Turn, actor, path,
@@ -32,7 +32,8 @@ enum SendingKind {
     Closing,
 }
 
-/// What an engine keeps for a write: what it carried, so `Wrote::Full` can refuse one call without ending the link, and a closing refusal shuts the connection once written.
+/// What an engine keeps for a write: what it carried, so `Wrote::Full` can refuse one call without ending the link, and
+/// a closing refusal shuts the connection once written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.sent")]
 pub struct Sent {
@@ -75,9 +76,8 @@ enum Said {
     /// `Hello`, naming itself, whose token `Engines` is asked to take, and the set it has sent since, kept until it
     /// answers.
     Vouching { revision: u32, name: Str, build: Option<Str>, tools: Described },
-    /// `Hello`, its token taken, the set it has sent last, and whether the hub trusts it, as `Engines` answered the
-    /// take of its token (ADR-0057).
-    Linked { revision: u32, name: Str, build: Option<Str>, tools: Described, trust: Trust },
+    /// `Hello`, its token taken, and the set it has sent last.
+    Linked { revision: u32, name: Str, build: Option<Str>, tools: Described },
     /// It was refused: the refusal is being written, and what it sends is passed over.
     Refused,
 }
@@ -102,8 +102,6 @@ const READING_WINDOW: NonZeroU32 = NonZeroU32::MIN.saturating_add(3);
 /// Its end is its connection's: it closes when the connection hangs up, or sends a frame that does not read, or that
 /// is out of turn, and each call it holds is then answered `No`. Asked to [`Shut`] by `Engines`, it shuts the
 /// connection and closes.
-///
-/// It keeps whether the hub trusts the engine, as `Engines` answers the take of its token (ADR-0057).
 #[derive(Bound)]
 #[kind(name = "aether.link.engine")]
 pub struct Engine {
@@ -122,15 +120,6 @@ impl Engine {
     #[must_use]
     pub fn calls_out(&self) -> usize {
         self.calls.len()
-    }
-
-    /// Whether the hub trusts the engine: none until its token is taken.
-    #[must_use]
-    pub const fn trust(&self) -> Option<Trust> {
-        match &self.said {
-            Said::Linked { trust, .. } => Some(*trust),
-            Said::Nothing | Said::Vouching { .. } | Said::Refused => None,
-        }
     }
 }
 
@@ -152,8 +141,8 @@ impl Engine {
         })
     }
 
-    /// A frame from the engine, in the order the link has them: `Hello` first, then sets and answers. A set that
-    /// comes while its token is being taken is kept, and told once it is.
+    /// A frame from the engine, in the order the link has them: `Hello` first, then sets and answers. A set that comes
+    /// while its token is being taken is kept, and told once it is.
     #[tell]
     fn part(&mut self, part: Part<Reading>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(Taken { value, .. }) = self.reading.part(turn, part)? else {
@@ -177,10 +166,7 @@ impl Engine {
                 *kept = Described::Tools { revision, tools };
                 Ok(())
             }
-            (
-                Up::Sheets { revision, tools },
-                Said::Linked { revision: link_revision, name, build, tools: kept, .. },
-            ) => {
+            (Up::Sheets { revision, tools }, Said::Linked { revision: link_revision, name, build, tools: kept }) => {
                 *kept = Described::Tools { revision, tools };
                 let shown = shown(*link_revision, name, build.as_ref(), kept);
                 turn.to(turn.parent()).send(&shown)?;
@@ -218,7 +204,8 @@ impl Engine {
     }
 
     /// A write that was not sent ends the connection, except `Wrote::Full`, which is backpressure: a call whose write
-    /// was refused `Full` is refused without ending the link. A closing write shuts the connection once sent or refused.
+    /// was refused `Full` is refused without ending the link. A closing write shuts the connection once sent or
+    /// refused.
     #[answer]
     fn wrote(&mut self, (answered, sent): (Answered<Wrote>, Sent), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match (answered, sent.kind) {
@@ -236,8 +223,8 @@ impl Engine {
         }
     }
 
-    /// Its token taken, the engine is linked, trusted as `Engines` says, and `Engines` told what it shows. A token `Engines` does not hold is refused, and
-    /// the connection shut once the refusal is sent.
+    /// Its token taken, the engine is linked, and `Engines` told what it shows. A token `Engines` does not hold is
+    /// refused, and the connection shut once the refusal is sent.
     #[answer]
     fn token_for(
         &mut self,
@@ -249,12 +236,12 @@ impl Engine {
             self.said = said;
             return Ok(());
         };
-        let Answered::Yes(TokenFor::External { trust } | TokenFor::Spawned { trust }) = answered else {
+        let Answered::Yes(TokenFor::External | TokenFor::Spawned) = answered else {
             turn.log(Level::Info, format_args!("an engine's token was refused: {answered:?}"));
             return self.write(turn, to_bytes(&Down::Refused(Refusal::Token))?, SendingKind::Closing);
         };
         let shown = shown(revision, &name, build.as_ref(), &tools);
-        self.said = Said::Linked { revision, name, build, tools, trust };
+        self.said = Said::Linked { revision, name, build, tools };
         turn.to(turn.parent()).send(&shown)?;
 
         Ok(())

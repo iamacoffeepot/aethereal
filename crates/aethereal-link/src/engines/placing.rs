@@ -52,7 +52,7 @@ impl Linked {
     fn spawned(&self) -> Option<ActorRef<Spawned>> {
         match &self.standing {
             Standing::Linked { came: Came::Spawned { spawned, .. }, .. } => Some(*spawned),
-            Standing::Linked { came: Came::External { .. }, .. } | Standing::Unproven => None,
+            Standing::Linked { came: Came::External, .. } | Standing::Unproven => None,
         }
     }
 }

@@ -13,10 +13,9 @@ use aethereal_data::{
     to_json,
 };
 use aethereal_link::{
-    DescribeTools, DescribedTools, Down, Engine, EngineCall, EngineDescription, EngineList, EngineListing, EngineTools,
-    Engines, EnginesSettings, GrantEngine, JsonSheet, Link, LinkSettings, ListEngines, MintFor, MintToken, Minted,
-    Origin, Outcome, PlaceModules, REVISION, RevokeEngine, SpawnEngine, TerminateEngine, Token, ToolSummary,
-    ToolsShown, Trust, Up, Within,
+    DescribeTools, DescribedTools, Down, EngineCall, EngineDescription, EngineList, EngineListing, EngineTools,
+    Engines, EnginesSettings, JsonSheet, Link, LinkSettings, ListEngines, MintToken, Minted, Origin, Outcome,
+    PlaceModules, REVISION, SpawnEngine, TerminateEngine, Token, ToolSummary, ToolsShown, Up, Within,
 };
 use aethereal_process::Processes;
 use aethereal_store::{Binary, Store, StoreSettings};
@@ -260,12 +259,12 @@ fn hub(dir: &Dir) -> Result<(Harness<Headless>, u16, ProtocolRef<Tooling>), Unhe
     let (engines, stand) = (harness.root::<Engines>(), harness.root::<Stand>());
     let port = harness.wait_until(|harness| {
         let port = harness.state(engines)?.port();
-        let holds_all = harness.state(stand)?.table.len() == 9;
+        let holds_all = harness.state(stand)?.table.len() == EngineTools::sheets().len();
 
         Ok(port.filter(|_| holds_all))
     })?;
     let Some(worker) = harness.state(stand)?.table.tool("call_tool").map(|held| held.worker) else {
-        panic!("the toolbox offers the hub's nine tools, and the holder takes them");
+        panic!("the toolbox offers the hub's tools, and the holder takes them");
     };
 
     Ok((harness, port, worker))
@@ -278,20 +277,9 @@ fn ask<T: Plain>(
     tool: &str,
     input: &T,
 ) -> Result<Asked<Called>, Unheard> {
-    ask_by(harness, worker, Caller::Owner, tool, input)
-}
-
-/// A call of `tool` with `input`, as its holder forwards one of `caller`'s.
-fn ask_by<T: Plain>(
-    harness: &mut Harness<Headless>,
-    worker: ProtocolRef<Tooling>,
-    caller: Caller,
-    tool: &str,
-    input: &T,
-) -> Result<Asked<Called>, Unheard> {
     let input = harness.put(bytes_of(input))?;
 
-    harness.ask(worker, &Call { tool: Str::copy_str(tool), input, caller })
+    harness.ask(worker, &Call { tool: Str::copy_str(tool), input, caller: Caller::Owner })
 }
 
 /// What the hub's tools `worker` answer a call of `tool` with `input`, needing nothing of an engine's side.
@@ -319,7 +307,7 @@ fn dialed(port: u16) -> TcpStream {
 /// A token `Engines` minted for an engine started outside the hub.
 fn minted(harness: &mut Harness<Headless>) -> Token {
     let engines = harness.root::<Engines>();
-    let minting = harness.ask(engines, &MintFor { by: Caller::Owner });
+    let minting = harness.ask(engines, &MintToken);
     let Ok(Answered::Yes(Minted { token, .. })) = minting.and_then(|minting| harness.answer(minting)) else {
         panic!("`Engines` mints a token");
     };
@@ -407,8 +395,6 @@ fn list_engines_shows_each_engine_by_its_id_name_and_count_of_tools() -> Result<
             link_revision: REVISION,
             build: None,
             origin: Origin::External,
-            trust: Trust::Trusted,
-            granted: Vec::new(),
         }]
     );
 
@@ -660,50 +646,6 @@ fn started(args: &[Str]) -> Result<Harness<Headless>, Unheard> {
 }
 
 #[test]
-fn an_engine_a_session_minted_a_token_for_links_untrusted_and_one_of_the_owner_s_trusted() -> Result<(), Unheard> {
-    // Catches trust taken from anything but who called `mint_token`: an engine a session started listed, or kept by
-    // its `Engine`, as trusted, which would hand it the owner's sessions, or the owner's engine kept from them. Each
-    // engine is a real `Link`, so what the hub decides is decided over the real link, from a `Hello` that says nothing
-    // of trust (ADR-0057).
-    let dir = Dir::new("trust");
-    let (mut hub, _, worker) = hub(&dir)?;
-    let asked = ask_by(&mut hub, worker, Caller::Session { session: 5 }, "mint_token", &MintToken)?;
-    let answered = hub.answer(asked)?;
-    let by_session: Minted = output(&mut hub, answered);
-    let answered = called(&mut hub, worker, "mint_token", &MintToken)?;
-    let by_owner: Minted = output(&mut hub, answered);
-
-    let mut session_s = started(&by_session.args)?;
-    waiting::until(BUDGET, || {
-        session_s.step();
-        listed(&mut hub).is_ok_and(|list| list.engines.len() == 1)
-    });
-    let mut owner_s = started(&by_owner.args)?;
-    waiting::until(BUDGET, || {
-        session_s.step();
-        owner_s.step();
-        listed(&mut hub).is_ok_and(|list| list.engines.len() == 2)
-    });
-
-    let trusts: Vec<(u32, Trust)> =
-        listed(&mut hub)?.engines.iter().map(|listed| (listed.engine, listed.trust)).collect();
-    assert_eq!(trusts, vec![(0, Trust::Untrusted { session: 5 }), (1, Trust::Trusted)]);
-    let engines = hub.root::<Engines>();
-    let kept: Vec<Option<Trust>> = [0, 1]
-        .into_iter()
-        .map(|id| {
-            let Some(engine) = hub.state(engines).ok().and_then(|engines| engines.engine(id)) else {
-                panic!("engine {id} is linked");
-            };
-            hub.state(engine).map(Engine::trust).unwrap_or_default()
-        })
-        .collect();
-    assert_eq!(kept, vec![Some(Trust::Untrusted { session: 5 }), Some(Trust::Trusted)]);
-
-    Ok(())
-}
-
-#[test]
 fn mint_token_answers_the_arguments_that_start_an_engine_that_links() -> Result<(), Unheard> {
     // Catches arguments that name the wrong flag, the wrong port or host, or a token written in a form
     // `--link.hub-token` does not read, and a token the tool answers that `Engines` does not hold: the engine would
@@ -728,8 +670,6 @@ fn mint_token_answers_the_arguments_that_start_an_engine_that_links() -> Result<
             link_revision: REVISION,
             build: None,
             origin: Origin::External,
-            trust: Trust::Trusted,
-            granted: Vec::new(),
         }]
     );
 
@@ -737,108 +677,14 @@ fn mint_token_answers_the_arguments_that_start_an_engine_that_links() -> Result<
 }
 
 #[test]
-fn grant_engine_lets_a_session_drive_a_trusted_engine_with_its_caller_until_revoked() -> Result<(), Unheard> {
-    // Catches `grant_engine` or `revoke_engine` allowed to sessions, allowed on untrusted engines, or failing to grant
-    // `list_engines`, `describe_engine`, and `call_tool` (carrying `Caller::Session` down the link) while still
-    // refusing `terminate_engine` and hiding other sessions' grants until revoked (ADR-0057).
-    let dir = Dir::new("grant_engine");
-    let (mut harness, port, worker) = hub(&dir)?;
-    let trusted_stream = linked_engine(&mut harness, port, vec![sheet()]);
-
-    let session_five = Caller::Session { session: 5 };
-    let session_six = Caller::Session { session: 6 };
-    let mint = ask_by(&mut harness, worker, session_five, "mint_token", &MintToken)?;
-    let mint_answered = harness.answer(mint)?;
-    let minted_five: Minted = output(&mut harness, mint_answered);
-    let mut untrusted_stream = dialed(port);
-    send(
-        &mut untrusted_stream,
-        &Up::Hello { revision: REVISION, name: text!("work"), token: minted_five.token, build: None },
-    );
-    send(&mut untrusted_stream, &Up::Sheets { revision: 1, tools: vec![sheet()] });
-    harness.wait_until(|harness| Ok(Some(listed(harness)?).filter(|list| list.engines.len() == 2)))?;
-
-    let by_session =
-        ask_by(&mut harness, worker, session_five, "grant_engine", &GrantEngine { engine: 0, session: 5 })?;
-    assert!(refuses(&harness.answer(by_session)?, "only the owner"));
-    let by_session =
-        ask_by(&mut harness, worker, session_five, "revoke_engine", &RevokeEngine { engine: 0, session: 5 })?;
-    assert!(refuses(&harness.answer(by_session)?, "only the owner"));
-
-    let on_untrusted = called(&mut harness, worker, "grant_engine", &GrantEngine { engine: 1, session: 6 })?;
-    assert!(refuses(&on_untrusted, "untrusted"));
-    let on_missing = called(&mut harness, worker, "grant_engine", &GrantEngine { engine: 99, session: 5 })?;
-    assert!(refuses(&on_missing, "no engine 99"));
-
-    let granted = called(&mut harness, worker, "grant_engine", &GrantEngine { engine: 0, session: 5 })?;
-    assert!(matches!(granted, Answered::Yes(Called::Output(_))), "{granted:?}");
-    let granted_seven = called(&mut harness, worker, "grant_engine", &GrantEngine { engine: 0, session: 7 })?;
-    assert!(matches!(granted_seven, Answered::Yes(Called::Output(_))), "{granted_seven:?}");
-
-    let owner_answered = called(&mut harness, worker, "list_engines", &ListEngines)?;
-    let owner_list: EngineList = output(&mut harness, owner_answered);
-    assert_eq!(owner_list.engines[0].granted, vec![5, 7]);
-
-    let five_listed = ask_by(&mut harness, worker, session_five, "list_engines", &ListEngines)?;
-    let five_answered = harness.answer(five_listed)?;
-    let five_list: EngineList = output(&mut harness, five_answered);
-    let five_ids: Vec<u32> = five_list.engines.iter().map(|entry| entry.engine).collect();
-    assert_eq!(five_ids, vec![0, 1]);
-    assert_eq!(five_list.engines[0].granted, Vec::<u32>::new(), "granted list is hidden from sessions");
-
-    let six_listed = ask_by(&mut harness, worker, session_six, "list_engines", &ListEngines)?;
-    let six_answered = harness.answer(six_listed)?;
-    let six_list: EngineList = output(&mut harness, six_answered);
-    assert!(six_list.engines.is_empty());
-
-    let described =
-        ask_by(&mut harness, worker, session_five, "describe_engine", &DescribeTools { engine: 0, show: None })?;
-    let described_answered = harness.answer(described)?;
-    let _: EngineDescription = output(&mut harness, described_answered);
-
-    let say = Say { text: String::from("hello") };
-    let said = Said { length: 5 };
-    let calling = ask_by(&mut harness, worker, session_five, "call_tool", &call_say(json_of(&say)))?;
-    let (down, _trusted_stream) = answered_call(&mut harness, trusted_stream, Outcome::Output(bytes_of(&said)));
-    let answered = harness.answer(calling)?;
-    let answer: ToolAnswer = output(&mut harness, answered);
-    assert_eq!(
-        down,
-        Down::Call {
-            call: 0,
-            revision: 3,
-            tool: text!("say"),
-            input: bytes_of(&say),
-            within: Within::Unbounded,
-            caller: session_five,
-        }
-    );
-    assert_eq!(answer, ToolAnswer { output: json_of(&said) });
-
-    let terminated = ask_by(&mut harness, worker, session_five, "terminate_engine", &TerminateEngine { engine: 0 })?;
-    assert!(refuses(&harness.answer(terminated)?, "only the owner may terminate it"));
-    assert_eq!(listed(&mut harness)?.engines.len(), 2);
-
-    let revoked = called(&mut harness, worker, "revoke_engine", &RevokeEngine { engine: 0, session: 5 })?;
-    assert!(matches!(revoked, Answered::Yes(Called::Output(_))), "{revoked:?}");
-    assert_eq!(listed(&mut harness)?.engines[0].granted, vec![7]);
-
-    let after_revoke =
-        ask_by(&mut harness, worker, session_five, "describe_engine", &DescribeTools { engine: 0, show: None })?;
-    assert!(refuses(&harness.answer(after_revoke)?, "not one this session started or was granted"));
-
-    Ok(())
-}
-
-#[test]
-fn a_scoped_caller_is_refused_every_tool() -> Result<(), Unheard> {
-    // Catches one of the tools left open to a caller that is neither the owner nor a session, such as an agent a stack
-    // placed in a scope, which could then list, start, or drive the hub's engines (ADR-0057).
+fn a_caller_that_is_not_the_owner_is_refused_every_tool() -> Result<(), Unheard> {
+    // Catches one of the tools left open to a caller that is not the owner, such as an agent a stack placed in a scope
+    // or a session its bearer names, which could then list, start, or drive the hub's engines (ADR-0038).
     let dir = Dir::new("scoped");
     let (mut harness, _, worker) = hub(&dir)?;
     harness.add_root::<Scoper>(&(), ScoperConfig)?;
     let scoper = harness.root::<Scoper>();
-    let caller = Caller::Scoped { scope: harness.state(scoper)?.scope };
+    let others = [Caller::Scoped { scope: harness.state(scoper)?.scope }, Caller::Session { session: 5 }];
     let say = call_say(json_of(&Say { text: String::from("hello") }));
     let spawn = SpawnEngine { binary: Binary::Hash(Digest::from_bytes([0; 32])), args: None };
     let calls = [
@@ -849,17 +695,17 @@ fn a_scoped_caller_is_refused_every_tool() -> Result<(), Unheard> {
         ("spawn_engine", bytes_of(&spawn)),
         ("place_modules", bytes_of(&PlaceModules { engine: 0, modules: Vec::new() })),
         ("terminate_engine", bytes_of(&TerminateEngine { engine: 0 })),
-        ("grant_engine", bytes_of(&GrantEngine { engine: 0, session: 5 })),
-        ("revoke_engine", bytes_of(&RevokeEngine { engine: 0, session: 5 })),
     ];
     let offered: Vec<Str> = EngineTools::sheets().into_iter().map(|sheet| sheet.name).collect();
     assert_eq!(offered, calls.each_ref().map(|(tool, _)| *tool), "every tool is called");
 
     for (tool, input) in calls {
-        let input = harness.put(input)?;
-        let asked = harness.ask(worker, &Call { tool: Str::from_static(tool), input, caller })?;
-        let answered = harness.answer(asked)?;
-        assert!(refuses(&answered, "only by the owner and its sessions"), "`{tool}`: {answered:?}");
+        for caller in others {
+            let input = harness.put(input.clone())?;
+            let asked = harness.ask(worker, &Call { tool: Str::from_static(tool), input, caller })?;
+            let answered = harness.answer(asked)?;
+            assert!(refuses(&answered, "only by the owner"), "`{tool}` by {caller:?}: {answered:?}");
+        }
     }
 
     Ok(())
@@ -874,11 +720,8 @@ fn a_call_larger_than_the_engine_reads_in_one_piece_leaves_the_tools_running() -
     let _stream = linked_engine(&mut harness, port, vec![sheet()]);
     let call = call_say(json_of(&Say { text: "a".repeat(2 * MOST_BYTES as usize) }));
 
-    let asked = ask_by(&mut harness, worker, Caller::Session { session: 5 }, "call_tool", &call)?;
-    let by_session = harness.answer(asked)?;
-    assert!(refuses(&by_session, "not one this session started or was granted"), "{by_session:?}");
-    let by_owner = called(&mut harness, worker, "call_tool", &call)?;
-    assert!(matches!(by_owner, Answered::Yes(Called::Refused(_))), "{by_owner:?}");
+    let answered = called(&mut harness, worker, "call_tool", &call)?;
+    assert!(matches!(answered, Answered::Yes(Called::Refused(_))), "{answered:?}");
 
     let listing = called(&mut harness, worker, "list_engines", &ListEngines)?;
     let list: EngineList = output(&mut harness, listing);

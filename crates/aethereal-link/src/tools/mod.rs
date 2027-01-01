@@ -12,9 +12,8 @@ pub use kinds::{
 };
 
 use crate::{
-    AccessOf, CallEngine, DescribeEngine, Described, Engine, EngineAccess, EngineGranted, EngineList, Engines,
-    GrantEngine, ListEngines, MintFor, MintToken, Minted, Outcome, PlaceModules, RevokeEngine, Spawn, SpawnEngine,
-    SpawnFor, TerminateEngine, Terminated,
+    CallEngine, DescribeEngine, Described, Engine, EngineList, Engines, ListEngines, MintToken, Minted, Outcome,
+    PlaceModules, Spawn, SpawnEngine, TerminateEngine, Terminated,
 };
 use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
 use aethereal_data::{Bound, Budget, Json, JsonError, Plain, SchemaNodes, Str, json_schema, text, to_bytes};
@@ -32,14 +31,6 @@ const WALK_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.engine_tools_config")]
 pub struct EngineToolsConfig;
-
-/// What the tools keep while `Engines` lists: the call, and who is shown the list.
-#[derive(Bound)]
-#[kind(name = "aether.link.tools_listing")]
-pub struct Listing {
-    held: Held<Called>,
-    caller: Caller,
-}
 
 /// What the tools keep while `Engines` does something to one engine: the call, and the engine.
 #[derive(Bound)]
@@ -65,31 +56,10 @@ pub struct Asking {
     number: u64,
 }
 
-/// A call of one engine, named by its id, which a session may make only of an engine it reaches (ADR-0057).
-#[derive(Bound)]
-struct Reaching {
-    held: Held<Called>,
-    caller: Caller,
-    engine: u32,
-    order: Order,
-}
-
-/// What a call asks of the engine it names.
-#[derive(Bound)]
-enum Order {
-    /// `describe_engine` or `call_tool`, which begin with the engine's tools.
-    Read(Purpose),
-    Terminate,
-    Place {
-        modules: Vec<Binary>,
-    },
-}
-
 /// A call whose engine is asked for its tools.
 #[derive(Bound)]
 struct Reading {
     held: Held<Called>,
-    caller: Caller,
     engine: u32,
     purpose: Purpose,
 }
@@ -132,40 +102,30 @@ struct Converted {
 /// `describe_engine` does not show the set's revision. The agent never passes one: `call_tool` reads the engine's
 /// latest set when it is called, and converts by it.
 ///
-/// A session reaches the engines it started and any trusted engine the owner granted it access to (ADR-0057). Its
-/// `list_engines` is shown only those, with `granted` cleared on listings so it never learns which other sessions are
-/// granted; before its `describe_engine`, `call_tool`, `terminate_engine`, or `place_modules` reaches an engine,
-/// `Engines` is asked the caller's [`AccessOf`]. On a granted trusted engine, `describe_engine`, `call_tool`, and
-/// `place_modules` are allowed while `terminate_engine` is refused; any other engine is refused as unreached, so a
-/// refusal does not tell a session which engines the owner runs. `grant_engine` and `revoke_engine` are the owner's
-/// alone. The owner's calls reach every engine, unasked.
+/// They are the owner's alone: a call from any other caller is refused before its tool is looked up (ADR-0038).
 #[derive(Bound)]
 #[kind(name = "aether.link.engine_tools")]
 pub struct EngineTools {
-    /// Each session's call of one engine, until `Engines` says whether the session reaches it. It and `reading` are
-    /// kept here and not in the context of their ask, as they hold what the caller wrote, of any length: a context past
-    /// the engine's `read_limit` does not read, which would end the tools.
-    checking: BTreeMap<u64, Reaching>,
-    /// Each call whose engine is asked for its tools.
+    /// Each call whose engine is asked for its tools. It is kept here and not in the context of its ask, as it holds
+    /// what the caller wrote, of any length: a context past the engine's `read_limit` does not read, which would end
+    /// the tools.
     reading: BTreeMap<u64, Reading>,
-    /// The number of the next call kept in either.
+    /// The number of the next call kept.
     next: u64,
 }
 
 #[actor(parent = Anywhere, depends(Engines))]
 impl EngineTools {
     fn begin(_: EngineToolsConfig) -> Result<Self, Fault> {
-        Ok(Self { checking: BTreeMap::new(), reading: BTreeMap::new(), next: 0 })
+        Ok(Self { reading: BTreeMap::new(), next: 0 })
     }
 
-    /// Hands the call to its tool, unless its caller is scoped: the hub's engines are the owner's and its sessions',
-    /// and a scoped caller is neither (ADR-0057). It is refused here, before its tool is looked up, so no tool has to
-    /// refuse it.
+    /// Hands the call to its tool, when its caller is the owner, whose the hub's engines are (ADR-0038). Any other is
+    /// refused here, before its tool is looked up, so no tool has to refuse it.
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        if let Caller::Scoped { .. } = call.caller {
-            let refusal = text!("the hub's engines are reached only by the owner and its sessions");
-            return Ok(Reply::Now(Called::Refused(refusal)));
+        if call.caller != Caller::Owner {
+            return Ok(Reply::Now(Called::Refused(text!("the hub's engines are reached only by the owner"))));
         }
 
         self.dispatch_tool(&call, turn)
@@ -174,40 +134,15 @@ impl EngineTools {
     #[answer]
     fn engine_list(
         &mut self,
-        (answered, Listing { held, caller }): (Answered<EngineList>, Listing),
+        (answered, call): (Answered<EngineList>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let called = match answered {
-            Answered::Yes(list) => Outcome::Output(to_bytes(&list.reachable_by(caller))?),
-            Answered::No(_) => refused(text!("`Engines` did not answer")),
+        let output = match answered {
+            Answered::Yes(list) => Ok(list),
+            Answered::No(_) => Err(text!("`Engines` did not answer")),
         };
 
-        answer(held, called, turn)
-    }
-
-    /// The access a session's call has to the engine it names: full access reaches every operation; granted access
-    /// reaches `describe_engine`, `call_tool`, and `place_modules` while refusing `terminate_engine`; denied access
-    /// is refused the same whether the engine is another's or not linked at all.
-    #[answer]
-    fn engine_access(
-        &mut self,
-        (answered, Asking { number }): (Answered<EngineAccess>, Asking),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Some(reaching) = self.checking.remove(&number) else {
-            return Ok(());
-        };
-        let engine = reaching.engine;
-        let refusal = match (answered, &reaching.order) {
-            (Answered::Yes(EngineAccess::Granted), Order::Terminate) => refused(text!(
-                "engine {engine} was granted to this session, not started by it: only the owner may terminate it"
-            )),
-            (Answered::Yes(EngineAccess::Full | EngineAccess::Granted), _) => return self.reach(reaching, turn),
-            (Answered::Yes(EngineAccess::Denied), _) => unreached(engine),
-            (Answered::No(_), _) => refused(text!("`Engines` did not answer")),
-        };
-
-        answer(reaching.held, refusal, turn)
+        call.answer(turn, output)
     }
 
     /// For `describe_engine`, answers the engine's tools; for `call_tool`, converts the input by the tool's sheet and
@@ -218,7 +153,7 @@ impl EngineTools {
         (answered, Asking { number }): (Answered<Described>, Asking),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(Reading { held, caller, engine, purpose }) = self.reading.remove(&number) else {
+        let Some(Reading { held, engine, purpose }) = self.reading.remove(&number) else {
             return Ok(());
         };
         let (tool, input) = match purpose {
@@ -232,7 +167,7 @@ impl EngineTools {
         let Ok(input) = turn.put(input) else {
             return answer(held, refused(text!("the hub had no room to hold the input")), turn);
         };
-        let call = CallEngine { revision, tool: tool.clone(), input, caller };
+        let call = CallEngine { revision, tool: tool.clone(), input, caller: Caller::Owner };
         // This turn handles the engine's tools, not the call held, so it states the call's deadline.
         turn.to(path::<Engine>(u64::from(engine))).within(held.due()).ask(&call, &Calling { held, tool, output })?;
 
@@ -301,163 +236,67 @@ impl EngineTools {
     ) -> Result<(), Fault> {
         answer(held, placed(answered, engine)?, turn)
     }
-
-    /// That the session grant was updated, or the refusal of an engine not linked or untrusted.
-    #[answer]
-    fn granted(
-        &mut self,
-        (answered, Changing { held, engine }): (Answered<EngineGranted>, Changing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let called = match answered {
-            Answered::Yes(EngineGranted::Done) => Outcome::Output(to_bytes(&Done {})?),
-            Answered::Yes(EngineGranted::NotLinked) => refused(text!("no engine {engine} is linked")),
-            Answered::Yes(EngineGranted::Untrusted) => {
-                refused(text!("engine {engine} is untrusted: only a trusted engine may be granted to a session"))
-            }
-            Answered::No(_) => refused(text!("`Engines` did not answer")),
-        };
-
-        answer(held, called, turn)
-    }
 }
 
-/// Each tool, called by the owner or a session, as `call` refuses any other. A token or a spawn is asked for the call's
-/// caller, which decides whether the engine is trusted; a call of one engine goes through `check`; and a grant is
-/// refused to all but the owner (ADR-0057).
+/// Each tool, called by the owner, as `call` refuses any other.
 #[tools(host, flagged, async)]
 impl EngineTools {
     #[tool(spec, json, input_bytes = WALK_BYTES)]
-    fn list_engines(list: ListEngines, caller: Caller, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let (held, later) = turn.hold();
-        turn.to(path::<Engines>(())).ask(&list, &Listing { held, caller })?;
-
-        Ok(Reply::Later(later))
+    fn list_engines(list: ListEngines, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, path::<Engines>(()), &list)
     }
 
     #[tool(spec, input_bytes = WALK_BYTES)]
-    fn describe_engine(
-        &mut self,
-        describe: DescribeTools,
-        caller: Caller,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<Called>, Fault> {
+    fn describe_engine(&mut self, describe: DescribeTools, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let DescribeTools { engine, show } = describe;
         let show = show.unwrap_or(ToolsShown::Names);
 
-        self.check(engine, Order::Read(Purpose::Describe { show }), caller, turn)
+        self.read(engine, Purpose::Describe { show }, turn)
     }
 
     #[tool(spec, input_bytes = WALK_BYTES)]
-    fn call_tool(
-        &mut self,
-        call: EngineCall,
-        caller: Caller,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<Called>, Fault> {
+    fn call_tool(&mut self, call: EngineCall, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let EngineCall { engine, tool, input } = call;
 
-        self.check(engine, Order::Read(Purpose::Call { tool, input }), caller, turn)
+        self.read(engine, Purpose::Call { tool, input }, turn)
     }
 
     #[tool(spec, json, input_bytes = WALK_BYTES)]
-    fn mint_token(_: MintToken, caller: Caller, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        ForwardedCall::ask(turn, path::<Engines>(()), &MintFor { by: caller })
+    fn mint_token(mint: MintToken, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, path::<Engines>(()), &mint)
     }
 
     #[tool(spec, input_bytes = WALK_BYTES)]
-    fn spawn_engine(spawn: SpawnEngine, caller: Caller, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        ForwardedCall::ask(turn, path::<Engines>(()), &SpawnFor { spawn, by: caller })
+    fn spawn_engine(spawn: SpawnEngine, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, path::<Engines>(()), &spawn)
     }
 
     #[tool(spec, input_bytes = WALK_BYTES)]
-    fn place_modules(
-        &mut self,
-        place: PlaceModules,
-        caller: Caller,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<Called>, Fault> {
-        let PlaceModules { engine, modules } = place;
-
-        self.check(engine, Order::Place { modules }, caller, turn)
-    }
-
-    #[tool(spec, input_bytes = WALK_BYTES)]
-    fn terminate_engine(
-        &mut self,
-        terminate: TerminateEngine,
-        caller: Caller,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<Called>, Fault> {
-        self.check(terminate.engine, Order::Terminate, caller, turn)
-    }
-
-    #[tool(spec, input_bytes = WALK_BYTES)]
-    fn grant_engine(grant: GrantEngine, caller: Caller, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        if caller != Caller::Owner {
-            return Ok(not_the_owner());
-        }
+    fn place_modules(place: PlaceModules, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let (held, later) = turn.hold();
-        turn.to(path::<Engines>(())).ask(&grant, &Changing { held, engine: grant.engine })?;
+        turn.to(path::<Engines>(())).ask(&place, &Changing { held, engine: place.engine })?;
 
         Ok(Reply::Later(later))
     }
 
     #[tool(spec, input_bytes = WALK_BYTES)]
-    fn revoke_engine(revoke: RevokeEngine, caller: Caller, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        if caller != Caller::Owner {
-            return Ok(not_the_owner());
-        }
+    fn terminate_engine(terminate: TerminateEngine, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let (held, later) = turn.hold();
-        turn.to(path::<Engines>(())).ask(&revoke, &Changing { held, engine: revoke.engine })?;
+        turn.to(path::<Engines>(())).ask(&terminate, &Changing { held, engine: terminate.engine })?;
 
         Ok(Reply::Later(later))
     }
 }
 
 impl EngineTools {
-    /// Holds a call of `engine`, and asks `order` of it for the owner; for any other caller, first asks `Engines`
-    /// whether that caller reaches it.
-    fn check(
-        &mut self,
-        engine: u32,
-        order: Order,
-        caller: Caller,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<Called>, Fault> {
+    /// Holds a call of `engine`, and asks the engine for its tools, read for `purpose`.
+    fn read(&mut self, engine: u32, purpose: Purpose, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let (held, later) = turn.hold();
-        let reaching = Reaching { held, caller, engine, order };
-        if caller == Caller::Owner {
-            self.reach(reaching, turn)?;
-            return Ok(Reply::Later(later));
-        }
-
         let number = self.number();
-        turn.to(path::<Engines>(())).ask(&AccessOf { engine, caller }, &Asking { number })?;
-        self.checking.insert(number, reaching);
+        turn.to(path::<Engine>(u64::from(engine))).ask(&DescribeEngine, &Asking { number })?;
+        self.reading.insert(number, Reading { held, engine, purpose });
 
         Ok(Reply::Later(later))
-    }
-
-    /// Asks what `reaching` orders, its caller known to reach its engine: its tools, of the engine itself, or anything
-    /// else, of `Engines`.
-    fn reach(&mut self, reaching: Reaching, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Reaching { held, caller, engine, order } = reaching;
-        match order {
-            Order::Read(purpose) => {
-                let number = self.number();
-                turn.to(path::<Engine>(u64::from(engine))).ask(&DescribeEngine, &Asking { number })?;
-                self.reading.insert(number, Reading { held, caller, engine, purpose });
-            }
-            Order::Terminate => {
-                turn.to(path::<Engines>(())).ask(&TerminateEngine { engine }, &Changing { held, engine })?;
-            }
-            Order::Place { modules } => {
-                turn.to(path::<Engines>(())).ask(&PlaceModules { engine, modules }, &Changing { held, engine })?;
-            }
-        }
-
-        Ok(())
     }
 
     /// The number of a call to keep, and of the ask made for it.
@@ -475,20 +314,6 @@ fn answer(held: Held<Called>, called: Outcome, turn: &mut Turn<'_, EngineTools>)
     turn.answer(held, &called)?;
 
     Ok(())
-}
-
-/// The refusal of a grant or a revoke that is not the owner's.
-const fn not_the_owner() -> Reply<Called> {
-    Reply::Now(Called::Refused(text!("only the owner may grant or revoke access to an engine")))
-}
-
-/// The refusal of a session's call of engine `engine`, which it did not start: the same whether the engine is the
-/// owner's, another session's, or not linked, so it tells the session nothing of engines it cannot reach.
-fn unreached(engine: u32) -> Outcome {
-    refused(text!(
-        "engine {engine} is not one this session started or was granted: a session reaches only the engines it \
-         started or was granted, which `list_engines` lists"
-    ))
 }
 
 /// A refusal saying `why`.
