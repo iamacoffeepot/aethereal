@@ -58,7 +58,8 @@ pub struct Entry {
     pub kind_id: KindId,
     /// What caused it.
     pub cause: Cause,
-    /// When the journal recorded it, by the host's wall clock: a fold never reads it.
+    /// When the journal recorded it, by the host's wall clock: a fold never branches on it for state transitions,
+    /// though display-only views may surface it as presentation metadata.
     pub recorded_at_millis: u64,
     /// The event's plain bytes.
     pub payload: Vec<u8>,

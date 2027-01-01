@@ -649,13 +649,15 @@ fn format_timeline_entry(item: AgentTimelineItem) -> AgentTranscriptEntry {
             kind: Str::from_static("compaction"),
             text: summary,
         },
-        AgentTimelineItem::GenerationHandoff { seq, from_generation, to_generation, reason } => AgentTranscriptEntry {
-            seq: seq.value(),
-            generation: u64::from(to_generation),
-            kind: Str::from_static("handoff"),
-            text: text!("gen {from_generation} -> gen {to_generation}: {reason}"),
-        },
-        AgentTimelineItem::StatusNote { seq, generation, detail } => AgentTranscriptEntry {
+        AgentTimelineItem::GenerationHandoff { seq, from_generation, to_generation, reason, .. } => {
+            AgentTranscriptEntry {
+                seq: seq.value(),
+                generation: u64::from(to_generation),
+                kind: Str::from_static("handoff"),
+                text: text!("gen {from_generation} -> gen {to_generation}: {reason}"),
+            }
+        }
+        AgentTimelineItem::StatusNote { seq, generation, detail, .. } => AgentTranscriptEntry {
             seq: seq.value(),
             generation: u64::from(generation),
             kind: Str::from_static("status"),

@@ -21,7 +21,7 @@ use crate::drag::{Dropped, Drops};
 use crate::input::{Event, First, Key, Raised};
 use crate::screen::{Clipping, Copying, Heard, ImeAsked, Pasting};
 use crate::tree::Tree;
-use aethereal_actor::{Actor, Answer, DependsOn, Fault, Guard, Level, Receives, Turn, path};
+use aethereal_actor::{Actor, Answer, Answered, DependsOn, Fault, Guard, Level, Receives, Slept, Turn, path};
 use aethereal_window::{Copied, ImeAllowed, Pasted, ReadClipboard, Windows, WriteClipboard};
 
 /// What a screen writes by hand beside the methods its events call: what those methods and its `key` may send, the
@@ -66,6 +66,18 @@ pub trait Controls: Actor {
     /// A fault when a send was not written.
     fn resized(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let _ = turn;
+
+        Ok(())
+    }
+
+    /// Called when an actor-scheduled [`Sleep`](aethereal_actor::Sleep) armed with
+    /// [`Tipping::ActorTimer`](crate::Tipping::ActorTimer) settles.
+    ///
+    /// # Errors
+    ///
+    /// A fault when follow-up mail or timers could not be written.
+    fn timer(&mut self, turn: &mut Turn<'_, Self>, token: u64, answered: Answered<Slept>) -> Result<(), Fault> {
+        let _ = (turn, token, answered);
 
         Ok(())
     }

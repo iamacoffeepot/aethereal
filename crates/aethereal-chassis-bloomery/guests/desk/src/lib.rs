@@ -84,7 +84,9 @@ pub use view::{
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
 
-use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor, path};
+use aethereal_actor::{
+    Answered, Anywhere, Beginning, Fault, JobId, Portability, Sleep, Slept, Tick, Turn, Upgrades, actor, path,
+};
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, ProfileModels};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, HeadIs, Journal, Ref, Staged};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
@@ -110,6 +112,19 @@ use core::time::Duration;
 
 /// Fast, unobtrusive tooltip hover delay.
 const TIP_DELAY_MILLIS: Duration = Duration::from_millis(320);
+/// Low-frequency idle chat timestamp refresh interval (10 seconds), matching `format_time_ago`'s `"just now"` to
+/// `"10s ago"` boundary without subscribing to per-frame `Tick`s while idle.
+const CHAT_CLOCK_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Coalescing state for [`Desk`]'s low-frequency idle chat timestamp [`Sleep`] timer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ChatClockTimer {
+    /// No idle timestamp refresh timer is currently scheduled.
+    #[default]
+    Idle,
+    /// One coalesced [`Sleep`] timer is currently in flight for `generation`.
+    Armed { generation: u64, job_id: JobId },
+}
 
 /// Ephemeral copy confirmation badge state for chat oversized code blocks.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +191,8 @@ struct RuntimeSync {
     genesis_in_flight: bool,
     genesis_dirty: bool,
     model_probes: Vec<(Str, ModelProbeStatus)>,
+    chat_clock_timer: ChatClockTimer,
+    next_chat_clock_generation: u64,
 }
 
 /// Bloomery Studio v5 workbench actor.
@@ -707,12 +724,81 @@ impl Controls for Desk {
     fn resized(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.sync_stage_rect(turn)
     }
+
+    fn timer(&mut self, turn: &mut Turn<'_, Self>, token: u64, answered: Answered<Slept>) -> Result<(), Fault> {
+        self.on_chat_clock_ticked(token, answered, turn)
+    }
 }
 
 impl Desk {
     /// Rebuilds ephemeral file and review view caches after live-upgrade state takeover.
     fn after_upgrade(&mut self) {
         self.refresh_file_view_cache();
+    }
+
+    /// Current cached host wall-clock timestamp in whole Unix seconds used to format relative chat ages.
+    #[must_use]
+    pub const fn wall_now_seconds(&self) -> u64 {
+        self.wall_now_secs
+    }
+
+    /// Whether the right-panel chat thread is currently visible with at least one message whose relative age needs
+    /// periodic idle refresh.
+    #[must_use]
+    pub fn chat_timestamps_visible(&self) -> bool {
+        self.right_panel_visible() && self.is_drawer_chat() && self.chat_open && !self.thread.is_empty()
+    }
+
+    /// Refreshes `self.wall_now_secs` from `turn.wall_time()` when the host provides a non-zero Unix timestamp.
+    pub fn refresh_wall_clock(&mut self, turn: &Turn<'_, Self>) -> bool {
+        let seconds = turn.wall_time().secs();
+        if seconds != 0 && self.wall_now_secs != seconds {
+            self.wall_now_secs = seconds;
+            return true;
+        }
+        false
+    }
+
+    /// Arms or cancels [`Desk`]'s coalesced 10-second idle chat timestamp refresh [`Sleep`] timer.
+    ///
+    /// At most one timer is ever in flight: armed only while a chat with messages is visible and [`Desk::needs_tick`]
+    /// is `false`, and cancelled immediately once the chat is hidden, emptied, or begins actively ticking.
+    pub fn sync_chat_clock_timer(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let should_arm = self.chat_timestamps_visible() && !self.needs_tick();
+        if should_arm {
+            if matches!(self.runtime_sync.chat_clock_timer, ChatClockTimer::Idle) {
+                let generation = self.runtime_sync.next_chat_clock_generation.wrapping_add(1);
+                self.runtime_sync.next_chat_clock_generation = generation;
+                let until = turn.now() + CHAT_CLOCK_REFRESH_INTERVAL;
+                let job_id = turn.run(&Sleep { until }, &aethereal_ui::Tipping::ActorTimer { token: generation })?;
+                self.runtime_sync.chat_clock_timer = ChatClockTimer::Armed { generation, job_id };
+            }
+        } else if let ChatClockTimer::Armed { job_id, .. } = self.runtime_sync.chat_clock_timer {
+            turn.cancel(job_id);
+            self.runtime_sync.chat_clock_timer = ChatClockTimer::Idle;
+        }
+        Ok(())
+    }
+
+    fn on_chat_clock_ticked(
+        &mut self,
+        generation: u64,
+        answered: Answered<Slept>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let matches = matches!(
+            self.runtime_sync.chat_clock_timer,
+            ChatClockTimer::Armed { generation: armed, .. } if armed == generation
+        );
+        if !matches {
+            return Ok(());
+        }
+        self.runtime_sync.chat_clock_timer = ChatClockTimer::Idle;
+        let Answered::Yes(Slept) = answered else {
+            return Ok(());
+        };
+        self.refresh_wall_clock(turn);
+        self.sync_chat_clock_timer(turn)
     }
 
     /// Toggles true full-bleed `F1` Play Mode (collapsing and restoring both sidebars) or dismisses popovers/tools.
@@ -877,6 +963,7 @@ impl Desk {
         }
         if !self.needs_tick() {
             turn.unsubscribe::<Tick>();
+            self.sync_chat_clock_timer(turn)?;
             return Ok(());
         }
         let paused = self.active_stage_paused();
@@ -918,14 +1005,16 @@ impl Desk {
     }
 
     #[tell]
-    fn stage_runtime_fault(&mut self, fault: StageRuntimeFault, turn: &mut Turn<'_, Self>) {
-        let now_seconds = turn.wall_time().millis() / 1000;
+    fn stage_runtime_fault(&mut self, fault: StageRuntimeFault, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let now_seconds = turn.wall_time().secs();
+        self.refresh_wall_clock(turn);
         let reason = text!("{}: {}", fault.source, fault.detail);
         self.agent_notice = AgentConnectionNotice::Detached { reason };
         self.thread.notice(text!("**Runtime fault (`{}`):** {}", fault.source, fault.detail), now_seconds);
         if self.is_waiting() {
             self.end_turn(Str::empty(), now_seconds);
         }
+        self.sync_chat_clock_timer(turn)
     }
 
     #[tell]
@@ -1021,8 +1110,8 @@ impl Desk {
     }
 
     #[tell]
-    fn stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) {
-        self.on_stream_event(event, turn);
+    fn stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_stream_event(event, turn)
     }
 
     #[answer]

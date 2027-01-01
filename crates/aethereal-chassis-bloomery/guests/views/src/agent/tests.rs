@@ -7,6 +7,10 @@ use aethereal_data::{Kind, KindId, Plain, to_bytes};
 use alloc::vec;
 
 fn make_entry<T: Kind + Plain>(seq: u64, value: &T) -> Entry {
+    make_entry_at(seq, 0, value)
+}
+
+fn make_entry_at<T: Kind + Plain>(seq: u64, recorded_at_millis: u64, value: &T) -> Entry {
     Entry {
         seq: Seq::new(seq),
         kind_key: T::KEY,
@@ -14,7 +18,7 @@ fn make_entry<T: Kind + Plain>(seq: u64, value: &T) -> Entry {
         payload: to_bytes(value).expect("encode test event"),
         citations: Vec::new(),
         cause: Cause::Seed,
-        recorded_at_millis: 0,
+        recorded_at_millis,
     }
 }
 
@@ -151,4 +155,87 @@ fn append_only_timeline_preserves_turns_across_compaction_and_generation_handoff
         detail.timeline[3],
         AgentTimelineItem::GenerationHandoff { from_generation: 1, to_generation: 2, .. }
     ));
+}
+
+#[test]
+fn timeline_items_preserve_each_journal_entry_recorded_at_millis() {
+    // Catches folding dropping `Entry::recorded_at_millis` so restored chat messages stamp with current wall time.
+    let mut view = AgentView::default();
+    create_agent(&mut view, 1, 9, AgentRole::Agent, "Timestamp Check");
+    let gen1 = agent_wire_session_id(AgentId(9).session(1)).expect("gen1");
+    let gen2 = agent_wire_session_id(AgentId(9).session(2)).expect("gen2");
+
+    let user_millis = 1_750_000_010_000;
+    let tool_millis = 1_750_000_025_000;
+    let reply_millis = 1_750_000_040_000;
+    let compact_millis = 1_750_000_055_000;
+    let handoff_millis = 1_750_000_070_000;
+    let fault_millis = 1_750_000_085_000;
+
+    assert!(view.fold_entry(&make_entry_at(
+        2,
+        user_millis,
+        &UserPrompted {
+            session: gen1.clone(),
+            content: Str::from_static("Inspect recorded timestamps"),
+            attachments: Vec::new(),
+        },
+    )));
+    assert!(view.fold_entry(&make_entry_at(
+        3,
+        tool_millis,
+        &ToolCallSettled {
+            session: gen1.clone(),
+            tool_use_id: Str::from_static("call_1"),
+            tool_name: aethereal_bloomery_llm::ToolName::parse("read_file").expect("tool name"),
+            input: aethereal_bloomery_llm::ToolCallInput::Omitted,
+            content: Str::from_static("ok"),
+            attachments: Vec::new(),
+            is_error: false,
+            slot_updates: BTreeMap::new(),
+        },
+    )));
+    assert!(view.fold_entry(&make_entry_at(
+        4,
+        reply_millis,
+        &TurnCompleted {
+            session: gen1.clone(),
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: Str::from_static("All recorded timestamps preserved"),
+            slots: BTreeMap::new(),
+        },
+    )));
+    assert!(view.fold_entry(&make_entry_at(
+        5,
+        compact_millis,
+        &SessionCompacted {
+            session: gen1,
+            summary_messages: vec![Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Text(Str::from_static("Summary"))],
+            }],
+            through_seq: Seq::new(4),
+        },
+    )));
+    assert!(view.fold_entry(&make_entry_at(
+        6,
+        handoff_millis,
+        &AgentGenerationOpened {
+            agent_id: AgentId(9),
+            session: gen2.clone(),
+            generation: 2,
+            branch: HeadRef::DeskAgent(AgentId(9)),
+            config: default_config(),
+            reason: Str::from_static("Continued"),
+        },
+    )));
+    assert!(view.fold_entry(&make_entry_at(
+        7,
+        fault_millis,
+        &SessionFaulted { session: gen2, detail: Str::from_static("Upstream timeout") },
+    )));
+
+    let detail = view.detail(AgentId(9), 0).expect("detail");
+    let recorded: Vec<u64> = detail.timeline.iter().map(AgentTimelineItem::recorded_at_millis).collect();
+    assert_eq!(recorded, vec![user_millis, tool_millis, reply_millis, compact_millis, handoff_millis, fault_millis]);
 }

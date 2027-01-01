@@ -399,6 +399,7 @@ impl Desk {
     /// Synchronizes the logical-pixel [`StageRect`] with [`StageBus`] whenever framing state or viewport size changes.
     pub fn sync_stage_rect(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.sync_backdrop_visibility(turn)?;
+        self.sync_chat_clock_timer(turn)?;
         let next = self.computed_stage_rect();
         if self.stage_rect_sync.matches_rect(next) {
             return Ok(());

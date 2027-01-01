@@ -418,6 +418,9 @@ macro_rules! screen {
                 (answered, tipping): ($crate::__private::Answered<$crate::__private::Slept>, $crate::Tipping),
                 turn: &mut $crate::__private::Turn<'_, Self>,
             ) -> ::core::result::Result<(), $crate::__private::Fault> {
+                if let $crate::Tipping::ActorTimer { token } = tipping {
+                    return <Self as $crate::Controls>::timer(self, turn, token, answered);
+                }
                 self.$field.slept_at(answered, tipping, turn.now()).send(turn)
             }
         }

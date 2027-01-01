@@ -24,9 +24,11 @@ impl Desk {
     /// durable transcript + live stream.
     pub fn switch_active_agent(&mut self, target: ActiveAgent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.agent_rename.cancel();
+        self.refresh_wall_clock(turn);
         let project = self.active_stage_id();
         if self.active_agent == target {
             self.switch_composer_draft(ComposerDraftKey { project, agent: target });
+            self.sync_chat_clock_timer(turn)?;
             return Ok(());
         }
 
@@ -111,6 +113,7 @@ impl Desk {
                 .send(&StageBusCommand::Colony(StageColonyAction::SelectAgent { agent_id: selected }))?;
         }
         self.settle_focus();
+        self.sync_chat_clock_timer(turn)?;
         Ok(())
     }
 
@@ -180,7 +183,8 @@ impl Desk {
         if !self.is_sandbox() && !self.followed_agent_session.matches(&detail.summary.session) {
             self.subscribe_agent_stream(detail.summary.session.clone(), turn)?;
         }
-        let now_secs = turn.wall_time().secs();
+        let now_seconds = turn.wall_time().secs();
+        self.refresh_wall_clock(turn);
         let is_running = detail.summary.phase == aethereal_bloomery_views::AgentPhase::Running;
         let timeline_turns = detail
             .timeline
@@ -206,7 +210,7 @@ impl Desk {
                 &mut self.thread,
                 &detail.timeline,
                 is_running,
-                now_secs,
+                now_seconds,
                 self.now_nanos,
             );
         }
@@ -221,6 +225,7 @@ impl Desk {
         } else {
             self.state.settle();
         }
+        self.sync_chat_clock_timer(turn)?;
         if let Ok(encoded) = to_bytes(&SessionQuery::BySession(detail.summary.session.clone())) {
             if let Ok(handle) = turn.put(encoded) {
                 turn.to(path::<Reactors>(())).ask(

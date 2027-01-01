@@ -765,10 +765,12 @@ impl Desk {
             ColonyCommand::PushPeerMessage { sender, body, patch_refs, now_seconds } => {
                 self.wall_now_secs = now_seconds;
                 let _ = self.thread.from_peer_agent(sender, body, patch_refs, now_seconds);
+                self.sync_chat_clock_timer(turn)?;
             }
             ColonyCommand::PushTriggerMessage { event, body, patch_refs, now_seconds } => {
                 self.wall_now_secs = now_seconds;
                 let _ = self.thread.from_trigger(event, body, patch_refs, now_seconds);
+                self.sync_chat_clock_timer(turn)?;
             }
             ColonyCommand::MoveNode { source, target } => {
                 let outcome = self.try_move_colony_node(source, target, turn)?;

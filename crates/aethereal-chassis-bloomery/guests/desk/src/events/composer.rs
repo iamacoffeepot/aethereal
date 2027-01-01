@@ -149,6 +149,7 @@ impl Desk {
         }
 
         if self.try_local_slash_command(turn)? {
+            self.sync_chat_clock_timer(turn)?;
             return Ok(());
         }
 
@@ -167,6 +168,7 @@ impl Desk {
             self.wall_now_secs = now_secs;
             self.draft_doc = Document::default();
             let user_id = self.thread.asked(sent_text.clone(), attachments.clone(), now_secs);
+            self.sync_chat_clock_timer(turn)?;
             if let ActiveAgent::Draft(draft_id) = self.active_agent {
                 return self.submit_to_draft(draft_id, user_id, &sent_text, attachments, recording_media, turn);
             }
@@ -178,6 +180,7 @@ impl Desk {
                 Err(refused) => {
                     self.thread.notice(text!("**This desk cannot open a session:** {refused}"), now_secs);
                     self.state.settle();
+                    self.sync_chat_clock_timer(turn)?;
                     return Ok(());
                 }
             };
