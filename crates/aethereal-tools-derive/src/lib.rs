@@ -16,7 +16,7 @@ use syn::{DeriveInput, ItemImpl, parse_macro_input};
 /// Attributes on the type:
 /// - `#[tool(output = OutType)]` (required): the tool's output type (`ToolOutput`).
 /// - `#[tool(name = "tool_name")]` (optional): overrides the default `snake_case` name of the type.
-/// - `#[tool(doc = "...")]` (optional): overrides the type's `///` doc comments for `ToolSpec::DOC`.
+/// - `#[tool(doc = ...)]` (optional): overrides the type's `///` doc comments for `ToolSpec::DOC` (string literal or `&'static str` constant expression).
 /// - `#[tool(input = InType)]` (optional): overrides `type Input = Self`.
 #[proc_macro_derive(ToolSpec, attributes(tool))]
 pub fn derive_tool_spec(input: TokenStream) -> TokenStream {

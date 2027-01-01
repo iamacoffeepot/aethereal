@@ -14,7 +14,7 @@ use crate::submit::{FilePatch, apply_edits_and_resolve_crate_dir, clean_non_empt
 use aethereal_bloomery_build::{BuildGraph, BuildStatus as SabiBuildStatus};
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Blob, Ref, Seq, Symbol};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_program::{FaultError, program};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, OwnedBranch};
 use aethereal_data::{KindName, Plain, Str, text};
@@ -93,20 +93,14 @@ pub struct BuildStatus {
 }
 
 /// `request_build`, offered to an agent as a program: it calls the engine's tool, which journals the request.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct RequestBuildProgram;
-
-impl Program for RequestBuildProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.build.request_build");
-    const DOC: &'static str = RequestBuild::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = RequestBuild;
-    type Result = BuildQueued;
-
-    async fn run(&self, input: &RequestBuild, env: &mut Env<Self::Mode>) -> Result<BuildQueued, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
+#[program(
+    name = "bloomery.build.request_build",
+    effects = CallToolRequest,
+    doc = RequestBuild::DOC,
+    as = RequestBuildProgram,
+)]
+pub async fn request_build(input: &RequestBuild, env: &mut Env<_>) -> Result<BuildQueued, FaultError> {
+    Ok(env.call_typed(input).await?)
 }
 
 /// The input of `wait_for_build`: block until `build` completes or fails, or `timeout_millis` elapses.
@@ -128,37 +122,25 @@ pub struct WaitForBuild {
 
 /// `wait_for_build`, offered to an agent as a program: it calls the engine's tool, which holds the reply until the
 /// build completes, fails, or times out.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct WaitForBuildProgram;
-
-impl Program for WaitForBuildProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.build.wait_for_build");
-    const DOC: &'static str = WaitForBuild::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = WaitForBuild;
-    type Result = BuildSnapshot;
-
-    async fn run(&self, input: &WaitForBuild, env: &mut Env<Self::Mode>) -> Result<BuildSnapshot, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
+#[program(
+    name = "bloomery.build.wait_for_build",
+    effects = CallToolRequest,
+    doc = WaitForBuild::DOC,
+    as = WaitForBuildProgram,
+)]
+pub async fn wait_for_build(input: &WaitForBuild, env: &mut Env<_>) -> Result<BuildSnapshot, FaultError> {
+    Ok(env.call_typed(input).await?)
 }
 
 /// `build_status`, offered to an agent as a program: it calls the engine's tool, which asks `BuildView`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct BuildStatusProgram;
-
-impl Program for BuildStatusProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.build.build_status");
-    const DOC: &'static str = BuildStatus::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = BuildStatus;
-    type Result = BuildSnapshot;
-
-    async fn run(&self, input: &BuildStatus, env: &mut Env<Self::Mode>) -> Result<BuildSnapshot, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
+#[program(
+    name = "bloomery.build.build_status",
+    effects = CallToolRequest,
+    doc = BuildStatus::DOC,
+    as = BuildStatusProgram,
+)]
+pub async fn build_status(input: &BuildStatus, env: &mut Env<_>) -> Result<BuildSnapshot, FaultError> {
+    Ok(env.call_typed(input).await?)
 }
 
 /// Which commit a deploy makes live: a source head, read as the commit it points at, or a commit named outright.
@@ -320,127 +302,120 @@ pub struct BuildCrateOutput {
     pub outcome: BuildCrateOutcome,
 }
 
-/// General pure Sabi `build` program keyed by `(tree_hash, crate)` in `Journal` (`bloomery.build.build`).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct BuildProgram;
-
-impl Program for BuildProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.build.build");
-    const DOC: &'static str = "Apply inline `edits` (`[]` for none), commit onto `branch` (`\"Owned\"` or `{\"Named\": \"...\"}`), and compile `crate_dir` (`\"AutoDetect\"` or `{\"CrateDir\": \"...\"}`) via Sabi with `timeout` (`\"Default\"` or `{\"Millis\": ...}`). Keyed by `(tree_hash, crate)` in `Journal`: returns an immediate `cached: true` hit with the compiled `.wasm` blob when that exact tree and crate already built cleanly (including after branch reverts), otherwise compiles and waits for completion. Never mutates `engine/main` or enqueues a review patch.";
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = BuildCrate;
-    type Result = BuildCrateOutput;
-
-    async fn run(&self, input: &BuildCrate, env: &mut Env<Self::Mode>) -> Result<BuildCrateOutput, FaultError> {
-        let owned = env.read(input.owned_branch).await?;
-        let branch_str = match &input.branch {
-            BuildBranch::Named(explicit) => match clean_non_empty(explicit) {
-                Some(clean) => {
-                    let sym = Symbol::parse(clean.as_str())
-                        .map_err(|error| FaultError::new(text!("invalid branch `{clean}`: {error}")))?;
-                    owned.check_write(sym).map_err(FaultError::new)?;
-                    clean
-                }
-                None => Str::copy_str(owned.branch.as_str()),
-            },
-            BuildBranch::Owned => Str::copy_str(owned.branch.as_str()),
-        };
-
-        let explicit_crate_dir = match &input.crate_dir {
-            BuildCrateTarget::CrateDir(dir) => Some(dir),
-            BuildCrateTarget::AutoDetect => None,
-        };
-        let inline_edits = (!input.edits.is_empty()).then_some(input.edits.as_slice());
-        let (current_tree, edits_applied, crate_dir) =
-            apply_edits_and_resolve_crate_dir(input.tree, inline_edits, explicit_crate_dir, owned, env).await?;
-
-        let commit_req = CommitWorkspace {
-            branch: branch_str,
-            tree: current_tree,
-            message: text!("Build {}", crate_dir_leaf(&crate_dir)),
-            owned_branch: Some(owned),
-        };
-        let committed: WorkspaceCommitted = env.call_typed(&commit_req).await?;
-
-        let plan_req = PlanCrateGraph { tree: committed.tree, crate_dir: crate_dir.clone() };
-        let graph: BuildGraph = env.call_typed(&plan_req).await?;
-        let target = graph.target.clone();
-
-        let cache_query =
-            BuildStatus { query: BuildQuery::CompletedForTree { tree: committed.tree, target: target.clone() } };
-        let cached_snapshot: BuildSnapshot = env.call_typed(&cache_query).await?;
-        if let Some(entry) = cached_snapshot.ended.into_iter().next_back()
-            && let SabiBuildStatus::Completed { wasm, cached_steps, ran_steps, diagnostics } = entry.record.status
-        {
-            return Ok(BuildCrateOutput {
-                new_tree: current_tree,
-                edits_applied,
-                crate_dir,
-                outcome: BuildCrateOutcome::Completed {
-                    commit: committed.commit,
-                    tree: committed.tree,
-                    changed: committed.changed,
-                    build: entry.build,
-                    target,
-                    wasm,
-                    cached: true,
-                    cached_steps,
-                    ran_steps,
-                    diagnostics: cap_diagnostics(diagnostics),
-                },
-            });
-        }
-
-        let build_req = RequestBuild { tree: committed.tree, graph };
-        let build = env.call_typed(&build_req).await?.build;
-        let timeout_millis = match input.timeout {
-            BuildTimeout::Default => None,
-            BuildTimeout::Millis(millis) => Some(millis),
-        };
-        let wait_req = WaitForBuild { build, timeout_millis };
-        let snapshot: BuildSnapshot = env.call_typed(&wait_req).await?;
-
-        let status = snapshot
-            .ended
-            .into_iter()
-            .chain(snapshot.active)
-            .chain(snapshot.queued)
-            .find(|entry| entry.build == build)
-            .map(|entry| entry.record.status);
-
-        let outcome = match status {
-            Some(SabiBuildStatus::Completed { wasm, cached_steps, ran_steps, diagnostics }) => {
-                BuildCrateOutcome::Completed {
-                    commit: committed.commit,
-                    tree: committed.tree,
-                    changed: committed.changed,
-                    build,
-                    target,
-                    wasm,
-                    cached: false,
-                    cached_steps,
-                    ran_steps,
-                    diagnostics: cap_diagnostics(diagnostics),
-                }
+/// Apply inline `edits` (`[]` for none), commit onto `branch` (`"Owned"` or `{"Named": "..."}`), and compile
+/// `crate_dir` (`"AutoDetect"` or `{"CrateDir": "..."}`) via Sabi with `timeout` (`"Default"` or `{"Millis": ...}`).
+/// Keyed by `(tree_hash, crate)` in `Journal`: returns an immediate `cached: true` hit with the compiled `.wasm` blob
+/// when that exact tree and crate already built cleanly (including after branch reverts), otherwise compiles and waits
+/// for completion. Never mutates `engine/main` or enqueues a review patch.
+#[program(name = "bloomery.build.build", effects = CallToolRequest, as = BuildProgram)]
+pub async fn build_crate(input: &BuildCrate, env: &mut Env<_>) -> Result<BuildCrateOutput, FaultError> {
+    let owned = env.read(input.owned_branch).await?;
+    let branch_str = match &input.branch {
+        BuildBranch::Named(explicit) => match clean_non_empty(explicit) {
+            Some(clean) => {
+                let sym = Symbol::parse(clean.as_str())
+                    .map_err(|error| FaultError::new(text!("invalid branch `{clean}`: {error}")))?;
+                owned.check_write(sym).map_err(FaultError::new)?;
+                clean
             }
-            Some(SabiBuildStatus::Failed { failed_crate, detail, diagnostics }) => BuildCrateOutcome::Failed {
+            None => Str::copy_str(owned.branch.as_str()),
+        },
+        BuildBranch::Owned => Str::copy_str(owned.branch.as_str()),
+    };
+
+    let explicit_crate_dir = match &input.crate_dir {
+        BuildCrateTarget::CrateDir(dir) => Some(dir),
+        BuildCrateTarget::AutoDetect => None,
+    };
+    let inline_edits = (!input.edits.is_empty()).then_some(input.edits.as_slice());
+    let (current_tree, edits_applied, crate_dir) =
+        apply_edits_and_resolve_crate_dir(input.tree, inline_edits, explicit_crate_dir, owned, env).await?;
+
+    let commit_req = CommitWorkspace {
+        branch: branch_str,
+        tree: current_tree,
+        message: text!("Build {}", crate_dir_leaf(&crate_dir)),
+        owned_branch: Some(owned),
+    };
+    let committed: WorkspaceCommitted = env.call_typed(&commit_req).await?;
+
+    let plan_req = PlanCrateGraph { tree: committed.tree, crate_dir: crate_dir.clone() };
+    let graph: BuildGraph = env.call_typed(&plan_req).await?;
+    let target = graph.target.clone();
+
+    let cache_query =
+        BuildStatus { query: BuildQuery::CompletedForTree { tree: committed.tree, target: target.clone() } };
+    let cached_snapshot: BuildSnapshot = env.call_typed(&cache_query).await?;
+    if let Some(entry) = cached_snapshot.ended.into_iter().next_back()
+        && let SabiBuildStatus::Completed { wasm, cached_steps, ran_steps, diagnostics } = entry.record.status
+    {
+        return Ok(BuildCrateOutput {
+            new_tree: current_tree,
+            edits_applied,
+            crate_dir,
+            outcome: BuildCrateOutcome::Completed {
                 commit: committed.commit,
                 tree: committed.tree,
                 changed: committed.changed,
-                build,
-                failed_crate,
-                detail,
+                build: entry.build,
+                target,
+                wasm,
+                cached: true,
+                cached_steps,
+                ran_steps,
                 diagnostics: cap_diagnostics(diagnostics),
             },
-            Some(SabiBuildStatus::Running) | None => BuildCrateOutcome::TimedOut {
+        });
+    }
+
+    let build_req = RequestBuild { tree: committed.tree, graph };
+    let build = env.call_typed(&build_req).await?.build;
+    let timeout_millis = match input.timeout {
+        BuildTimeout::Default => None,
+        BuildTimeout::Millis(millis) => Some(millis),
+    };
+    let wait_req = WaitForBuild { build, timeout_millis };
+    let snapshot: BuildSnapshot = env.call_typed(&wait_req).await?;
+
+    let status = snapshot
+        .ended
+        .into_iter()
+        .chain(snapshot.active)
+        .chain(snapshot.queued)
+        .find(|entry| entry.build == build)
+        .map(|entry| entry.record.status);
+
+    let outcome = match status {
+        Some(SabiBuildStatus::Completed { wasm, cached_steps, ran_steps, diagnostics }) => {
+            BuildCrateOutcome::Completed {
                 commit: committed.commit,
                 tree: committed.tree,
                 changed: committed.changed,
                 build,
-            },
-        };
+                target,
+                wasm,
+                cached: false,
+                cached_steps,
+                ran_steps,
+                diagnostics: cap_diagnostics(diagnostics),
+            }
+        }
+        Some(SabiBuildStatus::Failed { failed_crate, detail, diagnostics }) => BuildCrateOutcome::Failed {
+            commit: committed.commit,
+            tree: committed.tree,
+            changed: committed.changed,
+            build,
+            failed_crate,
+            detail,
+            diagnostics: cap_diagnostics(diagnostics),
+        },
+        Some(SabiBuildStatus::Running) | None => BuildCrateOutcome::TimedOut {
+            commit: committed.commit,
+            tree: committed.tree,
+            changed: committed.changed,
+            build,
+        },
+    };
 
-        Ok(BuildCrateOutput { new_tree: current_tree, edits_applied, crate_dir, outcome })
-    }
+    Ok(BuildCrateOutput { new_tree: current_tree, edits_applied, crate_dir, outcome })
 }

@@ -8,7 +8,7 @@ use crate::build::{BuildPublished, DeployTarget, PlanCrateGraph, PublishBuild, R
 use aethereal_bloomery_build::BuildStatus;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Ref, Seq};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_program::{FaultError, program};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_data::{KindName, Plain, Str, text};
 use aethereal_ui::{ListScreens, PinLayer, PinName, PinScreen, PinnedScreen};
@@ -85,106 +85,92 @@ pub enum CrateDeployed {
     TimedOut { commit: Ref<Commit>, tree: Ref<Tree>, changed: bool, build: Seq },
 }
 
-/// `deploy_crate`, offered to an agent as a compound program composing commit, plan, build, wait, publish, and optional
-/// board pinning in one tool call.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DeployCrateProgram;
+/// Commits the workspace onto `branch`, plans `crate_dir` as a guest crate graph, builds it through Sabi, waits for
+/// the build to settle, publishes the linked module live (moving `engine/deployed`, and `engine/main` when `promote`
+/// is true), and optionally pins a screen on the board when `pin` is set — all in one call. If `pin.kind` is omitted
+/// and the module exports a single actor kind, that kind is pinned automatically; if a screen with the same `pin.name`
+/// and kind is already pinned, its live actor upgraded in place during publish and `pin_screen` is skipped. When Sabi
+/// compilation fails, nothing is published and `BuildFailed` returns the exact `failed_crate`, `detail`, and compiler
+/// `diagnostics` so you can fix the code and call `deploy_crate` again.
+#[program(name = "bloomery.build.deploy_crate", effects = CallToolRequest, as = DeployCrateProgram)]
+pub async fn deploy_crate(input: &DeployCrate, env: &mut Env<_>) -> Result<CrateDeployed, FaultError> {
+    let message = input
+        .message
+        .clone()
+        .filter(|message| !message.is_empty())
+        .unwrap_or_else(|| text!("deploy {}", input.crate_dir));
+    let committed: WorkspaceCommitted = env
+        .call_typed(&CommitWorkspace { branch: input.branch.clone(), tree: input.tree, message, owned_branch: None })
+        .await?;
+    let graph = env.call_typed(&PlanCrateGraph { tree: committed.tree, crate_dir: input.crate_dir.clone() }).await?;
+    let queued = env.call_typed(&RequestBuild { tree: committed.tree, graph }).await?;
+    let snapshot = env.call_typed(&WaitForBuild { build: queued.build, timeout_millis: input.timeout_millis }).await?;
 
-impl Program for DeployCrateProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.build.deploy_crate");
-    const DOC: &'static str = "Commits the workspace onto `branch`, plans `crate_dir` as a guest crate graph, builds                                it through Sabi, waits for the build to settle, publishes the linked module live                                (moving `engine/deployed`, and `engine/main` when `promote` is true), and optionally                                pins a screen on the board when `pin` is set — all in one call. If `pin.kind` is                                omitted and the module exports a single actor kind, that kind is pinned automatically;                                if a screen with the same `pin.name` and kind is already pinned, its live actor                                upgraded in place during publish and `pin_screen` is skipped. When Sabi compilation                                fails, nothing is published and `BuildFailed` returns the exact `failed_crate`,                                `detail`, and compiler `diagnostics` so you can fix the code and call `deploy_crate`                                again.";
+    let status = snapshot
+        .ended
+        .into_iter()
+        .chain(snapshot.active)
+        .chain(snapshot.queued)
+        .find(|entry| entry.build == queued.build)
+        .map(|entry| entry.record.status);
 
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = DeployCrate;
-    type Result = CrateDeployed;
+    let (cached_steps, ran_steps, diagnostics) = match status {
+        Some(BuildStatus::Completed { cached_steps, ran_steps, diagnostics, .. }) => {
+            (cached_steps, ran_steps, cap_diagnostics(diagnostics))
+        }
+        Some(BuildStatus::Failed { failed_crate, detail, diagnostics }) => {
+            return Ok(CrateDeployed::BuildFailed {
+                commit: committed.commit,
+                tree: committed.tree,
+                changed: committed.changed,
+                build: queued.build,
+                failed_crate,
+                detail,
+                diagnostics: cap_diagnostics(diagnostics),
+            });
+        }
+        Some(BuildStatus::Running) | None => {
+            return Ok(CrateDeployed::TimedOut {
+                commit: committed.commit,
+                tree: committed.tree,
+                changed: committed.changed,
+                build: queued.build,
+            });
+        }
+    };
 
-    async fn run(&self, input: &DeployCrate, env: &mut Env<Self::Mode>) -> Result<CrateDeployed, FaultError> {
-        let message = input
-            .message
-            .clone()
-            .filter(|message| !message.is_empty())
-            .unwrap_or_else(|| text!("deploy {}", input.crate_dir));
-        let committed: WorkspaceCommitted = env
-            .call_typed(&CommitWorkspace {
-                branch: input.branch.clone(),
-                tree: input.tree,
-                message,
-                owned_branch: None,
-            })
-            .await?;
-        let graph =
-            env.call_typed(&PlanCrateGraph { tree: committed.tree, crate_dir: input.crate_dir.clone() }).await?;
-        let queued = env.call_typed(&RequestBuild { tree: committed.tree, graph }).await?;
-        let snapshot =
-            env.call_typed(&WaitForBuild { build: queued.build, timeout_millis: input.timeout_millis }).await?;
-
-        let status = snapshot
-            .ended
-            .into_iter()
-            .chain(snapshot.active)
-            .chain(snapshot.queued)
-            .find(|entry| entry.build == queued.build)
-            .map(|entry| entry.record.status);
-
-        let (cached_steps, ran_steps, diagnostics) = match status {
-            Some(BuildStatus::Completed { cached_steps, ran_steps, diagnostics, .. }) => {
-                (cached_steps, ran_steps, cap_diagnostics(diagnostics))
-            }
-            Some(BuildStatus::Failed { failed_crate, detail, diagnostics }) => {
-                return Ok(CrateDeployed::BuildFailed {
-                    commit: committed.commit,
-                    tree: committed.tree,
-                    changed: committed.changed,
-                    build: queued.build,
-                    failed_crate,
-                    detail,
-                    diagnostics: cap_diagnostics(diagnostics),
-                });
-            }
-            Some(BuildStatus::Running) | None => {
-                return Ok(CrateDeployed::TimedOut {
-                    commit: committed.commit,
-                    tree: committed.tree,
-                    changed: committed.changed,
-                    build: queued.build,
-                });
-            }
-        };
-
-        let published = env
-            .call_typed(&PublishBuild {
-                target: DeployTarget::Commit(committed.commit),
-                builds: vec![queued.build],
-                promote: input.promote.unwrap_or(false),
-            })
-            .await?;
-
-        let pinned = if let Some(pin) = &input.pin {
-            let kind = resolve_pin_kind(pin, &published.kinds)?;
-            let listed = env.call_typed(&ListScreens).await?;
-            if let Some(existing) =
-                listed.screens.into_iter().find(|screen| screen.name == pin.name && screen.kind == kind)
-            {
-                Some(existing)
-            } else {
-                Some(env.call_typed(&PinScreen { name: pin.name.clone(), kind, layer: pin.layer, at: pin.at }).await?)
-            }
-        } else {
-            None
-        };
-
-        Ok(CrateDeployed::Published {
-            commit: committed.commit,
-            tree: committed.tree,
-            changed: committed.changed,
-            build: queued.build,
-            cached_steps,
-            ran_steps,
-            diagnostics,
-            published,
-            pinned,
+    let published = env
+        .call_typed(&PublishBuild {
+            target: DeployTarget::Commit(committed.commit),
+            builds: vec![queued.build],
+            promote: input.promote.unwrap_or(false),
         })
-    }
+        .await?;
+
+    let pinned = if let Some(pin) = &input.pin {
+        let kind = resolve_pin_kind(pin, &published.kinds)?;
+        let listed = env.call_typed(&ListScreens).await?;
+        if let Some(existing) = listed.screens.into_iter().find(|screen| screen.name == pin.name && screen.kind == kind)
+        {
+            Some(existing)
+        } else {
+            Some(env.call_typed(&PinScreen { name: pin.name.clone(), kind, layer: pin.layer, at: pin.at }).await?)
+        }
+    } else {
+        None
+    };
+
+    Ok(CrateDeployed::Published {
+        commit: committed.commit,
+        tree: committed.tree,
+        changed: committed.changed,
+        build: queued.build,
+        cached_steps,
+        ran_steps,
+        diagnostics,
+        published,
+        pinned,
+    })
 }
 
 /// Resolves the actor kind to pin: `pin.kind` when supplied, or the single kind exported by the published module.

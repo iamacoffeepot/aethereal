@@ -5,7 +5,7 @@ use crate::build::{PlanCrateGraph, RequestBuild, WaitForBuild};
 use aethereal_bloomery_build::BuildStatus;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Ref, Seq, StageId};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_program::{Env, Sampled, program};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_tree::programs::{EditFileInput, edit_file_in, find_enclosing_crate_dir};
 use aethereal_data::{Plain, Str};
@@ -75,30 +75,19 @@ pub struct SteeredEditFileOutput {
     pub steering_card: Option<Str>,
 }
 
-/// Composite `edit_file` program that applies the Merkle tree edit identically to `EditFile` and, when Workspace
-/// Preferences selects `Per-Edit` Sabi steering, runs an opportunistic Sabi check on the enclosing Rust crate.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SteeredEditFileProgram;
+/// Edit a workspace file (`Write`, `Replace`, `ReplaceLines`, `Batch`, `Move`, `Delete`). Prefer `edit_and_preview` to
+/// edit, build, and queue in one call.
+#[program(name = "bloomery.tree.steered_edit_file", effects = CallToolRequest, as = SteeredEditFileProgram)]
+pub async fn steered_edit_file(input: &EditFileInput, env: &mut Env<_>) -> Result<SteeredEditFileOutput, FaultError> {
+    let edited = edit_file_in(env, input).await?;
+    let steering_card = maybe_steer_rust_edit(env, edited.new_tree, input.path.as_str()).await;
 
-impl Program for SteeredEditFileProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.tree.steered_edit_file");
-    const DOC: &'static str = "Edit a workspace file (`Write`, `Replace`, `ReplaceLines`, `Batch`, `Move`,                                `Delete`). Prefer `edit_and_preview` to edit, build, and queue in one call.";
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = EditFileInput;
-    type Result = SteeredEditFileOutput;
-
-    async fn run(&self, input: &EditFileInput, env: &mut Env<Self::Mode>) -> Result<SteeredEditFileOutput, FaultError> {
-        let edited = edit_file_in(env, input).await?;
-        let steering_card = maybe_steer_rust_edit(env, edited.new_tree, input.path.as_str()).await;
-
-        Ok(SteeredEditFileOutput {
-            new_tree: edited.new_tree,
-            bytes_written: edited.bytes_written,
-            total_lines: edited.total_lines,
-            steering_card,
-        })
-    }
+    Ok(SteeredEditFileOutput {
+        new_tree: edited.new_tree,
+        bytes_written: edited.bytes_written,
+        total_lines: edited.total_lines,
+        steering_card,
+    })
 }
 
 async fn maybe_steer_rust_edit(

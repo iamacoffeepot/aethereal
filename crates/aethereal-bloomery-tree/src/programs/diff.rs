@@ -6,7 +6,7 @@ use super::{BLOB_BATCH_SIZE, EntryKind, fault, text_blob};
 use crate::diff::child;
 use crate::{MemoryError, Node, Tree, TreeChange, TreePath, TreeRead, diff, lookup};
 use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramMode, ProgramName, Pure};
+use aethereal_bloomery_program::{Env, FaultError, ProgramMode, program};
 use aethereal_data::{Plain, Str};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -82,38 +82,22 @@ pub struct DiffTreesOutput {
     pub truncated: bool,
 }
 
-/// What changed from one tree to another (ADR-0068 §6).
-///
-/// Runs the $O(\text{changed directories})$ Merkle walk first (skipping identical subtrees in one comparison without
-/// reading any blobs), then—when `include_patch` is enabled—batch-fetches only the changed file blobs to compute
-/// unified line diffs within `max_patch_bytes`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DiffTrees;
-
-impl Program for DiffTrees {
-    const NAME: ProgramName = ProgramName::new("bloomery.tree.diff_trees");
-    const DOC: &'static str = "Compares two trees (the session's baseline and current workspace), returning each \
-                               added, modified, or removed path with its kind, added/removed line counts, and unified \
-                               line diff hunks (bounded by `max_patch_bytes`, default 32 KiB). Pass optional `path` \
-                               to scope to one file or subtree, `include_patch: false` for a fast path-only summary, \
-                               and `context_lines` (default 3).";
-
-    type Mode = Pure;
-    type Input = DiffTreesInput;
-    type Result = DiffTreesOutput;
-
-    async fn run(&self, input: &DiffTreesInput, env: &mut Env) -> Result<DiffTreesOutput, FaultError> {
-        diff_trees_in(
-            env,
-            Some(input.base),
-            input.target,
-            input.path.as_ref(),
-            input.include_patch,
-            input.context_lines,
-            input.max_patch_bytes,
-        )
-        .await
-    }
+/// Compares two trees (the session's baseline and current workspace), returning each added, modified, or removed path
+/// with its kind, added/removed line counts, and unified line diff hunks (bounded by `max_patch_bytes`, default
+/// 32 KiB). Pass optional `path` to scope to one file or subtree, `include_patch: false` for a fast path-only summary,
+/// and `context_lines` (default 3).
+#[program(name = "bloomery.tree.diff_trees")]
+pub async fn diff_trees(input: &DiffTreesInput, env: &mut Env<_>) -> Result<DiffTreesOutput, FaultError> {
+    diff_trees_in(
+        env,
+        Some(input.base),
+        input.target,
+        input.path.as_ref(),
+        input.include_patch,
+        input.context_lines,
+        input.max_patch_bytes,
+    )
+    .await
 }
 
 /// Compares `base` (`None` for a root commit with no parent) to `target`, returning changed paths and optional unified

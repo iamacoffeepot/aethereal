@@ -61,7 +61,7 @@ type SessionEnv = ReactorEnv<
 #[reactor(
     name = "bloomery.llm.session",
     doc = "Runs LLM sessions: asks their providers for turns and runs the tools the turns call.",
-    reads = (SessionView,),
+    reads = SessionView,
     emits = (
         Event<LlmTurnDispatched>,
         Event<LlmTurnReceived>,

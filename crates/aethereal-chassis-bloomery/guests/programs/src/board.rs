@@ -1,7 +1,7 @@
 //! Consolidated Screens management program (`manage_board`) offered to `Main` sessions (ADR-0059, ADR-0069).
 
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_program::program;
 use aethereal_data::{KindName, Plain};
 use aethereal_tools::Done;
 use aethereal_ui::{ListScreens, PinLayer, PinName, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen};
@@ -61,35 +61,25 @@ pub enum BoardOutput {
     Reordered(Done),
 }
 
-/// Consolidated Screens management program (`manage_board`): lists, pins, unpins, or reorders live board screens.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ManageBoardProgram;
+/// Manage live screens on the Studio board via `action`: `List` (read-only draw order),
+/// `Pin { name, kind, layer, at }`, `Unpin { name }`, or `Reorder { name, index, layer }`.
+#[program(name = "bloomery.board.manage_board", effects = CallToolRequest, as = ManageBoardProgram)]
+pub async fn manage_board(input: &ManageBoardInput, env: &mut Env<_>) -> Result<BoardOutput, FaultError> {
+    let output = match &input.action {
+        BoardAction::List => BoardOutput::Listed(env.call_typed(&ListScreens).await?),
+        BoardAction::Pin { name, kind, layer, at } => {
+            let req = PinScreen { name: name.clone(), kind: kind.clone(), layer: *layer, at: *at };
+            BoardOutput::Pinned(env.call_typed(&req).await?)
+        }
+        BoardAction::Unpin { name } => {
+            let req = UnpinScreen { name: name.clone() };
+            BoardOutput::Unpinned(env.call_typed(&req).await?)
+        }
+        BoardAction::Reorder { name, index, layer } => {
+            let req = ReorderScreen { name: name.clone(), index: *index, layer: *layer };
+            BoardOutput::Reordered(env.call_typed(&req).await?)
+        }
+    };
 
-impl Program for ManageBoardProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.board.manage_board");
-    const DOC: &'static str = "Manage live screens on the Studio board via `action`: `List` (read-only draw order),                                `Pin { name, kind, layer, at }`, `Unpin { name }`, or `Reorder { name, index, layer }`.";
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = ManageBoardInput;
-    type Result = BoardOutput;
-
-    async fn run(&self, input: &ManageBoardInput, env: &mut Env<Self::Mode>) -> Result<BoardOutput, FaultError> {
-        let output = match &input.action {
-            BoardAction::List => BoardOutput::Listed(env.call_typed(&ListScreens).await?),
-            BoardAction::Pin { name, kind, layer, at } => {
-                let req = PinScreen { name: name.clone(), kind: kind.clone(), layer: *layer, at: *at };
-                BoardOutput::Pinned(env.call_typed(&req).await?)
-            }
-            BoardAction::Unpin { name } => {
-                let req = UnpinScreen { name: name.clone() };
-                BoardOutput::Unpinned(env.call_typed(&req).await?)
-            }
-            BoardAction::Reorder { name, index, layer } => {
-                let req = ReorderScreen { name: name.clone(), index: *index, layer: *layer };
-                BoardOutput::Reordered(env.call_typed(&req).await?)
-            }
-        };
-
-        Ok(output)
-    }
+    Ok(output)
 }
