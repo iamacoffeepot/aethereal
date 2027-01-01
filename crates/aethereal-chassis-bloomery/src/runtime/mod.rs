@@ -71,6 +71,7 @@ mod data;
 #[cfg(test)]
 mod desk_reactor;
 pub mod git;
+mod placing;
 pub mod proof;
 pub mod queue;
 pub mod reactors;

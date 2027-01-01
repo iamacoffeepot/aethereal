@@ -44,7 +44,7 @@ Bloomery compiles Rust guest crates into `wasm32-unknown-unknown` modules entire
 Deploying a commit executes in three strict phases:
 1. **Coherence:** Verify every named build completed against the exact tree of the target commit (and that `engine/main` is an ancestor when `promote` is set). A deploy naming no builds against `engine/upstream` uses the release's pre-bundled `.wasm` modules directly with zero compilation.
 2. **Atomic `Library` swap:** Read all target `.wasm` blobs from the journal and submit them to `Library` as one `PublishBytes` group (ADR-0054). If any module fails validation or a live actor refuses migration, the entire swap aborts and no journal head moves.
-3. **Durable head record:** Only after `Library` answers `Published` does `SourceTools` append one journal batch recording `BuildDeployed` and moving `engine/deployed` (and `engine/main` when `promote` is true).
+3. **Durable head record:** Only after `Library` answers `Published` does `SourceTools` append one journal batch recording `BuildDeployed` and moving `engine/deployed` (and `engine/main` when `promote` is true and it has not moved since the coherence check).
 
 ### 2.5 Git Smart HTTP Remote Sync (`GitBridge`)
 - Any syncable branch head (`engine/main`, `branch/*`) can optionally bind to a Smart HTTP Git remote (`GitRemoteConfig`, persisted via `GitRemoteConfigured` / `GitRemoteRemoved` / `GitSynced`) and pull/push directly through `aethereal-bloomery-tree::git::remote` (`git-http`) with zero external `git` binary.

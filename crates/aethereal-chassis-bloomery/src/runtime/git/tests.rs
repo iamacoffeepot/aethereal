@@ -6,8 +6,8 @@ use super::GitBridge;
 use aethereal_actor::{Actor, ActorRef, Answered, Declared, Root, Services, Table};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, BYTES_PER_WRITTEN, Batch, Blob, Cause, EntriesRead, Entry, Head, Journal,
-    JournalConfig, ReadArtifact, ReadEntries, Ref, Seq, Symbol, Vault,
+    Append, Appended, ArtifactRead, BYTES_PER_WRITTEN, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs,
+    Journal, JournalConfig, ReadArtifact, ReadEntries, Ref, Seq, Symbol, Vault,
 };
 use aethereal_bloomery_stage::{
     ConfigureGitRemote, GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitRemoteRemoved, GitRemoteStatus,
@@ -15,7 +15,7 @@ use aethereal_bloomery_stage::{
     StageBusCommand, StageBusConfig, StageGitAction, StageGitPhase, StageHubSnapshot,
 };
 use aethereal_bloomery_tree::git::pack::{GitLinkPolicy, PackLimits, decode_pack, export_pack_range};
-use aethereal_bloomery_tree::git::remote::{GitRemote, GitRemoteConfig as RemoteActorConfig};
+use aethereal_bloomery_tree::git::remote::{FetchedGit, GitRemote, GitRemoteConfig as RemoteActorConfig};
 use aethereal_bloomery_tree::git::wire::{
     MAX_DATA_BYTES, PktLine, Service, read_pkt_line, write_flush, write_pkt_line,
 };
@@ -285,10 +285,15 @@ struct ScriptedServer {
 
 impl ScriptedServer {
     fn deliver(&mut self, rig: &mut GitRig, records: &[Record]) -> Result<(), Unheard> {
-        let bytes = rig.harness.put(Record::encode_all(records))?;
-        rig.harness.tell(self.wire, &Deliver { bytes })?;
+        self.hand(rig, records)?;
         rig.settle();
         Ok(())
+    }
+
+    /// Hands the engine `records` and runs nothing, so a test may meet what they set going on its way.
+    fn hand(&mut self, rig: &mut GitRig, records: &[Record]) -> Result<(), Unheard> {
+        let bytes = rig.harness.put(Record::encode_all(records))?;
+        rig.harness.tell(self.wire, &Deliver { bytes })
     }
 
     fn written(&mut self, rig: &mut GitRig) -> Result<Vec<u8>, Unheard> {
@@ -320,11 +325,16 @@ impl ScriptedServer {
     }
 
     fn respond(&mut self, rig: &mut GitRig, content_type: &str, body: &[u8]) -> Result<(), Unheard> {
-        let head = format!("HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\r\n", body.len());
-        let response = [head.as_bytes(), body].concat();
-        let records: Vec<Record> = response.chunks(RECORD_BYTES).map(|chunk| Record::Data(chunk.to_vec())).collect();
-        self.deliver(rig, &records)
+        self.deliver(rig, &response(content_type, body))
     }
+}
+
+/// The records of a whole HTTP response of `body`.
+fn response(content_type: &str, body: &[u8]) -> Vec<Record> {
+    let head = format!("HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\r\n", body.len());
+    let response = [head.as_bytes(), body].concat();
+
+    response.chunks(RECORD_BYTES).map(|chunk| Record::Data(chunk.to_vec())).collect()
 }
 
 fn advertisement(service: Service, refs: &[(GitOid, &str)], capabilities: &str) -> Vec<u8> {
@@ -387,6 +397,12 @@ fn pkt_lines(mut bytes: &[u8]) -> (Vec<Vec<u8>>, &[u8]) {
 }
 
 fn serve_upload(rig: &mut GitRig, ref_name: &str, tip_oid: GitOid, pack: &[u8]) -> Result<(), Unheard> {
+    let mut server = serve_upload_request(rig, ref_name, tip_oid)?;
+    server.respond(rig, Service::UploadPack.result_content_type(), &upload_pack_body(pack))
+}
+
+/// Serves a fetch as far as its `git-upload-pack` request, whose answer the remote still owes.
+fn serve_upload_request(rig: &mut GitRig, ref_name: &str, tip_oid: GitOid) -> Result<ScriptedServer, Unheard> {
     let mut server = rig.accept()?;
     let get = server.request(rig)?;
     assert_eq!(get.line, "GET /owner/ichor.git/info/refs?service=git-upload-pack HTTP/1.1");
@@ -397,8 +413,7 @@ fn serve_upload(rig: &mut GitRig, ref_name: &str, tip_oid: GitOid, pack: &[u8]) 
     let post = server.request(rig)?;
     assert_eq!(post.line, "POST /owner/ichor.git/git-upload-pack HTTP/1.1");
     assert_eq!(post.header("authorization"), Some("Bearer ghp_ichor_secret_token_987654"));
-    server.respond(rig, Service::UploadPack.result_content_type(), &upload_pack_body(pack))?;
-    Ok(())
+    Ok(server)
 }
 
 fn serve_receive(rig: &mut GitRig, ref_name: &str, existing_oid: Option<GitOid>) -> Result<(String, Vec<u8>), Unheard> {
@@ -965,6 +980,115 @@ fn entries_after_one_waiting_on_its_schema_fold_behind_it() -> Result<(), Unhear
     let after_sync = rig.call_tool(&GitRemoteStatus { head: Str::from_static("project/synced") })?;
     let remote = after_sync.expect("status answers").remote.expect("the configured remote stands");
     assert_eq!(remote.last_bloomery_commit, Some(commit), "the sync is folded");
+
+    Ok(())
+}
+
+/// The head the tests below pull and push.
+const SYNCED_HEAD: &str = "project/synced";
+
+/// A rig whose [`SYNCED_HEAD`] follows the remote's `main`, pushing as Ada Lovelace.
+fn synced_rig() -> Result<GitRig, Unheard> {
+    let mut rig = GitRig::new()?;
+    let configured = rig.call_tool(&ConfigureGitRemote {
+        head: Str::from_static(SYNCED_HEAD),
+        url: Str::from_static(REPO_URL),
+        remote_branch: Str::from_static("main"),
+        secret_name: Some(Str::from_static(SECRET_NAME)),
+        author_name: Str::from_static("Ada Lovelace"),
+        author_email: Str::from_static("ada@example.com"),
+        link_policy: GitLinkPolicy::Refuse,
+    })?;
+    assert!(configured.is_ok(), "{configured:?}");
+
+    Ok(rig)
+}
+
+/// Pulls [`SYNCED_HEAD`], whose remote serves `pack` at `tip_oid`.
+fn pull(
+    rig: &mut GitRig,
+    tip_oid: GitOid,
+    pack: &[u8],
+    fast_forward_only: bool,
+) -> Result<Result<GitPullOutcome, Str>, Unheard> {
+    let asked = rig.ask_tool(&PullGitRemote { head: Str::from_static(SYNCED_HEAD), fast_forward_only })?;
+    serve_upload(rig, MAIN_REF, tip_oid, pack)?;
+    rig.settle();
+
+    rig.decode_tool_answer::<PullGitRemote>(asked)
+}
+
+/// Stages into `batch` a commit by `author` after `parents`, of the one file `file`.
+fn stage_commit(batch: &mut Batch, file: &str, parents: Vec<Ref<Commit>>, author: Option<&'static str>) -> Ref<Commit> {
+    let blob = batch.stage(&Blob(file.as_bytes().to_vec())).expect("blob");
+    let tree = batch.stage(&Tree::new(BTreeMap::from([(name(file), Node::File(blob))]))).expect("tree");
+    let commit =
+        Commit { tree, parents, message: Str::from_static("A change\n"), author: author.map(Str::from_static) };
+
+    batch.stage(&commit).expect("commit")
+}
+
+/// Commits `batch`, and [`SYNCED_HEAD`]'s move to `tip` with it.
+fn land(rig: &mut GitRig, mut batch: Batch, tip: Ref<Commit>) -> Result<(), Unheard> {
+    let moved = Head::<Commit>::new(Symbol::new(SYNCED_HEAD)).move_to(tip).into_event();
+    batch.event(&moved, Cause::Seed).expect("head move");
+    rig.commit_batch(&batch)?;
+
+    Ok(())
+}
+
+/// A commit by Ada after `parents`, of the one file `file`, in the remote's `store`.
+fn remote_commit(store: &mut MemoryStore, file: &str, parents: Vec<Ref<Commit>>) -> Ref<Commit> {
+    let blob = store.write_blob(&Blob(file.as_bytes().to_vec())).expect("blob");
+    let tree = store.write_tree(&Tree::new(BTreeMap::from([(name(file), Node::File(blob))]))).expect("tree");
+    let author = Some(Str::from_static("Ada Lovelace <ada@example.com>"));
+    let commit = Commit { tree, parents, message: Str::from_static("Another's\n"), author };
+
+    store.write_commit(&commit).expect("commit")
+}
+
+#[test]
+fn a_commit_that_lands_while_a_pull_walks_stays_in_the_head() -> Result<(), Unheard> {
+    // Catches a pull appended over a commit that landed after it read the head, dropping it from the head's history.
+    let mut rig = synced_rig()?;
+    let (mut store, base, base_oid, base_pack) = make_single_commit_pack(&[("a.txt", b"a")], "Base\n");
+    assert!(pull(&mut rig, base_oid, &base_pack, true)?.expect("the base is pulled").updated);
+    let mut batch = Batch::new();
+    let local = (0..32).fold(base, |parent, _| stage_commit(&mut batch, "b.txt", vec![parent], None));
+    land(&mut rig, batch, local)?;
+    let remote = remote_commit(&mut store, "r.txt", vec![base]);
+    let remote_pack = export_pack_range(None, remote, None, RECORDED_AT_MILLIS, &store).expect("pack");
+
+    let pulling = rig.ask_tool(&PullGitRemote { head: Str::from_static(SYNCED_HEAD), fast_forward_only: false })?;
+    let mut server = serve_upload_request(&mut rig, MAIN_REF, remote_pack.tip_oid)?;
+    let body = upload_pack_body(&remote_pack.pack);
+    server.hand(&mut rig, &response(Service::UploadPack.result_content_type(), &body))?;
+    Steps::engine(rig.harness.host()).record_turns();
+    rig.harness.wait_until(|harness| {
+        harness.pump_one_blocking();
+        let is_fetched = harness.step_turns().iter().any(|turn| turn.read::<FetchedGit>().is_ok());
+
+        Ok(is_fetched.then_some(()))
+    })?;
+    let mut batch = Batch::new();
+    let landing = stage_commit(&mut batch, "l.txt", vec![local], None);
+    let moved = Head::<Commit>::new(Symbol::new(SYNCED_HEAD)).move_to(landing).into_event();
+    batch.event(&moved, Cause::Seed).expect("head move");
+    let journal = rig.harness.root::<Journal>();
+    let heading = rig.harness.ask(journal, &GetHead)?;
+    let Answered::Yes(HeadIs { head }) = rig.harness.answer(heading)? else {
+        panic!("the journal answers its head");
+    };
+    let batch = rig.harness.put(to_bytes(&batch).expect("batch encodes"))?;
+    let appending = rig.harness.ask(journal, &Append { expect_head: head, batch })?;
+    let appended = rig.harness.answer(appending)?;
+    assert!(matches!(appended, Answered::Yes(Appended::Committed { .. })), "{appended:?}");
+    assert!(!rig.harness.is_answered(&pulling), "the pull is still walking");
+    rig.settle();
+
+    let pulled = rig.decode_tool_answer::<PullGitRemote>(pulling)?.expect("the pull lands");
+    let merge = rig.read_artifact::<Commit>(pulled.bloomery_commit)?;
+    assert_eq!(merge.parents, [landing, remote], "the pull merges into the commit that landed");
 
     Ok(())
 }

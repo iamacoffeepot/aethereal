@@ -2,7 +2,7 @@
 
 use super::FoldError;
 use crate::{Entry, ErasedRef, Head, HeadMoved, Ref, Seq, Symbol};
-use aethereal_data::{Budget, Kind, KindId, KindKey, from_bytes};
+use aethereal_data::{Bound, Budget, Kind, KindId, KindKey, from_bytes};
 use alloc::collections::BTreeMap;
 use core::fmt;
 
@@ -10,10 +10,11 @@ use core::fmt;
 ///
 /// A head is keyed by its kind's key and its symbol, so heads of two kinds that share a symbol are two heads, and a
 /// head stays bound when its kind's layout changes under the same name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
 pub struct Heads {
     cursor: Seq,
-    bindings: BTreeMap<(KindKey, Symbol), ErasedRef>,
+    /// What each head is bound to, by its kind's key and then its symbol.
+    bindings: BTreeMap<KindKey, BTreeMap<Symbol, ErasedRef>>,
 }
 
 impl Heads {
@@ -21,6 +22,19 @@ impl Heads {
     #[must_use]
     pub const fn new() -> Self {
         Self { cursor: Seq::ZERO, bindings: BTreeMap::new() }
+    }
+
+    /// The heads `known` says, which hold every move up to the entry at `cursor`, as one who folded the log further
+    /// than that tells them: the entries after `cursor` are applied next. What `known` holds of a later move is applied
+    /// again from the log, so it may be as of any entry from `cursor` on.
+    #[must_use]
+    pub fn known(cursor: Seq, known: impl IntoIterator<Item = HeadMoved>) -> Self {
+        let mut heads = Self { cursor, bindings: BTreeMap::new() };
+        for moved in known {
+            heads.bind(moved);
+        }
+
+        heads
     }
 
     /// The position of the last entry applied.
@@ -36,7 +50,7 @@ impl Heads {
 
         if entry.kind_key == HeadMoved::KEY {
             let moved = read_move(seq, entry)?;
-            self.bindings.insert((moved.to.kind_key(), moved.symbol), moved.to);
+            self.bind(moved);
         }
 
         self.cursor = seq;
@@ -46,7 +60,7 @@ impl Heads {
     /// Where `head` points.
     #[must_use]
     pub fn get<K: Kind>(&self, head: &Head<K>) -> HeadBinding<K> {
-        let Some(&bound) = self.bindings.get(&(K::KEY, head.symbol())) else {
+        let Some(&bound) = self.bindings.get(&K::KEY).and_then(|bound| bound.get(&head.symbol())) else {
             return HeadBinding::Unset;
         };
 
@@ -55,6 +69,18 @@ impl Heads {
         } else {
             HeadBinding::PriorLayout(bound)
         }
+    }
+
+    /// Each head bound to an artifact in `K`'s layout, in the order of their symbols, and the artifact.
+    pub fn of_kind<K: Kind>(&self) -> impl Iterator<Item = (Symbol, Ref<K>)> + '_ {
+        let bound = self.bindings.get(&K::KEY).into_iter().flatten();
+
+        bound.filter_map(|(&symbol, bound)| Some((symbol, bound.typed::<K>()?)))
+    }
+
+    /// Binds the head `moved` names to where it points.
+    fn bind(&mut self, moved: HeadMoved) {
+        self.bindings.entry(moved.to.kind_key()).or_default().insert(moved.symbol, moved.to);
     }
 }
 
@@ -123,6 +149,7 @@ mod tests {
     use crate::samples::{Count, CountWide, Tally, entry, reference};
     use crate::{Cause, Symbol};
     use aethereal_data::{DecodeError, text, to_bytes};
+    use alloc::vec::Vec;
 
     /// The entry at `seq` that moves `head` to `target`.
     fn moved<K: Kind>(seq: u64, head: Head<K>, target: Ref<K>) -> Entry {
@@ -169,6 +196,28 @@ mod tests {
         let heads = folded(&[moved(1, Head::new(MAIN), reference::<Count>(b"count"))]);
         assert_eq!(heads.get(&Head::<Count>::new(Symbol::new("other"))), HeadBinding::Unset);
         assert_eq!(heads.get(&Head::<Tally>::new(MAIN)), HeadBinding::Unset);
+    }
+
+    #[test]
+    fn heads_known_as_of_an_entry_go_on_with_the_entries_after_it() {
+        // Catches known heads that start at the log's beginning, so the next entry is out of order, or that are kept over
+        // a later move, and a head of another kind or layout among those of one.
+        let (first, second) = (reference::<Count>(b"first"), reference::<Count>(b"second"));
+        let tally = reference::<Tally>(b"tally");
+        let other = Symbol::new("other");
+        let known = [
+            Head::<Count>::new(MAIN).move_to(first).into_event(),
+            Head::<Count>::new(other).move_to(first).into_event(),
+            Head::<Tally>::new(MAIN).move_to(tally).into_event(),
+        ];
+        let mut heads = Heads::known(Seq::new(4), known);
+
+        assert_eq!(heads.apply(&moved(5, Head::new(MAIN), second)), Ok(()));
+
+        assert_eq!(heads.cursor(), Seq::new(5));
+        assert_eq!(heads.of_kind::<Count>().collect::<Vec<_>>(), [(MAIN, second), (other, first)]);
+        assert_eq!(heads.of_kind::<Tally>().collect::<Vec<_>>(), [(MAIN, tally)]);
+        assert_eq!(heads.of_kind::<CountWide>().count(), 0);
     }
 
     #[test]

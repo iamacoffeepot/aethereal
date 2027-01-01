@@ -17,6 +17,7 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_reactor::{
     ReactorRootPhase, ReactorSet, ReactorSettings, ReactorsSnapshot, View, ViewDeploymentStatus, ViewRef,
+    ViewRuntimeStatus,
 };
 use aethereal_bloomery_tree::{Commit, Tree, TreePath};
 use aethereal_bloomery_views::{BuildView, GenesisView};
@@ -24,7 +25,7 @@ use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{FixedStr, Str, text, to_bytes};
-use aethereal_substrate::harness::{Harness, Steps as _, Unheard};
+use aethereal_substrate::harness::{Asked, Harness, Steps as _, Unheard};
 use aethereal_substrate::{EngineSettings, Host as _};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolOutput, ToolSpec, Toolbox, Tools};
 use std::collections::BTreeMap;
@@ -70,6 +71,13 @@ fn call_tool<S: ToolSpec>(
     harness: &mut Harness<Headless>,
     input: &S::Input,
 ) -> Result<Result<S::Output, Str>, Unheard> {
+    let asked = ask_tool::<S>(harness, input)?;
+
+    told::<S>(harness, asked)
+}
+
+/// Asks the tool `S` with `input`, and waits for nothing.
+fn ask_tool<S: ToolSpec>(harness: &mut Harness<Headless>, input: &S::Input) -> Result<Asked<Called>, Unheard> {
     let tools = harness.root::<Tools>();
     let revision = harness.wait_until(|harness| {
         let listed = harness.ask(tools, &ListTools)?;
@@ -79,8 +87,12 @@ fn call_tool<S: ToolSpec>(
         Ok(sheets.iter().any(|sheet| sheet.name.as_str() == S::NAME).then_some(revision))
     })?;
     let blob = harness.put(to_bytes(input)?)?;
-    let asked = harness
-        .ask(tools, &CallTool { tool: Str::from_static(S::NAME), input: blob, caller: Caller::Owner, revision })?;
+
+    harness.ask(tools, &CallTool { tool: Str::from_static(S::NAME), input: blob, caller: Caller::Owner, revision })
+}
+
+/// What the call `asked` of the tool `S` is answered.
+fn told<S: ToolSpec>(harness: &mut Harness<Headless>, asked: Asked<Called>) -> Result<Result<S::Output, Str>, Unheard> {
     let Answered::Yes(called) = harness.answer(asked)? else {
         panic!("Tools answers {}", S::NAME);
     };
@@ -183,26 +195,18 @@ fn wait_views_caught_up(harness: &mut Harness<Headless>) -> Result<ReactorsSnaps
     })
 }
 
-#[test]
-#[allow(
-    clippy::too_many_lines,
-    reason = "one live set followed through its deployments, each step on the state the last left"
-)]
-fn inspect_and_deploy_reactors_validates_and_updates_live_set_and_release() -> Result<(), Unheard> {
-    let Some(views_wasm) = bundled_views_wasm() else {
-        return Ok(());
-    };
-    let Some(reactors_wasm) = bundled_reactors_wasm() else {
-        return Ok(());
-    };
-    let Some(programs_wasm) = bundled_programs_wasm() else {
-        return Ok(());
-    };
+/// A journal whose live set is `BuildView` and `GenesisView`, named by a release, and what a build requested over it
+/// cites.
+struct Seeded {
+    tree: Ref<Tree>,
+    toolchain: Ref<SabiToolchain>,
+    base: Ref<BaseLayer>,
+    views: Ref<Blob>,
+    programs: Ref<Blob>,
+}
 
-    let dir = Scratch::new("deploy");
-    let mut harness = build_harness(&dir)?;
-
-    // Seed initial BuildView + GenesisView + Release + old programs blob so BuildView and GenesisView are live.
+/// Seeds `BuildView`, `GenesisView`, and a release naming them, and waits until both views serve.
+fn seed(harness: &mut Harness<Headless>, views_wasm: &[u8]) -> Result<Seeded, Unheard> {
     let mut init = Batch::new();
     let tree = init.stage(&Tree::default())?;
     let commit_ref =
@@ -238,16 +242,40 @@ fn inspect_and_deploy_reactors_validates_and_updates_live_set_and_release() -> R
     let release_ref = init.stage(&release)?;
     init.event(&ACTIVE_REACTORS.move_to(set_ref).into_event(), Cause::Seed)?;
     init.event(&RELEASE_HEAD.move_to(release_ref).into_event(), Cause::Seed)?;
-    commit(&mut harness, &init)?;
+    commit(harness, &init)?;
 
     // Wait until inspect_reactors reports both views serving with zero lag.
-    let initial = wait_snapshot(&mut harness, |snapshot| {
+    let initial = wait_snapshot(harness, |snapshot| {
         snapshot.phase == ReactorRootPhase::Feeding
             && snapshot.reactor_set == Some(set_ref)
             && snapshot.views.len() == 2
             && snapshot.views.iter().all(|view| view.serving.is_some() && view.lag_entries == 0)
     })?;
     assert!(initial.reactors.is_empty());
+
+    Ok(Seeded { tree, toolchain, base, views: views_ref, programs: old_programs_ref })
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one live set followed through its deployments, each step on the state the last left"
+)]
+fn inspect_and_deploy_reactors_validates_and_updates_live_set_and_release() -> Result<(), Unheard> {
+    let Some(views_wasm) = bundled_views_wasm() else {
+        return Ok(());
+    };
+    let Some(reactors_wasm) = bundled_reactors_wasm() else {
+        return Ok(());
+    };
+    let Some(programs_wasm) = bundled_programs_wasm() else {
+        return Ok(());
+    };
+
+    let dir = Scratch::new("deploy");
+    let mut harness = build_harness(&dir)?;
+    let Seeded { tree, toolchain, base, views: views_ref, programs: old_programs_ref } =
+        seed(&mut harness, views_wasm)?;
 
     // Refuses empty deploy_reactors call.
     let empty_err = call_tool::<DeployReactors>(&mut harness, &DeployReactors::default())?;
@@ -309,6 +337,44 @@ fn inspect_and_deploy_reactors_validates_and_updates_live_set_and_release() -> R
                 .all(|view| matches!(view.deployed, ViewDeploymentStatus::Active(_)) && view.serving.is_some())
     })?;
     assert_eq!(updated.reactors.len(), deployed.reactors_updated.len());
+
+    Ok(())
+}
+
+/// `module` with an empty custom section after it: the same code under another digest.
+fn rebuilt(module: &[u8]) -> Vec<u8> {
+    [module, &[0, 2, 1, b'x']].concat()
+}
+
+#[test]
+fn two_deploys_asked_together_both_stay_in_the_live_set() -> Result<(), Unheard> {
+    // Catches a deploy appended over one that landed after it read the live set, whose bundle the set then lacks though
+    // its deploy was answered as done.
+    let (Some(views_wasm), Some(reactors_wasm)) = (bundled_views_wasm(), bundled_reactors_wasm()) else {
+        return Ok(());
+    };
+    let dir = Scratch::new("deploys-together");
+    let mut harness = build_harness(&dir)?;
+    let Seeded { tree, toolchain, base, .. } = seed(&mut harness, views_wasm)?;
+    let (views_build, views) =
+        stage_completed_build(&mut harness, tree, toolchain, base, "views", rebuilt(views_wasm))?;
+    let (reactors_build, reactors) =
+        stage_completed_build(&mut harness, tree, toolchain, base, "reactors", reactors_wasm.to_vec())?;
+    wait_views_caught_up(&mut harness)?;
+
+    let of_views = DeployReactors { views_build: Some(views_build.value()), ..DeployReactors::default() };
+    let of_reactors = DeployReactors { reactors_build: Some(reactors_build.value()), ..DeployReactors::default() };
+    let first = ask_tool::<DeployReactors>(&mut harness, &of_views)?;
+    let second = ask_tool::<DeployReactors>(&mut harness, &of_reactors)?;
+    for asked in [first, second] {
+        told::<DeployReactors>(&mut harness, asked)?.unwrap_or_else(|why| panic!("each deploy lands: {why}"));
+    }
+
+    let live = wait_views_caught_up(&mut harness)?;
+    assert!(!live.reactors.is_empty(), "the reactors deployed are live");
+    assert!(live.reactors.iter().all(|reactor| reactor.live.bundle == reactors));
+    let is_deployed = |view: &ViewRuntimeStatus| matches!(view.deployed, ViewDeploymentStatus::Active(ViewRef { bundle, .. }) if bundle == views);
+    assert!(live.views.iter().all(is_deployed), "the views deployed beside them are live: {:?}", live.views);
 
     Ok(())
 }

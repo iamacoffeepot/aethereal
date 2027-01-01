@@ -20,8 +20,6 @@ use std::fmt::Write as _;
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.git_bridge.pull_stage")]
 pub enum PullStage {
-    /// Waiting for `GitRemote::FetchGit` to finish fetching into the remote-tracking head.
-    Fetching,
     /// Walking commit ancestry between local and remote commits to classify fast-forward vs. merge.
     WalkingHistory {
         local: Ref<Commit>,
@@ -43,6 +41,15 @@ pub enum PullStage {
         steps: Vec<MergeStep>,
         cache: Cache,
     },
+}
+
+impl PullStage {
+    /// The commit the head pointed at as the walk began.
+    pub const fn local(&self) -> Ref<Commit> {
+        match self {
+            Self::WalkingHistory { local, .. } | Self::MergingTrees { local, .. } => *local,
+        }
+    }
 }
 
 /// Progress of a push operation before and during `GitRemote::PushGit`.
@@ -140,7 +147,6 @@ pub fn advance_pull(
     turn: &mut Turn<'_, GitBridge>,
 ) -> Result<SyncTransition, Fault> {
     match stage {
-        PullStage::Fetching => Ok(SyncTransition::WaitPull(PullStage::Fetching)),
         PullStage::WalkingHistory {
             local,
             remote,

@@ -4,11 +4,12 @@
 #[cfg(test)]
 mod tests;
 
+use crate::runtime::placing::{Place, Reached};
 use crate::runtime::release::{ACTIVE_REACTORS, RELEASE_HEAD, TREE_PROGRAMS_KEY};
 use crate::runtime::source::linked_build;
 use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, GetHead, HeadIs, Journal, ReadArtifact, Ref, Seq,
+    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Heads, Journal, ReadArtifact, Ref, Seq,
 };
 use aethereal_bloomery_llm::ProgramBundleUpgraded;
 use aethereal_bloomery_program::{read_manifest, unpack};
@@ -30,9 +31,6 @@ const INPUT_BYTES: usize = 4096;
 
 /// Maximum bytes decoded for a view or reactor manifest returned by `Reactors`.
 const MANIFEST_BYTES: usize = 1 << 20;
-
-/// Maximum `HeadMoved` retries when appending an atomic reactor deployment batch.
-const MAX_APPEND_RETRIES: u8 = 3;
 
 /// Configuration for [`ReactorTools`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
@@ -90,10 +88,10 @@ pub enum ArtifactSlot {
     Release,
 }
 
-/// Ask context for `deploy_reactors` reading `Journal::GetHead`.
+/// Ask context for `deploy_reactors` reading the log on to its head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.reactor_tools.reading_head")]
-pub struct ReadingHead {
+#[kind(name = "bloomery.reactor_tools.following")]
+pub struct Following {
     call: u64,
 }
 
@@ -114,18 +112,19 @@ struct PendingDeploy {
     programs_blob: Option<Ref<Blob>>,
     views_names: Vec<ViewName>,
     reactors_names: Vec<ReactorName>,
+    /// Where the heads it moves point, which its batch is appended at.
+    place: Place,
+    /// The set and the release its batch is made from.
     live_set_ref: Option<Ref<ReactorSet>>,
     release_ref: Option<Ref<Release>>,
     current_set: Option<ReactorSet>,
     current_release: Option<Release>,
-    retries: u8,
     staged_batch: Option<PreparedCommit>,
 }
 
-/// Prepared atomic deploy batch held across `HeadMoved` retries.
+/// The atomic deploy batch appended, for what its caller is answered.
 #[derive(Bound)]
 struct PreparedCommit {
-    batch_bytes: Vec<u8>,
     reactors_set: Option<Ref<ReactorSet>>,
     release: Option<Ref<Release>>,
     programs_updated: bool,
@@ -195,11 +194,11 @@ impl ReactorTools {
                 programs_blob: None,
                 views_names: Vec::new(),
                 reactors_names: Vec::new(),
+                place: Place::from(Heads::new()),
                 live_set_ref: None,
                 release_ref: None,
                 current_set: None,
                 current_release: None,
-                retries: 0,
                 staged_batch: None,
             },
         );
@@ -446,7 +445,7 @@ impl ReactorTools {
                     )?;
                     Ok(())
                 } else {
-                    Self::request_head_and_commit(call, turn)
+                    self.commit(call, turn)
                 }
             }
             ArtifactSlot::Release => {
@@ -464,7 +463,7 @@ impl ReactorTools {
                     )?;
                     Ok(())
                 } else {
-                    Self::request_head_and_commit(call, turn)
+                    self.commit(call, turn)
                 }
             }
         }
@@ -480,7 +479,14 @@ impl ReactorTools {
             return Ok(());
         };
         match answered {
-            Answered::Yes(snapshot) => pending.live_set_ref = snapshot.reactor_set,
+            // The set is the one the log held as of the barrier, and `GenesisView` is asked next, so it answers the release
+            // as of where it has folded or later: the moves of both heads are read on from the earlier.
+            Answered::Yes(snapshot) => {
+                let genesis = snapshot.views.iter().find(|view| view.name == GenesisView::NAME);
+                let reached = genesis.map_or(snapshot.barrier_seq, |view| view.reached_seq.min(snapshot.barrier_seq));
+                let set = snapshot.reactor_set.map(|set| ACTIVE_REACTORS.move_to(set).into_event());
+                pending.place = Place::from(Heads::known(reached, set));
+            }
             Answered::No(why) => {
                 turn.answer(pending.held, &Called::Refused(text!("Reactors did not answer InspectReactors: {why:?}")))?;
                 return Ok(());
@@ -515,21 +521,62 @@ impl ReactorTools {
         let Some(mut pending) = self.deploys.remove(&call) else {
             return Ok(());
         };
-        match answered {
-            Answered::Yes(ViewQueried::NotDeployed) => {
-                pending.release_ref = None;
-            }
+        let release = match answered {
+            Answered::Yes(ViewQueried::NotDeployed) => None,
             other => match decode_view_answer::<GenesisSnapshot>(other, turn, "GenesisView") {
-                Ok(snapshot) => pending.release_ref = snapshot.release,
+                Ok(snapshot) => snapshot.release,
                 Err(why) => {
                     turn.answer(pending.held, &Called::Refused(why))?;
                     return Ok(());
                 }
             },
+        };
+        let set = pending.place.get(&ACTIVE_REACTORS).map(|set| ACTIVE_REACTORS.move_to(set).into_event());
+        let release = release.map(|release| RELEASE_HEAD.move_to(release).into_event());
+        pending.place = Place::from(Heads::known(pending.place.position(), set.into_iter().chain(release)));
+
+        self.follow(call, pending, turn)
+    }
+
+    /// Reads the log on from where the heads `pending` moves are known.
+    fn follow(&mut self, call: u64, pending: PendingDeploy, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<Journal>(())).ask(&pending.place.next_read(), &Following { call })?;
+        self.deploys.insert(call, pending);
+
+        Ok(())
+    }
+
+    /// The heads' moves since they were known: once none is left, the batch is made from the set and the release they
+    /// point at, which are read unless the batch it made before was of the same two.
+    #[answer]
+    fn followed(
+        &mut self,
+        (answered, Following { call }): (Answered<EntriesRead>, Following),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.deploys.remove(&call) else {
+            return Ok(());
+        };
+        match pending.place.read(&answered, turn) {
+            Ok(Reached::Short) => return self.follow(call, pending, turn),
+            Ok(Reached::Head) => {}
+            Err(why) => {
+                turn.answer(pending.held, &Called::Refused(why))?;
+                return Ok(());
+            }
         }
 
-        let live_set_ref = pending.live_set_ref;
-        let release_ref = pending.release_ref;
+        let live_set_ref = pending.place.get(&ACTIVE_REACTORS);
+        let release_ref = pending.place.get(&RELEASE_HEAD);
+        let is_same = pending.live_set_ref == live_set_ref && pending.release_ref == release_ref;
+        if is_same && pending.staged_batch.is_some() {
+            self.deploys.insert(call, pending);
+            return self.commit(call, turn);
+        }
+        pending.live_set_ref = live_set_ref;
+        pending.release_ref = release_ref;
+        pending.current_set = None;
+        pending.current_release = None;
         self.deploys.insert(call, pending);
 
         if let Some(set_ref) = live_set_ref {
@@ -545,42 +592,31 @@ impl ReactorTools {
             )?;
             Ok(())
         } else {
-            Self::request_head_and_commit(call, turn)
+            self.commit(call, turn)
         }
     }
 
-    #[answer]
-    fn head_read(
-        &mut self,
-        (answered, ReadingHead { call }): (Answered<HeadIs>, ReadingHead),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
+    /// Makes the batch from the set and the release read, and appends it at the entry their heads are placed at.
+    fn commit(&mut self, call: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(mut pending) = self.deploys.remove(&call) else {
             return Ok(());
         };
-        let head = match answered {
-            Answered::Yes(HeadIs { head }) => head,
-            Answered::No(why) => {
-                turn.answer(pending.held, &Called::Refused(text!("Journal did not answer GetHead: {why:?}")))?;
-                return Ok(());
-            }
-        };
-
-        let prepared = match build_deploy_batch(&pending) {
+        let (batch, prepared) = match build_deploy_batch(&pending) {
             Ok(prepared) => prepared,
             Err(why) => {
                 turn.answer(pending.held, &Called::Refused(why))?;
                 return Ok(());
             }
         };
-        let Ok(batch) = turn.put(prepared.batch_bytes.clone()) else {
+        let Ok(batch) = turn.put(batch) else {
             turn.answer(pending.held, &Called::Refused(text!("could not store deploy_reactors batch blob")))?;
             return Ok(());
         };
+        let append = Append { expect_head: pending.place.position(), batch };
         pending.staged_batch = Some(prepared);
         self.deploys.insert(call, pending);
+        turn.to(path::<Journal>(())).ask(&append, &AppendingDeploy { call })?;
 
-        turn.to(path::<Journal>(())).ask(&Append { expect_head: head, batch }, &AppendingDeploy { call })?;
         Ok(())
     }
 
@@ -610,24 +646,10 @@ impl ReactorTools {
                 let called = Called::output(turn, to_bytes(&outcome)?);
                 turn.answer(pending.held, &called)?;
             }
-            Answered::Yes(Appended::HeadMoved { actual }) if pending.retries < MAX_APPEND_RETRIES => {
-                let batch_bytes = pending.staged_batch.as_ref().map(|prepared| prepared.batch_bytes.clone());
-                if let Some(batch_bytes) = batch_bytes {
-                    let Ok(batch) = turn.put(batch_bytes) else {
-                        turn.answer(
-                            pending.held,
-                            &Called::Refused(text!("could not store deploy_reactors batch blob")),
-                        )?;
-                        return Ok(());
-                    };
-                    pending.retries += 1;
-                    self.deploys.insert(call, pending);
-                    turn.to(path::<Journal>(()))
-                        .ask(&Append { expect_head: actual, batch }, &AppendingDeploy { call })?;
-                    return Ok(());
-                }
-                turn.answer(pending.held, &Called::Refused(text!("missing prepared deploy state for retry")))?;
-            }
+            Answered::Yes(Appended::HeadMoved { .. }) => match pending.place.overtaken() {
+                Ok(()) => return self.follow(call, pending, turn),
+                Err(why) => turn.answer(pending.held, &Called::Refused(why))?,
+            },
             Answered::Yes(other) => {
                 turn.answer(pending.held, &Called::Refused(text!("Journal refused deploy_reactors batch: {other:?}")))?;
             }
@@ -672,12 +694,6 @@ impl ReactorTools {
         turn.to(path::<Reactors>(())).ask(&InspectReactors, &Inspecting::DeployLiveSet { call })?;
         Ok(())
     }
-
-    /// Requests the current Journal head so the atomic deploy batch can be committed.
-    fn request_head_and_commit(call: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        turn.to(path::<Journal>(())).ask(&GetHead, &ReadingHead { call })?;
-        Ok(())
-    }
 }
 
 /// Decodes a bare view query answer from `ViewQueried`.
@@ -695,8 +711,8 @@ fn decode_view_answer<T: Plain>(
 }
 
 /// Constructs the atomic journal `Batch` merging updated views, reactors, and/or programs into `ACTIVE_REACTORS`
-/// and `RELEASE_HEAD`.
-fn build_deploy_batch(pending: &PendingDeploy) -> Result<PreparedCommit, Str> {
+/// and `RELEASE_HEAD`: its bytes, and what it updates.
+fn build_deploy_batch(pending: &PendingDeploy) -> Result<(Vec<u8>, PreparedCommit), Str> {
     let mut batch = Batch::new();
     let updating_reactors = pending.views_blob.is_some() || pending.reactors_blob.is_some();
 
@@ -760,5 +776,6 @@ fn build_deploy_batch(pending: &PendingDeploy) -> Result<PreparedCommit, Str> {
     };
 
     let batch_bytes = to_bytes(&batch).map_err(|error| text!("could not encode deploy_reactors batch: {error}"))?;
-    Ok(PreparedCommit { batch_bytes, reactors_set, release, programs_updated })
+
+    Ok((batch_bytes, PreparedCommit { reactors_set, release, programs_updated }))
 }

@@ -20,7 +20,8 @@ use aethereal_bloomery_build::{
     BuildStatus, CrateNode, CrateType, SabiToolchain, StepCompleted,
 };
 use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Blob, Cause, Entry, GetHead, Head, HeadIs, Journal, JournalSettings, Ref, Seq, Symbol,
+    Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadBinding, HeadIs, Heads as LogHeads,
+    Journal, JournalSettings, ReadEntries, Ref, Seq, Symbol,
 };
 use aethereal_bloomery_programs::{
     BranchMerged, BuildPublished, BuildQueued, BuildStatus as ReadBuilds, CommitWorkspace, CreateBranch, DeployTarget,
@@ -41,7 +42,7 @@ use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_data::{Bare, Budget, Decode, Digest, Kind as _, Plain, Reader, Str, from_bytes, text, to_bytes};
 use aethereal_files::Files;
 use aethereal_library::Library;
-use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::harness::{Asked, Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Toolbox, Tools};
 use aethereal_wasi::{Wasi, WasiSettings};
@@ -49,7 +50,7 @@ use sabi_contracts::{
     AnalyseOutcome, AnalyseResult, Blob as SabiBytes, CrateMetadata, Diagnostics, LinkDirectives, LinkOutcome,
     LinkResult, Module, frame, reference,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::sync::Arc;
@@ -507,14 +508,34 @@ fn call<T: ToolSpec<Input = T> + Plain>(
 where
     T::Output: Plain,
 {
+    let asked = ask_tool(harness, input)?;
+
+    told::<T>(harness, asked)
+}
+
+/// Asks the engine's tool `T` with `input`, and waits for nothing.
+fn ask_tool<T: ToolSpec<Input = T> + Plain>(
+    harness: &mut Harness<Headless>,
+    input: &T,
+) -> Result<Asked<Called>, Unheard> {
     let tools = harness.root::<Tools>();
     let asked = harness.ask(tools, &ListTools)?;
     let Answered::Yes(Sheets { revision, .. }) = harness.answer(asked)? else {
         panic!("the tools list");
     };
     let input = harness.put(to_bytes(input)?)?;
-    let asked =
-        harness.ask(tools, &CallTool { tool: Str::from_static(T::NAME), revision, input, caller: Caller::Owner })?;
+
+    harness.ask(tools, &CallTool { tool: Str::from_static(T::NAME), revision, input, caller: Caller::Owner })
+}
+
+/// What the call `asked` of the engine's tool `T` is answered.
+fn told<T: ToolSpec<Input = T> + Plain>(
+    harness: &mut Harness<Headless>,
+    asked: Asked<Called>,
+) -> Result<Result<T::Output, Str>, Unheard>
+where
+    T::Output: Plain,
+{
     match harness.answer(asked)? {
         Answered::Yes(Called::Output(output)) => {
             let bytes = harness.read(&output).map(<[u8]>::to_vec).unwrap_or_default();
@@ -917,6 +938,75 @@ fn branches_fast_forward_merge_three_ways_and_refuse_naming_every_conflict() -> 
 
     let refused = merge(&mut harness, branch("left"), DEPLOYED_SOURCE)?;
     assert!(refused.is_err_and(|why| why.contains("only as `publish_build`")));
+
+    Ok(())
+}
+
+/// Two branches of `engine/main`, `left` and `right`, each of a commit that changes a file of its own: the two commits.
+fn forked(harness: &mut Harness<Headless>, genesis: Ref<Commit>) -> Result<[Ref<Commit>; 2], Unheard> {
+    let (main, _) = advance(harness, MAIN_SOURCE, &[("a.rs", b"a"), ("b.rs", b"b")], genesis)?;
+    let (left, _) = advance(harness, branch("left"), &[("a.rs", b"a, left"), ("b.rs", b"b")], main)?;
+    let (right, _) = advance(harness, branch("right"), &[("a.rs", b"a"), ("b.rs", b"b, right")], main)?;
+
+    Ok([left, right])
+}
+
+/// The commit `engine/main` points at, by the journal's own log.
+fn main_by_log(harness: &mut Harness<Headless>) -> Result<Ref<Commit>, Unheard> {
+    let journal = harness.root::<Journal>();
+    let mut heads = LogHeads::new();
+    loop {
+        let asked = harness.ask(journal, &ReadEntries { since: heads.cursor(), limit: 256 })?;
+        let Answered::Yes(EntriesRead::Read { entries, head }) = harness.answer(asked)? else {
+            panic!("the journal reads its log");
+        };
+        let bytes = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
+        for entry in from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 24))? {
+            heads.apply(&entry).unwrap_or_else(|error| panic!("the log folds: {error}"));
+        }
+        if heads.cursor() >= head {
+            break;
+        }
+    }
+    let HeadBinding::Current(main) = heads.get(&MAIN_SOURCE) else {
+        panic!("`engine/main` is set");
+    };
+
+    Ok(main)
+}
+
+/// Every commit `engine/main` reaches by the journal's own log, the one it points at among them.
+fn main_history(harness: &mut Harness<Headless>) -> Result<BTreeSet<Ref<Commit>>, Unheard> {
+    let mut history = BTreeSet::new();
+    let mut unread = vec![main_by_log(harness)?];
+    while let Some(next) = unread.pop() {
+        if history.insert(next) {
+            unread.extend(read_commit(harness, next)?.parents);
+        }
+    }
+
+    Ok(history)
+}
+
+#[test]
+#[cfg(feature = "bundled")]
+fn two_merges_asked_together_both_stay_in_main() -> Result<(), Unheard> {
+    // Catches a merge appended over one that landed after it read the heads, dropping the first from main's history.
+    let dir = Dir::new("merges_together");
+    let mut harness = engine(&dir, SabiSeedSettings::default())?;
+    let Source { main: genesis, .. } = deploy_and_stage_app(&mut harness)?;
+    let sides = forked(&mut harness, genesis)?;
+
+    let into_main =
+        |from: &str| MergeBranch { from: text!("branch/{from}"), into: text!("engine/main"), owned_branch: None };
+    let left = ask_tool(&mut harness, &into_main("left"))?;
+    let right = ask_tool(&mut harness, &into_main("right"))?;
+    for asked in [left, right] {
+        told::<MergeBranch>(&mut harness, asked)?.unwrap_or_else(|why| panic!("each merge lands: {why}"));
+    }
+
+    let history = main_history(&mut harness)?;
+    assert!(sides.iter().all(|side| history.contains(side)), "`engine/main` holds both merges");
 
     Ok(())
 }
@@ -1719,6 +1809,35 @@ fn publish_build_updates_active_stages_head_and_preserves_existing_bundles() -> 
     assert_eq!(updated.bundles.get(&existing_key).copied(), Some(existing_blob));
     assert_eq!(updated.bundles.get(&app_key).copied(), Some(pong_ref));
     let _ = main;
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "bundled")]
+fn a_promotion_asked_beside_a_merge_leaves_the_merge_in_main() -> Result<(), Unheard> {
+    // Catches a promotion recorded from the `engine/main` its commit's history was read against, dropping a merge that
+    // landed while the library published its modules.
+    use crate::runtime::release::bundled_pong_wasm;
+
+    let dir = Dir::new("promotes_beside_a_merge");
+    let mut harness = engine(&dir, dir.seed())?;
+    assert!(matches!(seeding(&mut harness)?, SeedOutcome::Seeded { .. }));
+    let Source { main, tree } = deploy_and_stage_app(&mut harness)?;
+    overview(&mut harness, |snapshot| snapshot.toolchain.is_some() && snapshot.base.is_some())?;
+    link_into_place(&mut harness, bundled_pong_wasm().unwrap_or_else(|| panic!("pong is built in")))?;
+    let (build, _) = built(&mut harness, tree, app_graph())?;
+    let (left, _) = advance(&mut harness, branch("left"), &[("a.rs", b"a, left")], main)?;
+
+    let promotion = PublishBuild { target: DeployTarget::Commit(main), builds: vec![build], promote: true };
+    let merge = MergeBranch { from: text!("branch/left"), into: text!("engine/main"), owned_branch: None };
+    let promoting = ask_tool(&mut harness, &promotion)?;
+    let merging = ask_tool(&mut harness, &merge)?;
+    let promoted = told::<PublishBuild>(&mut harness, promoting)?;
+    told::<MergeBranch>(&mut harness, merging)?.unwrap_or_else(|why| panic!("the merge lands: {why}"));
+
+    assert!(promoted.is_err(), "the promotion is refused, not answered as done: {promoted:?}");
+    assert!(main_history(&mut harness)?.contains(&left), "`engine/main` holds the merge");
+
     Ok(())
 }
 
