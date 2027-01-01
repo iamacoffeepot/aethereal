@@ -66,6 +66,7 @@ pub mod agent;
 mod asked;
 mod boot;
 pub mod build;
+pub mod daemons;
 mod data;
 #[cfg(test)]
 mod desk_reactor;
@@ -88,6 +89,7 @@ pub mod viewer;
 pub use agent::{AgentBridge, AgentBridgeConfig, AgentBridgeSettings};
 pub use boot::{Appending, Boot, BootConfig, BootSettings, Listing, Preparing, Reading, Stage, Staging};
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
+pub use daemons::{DaemonsBridge, DaemonsBridgeConfig};
 pub use data::Platform;
 pub use git::{GitBridge, GitBridgeConfig};
 pub use queue::{PatchRecord, QueueBridge, QueueBridgeConfig};

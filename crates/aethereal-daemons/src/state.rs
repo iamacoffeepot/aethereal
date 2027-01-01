@@ -53,6 +53,7 @@ pub(crate) struct TrackedDaemon {
     /// Live concrete generation reference (`None` while in `Backoff` or `Faulted`).
     pub actor: Option<ProtocolRef<Supervised>>,
     pub state: DaemonState,
+    pub generation: u64,
     pub crashes: u32,
     pub recent_crashes_nanos: Vec<u64>,
     pub timer: ScheduledTimer,

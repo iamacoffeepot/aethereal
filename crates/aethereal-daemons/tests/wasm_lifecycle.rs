@@ -112,11 +112,22 @@ fn singleton_and_instanced_spawning_with_default_and_custom_json_config_and_vali
         }
     );
 
+    let before_entry = env
+        .find_daemon(&DaemonId::instanced(InstancedDaemon::NAME, KeyName::new("42")))?
+        .expect("InstancedDaemon:42 tracked before restart");
+    assert_eq!(before_entry.generation, 0);
+    assert_eq!(before_entry.restart, RestartPolicy::Permanent);
+    assert_eq!(before_entry.on_dependency_restart, DependencyRestart::OneForOne);
+
     // Restart keyed daemon `InstancedDaemon:42`: logical key stays 42 while ADR-0076 generation advances to 1.
     assert_eq!(
         env.restart_daemon(InstancedDaemon::NAME, Some(KeyName::new("42")), StopMode::Unused)?,
         RestartResult::Restarted { path: path_42.clone() }
     );
+    let after_entry = env
+        .find_daemon(&DaemonId::instanced(InstancedDaemon::NAME, KeyName::new("42")))?
+        .expect("InstancedDaemon:42 tracked after restart");
+    assert_eq!(after_entry.generation, 1);
     env.harness.step();
     let actor_42_gen1 = env.resolve::<InstancedDaemon>(&path_42).expect("42 gen 1 live");
     assert_ne!(actor_42.id(), actor_42_gen1.id(), "restarted generation must have a distinct concrete ActorId");

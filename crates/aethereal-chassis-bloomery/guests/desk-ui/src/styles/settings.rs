@@ -1,4 +1,4 @@
-//! Centered Studio Settings modal (`Appearance | Agents | Git Remotes | Storage`) and storage/Git styles.
+//! Centered Studio Settings modal (`Appearance | Agents | Git Remotes | File Viewers | Daemons | Storage`) and storage/Git/daemon styles.
 
 use super::theme::{WorkbenchTheme, chrome, desk_modal_surface, rgb};
 use aethereal_data::Plain;
@@ -32,6 +32,29 @@ pub fn press_tint(theme: WorkbenchTheme) -> Colour {
         Colour { alpha: 0.11, ..ink }
     } else {
         Colour { alpha: 0.036, ..ink }
+    }
+}
+
+/// Semantic badge tone for daemon lifecycle state and code-freshness indicators in `Settings -> Daemons`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk_ui.daemon_badge_tone")]
+pub enum DaemonBadgeTone {
+    Running,
+    Starting,
+    Warning,
+    Danger,
+    #[default]
+    Neutral,
+}
+
+fn daemon_badge_colours(theme: WorkbenchTheme, tone: DaemonBadgeTone) -> (Colour, Colour, Colour) {
+    let palette = chrome(theme);
+    match tone {
+        DaemonBadgeTone::Running => (palette.diff_add_bg, palette.btn_border, palette.diff_add_ink),
+        DaemonBadgeTone::Starting => (palette.diff_hunk_bg, palette.btn_border, palette.diff_hunk_ink),
+        DaemonBadgeTone::Warning => (palette.banner_bg, palette.banner_border, palette.banner_ink),
+        DaemonBadgeTone::Danger => (palette.alert_bg, palette.alert_border, palette.alert_ink),
+        DaemonBadgeTone::Neutral => (palette.header_bg, palette.btn_border, palette.ink_secondary),
     }
 }
 
@@ -732,5 +755,132 @@ aethereal_ui::style! {
         font_size: 10.5,
         colour: if configured { chrome(theme).ink_muted } else { chrome(theme).ink_secondary },
         text_flow: Flow::Ellipsis,
+    }
+
+    /// Quiet trailing summary readout in the `Settings -> Daemons` header row.
+    pub settings_daemon_summary_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_secondary,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// One supervised daemon card inside `Settings -> Daemons`.
+    pub settings_daemon_card(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        padding: pad(12.0, 12.0, 10.0, 10.0),
+        gap: gap(0.0, 6.0),
+        radius: 7.0,
+        background: chrome(theme).drawer_card_bg,
+        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
+        align_items: Alignment::Stretch,
+        overflow: Overflow::Clip,
+        shrink: 0.0,
+    }
+
+    /// Top row inside [`settings_daemon_card`] pairing daemon identity on the left with fixed action buttons on the right.
+    pub settings_daemon_top_row {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(8.0, 4.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Left flexible identity column inside [`settings_daemon_top_row`].
+    pub settings_daemon_identity_col {
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(0.0, 2.0),
+        align_items: Alignment::Stretch,
+    }
+
+    /// Inline row pairing the daemon actor kind name and its key (or `(singleton)` label).
+    pub settings_daemon_title_row {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Monospace actor kind name inside [`settings_daemon_title_row`].
+    pub settings_daemon_title(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 12.0,
+        colour: chrome(theme).ink_primary,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Quiet instance key or `(singleton)` suffix inside [`settings_daemon_title_row`].
+    pub settings_daemon_key(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        shrink: 0.0,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Fixed-position trailing action buttons (`Restart`, `Stop`) inside [`settings_daemon_top_row`].
+    pub settings_daemon_actions_row {
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Wrapping badge strip showing daemon lifecycle state and code-freshness badges.
+    pub settings_daemon_badges_row {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(6.0, 4.0),
+        align_items: Alignment::Center,
+        wrap: true,
+        shrink: 0.0,
+    }
+
+    /// Semantic status or code-freshness badge pill inside [`settings_daemon_badges_row`].
+    pub settings_daemon_badge(theme: WorkbenchTheme, tone: DaemonBadgeTone) {
+        let (bg, border, _) = daemon_badge_colours(theme, tone);
+        padding: pad(7.0, 7.0, 2.0, 2.0),
+        radius: 5.0,
+        background: bg,
+        border: Border { width: 1.0, colour: border },
+        shrink: 0.0,
+    }
+
+    /// Label inside [`settings_daemon_badge`].
+    pub settings_daemon_badge_text(theme: WorkbenchTheme, tone: DaemonBadgeTone) {
+        let (_, _, ink) = daemon_badge_colours(theme, tone);
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: ink,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Wrapped monospace supervision metadata line (generation, restart policy, crashes, holders).
+    pub settings_daemon_meta_text(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::BreakWord,
+    }
+
+    /// Wrapped secondary detail line (holder paths, dependencies, or stale blob digest mismatch).
+    pub settings_daemon_detail_text(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::BreakWord,
     }
 }
