@@ -4,7 +4,7 @@
 use super::{ArtifactContext, PendingJournalEvent, QueueBridge};
 use crate::runtime::asked::Asked;
 use aethereal_actor::{Answered, Fault, Level, Reply, Turn, path};
-use aethereal_bloomery_journal::{ArtifactRead, Batch, Blob, Cause, HeadRef, Journal, ReadArtifact, Ref, Symbol};
+use aethereal_bloomery_journal::{ArtifactRead, Batch, Blob, HeadRef, Journal, ReadArtifact, Ref, Symbol};
 use aethereal_bloomery_stage::{
     AttachReviewCard, AudioComparison, AudioComparisonInput, DomainReviewAttached, DomainReviewCard,
     ReviewAudioCommand, ReviewCardAttached, VisualComparison, VisualComparisonInput,
@@ -134,10 +134,6 @@ pub fn handle_attach_review_card(
     let attached =
         DomainReviewAttached { patch_id: request.patch_id, branch: branch.clone(), commit, card: card.clone() };
 
-    if let Err(why) = batch.event(&attached, Cause::Seed) {
-        return Ok(Reply::Now(Called::Refused(text!("failed to stage DomainReviewAttached event: {why}"))));
-    }
-
     let output = ReviewCardAttached {
         patch_id: request.patch_id,
         branch,
@@ -148,13 +144,12 @@ pub fn handle_attach_review_card(
     };
 
     let (held, later) = turn.hold();
-    bridge.pending_events.push_back(PendingJournalEvent::DomainReviewAttached {
-        batch: Box::new(batch),
+    let attaching = PendingJournalEvent::DomainReviewAttached {
         attached: Box::new(attached),
         held: Some(held),
         output: Box::new(output),
-    });
-    bridge.pump_journal_append(turn)?;
+    };
+    bridge.record_with(batch, attaching, turn)?;
     Ok(Reply::Later(later))
 }
 

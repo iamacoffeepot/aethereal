@@ -8,23 +8,25 @@ use aethereal_acp::Acp;
 use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Turn, actor, path};
 use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildGraph, BuildRequested, SabiToolchain};
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, Journal, JournalSettings, ReadArtifact, Ref, Seq,
+    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Journal, JournalSettings, ProjectId,
+    ReadArtifact, ReadEntries, Ref, Seq,
 };
+use aethereal_bloomery_program::decode;
 use aethereal_bloomery_reactor::ReactorSettings;
 use aethereal_bloomery_stage::{
-    AttachReviewCard, AudioComparisonInput, CritiqueVerdict, DomainReviewCard, MetricStatus, ReviewAudioCommand,
-    ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, StageBus, StageBusCommand, StageHubSnapshot,
-    StageRuntimeFault, SubscribeObserver, VisualComparisonInput,
+    AttachReviewCard, AudioComparisonInput, CritiqueVerdict, DomainReviewCard, MetricStatus, ProjectRosterChanged,
+    ProjectRosterState, ReviewAudioCommand, ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, StageBus,
+    StageBusCommand, StageHubSnapshot, StageRuntimeFault, SubscribeObserver, VisualComparisonInput,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
-use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Bound, Budget, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
-use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::harness::{Asked, Handed, Harness, Steps, Turned, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_tools::{CallTool, Called, Caller, ListTools, ToolSpec, Toolbox, Tools};
+use aethereal_tools::{Call, CallTool, Called, Caller, ListTools, ToolSpec, Toolbox, Tools};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Default, Plain)]
@@ -171,17 +173,22 @@ fn tools_revision(harness: &mut Harness<Headless>) -> Result<u64, Unheard> {
 }
 
 fn call_tool_raw<T: ToolSpec>(harness: &mut Harness<Headless>, input: &T::Input) -> Result<Called, Unheard> {
-    let revision = tools_revision(harness)?;
-    let tools = harness.root::<Tools>();
-    let bytes = to_bytes(input).map_err(|why| Unheard::Program(format!("encode {}: {why}", T::NAME)))?;
-    let handle = harness.put(bytes)?;
-    let asked = harness
-        .ask(tools, &CallTool { caller: Caller::Owner, revision, tool: Str::from_static(T::NAME), input: handle })?;
+    let asked = ask_tool::<T>(harness, input)?;
     harness.settle();
     match harness.answer(asked)? {
         Answered::Yes(called) => Ok(called),
         other @ Answered::No(_) => Err(Unheard::Program(format!("{} unanswered: {other:?}", T::NAME))),
     }
+}
+
+/// Asks the tool `T` `input`, its answer left on its way.
+fn ask_tool<T: ToolSpec>(harness: &mut Harness<Headless>, input: &T::Input) -> Result<Asked<Called>, Unheard> {
+    let revision = tools_revision(harness)?;
+    let tools = harness.root::<Tools>();
+    let bytes = to_bytes(input).map_err(|why| Unheard::Program(format!("encode {}: {why}", T::NAME)))?;
+    let handle = harness.put(bytes)?;
+
+    harness.ask(tools, &CallTool { caller: Caller::Owner, revision, tool: Str::from_static(T::NAME), input: handle })
 }
 
 fn enqueue_sample_patch(
@@ -509,6 +516,69 @@ fn attach_review_card_refuses_invalid_inputs() -> Result<(), Unheard> {
         audio_ab: None,
     };
     assert!(matches!(call_tool_raw::<AttachReviewCard>(&mut harness, &missing_target)?, Called::Refused(_)));
+
+    Ok(())
+}
+
+/// Whether `turned` handled mail of the kind `K`.
+fn was_handed<K: Kind>(turned: &Turned) -> bool {
+    matches!(&turned.handed, Handed::Mail(mail) if mail.kind() == KindId::of::<K>())
+}
+
+#[test]
+fn a_card_the_journal_refuses_is_refused_to_its_caller_and_what_was_recorded_behind_it_lands() -> Result<(), Unheard> {
+    // Catches one refused event throwing away every event queued behind it with nothing said: a prompt that never
+    // runs, or a project put away that comes back.
+    let dir = Scratch::new("refused_card");
+    let mut harness = boot_harness_on_journal(dir.named("journal"))?;
+    let never_kept = Batch::new().stage(&Blob(b"never kept".to_vec())).expect("stage a blob");
+    let card = AttachReviewCard {
+        patch_id: None,
+        branch: Str::from_static("branch/test"),
+        commit: None,
+        title: Str::from_static("Cites a picture the journal does not hold"),
+        domain: ReviewDomain::Visual,
+        summary: Str::empty(),
+        comparisons: vec![VisualComparisonInput {
+            label: Str::from_static("Missing"),
+            before_blob: None,
+            before_png: None,
+            after_blob: Some(never_kept),
+            after_png: None,
+            diff_note: Str::empty(),
+            width_pixels: 1,
+            height_pixels: 1,
+        }],
+        metrics: Vec::new(),
+        critiques: Vec::new(),
+        audio_ab: None,
+    };
+    let archived = ProjectRosterChanged { project: ProjectId::new(3), state: ProjectRosterState::Archived };
+
+    let attaching = ask_tool::<AttachReviewCard>(&mut harness, &card)?;
+    Steps::engine(harness.host()).record_turns();
+    harness.wait_until(|harness| {
+        let turned = Steps::engine(harness.host()).take_turned();
+
+        Ok(turned.iter().any(was_handed::<Call>).then_some(()))
+    })?;
+    let bus = harness.root::<StageBus>();
+    harness.tell(bus, &StageBusCommand::SetProjectRoster(archived))?;
+    let attached = harness.answer(attaching)?;
+    assert!(matches!(attached, Answered::Yes(Called::Refused(_))), "{attached:?}");
+
+    let journal = harness.root::<Journal>();
+    let recorded = harness.wait_until(|harness| {
+        let read = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 16 })?;
+        let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(read)? else {
+            return Err(Unheard::Program(String::from("the journal did not read its entries")));
+        };
+        let page = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
+        let entries = from_bytes::<Vec<Entry>>(&page, &mut Budget::new(1 << 18))?;
+
+        Ok(entries.iter().find_map(|entry| decode::<ProjectRosterChanged>(&entry.payload).ok()))
+    })?;
+    assert_eq!(recorded, archived);
 
     Ok(())
 }

@@ -38,7 +38,7 @@ use aethereal_acp::{Acp, ListProfiles, ProfileList};
 use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
 use aethereal_bloomery_acp::{AcpSessions, SessionStage, StageToolsWorker, UpdateStageTools};
 use aethereal_bloomery_journal::{
-    Advanced, Appended, ArtifactRead, Batch, Blob, EntriesRead, Follower, GetHead, HeadIs, HeadRef, Journal, Listen,
+    Advanced, Appended, ArtifactRead, Blob, EntriesRead, Follower, GetHead, HeadIs, HeadRef, Journal, Lane, Listen,
     ProjectId, Ref, SchemaRead, Seq,
 };
 use aethereal_bloomery_llm::{EarlyCancels, SessionCancelled, SessionId};
@@ -57,7 +57,7 @@ use aethereal_bloomery_views::{
     AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentPatchClosed, AgentPatchLinked, AgentPinned,
     AgentPrompted, AgentRenamed, AgentRescoped, AgentRosterChanged, AgentView, StagePinned,
 };
-use aethereal_data::{Bound, Digest, Ephemeral, Plain, Str};
+use aethereal_data::{Bound, Digest, Ephemeral, KindName, Plain, Str};
 use aethereal_tools::{Called, Sheets, Tools, tools};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -92,14 +92,6 @@ pub enum ArtifactContext {
     PatchDiffBlob { request_id: u64, is_target: bool, blob: Ref<Blob> },
 }
 
-/// Ask context for reading the journal head: where the log's history ends, or what a queued event is appended at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.queue_bridge.journal_head")]
-pub enum JournalHead {
-    Startup,
-    Append,
-}
-
 /// Ask context for appending a queued journal event to `Journal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue_bridge.journal_append")]
@@ -110,17 +102,15 @@ pub struct JournalAppend;
 #[kind(name = "bloomery.queue_bridge.profiles")]
 pub struct ProfilesQuery;
 
-/// Lifecycle phase of durable journal appends initiated by [`QueueBridge`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.queue_bridge.journal_append_state")]
-pub enum JournalAppendState {
-    #[default]
-    Idle,
-    ReadingHead,
-    Appending,
+/// One of the bridge's appends on its way into the journal: the event, and the kind its batch holds it as.
+#[derive(Bound)]
+#[kind(name = "bloomery.queue_bridge.recording")]
+struct Recording {
+    kind: KindName,
+    event: PendingJournalEvent,
 }
 
-/// One durable journal event queued by [`QueueBridge`] for CAS append.
+/// One durable journal event the bridge records, with the call it answers once it is recorded.
 #[derive(Bound)]
 #[kind(name = "bloomery.queue_bridge.pending_journal_event")]
 pub enum PendingJournalEvent {
@@ -143,7 +133,6 @@ pub enum PendingJournalEvent {
     StagePinned(StagePinned),
     ProjectRosterChanged(ProjectRosterChanged),
     DomainReviewAttached {
-        batch: Box<Batch>,
         attached: Box<DomainReviewAttached>,
         held: Option<Held<Called>>,
         output: Box<ReviewCardAttached>,
@@ -305,8 +294,8 @@ pub struct QueueBridge {
     pub file_diffs: Ephemeral<FileDiffLoader>,
     pub agent_view: Ephemeral<AgentView>,
     pub stage_pins: Ephemeral<BTreeMap<ProjectId, StagePinned>>,
-    journal_append_state: JournalAppendState,
-    pub pending_events: VecDeque<PendingJournalEvent>,
+    /// The events on their way into the journal, in the order they were recorded.
+    lane: Lane<Recording>,
     pub available_profiles: Vec<Str>,
     pub runtime_settings: StageAgentRuntimeSettings,
     pub bound_session_stages: BTreeMap<SessionId, SessionStage>,
@@ -317,7 +306,7 @@ pub struct QueueBridge {
 impl QueueBridge {
     fn begin(_: QueueBridgeConfig, turn: &mut aethereal_actor::Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
-        turn.to(path::<Journal>(())).ask(&GetHead, &JournalHead::Startup)?;
+        turn.to(path::<Journal>(())).ask_bare(&GetHead)?;
         turn.to(path::<StageBus>(())).send(&SubscribeQueueBridge)?;
         turn.to(path::<StageBus>(())).send(&SubscribeAllStageTools)?;
         turn.to(path::<Acp>(())).ask(&ListProfiles, &ProfilesQuery)?;
@@ -341,8 +330,7 @@ impl QueueBridge {
             file_diffs: Ephemeral::default(),
             agent_view: Ephemeral::default(),
             stage_pins: Ephemeral::default(),
-            journal_append_state: JournalAppendState::Idle,
-            pending_events: VecDeque::new(),
+            lane: Lane::default(),
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
             bound_session_stages: BTreeMap::new(),
@@ -409,6 +397,7 @@ impl QueueBridge {
     #[tell]
     fn advanced(&mut self, Advanced { head }: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.follower.advanced(head);
+        self.lane.advanced(head);
         self.follow(turn)
     }
 
@@ -496,18 +485,15 @@ impl QueueBridge {
     }
 
     #[answer]
-    fn on_journal_head(
-        &mut self,
-        answered: (Answered<HeadIs>, JournalHead),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.handle_journal_head(answered, turn)
+    fn on_journal_head(&mut self, answered: Answered<HeadIs>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let read = self.follower.head_is(&answered);
+        self.handle_read(read, turn)
     }
 
     #[answer]
     fn on_journal_appended(
         &mut self,
-        answered: (Answered<Appended>, JournalAppend),
+        (answered, JournalAppend): (Answered<Appended>, JournalAppend),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.handle_journal_appended(answered, turn)

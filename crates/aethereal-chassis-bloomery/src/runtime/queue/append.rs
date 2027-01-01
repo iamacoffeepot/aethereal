@@ -1,68 +1,145 @@
 //! Serialized journal append queue, worker cancellation, steering controls, and `StageBus` sync for [`QueueBridge`].
 
-use super::{JournalAppend, JournalAppendState, JournalHead, PendingJournalEvent, QueueBridge, agents, review};
-use aethereal_actor::{Answered, Fault, Turn, path};
-use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Seq};
+use super::{JournalAppend, PendingJournalEvent, QueueBridge, Recording, agents, review};
+use aethereal_actor::{Answered, Fault, Level, Turn, path};
+use aethereal_bloomery_journal::{Appended, Batch, Cause, Journal, Journaled, Landed};
 use aethereal_bloomery_llm::SessionCancelled;
 use aethereal_bloomery_stage::{
     AttentionFrameId, AttentionVerdict, ProjectRosterChanged, StageBus, StageQueueSync, SteeringCadence, WorkerPhase,
 };
-use aethereal_data::{Str, to_bytes};
+use aethereal_data::{Encode, EncodeError, Kind, KindName, Str, text, to_bytes};
 use aethereal_tools::Called;
 
-impl QueueBridge {
-    pub fn handle_journal_head(
-        &mut self,
-        (answered, which): (Answered<HeadIs>, JournalHead),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        match which {
-            JournalHead::Startup => {
-                let read = self.follower.head_is(&answered);
-                self.handle_read(read, turn)
-            }
-            JournalHead::Append => {
-                let Answered::Yes(HeadIs { head }) = answered else {
-                    return self.fail_pending_journal_events("failed to read journal head", turn);
-                };
-                self.send_front_journal_append(head, turn)
-            }
+impl PendingJournalEvent {
+    /// Stages the event into `batch`, and answers the kind it is staged as.
+    fn stage_into(&self, batch: &mut Batch) -> Result<KindName, EncodeError> {
+        match self {
+            Self::AttentionVerdict(recorded) => staged(batch, recorded),
+            Self::AgentCreated { event, .. } => staged(batch, event.as_ref()),
+            Self::AgentRenamed(event) => staged(batch, event),
+            Self::AgentRescoped(event) => staged(batch, event),
+            Self::AgentPinned(event) => staged(batch, event),
+            Self::AgentConfigChanged(event) => staged(batch, event.as_ref()),
+            Self::AgentRosterChanged(event) => staged(batch, event),
+            Self::AgentGenerationOpened(event) => staged(batch, event.as_ref()),
+            Self::AgentPrompted(event) => staged(batch, event.as_ref()),
+            Self::AgentPatchLinked(event) => staged(batch, event),
+            Self::AgentPatchClosed(event) => staged(batch, event),
+            Self::SessionCancelled(cancelled) => staged(batch, cancelled),
+            Self::StagePinned(pinned) => staged(batch, pinned),
+            Self::ProjectRosterChanged(changed) => staged(batch, changed),
+            Self::DomainReviewAttached { attached, .. } => staged(batch, attached.as_ref()),
         }
     }
+}
 
+/// Stages `event` into `batch`, and answers its kind's name.
+fn staged<K: Kind + Encode<Journaled>>(batch: &mut Batch, event: &K) -> Result<KindName, EncodeError> {
+    batch.event(event, Cause::Seed)?;
+
+    Ok(K::NAME)
+}
+
+impl QueueBridge {
+    /// What became of the append that was out: one refused is dropped alone, and the lane's next goes out.
     pub fn handle_journal_appended(
         &mut self,
-        (answered, _): (Answered<Appended>, JournalAppend),
+        answered: Answered<Appended>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        match answered {
-            Answered::Yes(Appended::Committed { .. }) => {
-                match self.pending_events.pop_front() {
-                    Some(PendingJournalEvent::AgentCreated { held: Some(held), output: Some(output), .. }) => {
-                        let bytes = to_bytes(output.as_ref())?;
-                        let called = Called::output(turn, bytes);
-                        turn.answer(held, &called)?;
-                    }
-                    Some(PendingJournalEvent::DomainReviewAttached { attached, held, mut output, .. }) => {
-                        let applied = review::apply_domain_review_attached(self, attached.as_ref());
-                        output.applied_to_queued_patch = applied;
-                        if applied {
-                            self.sync_stage_bus(turn)?;
-                        }
-                        if let Some(held) = held {
-                            let bytes = to_bytes(output.as_ref())?;
-                            let called = Called::output(turn, bytes);
-                            turn.answer(held, &called)?;
-                        }
-                    }
-                    _ => {}
-                }
-                self.journal_append_state = JournalAppendState::Idle;
-                self.pump_journal_append(turn)
+        let appended = match answered {
+            Answered::Yes(appended) => appended,
+            Answered::No(unanswered) => {
+                turn.log(Level::Error, format_args!("the journal did not answer an append: {unanswered:?}"));
+                Appended::Failed
             }
-            Answered::Yes(Appended::HeadMoved { actual }) => self.send_front_journal_append(actual, turn),
-            _ => self.fail_pending_journal_events("journal refused event append", turn),
+        };
+        match self.lane.landed(appended) {
+            Landed::Committed { commit, .. } => self.recorded(commit.event, turn)?,
+            Landed::Refused { commit: Recording { kind, event }, appended } => {
+                self.unrecorded(event, text!("the journal refused {kind}: {appended:?}"), turn)?;
+            }
+            Landed::Retried | Landed::Unasked => {}
         }
+
+        self.pump(turn)
+    }
+
+    /// Goes on with `event`, which the journal now holds: the call it answers, if any, is told what came of it.
+    fn recorded(&mut self, event: PendingJournalEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match event {
+            PendingJournalEvent::AgentCreated { held: Some(held), output: Some(output), .. } => {
+                let bytes = to_bytes(output.as_ref())?;
+                let called = Called::output(turn, bytes);
+                turn.answer(held, &called)?;
+            }
+            PendingJournalEvent::DomainReviewAttached { attached, held, mut output } => {
+                let applied = review::apply_domain_review_attached(self, attached.as_ref());
+                output.applied_to_queued_patch = applied;
+                if applied {
+                    self.sync_stage_bus(turn)?;
+                }
+                if let Some(held) = held {
+                    let bytes = to_bytes(output.as_ref())?;
+                    let called = Called::output(turn, bytes);
+                    turn.answer(held, &called)?;
+                }
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    /// Logs that `event` is not in the journal, as `why` says, and refuses the call it answers, if any.
+    fn unrecorded(&mut self, event: PendingJournalEvent, why: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.log(Level::Error, format_args!("an event of the queue's was not recorded: {why}"));
+        if let PendingJournalEvent::AgentCreated { held: Some(held), .. }
+        | PendingJournalEvent::DomainReviewAttached { held: Some(held), .. } = event
+        {
+            turn.answer(held, &Called::Refused(why))?;
+        }
+
+        Ok(())
+    }
+
+    /// Queues `event` in the bridge's lane, and sends the lane's next append.
+    pub fn record(&mut self, event: PendingJournalEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.record_with(Batch::new(), event, turn)
+    }
+
+    /// Queues `event` in the bridge's lane with the artifacts `batch` stages for it, and sends the lane's next append.
+    pub fn record_with(
+        &mut self,
+        mut batch: Batch,
+        event: PendingJournalEvent,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let kind = match event.stage_into(&mut batch) {
+            Ok(kind) => kind,
+            Err(why) => return self.unrecorded(event, text!("the event does not stage: {why}"), turn),
+        };
+        let Ok(batch) = to_bytes(&batch) else {
+            return self.unrecorded(event, text!("the batch of {kind} does not encode"), turn);
+        };
+        match turn.put(batch) {
+            Ok(batch) => self.lane.push(batch, Recording { kind, event }),
+            Err(refused) => {
+                return self.unrecorded(event, text!("the engine had no room for {kind}: {refused:?}"), turn);
+            }
+        }
+
+        self.pump(turn)
+    }
+
+    /// Sends the lane's next append, when one waits and none is out.
+    fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(append) = self.lane.next_append() else {
+            return Ok(());
+        };
+        turn.to(path::<Journal>(())).ask(&append, &JournalAppend)?;
+
+        Ok(())
     }
 
     /// Removes one worker card from `Workers` and cancels its ACP session when it is a background worker.
@@ -74,8 +151,7 @@ impl QueueBridge {
         if let Some(session) = removed.origin.background_session() {
             if !matches!(removed.job.phase, WorkerPhase::Done | WorkerPhase::Failed) {
                 let cancelled = SessionCancelled { session, reason: Str::from_static("Cancelled from Bloomery Queue") };
-                self.pending_events.push_back(PendingJournalEvent::SessionCancelled(cancelled));
-                self.pump_journal_append(turn)?;
+                self.record(PendingJournalEvent::SessionCancelled(cancelled), turn)?;
             }
         }
         self.sync_stage_bus(turn)
@@ -87,8 +163,7 @@ impl QueueBridge {
         changed: ProjectRosterChanged,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.pending_events.push_back(PendingJournalEvent::ProjectRosterChanged(changed));
-        self.pump_journal_append(turn)
+        self.record(PendingJournalEvent::ProjectRosterChanged(changed), turn)
     }
 
     /// Updates Bloomery's active steering cadence and broadcasts it to [`StageBus`].
@@ -114,91 +189,10 @@ impl QueueBridge {
 
         let now_seconds = turn.wall_time().secs();
         if let Some(recorded) = self.sabi.record_verdict(patch_id, frame_id, fingerprint, verdict, now_seconds) {
-            self.pending_events.push_back(PendingJournalEvent::AttentionVerdict(recorded));
-            self.pump_journal_append(turn)?;
+            self.record(PendingJournalEvent::AttentionVerdict(recorded), turn)?;
         }
 
         self.sync_stage_bus(turn)
-    }
-
-    fn fail_pending_journal_events(&mut self, reason: &'static str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.journal_append_state = JournalAppendState::Idle;
-        while let Some(event) = self.pending_events.pop_front() {
-            if let PendingJournalEvent::AgentCreated { held: Some(held), .. }
-            | PendingJournalEvent::DomainReviewAttached { held: Some(held), .. } = event
-            {
-                turn.answer(held, &Called::Refused(Str::from_static(reason)))?;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn pump_journal_append(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.journal_append_state != JournalAppendState::Idle || self.pending_events.is_empty() {
-            return Ok(());
-        }
-        self.journal_append_state = JournalAppendState::ReadingHead;
-        turn.to(path::<Journal>(())).ask(&GetHead, &JournalHead::Append)?;
-        Ok(())
-    }
-
-    fn send_front_journal_append(&mut self, expect_head: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(front) = self.pending_events.front() else {
-            self.journal_append_state = JournalAppendState::Idle;
-            return Ok(());
-        };
-
-        let encoded = if let PendingJournalEvent::DomainReviewAttached { batch, .. } = front {
-            let Ok(encoded) = to_bytes(batch.as_ref()) else {
-                return self.drop_front_journal_event("failed to encode review card journal batch", turn);
-            };
-            encoded
-        } else {
-            let mut batch = Batch::new();
-            let staged = match front {
-                PendingJournalEvent::AttentionVerdict(recorded) => batch.event(recorded, Cause::Seed),
-                PendingJournalEvent::AgentCreated { event, .. } => batch.event(event.as_ref(), Cause::Seed),
-                PendingJournalEvent::AgentRenamed(event) => batch.event(event, Cause::Seed),
-                PendingJournalEvent::AgentRescoped(event) => batch.event(event, Cause::Seed),
-                PendingJournalEvent::AgentPinned(event) => batch.event(event, Cause::Seed),
-                PendingJournalEvent::AgentConfigChanged(event) => batch.event(event.as_ref(), Cause::Seed),
-                PendingJournalEvent::AgentRosterChanged(event) => batch.event(event, Cause::Seed),
-                PendingJournalEvent::AgentGenerationOpened(event) => batch.event(event.as_ref(), Cause::Seed),
-                PendingJournalEvent::AgentPrompted(event) => batch.event(event.as_ref(), Cause::Seed),
-                PendingJournalEvent::AgentPatchLinked(event) => batch.event(event, Cause::Seed),
-                PendingJournalEvent::AgentPatchClosed(event) => batch.event(event, Cause::Seed),
-                PendingJournalEvent::SessionCancelled(cancelled) => batch.event(cancelled, Cause::Seed),
-                PendingJournalEvent::StagePinned(pinned) => batch.event(pinned, Cause::Seed),
-                PendingJournalEvent::ProjectRosterChanged(changed) => batch.event(changed, Cause::Seed),
-                PendingJournalEvent::DomainReviewAttached { .. } => unreachable!("handled above"),
-            };
-            if staged.is_err() {
-                return self.drop_front_journal_event("failed to stage journal event", turn);
-            }
-            let Ok(encoded) = to_bytes(&batch) else {
-                return self.drop_front_journal_event("failed to encode journal batch", turn);
-            };
-            encoded
-        };
-        let Ok(handle) = turn.put(encoded) else {
-            return self.drop_front_journal_event("engine had no room for journal batch", turn);
-        };
-
-        self.journal_append_state = JournalAppendState::Appending;
-        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch: handle }, &JournalAppend)?;
-        Ok(())
-    }
-
-    fn drop_front_journal_event(&mut self, reason: &'static str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(
-            PendingJournalEvent::AgentCreated { held: Some(held), .. }
-            | PendingJournalEvent::DomainReviewAttached { held: Some(held), .. },
-        ) = self.pending_events.pop_front()
-        {
-            turn.answer(held, &Called::Refused(Str::from_static(reason)))?;
-        }
-        self.journal_append_state = JournalAppendState::Idle;
-        self.pump_journal_append(turn)
     }
 
     pub fn sync_stage_bus(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
