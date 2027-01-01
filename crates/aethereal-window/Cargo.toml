@@ -13,6 +13,8 @@ host = ["dep:aethereal-substrate"]
 # The tools of this capability (ADR-0037, ADR-0046, ADR-0047), `send_input` and the window root's, as workers: types
 # only, as a program lists what it serves. What each tool takes and answers, and its spec, is built without it.
 tools = ["host", "aethereal-tools/host"]
+# The window root's bootstrap on a test's desk (ADR-0036): never part of a release build.
+harness = ["host"]
 
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor" }

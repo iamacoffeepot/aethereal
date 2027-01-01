@@ -439,7 +439,7 @@ fn program(wgsl: aethereal_actor::Bytes, shape: Shape, asked: Asked) -> CreatePr
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::Orders;
-    use crate::desk::Desk;
+    use crate::harness::Desk;
     use crate::marks::Marking;
     use crate::pixels::Pixels;
     use crate::screen::input::ImeAsked;

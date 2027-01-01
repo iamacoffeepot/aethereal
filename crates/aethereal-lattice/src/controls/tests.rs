@@ -5,7 +5,6 @@
 //! and `Ghost`/`Disabled` tones enforce consistent open/close/dismiss/blocking/contrast/elevation behavior on every
 //! [`Theme`].
 
-use super::driving::{Screened, inspect, run_frames, send_action};
 use super::{
     ActionButton, ActionMenu, ActionRole, ActionState, Chosen, ChromeButton, ContextMenu, Disclosure, Dropdown,
     IconButton, MenuChosen, MenuItemSpec, MenuItems, ModalAction, ModalDialog, Options, SPINNER_PERIOD_MILLIS, Spinner,
@@ -17,91 +16,21 @@ use crate::styles::{gap, mono_small, pad, surfaced};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Services, Tick, actor};
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_math::Vec2;
+use aethereal_render::Renderer;
 use aethereal_render::frame::Frame;
 use aethereal_render::pass::Interface;
-use aethereal_render::shape::ColourFormat;
-use aethereal_render::stats::FrameBudget;
-use aethereal_render::surface::{Front, WindowFormat};
-use aethereal_render::{Gpu, Renderer, RendererConfig};
-use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
+use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
+use aethereal_ui::harness::{Desk, Opened, Screened, inspect, run_frames, send_action};
 use aethereal_ui::prelude::*;
 use aethereal_ui::{
     InspectScreen, LayoutFindingKind, LayoutSeverity, SandboxAction, ScreenInspected, Target, Viewport,
 };
-use aethereal_window::{
-    Button as MouseButton, InitialWindows, Mode, Opening, Over, Pointed, PointerEvent, Surface as WinSurface,
-    WindowFeed, WindowId, Windows,
-};
-use core::any::Any;
+use aethereal_window::{Button as MouseButton, InitialWindows, Over, Pointed, PointerEvent, WindowId, Windows};
 use std::sync::Arc;
 
 const WIDTH: u32 = 800;
 const HEIGHT: u32 = 600;
-
-desk!(
-    struct Bench(Kept);
-);
-
-#[derive(Default)]
-struct Kept {
-    windows: Vec<WindowFeed>,
-    ends: Vec<Box<dyn Any>>,
-}
-
-impl Bootstrap<Bench> for Windows {
-    const SECTION: &'static str = "windows";
-    type Settings = ();
-    type Needs = ();
-    type Provides = (InitialWindows,);
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Bench, Self>) -> Result<(InitialWindows,), Unbuilt> {
-        let mut opening = Opening::new(cx.source(), cx.controller());
-        let surface = WinSurface { width: WIDTH, height: HEIGHT, scale: 1.0 };
-        let window = opening.open(text!("lattice-contract"), surface, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        let windows = InitialWindows::found(cx, window.window(), &[])?;
-        cx.host().windows.push(window);
-        cx.host().ends.push(Box::new(hosting));
-        Ok((windows,))
-    }
-}
-
-impl Bootstrap<Bench> for Renderer {
-    const SECTION: &'static str = "renderer";
-    type Settings = ();
-    type Needs = (InitialWindows,);
-    type Provides = ();
-
-    async fn bootstrap(
-        (): (),
-        (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, Bench, Self>,
-    ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device, queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let drawn = vec![WindowFormat { window: windows.first().id(), format: ColourFormat::Bgra8 }];
-        let renderer =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
-        cx.begin(&(), renderer)?;
-        let ends: [Box<dyn Any>; 5] = [
-            Box::new(fronting),
-            Box::new(presents),
-            Box::new(mapping_requests),
-            Box::new(mapped_feed),
-            Box::new(surfaced_feed),
-        ];
-        cx.host().ends.extend(ends);
-        Ok(())
-    }
-}
 
 #[derive(Debug, Clone, Plain)]
 #[kind(name = "lattice.test.set_theme")]
@@ -283,7 +212,7 @@ impl ContractScreen {
     }
 }
 
-impl Bootstrap<Bench> for ContractScreen {
+impl Bootstrap<Desk> for ContractScreen {
     const SECTION: &'static str = "contract";
     type Settings = ();
     type Needs = (InitialWindows,);
@@ -292,26 +221,26 @@ impl Bootstrap<Bench> for ContractScreen {
     async fn bootstrap(
         (): (),
         (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, Bench, Self>,
+        cx: &mut Bootstrapping<'_, Desk, Self>,
     ) -> Result<(), Unbuilt> {
         cx.begin(&(), ContractConfig { window: windows.first().id() })?;
         Ok(())
     }
 }
 
-fn boot_contract() -> Result<(Harness<Bench>, ActorRef<ContractScreen>, WindowId), Unheard> {
+fn boot_contract() -> Result<(Harness<Desk>, ActorRef<ContractScreen>, WindowId), Unheard> {
     let settings = EngineSettings { blob_bytes: 1 << 24, ..Default::default() };
-    let program = Bench::program()
+    let program = Desk::program()
         .with_cycle::<(Tick, Prepare, Render)>()
         .with_engine(settings)
-        .root::<Windows>()
+        .root_with::<Windows>(Opened { width: WIDTH, height: HEIGHT })
         .root::<Renderer>()
         .root::<ContractScreen>();
     let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
-    let window = harness.host().kept().windows[0].window();
+    let window = harness.host().kept().feed().window();
     let actor = harness.root::<ContractScreen>();
     run_frames(&mut harness, 4);
     Ok((harness, actor, window))
@@ -346,7 +275,7 @@ fn find_node_center(report: &ScreenInspected, needle: &str) -> Vec2 {
 }
 
 fn verify_dropdown_contract(
-    harness: &mut Harness<Bench>,
+    harness: &mut Harness<Desk>,
     actor: ActorRef<ContractScreen>,
     theme: Theme,
 ) -> Result<(), Unheard> {
@@ -387,7 +316,7 @@ fn verify_dropdown_contract(
 }
 
 fn verify_menus_and_modal_contract(
-    harness: &mut Harness<Bench>,
+    harness: &mut Harness<Desk>,
     actor: ActorRef<ContractScreen>,
     window: WindowId,
     theme: Theme,
@@ -865,7 +794,7 @@ impl MotionScreen {
     }
 }
 
-impl Bootstrap<Bench> for MotionScreen {
+impl Bootstrap<Desk> for MotionScreen {
     const SECTION: &'static str = "motion";
     type Settings = ();
     type Needs = (InitialWindows,);
@@ -874,7 +803,7 @@ impl Bootstrap<Bench> for MotionScreen {
     async fn bootstrap(
         (): (),
         (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, Bench, Self>,
+        cx: &mut Bootstrapping<'_, Desk, Self>,
     ) -> Result<(), Unbuilt> {
         cx.begin(&(), MotionConfig { window: windows.first().id() })?;
         Ok(())
@@ -888,10 +817,10 @@ fn busy_spinner_cycle_and_disclosure_chevron_rotate_smoothly_under_full_and_stop
     // targeted fast path under Full, leaking ticks under Reduced/Instant or Ready, or Disclosure chevron failing to
     // animate smoothly over 120 ms EaseOutCubic under Full and snapping under Instant.
     let settings = EngineSettings { blob_bytes: 1 << 24, ..Default::default() };
-    let program = Bench::program()
+    let program = Desk::program()
         .with_cycle::<(Tick, Prepare, Render)>()
         .with_engine(settings)
-        .root::<Windows>()
+        .root_with::<Windows>(Opened { width: WIDTH, height: HEIGHT })
         .root::<Renderer>()
         .root::<MotionScreen>();
     let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
@@ -1046,7 +975,7 @@ impl SpinnerScreen {
     }
 }
 
-impl Bootstrap<Bench> for SpinnerScreen {
+impl Bootstrap<Desk> for SpinnerScreen {
     const SECTION: &'static str = "spinner";
     type Settings = ();
     type Needs = (InitialWindows,);
@@ -1055,7 +984,7 @@ impl Bootstrap<Bench> for SpinnerScreen {
     async fn bootstrap(
         (): (),
         (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, Bench, Self>,
+        cx: &mut Bootstrapping<'_, Desk, Self>,
     ) -> Result<(), Unbuilt> {
         cx.begin(&(), SpinnerConfig { window: windows.first().id() })?;
 
@@ -1068,10 +997,10 @@ fn standalone_spinner_lays_out_square_slots_and_animates_only_when_visible_and_f
     // Catches standalone Spinner collapsing or drifting from its SpinnerSize square bounds, triggering Taffy reflows
     // while rotating, leaking animation ticks under Reduced/Instant/static period/hidden states, or failing inspect.
     let settings = EngineSettings { blob_bytes: 1 << 24, ..Default::default() };
-    let program = Bench::program()
+    let program = Desk::program()
         .with_cycle::<(Tick, Prepare, Render)>()
         .with_engine(settings)
-        .root::<Windows>()
+        .root_with::<Windows>(Opened { width: WIDTH, height: HEIGHT })
         .root::<Renderer>()
         .root::<SpinnerScreen>();
     let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;

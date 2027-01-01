@@ -3,7 +3,7 @@
 //! [`Library`] (`Defaults` + `Code` override precedence), and what it tells each [`BoardSubscribe`]r as [`BoardEvent`].
 
 use super::*;
-use crate::desk::Desk;
+use crate::harness::Desk;
 use crate::prelude::{Button, Column, Inside, Popup, Raises, Side, Text, TextInput};
 use crate::widgets::{Enter, Trigger};
 use crate::{Controls, LayoutFindingKind, Screen, Target};
