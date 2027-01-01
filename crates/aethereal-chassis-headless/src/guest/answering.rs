@@ -11,7 +11,7 @@ use aethereal_actor::{
     Seats, SentAs, StoodUp, Stored, Table, Was, take_loose_ticket,
 };
 use aethereal_data::Digest;
-use aethereal_data::{ActorId, ActorPath, KindName, to_bytes};
+use aethereal_data::{ActorId, ActorPath, KindName};
 use std::collections::VecDeque;
 use std::mem;
 use std::sync::{Arc, Weak};
@@ -330,14 +330,28 @@ impl<'a> Answering<'a> {
         Some(id)
     }
 
-    /// Encodes the full [`section::Made`] declaration for `kind` in `blob` when this guest holds or was offered `blob`
-    /// and `blob` defines `kind`, so dynamic `spawn_named*` can validate the target type (ADR-0015, ADR-0059).
-    pub fn named(&self, blob: BlobId, kind: &KindName) -> Option<Vec<u8>> {
-        let pin = self.knows(blob)?;
-        let codes = self.codes.upgrade()?;
-        let made = codes.read().ok().and_then(|codes| codes.get(&pin.id())?.of_kind(kind))?;
+    /// Copies the lazily cached [`section::Made`] bytes for `kind` in `blob` into `self.reply` when this guest holds
+    /// or was offered `blob` and `blob` defines `kind`, returning the byte length (ADR-0015, ADR-0059).
+    pub fn prepare_named(&mut self, blob: BlobId, kind: &KindName) -> u32 {
+        self.reply.clear();
+        let Some(pin) = self.knows(blob) else {
+            return 0;
+        };
+        let Some(codes) = self.codes.upgrade() else {
+            return 0;
+        };
+        let Ok(codes) = codes.read() else {
+            return 0;
+        };
+        let Some(encoded) = codes.get(&pin.id()).and_then(|code| code.encoded_made_of_kind(kind)) else {
+            return 0;
+        };
+        let Ok(len) = u32::try_from(encoded.len()) else {
+            return 0;
+        };
+        self.reply.extend_from_slice(encoded);
 
-        to_bytes(&section::to_made(&made.declared)).ok()
+        len
     }
 
     /// Puts `bytes` as a blob made by the actor whose call it is, into the worker's puts, and offers it to the call:
@@ -494,9 +508,15 @@ impl<'a> Answering<'a> {
                 let pin = self.knows(BlobId::new(engine, bits)).ok_or(Refused::NotMade)?;
                 let blob = pin.id();
                 let codes = self.codes.upgrade().ok_or(Refused::NotMade)?;
-                let made = codes.read().ok().and_then(|codes| codes.get(&blob)?.of_kind(&spawning.kind));
-                let made = made.ok_or(Refused::NotMade)?;
-                let is_same = section::of(&made.declared) == spawning.declared;
+                let (made, is_same) = codes
+                    .read()
+                    .ok()
+                    .and_then(|codes| {
+                        let (made, expected) = codes.get(&blob)?.of_kind_with_section(&spawning.kind)?;
+
+                        Some((made, expected == spawning.declared.as_slice()))
+                    })
+                    .ok_or(Refused::NotMade)?;
                 if !is_same {
                     return Err(Refused::NotMade);
                 }

@@ -477,19 +477,12 @@ pub(super) fn spawns_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
             let kind = guest_bytes(&mut caller, Span { at, len });
             let kind = kind.and_then(|kind| from_bytes::<KindName>(&kind, &mut Budget::new(1 << 10)).ok());
             answer(&mut caller, |answering| {
-                let encoded = kind.and_then(|kind| answering.named(BlobId::new(engine, bits), &kind));
-                let Some(encoded) = encoded else {
+                let Some(kind) = kind else {
                     answering.reply.clear();
                     return 0_u32;
                 };
-                let len = u32::try_from(encoded.len()).unwrap_or(0);
-                answering.reply = if len == 0 {
-                    Vec::new()
-                } else {
-                    encoded
-                };
 
-                len
+                answering.prepare_named(BlobId::new(engine, bits), &kind)
             })
         },
     )?;

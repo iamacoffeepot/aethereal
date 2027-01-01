@@ -442,7 +442,20 @@ std::thread_local! {
     static ELSEWHERE: RefCell<Vec<SeatNumber>> = const { RefCell::new(Vec::new()) };
     /// Which of the call under way's turns is running, counted from zero.
     static TURN: Cell<u32> = const { Cell::new(0) };
+    /// Bounded move-to-front cache of dynamic `spawn_named*` target declarations keyed by immutable `(BlobId,
+    /// KindName)`, paired with pre-encoded `section::of` bytes to avoid repeated host crossings and schema decoding.
+    static NAMED_CACHE: RefCell<Vec<CachedNamed>> = const { RefCell::new(Vec::new()) };
+}
 
+/// Maximum entries retained in [`NAMED_CACHE`] per guest instance.
+const NAMED_CACHE_CAPACITY: usize = 32;
+
+/// One cached target declaration for dynamic `spawn_named*` inside a guest instance.
+struct CachedNamed {
+    blob: BlobId,
+    kind: KindName,
+    made: Arc<BlobType>,
+    section_of: Vec<u8>,
 }
 
 /// The most bytes of buffers a guest keeps for its actors, the engine's default for each native actor (ADR-0042,
@@ -1667,9 +1680,22 @@ impl Guests for Calling {
         Some(Arc::new(BlobType { blob: code, declared: DeclaredRef::from_static(declared) }))
     }
 
-    /// Reads the [`section::Made`] declaration for `kind` in code blob `code` from the host so dynamic `spawn_named*`
-    /// can validate placement, keying, protocol conformance, config schema, and dependencies (ADR-0015, ADR-0059).
+    /// Reads the [`section::Made`] declaration for `kind` in code blob `code` from the host (or the per-instance
+    /// immutable `(BlobId, KindName)` cache) so dynamic `spawn_named*` can validate placement, keying, protocol
+    /// conformance, config schema, and dependencies (ADR-0015, ADR-0059).
     fn named(&self, code: BlobId, kind: &KindName) -> Option<Arc<BlobType>> {
+        let cached = NAMED_CACHE.with_borrow_mut(|cache| {
+            let pos = cache.iter().position(|entry| entry.blob == code && &entry.kind == kind)?;
+            if pos > 0 {
+                cache[..=pos].rotate_right(1);
+            }
+
+            Some(Arc::clone(&cache[0].made))
+        });
+        if cached.is_some() {
+            return cached;
+        }
+
         let kind_bytes = to_bytes(kind).ok()?;
         let len =
             (self.calls.named_len)(code.engine(), code.bits(), address(kind_bytes.as_ptr()), count(kind_bytes.len()))
@@ -1684,8 +1710,18 @@ impl Guests for Calling {
         let read_limit = self.read_limit.max(len.saturating_mul(8)).max(1 << 16);
         let mut budget = Budget::new(read_limit);
         let made = from_bytes::<section::Made>(&bytes, &mut budget).ok()?;
+        let declared = made.to_declared();
+        let section_of = section::of(&declared);
+        let blob_type = Arc::new(BlobType { blob: code, declared });
 
-        Some(Arc::new(BlobType { blob: code, declared: made.to_declared() }))
+        NAMED_CACHE.with_borrow_mut(|cache| {
+            if cache.len() >= NAMED_CACHE_CAPACITY {
+                cache.pop();
+            }
+            cache.insert(0, CachedNamed { blob: code, kind: kind.clone(), made: Arc::clone(&blob_type), section_of });
+        });
+
+        Some(blob_type)
     }
 
     fn begin(
@@ -1736,6 +1772,7 @@ impl Calling {
             Above::Actor(by, _) | Above::Elsewhere(by) => by,
             Above::Chassis => return Err(Refused::NotMade),
         };
+        let declared_bytes = cached_section_of(from, declared.name()).unwrap_or_else(|| section::of(&declared));
         let spawning = Spawning {
             turn: TURN.get(),
             by: by.id.bits(),
@@ -1745,7 +1782,7 @@ impl Calling {
             path: birth.path.clone(),
             from,
             kind: declared.name().clone(),
-            declared: section::of(&declared),
+            declared: declared_bytes,
             config: config.to_vec(),
             refs: birth.refers.iter().map(|(at, _)| *at).collect(),
             carried: birth.carried.to_vec(),
@@ -1761,6 +1798,18 @@ impl Calling {
 
         Ok(Box::new(Begun { declared }))
     }
+}
+
+/// Returns cached `section::of` bytes for a blob-backed target kind when already populated by [`Calling::named`].
+fn cached_section_of(from: Other, kind: &KindName) -> Option<Vec<u8>> {
+    let blob = match from {
+        Other::Linked => return None,
+        Other::Blob { engine, bits } | Other::Locked { engine, bits } => BlobId::new(engine, bits),
+    };
+
+    NAMED_CACHE.with_borrow(|cache| {
+        cache.iter().find(|entry| entry.blob == blob && &entry.kind == kind).map(|entry| entry.section_of.clone())
+    })
 }
 
 /// A child of other code that the guest's host began, as the guest's turn holds it: the guest keeps nothing of it,
