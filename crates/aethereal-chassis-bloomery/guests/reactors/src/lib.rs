@@ -24,7 +24,7 @@ use aethereal_bloomery_agent::{
 use aethereal_bloomery_journal::{Blob, Head, HeadMoved, Ref, Symbol};
 use aethereal_bloomery_llm::{
     AcpDriver, AgentProfileName, SessionAnswer, SessionBuilder, SessionCancelled, SessionFaulted, SessionId,
-    SessionOpened, SessionQuery, SessionView, Slot, SlotName, ToolName, TurnCompleted, UserPrompted, field,
+    SessionOpened, SessionQuery, SessionView, Slot, SlotName, ToolName, ToolOffer, TurnCompleted, UserPrompted, field,
 };
 use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
@@ -52,12 +52,14 @@ use core::fmt::Write as _;
 /// Default ACP agent profile name used by [`DeskReactor`] (`agy acp`).
 const DEFAULT_ACP_PROFILE: &str = "agy";
 
-/// Compact shared system prompt steering every Bloomery ACP session (~3.6 KB).
-const CORE_SYSTEM_PROMPT: &str = concat!(
+/// Opening static identity & rules placed at byte 0 of every Bloomery ACP system prompt for prompt-cache sharing.
+const CORE_SYSTEM_PROMPT_INTRO: &str = concat!(
     "You are a coding agent inside Bloomery (Aethereal). Use Bloomery MCP tools only (no shell/`run_command`). ",
-    "Never mutate `engine/main` or `engine/deployed`; queue changes into **Ready to Review** on your feature branch.\n\n",
-    "Core tools (12): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`, `build`, `build`, ",
-    "`inspect_screen`, `test_screen`, `read_diagnostics`, `read_history`, `describe_sabi_base`.\n\n",
+    "Never mutate `engine/main` or `engine/deployed`; queue changes into **Ready to Review** on your feature branch.",
+);
+
+/// Shared static workflow & UI contract placed immediately after the dynamically generated `Core tools (N): ...` line.
+const CORE_SYSTEM_PROMPT_BODY: &str = concat!(
     "Self-editing & colony:\n",
     "- Add 0-token reflexes (`on_mail`, `on_turn_done`, `on_timer`, `on_build_event`), state, or `#[tool]`s in ",
     "`file` from `[Self: ...]`, compile via `build`, then switch live WASM via `set_code_source` (`Branch` or ",
@@ -230,22 +232,12 @@ async fn open_agent_session(
     };
     let owned_ref = env.stage(&owned)?;
 
-    let prompt_prefix = match spec.context {
-        SessionPromptContext::PlainDesk => None,
+    let dynamic_suffix = match spec.context {
+        SessionPromptContext::PlainDesk => Str::empty(),
         SessionPromptContext::Agent { agent_id, role, title, system_prompt, reason } => {
             let manifest = lookup_live_agent_manifest_from_genesis(&title, genesis.active_agents, env).await;
-            agent_prompt_prefix(agent_id, role, &title, &system_prompt, &spec.branch, &reason, manifest.as_ref())
+            agent_prompt_suffix(agent_id, role, &title, &system_prompt, &spec.branch, &reason, manifest.as_ref())
         }
-    };
-    let addendum = match spec.mode {
-        SessionTools::Main => MAIN_ORCHESTRATOR_ADDENDUM,
-        SessionTools::Agent => "",
-    };
-    let prompt = match prompt_prefix {
-        Some(prefix) => {
-            text!("{prefix}\n\n{CORE_SYSTEM_PROMPT}{addendum}\n\nYour feature branch is `{}`.", spec.branch)
-        }
-        None => text!("{CORE_SYSTEM_PROMPT}{addendum}\n\nYour feature branch is `{}`.", spec.branch),
     };
 
     let opened = build_acp_session(AcpSessionParams {
@@ -255,7 +247,8 @@ async fn open_agent_session(
         tree: initial_tree,
         owned_branch: owned_ref,
         branch: branch_symbol,
-        prompt,
+        branch_ref: spec.branch,
+        dynamic_suffix,
         mode: spec.mode,
     })?;
     env.emit(&opened)?;
@@ -348,7 +341,40 @@ fn format_self_identity_card(agent_id: AgentId, manifest: Option<&AgentManifest>
     )
 }
 
-fn agent_prompt_prefix(
+/// Formats the deterministic `Core tools (N): ...` line from the exact `ToolOffer`s attached to `SessionOpened`.
+fn format_offered_tools_line(tools: &[ToolOffer]) -> Str {
+    let mut out = String::new();
+    let _ = write!(out, "Core tools ({}): ", tools.len());
+    for (index, offer) in tools.iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        let _ = write!(out, "`{}`", offer.tool_name.as_str());
+    }
+    out.push('.');
+    Str::from_owned(out)
+}
+
+/// Assembles `SessionOpened.system` with the role-shared static prefix first (cache-friendly across agents of the same
+/// role) followed by per-agent dynamic identity, card prompt, handoff context, and feature branch at the end.
+fn assemble_system_prompt(tools: &[ToolOffer], mode: SessionTools, branch: &HeadRef, dynamic_suffix: &Str) -> Str {
+    let tools_line = format_offered_tools_line(tools);
+    let addendum = match mode {
+        SessionTools::Main => MAIN_ORCHESTRATOR_ADDENDUM,
+        SessionTools::Agent => "",
+    };
+    if dynamic_suffix.is_empty() {
+        text!(
+            "{CORE_SYSTEM_PROMPT_INTRO}\n\n{tools_line}\n\n{CORE_SYSTEM_PROMPT_BODY}{addendum}\n\nYour feature branch is `{branch}`."
+        )
+    } else {
+        text!(
+            "{CORE_SYSTEM_PROMPT_INTRO}\n\n{tools_line}\n\n{CORE_SYSTEM_PROMPT_BODY}{addendum}\n\n{dynamic_suffix}\n\nYour feature branch is `{branch}`."
+        )
+    }
+}
+
+fn agent_prompt_suffix(
     agent_id: AgentId,
     role: AgentRole,
     title: &Str,
@@ -356,7 +382,7 @@ fn agent_prompt_prefix(
     branch: &HeadRef,
     reason: &HandoffReason,
     manifest: Option<&AgentManifest>,
-) -> Option<Str> {
+) -> Str {
     let card_prompt = system_prompt.as_str().trim();
     let self_header = if card_prompt.contains("[Self:") {
         Str::empty()
@@ -366,11 +392,10 @@ fn agent_prompt_prefix(
     if role == AgentRole::Main && card_prompt.is_empty() {
         return match reason {
             HandoffReason::Handoff(why) if !self_header.is_empty() => {
-                Some(text!("{self_header}\n\nContinuing thread `{title}` on branch `{branch}` ({why})."))
+                text!("{self_header}\n\nContinuing thread `{title}` on branch `{branch}` ({why}).")
             }
-            HandoffReason::Handoff(why) => Some(text!("Continuing thread `{title}` on branch `{branch}` ({why}).")),
-            HandoffReason::Initial if !self_header.is_empty() => Some(self_header),
-            HandoffReason::Initial => None,
+            HandoffReason::Handoff(why) => text!("Continuing thread `{title}` on branch `{branch}` ({why})."),
+            HandoffReason::Initial => self_header,
         };
     }
 
@@ -387,8 +412,8 @@ fn agent_prompt_prefix(
         text!("{self_header}\n\n{body}")
     };
     match reason {
-        HandoffReason::Handoff(why) => Some(text!("{base}\n\nSession handoff context: {why}.")),
-        HandoffReason::Initial => Some(base),
+        HandoffReason::Handoff(why) => text!("{base}\n\nSession handoff context: {why}."),
+        HandoffReason::Initial => base,
     }
 }
 
@@ -779,12 +804,14 @@ struct AcpSessionParams {
     tree: Ref<Tree>,
     owned_branch: Ref<OwnedBranch>,
     branch: Symbol,
-    prompt: Str,
+    branch_ref: HeadRef,
+    dynamic_suffix: Str,
     mode: SessionTools,
 }
 
 fn build_acp_session(params: AcpSessionParams) -> Result<SessionOpened, FaultError> {
-    let AcpSessionParams { session, profile, programs, tree, owned_branch, branch, prompt, mode } = params;
+    let AcpSessionParams { session, profile, programs, tree, owned_branch, branch, branch_ref, dynamic_suffix, mode } =
+        params;
     let workspace_slot = SlotName::parse(WORKSPACE_SLOT)
         .map_err(|error| FaultError::new(text!("invalid workspace slot name: {error:?}")))?;
     let baseline_slot = SlotName::parse(BASELINE_SLOT)
@@ -792,7 +819,7 @@ fn build_acp_session(params: AcpSessionParams) -> Result<SessionOpened, FaultErr
     let owned_slot = SlotName::parse(OWNED_BRANCH_SLOT)
         .map_err(|error| FaultError::new(text!("invalid owned branch slot name: {error:?}")))?;
 
-    let mut builder = SessionBuilder::acp(session, profile, prompt);
+    let mut builder = SessionBuilder::acp(session, profile, Str::empty());
     let workspace = builder
         .slot(workspace_slot, tree)
         .map_err(|error| FaultError::new(text!("failed to declare workspace slot: {error:?}")))?;
@@ -865,7 +892,9 @@ fn build_acp_session(params: AcpSessionParams) -> Result<SessionOpened, FaultErr
         offer_studio_main_tools(&mut builder, programs, &workspace, &owned_branch_slot, branch)?;
     }
 
-    Ok(builder.build())
+    let mut opened = builder.build();
+    opened.system = assemble_system_prompt(&opened.tools, mode, &branch_ref, &dynamic_suffix);
+    Ok(opened)
 }
 
 /// Offers the 3 Studio orchestrator tools exclusively to `Main` sessions (`manage_board`, `manage_agents`,

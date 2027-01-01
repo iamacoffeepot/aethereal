@@ -3478,3 +3478,155 @@ fn late_agent_created_and_active_agents_bind_already_opened_empty_acp_session() 
 
     Ok(())
 }
+
+#[test]
+fn invalid_active_agents_bundle_emits_deduplicated_human_inbox_alert() -> Result<(), Unheard> {
+    // Catches silent `Level::Warn`-only skipping of corrupt `ACTIVE_AGENTS` bundles, which leaves agents missing
+    // `set_code_source`/`send_patch` with no visible Desk/Inbox alert, and catches duplicate alert spam when a later
+    // `ACTIVE_AGENTS` update still references the same broken `(bundle_key, module_digest)`.
+    let (mut harness, _dir) = build_wasm_colony_harness("invalid_active_agents_alert")?;
+    let bridge = harness.root::<AgentBridge>();
+
+    // 1. Publish a valid `starter_agents` bundle (so live `HumanActor` boots) alongside one corrupt bundle.
+    let mut batch1 = Batch::new();
+    let starter_ref = batch1.stage(&Blob(aethereal_bloomery_agents::wasm().to_vec())).expect("stage starter wasm");
+    let bad_ref_v1 = batch1.stage(&Blob(b"not-a-valid-wasm-v1".to_vec())).expect("stage corrupt bundle v1");
+    let bad_key = FixedStr::<64>::try_from_str("broken_worker").expect("bad key");
+    let starter_key = FixedStr::<64>::try_from_str("starter_agents").expect("starter key");
+    let mut bundles1 = BTreeMap::new();
+    bundles1.insert(bad_key, bad_ref_v1);
+    bundles1.insert(starter_key, starter_ref);
+    let set1_ref = batch1.stage(&AgentSet { bundles: bundles1 }).expect("stage AgentSet 1");
+    batch1
+        .event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set1_ref.erase() }, Cause::Seed)
+        .expect("stage ACTIVE_AGENTS 1");
+    let head = append_events(&mut harness, Seq::ZERO, &batch1)?;
+
+    wait_until_human_live(&mut harness, bridge);
+
+    let mut alert_seen = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(inbox) = read_colony_inbox(&mut harness, bridge) else {
+            return false;
+        };
+        let matching: Vec<_> = inbox
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.kind == InboxEntryKind::CompileError
+                    && !entry.read
+                    && !entry.resolved
+                    && entry.title.as_str().contains("broken_worker")
+                    && entry.body.as_str().contains("agents/active")
+                    && entry.body.as_str().contains("manifest validation failed")
+            })
+            .collect();
+        if matching.len() == 1 {
+            alert_seen = true;
+            return true;
+        }
+        false
+    });
+    assert!(alert_seen, "invalid ACTIVE_AGENTS bundle must surface an unread CompileError alert in HumanInbox");
+
+    // 2. Re-publish a new `AgentSet` (different artifact digest) still carrying the exact same broken
+    // `(broken_worker, bad_ref_v1)` pair; deduplication must prevent spamming a second alert.
+    let mut batch2 = Batch::new();
+    let probe_ref = batch2.stage(&Blob(synthetic_agent_wasm_bytes())).expect("stage probe wasm");
+    let mut bundles2 = BTreeMap::new();
+    bundles2.insert(bad_key, bad_ref_v1);
+    bundles2.insert(starter_key, starter_ref);
+    bundles2.insert(FixedStr::<64>::try_from_str("extra_probe").expect("probe key"), probe_ref);
+    let set2_ref = batch2.stage(&AgentSet { bundles: bundles2 }).expect("stage AgentSet 2");
+    batch2
+        .event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set2_ref.erase() }, Cause::Seed)
+        .expect("stage ACTIVE_AGENTS 2");
+    let head = append_events(&mut harness, head, &batch2)?;
+
+    let mut second_set_loaded = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(state) = query_colony_state(&mut harness, bridge) else {
+            return false;
+        };
+        if state.deployed_agents.iter().any(|agent| agent.bundle_key.as_str() == "extra_probe") {
+            second_set_loaded = true;
+            return true;
+        }
+        false
+    });
+    assert!(second_set_loaded, "second ACTIVE_AGENTS set did not finish loading");
+
+    let inbox_after_dup = read_colony_inbox(&mut harness, bridge)?;
+    let dup_count =
+        inbox_after_dup.entries.iter().filter(|entry| entry.title.as_str().contains("broken_worker")).count();
+    assert_eq!(
+        dup_count, 1,
+        "reloading the same failed (bundle_key, module_digest) must not emit duplicate HumanInbox alerts: {inbox_after_dup:?}"
+    );
+
+    // 3. Publish a distinct corrupt digest under the same bundle key; this new broken digest MUST emit a new alert.
+    let mut batch3 = Batch::new();
+    let bad_ref_v2 = batch3.stage(&Blob(b"not-a-valid-wasm-v2".to_vec())).expect("stage corrupt bundle v2");
+    let mut bundles3 = BTreeMap::new();
+    bundles3.insert(bad_key, bad_ref_v2);
+    bundles3.insert(starter_key, starter_ref);
+    let set3_ref = batch3.stage(&AgentSet { bundles: bundles3 }).expect("stage AgentSet 3");
+    batch3
+        .event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set3_ref.erase() }, Cause::Seed)
+        .expect("stage ACTIVE_AGENTS 3");
+    let _head = append_events(&mut harness, head, &batch3)?;
+
+    let mut second_alert_seen = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(inbox) = read_colony_inbox(&mut harness, bridge) else {
+            return false;
+        };
+        let count = inbox.entries.iter().filter(|entry| entry.title.as_str().contains("broken_worker")).count();
+        if count == 2 {
+            second_alert_seen = true;
+            return true;
+        }
+        false
+    });
+    assert!(second_alert_seen, "a new broken module digest for the same bundle key must emit a new HumanInbox alert");
+
+    // 4. Even when the ONLY bundle in `ACTIVE_AGENTS` fails (so `HumanActor` never boots), `read_colony_inbox` must
+    // still surface the actionable CompileError alert rather than returning an empty mailbox.
+    let (mut unbooted_harness, _dir2) = build_wasm_colony_harness("invalid_only_active_agents_alert")?;
+    let unbooted_bridge = unbooted_harness.root::<AgentBridge>();
+    let mut solo_batch = Batch::new();
+    let corrupt_starter = solo_batch.stage(&Blob(b"corrupt-starter-wasm".to_vec())).expect("stage corrupt starter");
+    let mut solo_bundles = BTreeMap::new();
+    solo_bundles.insert(FixedStr::<64>::try_from_str("broken_starter").expect("key"), corrupt_starter);
+    let solo_set = solo_batch.stage(&AgentSet { bundles: solo_bundles }).expect("stage solo AgentSet");
+    solo_batch
+        .event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: solo_set.erase() }, Cause::Seed)
+        .expect("stage solo ACTIVE_AGENTS");
+    let _solo_head = append_events(&mut unbooted_harness, Seq::ZERO, &solo_batch)?;
+
+    let mut unbooted_alert_seen = false;
+    waiting::until(BUDGET, || {
+        unbooted_harness.settle();
+        let Ok(inbox) = read_colony_inbox(&mut unbooted_harness, unbooted_bridge) else {
+            return false;
+        };
+        if inbox.entries.iter().any(|entry| {
+            entry.kind == InboxEntryKind::CompileError
+                && entry.title.as_str().contains("broken_starter")
+                && entry.body.as_str().contains("manifest validation failed")
+        }) {
+            unbooted_alert_seen = true;
+            return true;
+        }
+        false
+    });
+    assert!(
+        unbooted_alert_seen,
+        "invalid ACTIVE_AGENTS bundle must remain visible in HumanInbox even when HumanActor cannot boot"
+    );
+
+    Ok(())
+}
