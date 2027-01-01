@@ -7,20 +7,21 @@
 //! `build`, and switch its live code source via its own `Caller`-guarded `set_code_source` tool.
 
 use crate::medic::{BuildMedic, BuildMedicConfig};
-use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Turn, Upgrades, actor};
+use aethereal_actor::{Anywhere, Beginning, Fault, Level, Portability, Turn, Upgrades, actor};
 use aethereal_bloomery_agent::{
-    AgentActor, AgentControl, AgentEvent, AgentIdentity, AgentMail, AgentStatus, CodeSource, CompactionPolicy, HeadRef,
-    MailAttachment, PatchProposal, PromptRequest, TimerToken, TurnDone, agent, colony_human_path, colony_supervisor,
+    AgentActor, AgentControl, AgentEvent, AgentIdentity, AgentMail, AgentStateRestore, AgentStatus, CodeSource,
+    CompactionPolicy, HeadRef, MAX_AGENT_STATE_BYTES, MailAttachment, PatchProposal, PromptRequest, TimerToken,
+    TurnDone, agent, colony_human_path, colony_supervisor,
 };
 use aethereal_bloomery_journal::Seq;
-use aethereal_data::{ActorPath, Kind, KindName, PathSegment, Plain, Str, text};
+use aethereal_data::{ActorPath, Budget, Kind, KindName, Migrate, PathSegment, Plain, Str, from_envelope_bytes, text};
 use aethereal_tools::{Caller, ToolError, ToolSpec, tools};
 
 /// Base token offset reserving internal idle-hibernation timer tokens away from user-scheduled timer tokens.
 const IDLE_HIBERNATE_TIMER_BASE: u64 = 0x4944_4c45_0000_0000;
 
 /// Source of [`DefaultAgent`]'s active compaction and idle-hibernation policy.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.agents.policy_source")]
 pub enum PolicySource {
     /// Inherit the host's `(provider, model)` defaults delivered through [`AgentIdentity`].
@@ -114,6 +115,8 @@ pub struct ReadSelfStateOut {
     pub timer_count: u32,
     /// Subscribed [`AgentEvent`] notifications observed through `on_event`.
     pub event_count: u32,
+    /// Incoming [`AgentMail`] messages received and handled through `on_mail`.
+    pub mail_count: u32,
     /// Durable scratch note stored in actor state.
     pub last_note: Str,
     /// Whether the built-in `0`-token `"ping"` -> `"pong"` reflex is currently active.
@@ -211,9 +214,10 @@ pub struct SetCodeSourceOut {
 #[tool(
     name = "send_mail",
     output = SendMailOut,
-    doc = "Sends asynchronous colony mail uniformly to a target logical or concrete `ActorPath` (peer, parent, \
-           child, `.../human`, or self). Authorized strictly for the host owner, this agent's own ACP session, or \
-           its direct supervising parent.",
+    doc = "Sends asynchronous colony mail uniformly to a target colony-relative path (`human`, `default_agent:1`, \
+           `default_agent:1/build_medic:2`) or full logical/concrete `ActorPath` (peer, parent, child, `human`, or \
+           self). Authorized strictly for the host owner, this agent's own ACP session, or its direct supervising \
+           parent.",
 )]
 pub struct SendMailIn {
     /// Target logical or concrete [`ActorPath`].
@@ -356,6 +360,51 @@ pub struct TerminateChildOut {
     pub terminated: bool,
 }
 
+/// Durable state checkpoint of [`DefaultAgent`] persisted as an ADR-0063 envelope across Bloomery restarts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "bloomery.agents.default_agent_state")]
+pub struct DefaultAgentState {
+    /// Completed LLM cortex turns recorded by `on_turn_done`.
+    #[migrate(default = 0)]
+    pub turn_count: u32,
+    /// Deterministic `0`-token reflex invocations handled in Rust.
+    #[migrate(default = 0)]
+    pub reflex_count: u32,
+    /// Delayed non-blocking timer wakeups recorded by `on_timer`.
+    #[migrate(default = 0)]
+    pub timer_count: u32,
+    /// Subscribed journal or stage events recorded by `on_event`.
+    #[migrate(default = 0)]
+    pub event_count: u32,
+    /// Incoming colony mail messages handled by `on_mail`.
+    #[migrate(default = 0)]
+    pub mail_count: u32,
+    /// Durable scratch note stored in actor state.
+    #[migrate(default = Str::empty())]
+    pub last_note: Str,
+    /// Whether the built-in `0`-token `"ping"` -> `"pong"` reflex is active.
+    #[migrate(default = false)]
+    pub auto_reply_enabled: bool,
+    /// Whether this agent is currently paused.
+    #[migrate(default = false)]
+    pub paused: bool,
+    /// Last live code source requested through `set_code_source`.
+    #[migrate(default = CodeSource::Inherit)]
+    pub code_source: CodeSource,
+    /// Active compaction and idle-hibernation policy owned by this actor.
+    #[migrate(default = CompactionPolicy::default())]
+    pub policy: CompactionPolicy,
+    /// Whether `policy` tracks host defaults or an explicit custom override.
+    #[migrate(default = PolicySource::HostDefault)]
+    pub policy_source: PolicySource,
+    /// Number of transcript compactions triggered by this actor.
+    #[migrate(default = 0)]
+    pub compaction_count: u32,
+    /// Number of idle hibernations triggered by this actor.
+    #[migrate(default = 0)]
+    pub hibernation_count: u32,
+}
+
 /// Real editable baseline `#[agent]` WASM actor for general Bloomery chat agents (Bloomery ADR-0005 §2.9).
 ///
 /// Edit this file on your `codeBranch` to specialize reflexes, timers, durable state, or offered `#[tool]` methods,
@@ -368,6 +417,8 @@ pub struct DefaultAgent {
     timer_count: u32,
     #[upgrade(default = 0)]
     event_count: u32,
+    #[upgrade(default = 0)]
+    mail_count: u32,
     last_note: Str,
     auto_reply_enabled: bool,
     paused: bool,
@@ -410,6 +461,12 @@ impl DefaultAgent {
     #[must_use]
     pub const fn event_count(&self) -> u32 {
         self.event_count
+    }
+
+    /// Number of incoming [`AgentMail`] messages handled by `on_mail`.
+    #[must_use]
+    pub const fn mail_count(&self) -> u32 {
+        self.mail_count
     }
 
     /// Current durable scratch note stored in actor state.
@@ -497,6 +554,28 @@ impl DefaultAgent {
         self.idle_generation = self.idle_generation.saturating_add(1);
         self.idle_timer = IdleTimerState::Inactive;
     }
+
+    fn durable_state(&self) -> DefaultAgentState {
+        DefaultAgentState {
+            turn_count: self.turn_count,
+            reflex_count: self.reflex_count,
+            timer_count: self.timer_count,
+            event_count: self.event_count,
+            mail_count: self.mail_count,
+            last_note: self.last_note.clone(),
+            auto_reply_enabled: self.auto_reply_enabled,
+            paused: self.paused,
+            code_source: self.code_source.clone(),
+            policy: self.policy,
+            policy_source: self.policy_source,
+            compaction_count: self.compaction_count,
+            hibernation_count: self.hibernation_count,
+        }
+    }
+
+    fn persist_state(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        agent::save_state(turn, &self.durable_state())
+    }
 }
 
 #[aethereal_bloomery_agent::agent(
@@ -522,6 +601,7 @@ impl DefaultAgent {
             reflex_count: 0,
             timer_count: 0,
             event_count: 0,
+            mail_count: 0,
             last_note: config.note,
             auto_reply_enabled: config.auto_reply_enabled,
             paused: false,
@@ -544,6 +624,7 @@ impl DefaultAgent {
             reflex_count: self.reflex_count,
             timer_count: self.timer_count,
             event_count: self.event_count,
+            mail_count: self.mail_count,
             last_note: self.last_note.clone(),
             auto_reply_enabled: self.auto_reply_enabled,
             paused: self.paused,
@@ -556,7 +637,7 @@ impl DefaultAgent {
 
     /// Updates this agent's durable note and optional `auto_reply_enabled` flag at `0` LLM tokens.
     #[tool(spec)]
-    fn set_self_note(&mut self, input: SetSelfNoteIn) -> SetSelfNoteOut {
+    fn set_self_note(&mut self, input: SetSelfNoteIn, turn: &mut Turn<'_, Self>) -> Result<SetSelfNoteOut, ToolError> {
         let previous_note = core::mem::replace(&mut self.last_note, input.note);
         match input.auto_reply {
             AutoReplyUpdate::Keep => {}
@@ -564,11 +645,12 @@ impl DefaultAgent {
             AutoReplyUpdate::Disabled => self.auto_reply_enabled = false,
         }
         self.reflex_count = self.reflex_count.saturating_add(1);
-        SetSelfNoteOut {
+        self.persist_state(turn)?;
+        Ok(SetSelfNoteOut {
             previous_note,
             current_note: self.last_note.clone(),
             auto_reply_enabled: self.auto_reply_enabled,
-        }
+        })
     }
 
     /// Switches this agent's live `#[agent]` WASM code source (`Inherit` or `Branch(head)`), strictly allowing only
@@ -588,6 +670,7 @@ impl DefaultAgent {
         agent::set_code_source(turn, input.source.clone())?;
         self.code_source = input.source.clone();
         self.reflex_count = self.reflex_count.saturating_add(1);
+        self.persist_state(turn)?;
         Ok(SetCodeSourceOut { source: input.source })
     }
 
@@ -609,6 +692,7 @@ impl DefaultAgent {
         mail.attachments = input.attachments;
         agent::send_mail(turn, input.to.clone(), mail)?;
         self.reflex_count = self.reflex_count.saturating_add(1);
+        self.persist_state(turn)?;
         Ok(SendMailOut { to: input.to })
     }
 
@@ -632,6 +716,7 @@ impl DefaultAgent {
         let mail = AgentMail::patch_proposal(self.sender_logical_path(turn), input.proposal);
         agent::send_mail(turn, reviewer.clone(), mail)?;
         self.reflex_count = self.reflex_count.saturating_add(1);
+        self.persist_state(turn)?;
         Ok(SendPatchOut { reviewer, branch })
     }
 
@@ -641,6 +726,7 @@ impl DefaultAgent {
         &mut self,
         input: SetCompactionPolicyIn,
         caller: Caller,
+        turn: &mut Turn<'_, Self>,
     ) -> Result<SetCompactionPolicyOut, ToolError> {
         if !self.is_authorized_caller(caller) {
             return Err(ToolError::refused(Str::from_static(
@@ -660,6 +746,7 @@ impl DefaultAgent {
             }
         }
         self.reflex_count = self.reflex_count.saturating_add(1);
+        self.persist_state(turn)?;
         Ok(SetCompactionPolicyOut { policy: self.policy, source: self.policy_source })
     }
 
@@ -720,6 +807,7 @@ impl DefaultAgent {
             return Err(ToolError::refused(Str::from_static("child actor path exceeds max depth")));
         };
         self.reflex_count = self.reflex_count.saturating_add(1);
+        self.persist_state(turn)?;
         Ok(SpawnChildOut { child_path, archetype: input.archetype, key: input.key })
     }
 
@@ -748,6 +836,7 @@ impl DefaultAgent {
         let terminated = agent::terminate_child(turn, child);
         if terminated {
             self.reflex_count = self.reflex_count.saturating_add(1);
+            self.persist_state(turn)?;
         }
         Ok(TerminateChildOut { terminated })
     }
@@ -756,6 +845,7 @@ impl DefaultAgent {
     #[tell]
     fn on_build_event(&mut self, event: DefaultBuildEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.reflex_count = self.reflex_count.saturating_add(1);
+        self.persist_state(turn)?;
         if self.paused {
             return Ok(());
         }
@@ -778,12 +868,15 @@ impl DefaultAgent {
             return Ok(());
         }
         self.disarm_idle_timer();
+        self.mail_count = self.mail_count.saturating_add(1);
         if self.auto_reply_enabled && mail.body.as_str().trim().eq_ignore_ascii_case("ping") {
             self.reflex_count = self.reflex_count.saturating_add(1);
+            self.persist_state(turn)?;
             agent::report_status(turn, AgentStatus::Reflex, Str::from_static("0-token ping reflex"))?;
             let reply = AgentMail::new(self.sender_logical_path(turn), Str::from_static("pong"));
             return agent::send_mail(turn, mail.sender, reply);
         }
+        self.persist_state(turn)?;
         agent::prompt_with(turn, PromptRequest { text: mail.body, attachments: mail.attachments })
     }
 
@@ -791,6 +884,7 @@ impl DefaultAgent {
     fn on_event(&mut self, event: AgentEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.event_count = self.event_count.saturating_add(1);
         self.reflex_count = self.reflex_count.saturating_add(1);
+        self.persist_state(turn)?;
         if self.paused {
             return Ok(());
         }
@@ -815,6 +909,7 @@ impl DefaultAgent {
             self.idle_timer = IdleTimerState::Armed { generation: self.idle_generation, token };
             agent::schedule_after(turn, idle_millis, token)?;
         }
+        self.persist_state(turn)?;
         let status = if done.succeeded() {
             AgentStatus::Resting
         } else {
@@ -837,6 +932,7 @@ impl DefaultAgent {
             agent::hibernate(turn)?;
             self.hibernation_count = self.hibernation_count.saturating_add(1);
             self.reflex_count = self.reflex_count.saturating_add(1);
+            self.persist_state(turn)?;
             return agent::report_status(turn, AgentStatus::Resting, Str::from_static("hibernated after idle timeout"));
         }
         if token.raw() >= IDLE_HIBERNATE_TIMER_BASE {
@@ -844,6 +940,7 @@ impl DefaultAgent {
         }
         self.timer_count = self.timer_count.saturating_add(1);
         self.reflex_count = self.reflex_count.saturating_add(1);
+        self.persist_state(turn)?;
         if self.paused {
             return Ok(());
         }
@@ -855,17 +952,20 @@ impl DefaultAgent {
         match control {
             AgentControl::Pause => {
                 self.paused = true;
+                self.persist_state(turn)?;
                 agent::interrupt(turn)?;
                 agent::report_status(turn, AgentStatus::Paused, Str::from_static("agent paused"))
             }
             AgentControl::Resume | AgentControl::Wake => {
                 self.paused = false;
                 self.disarm_idle_timer();
+                self.persist_state(turn)?;
                 agent::report_status(turn, AgentStatus::Resting, Str::from_static("ready"))
             }
             AgentControl::StopTurn => agent::interrupt(turn),
             AgentControl::Archive => {
                 self.paused = true;
+                self.persist_state(turn)?;
                 agent::interrupt(turn)?;
                 agent::withdraw_tools(turn)?;
                 agent::report_status(turn, AgentStatus::Done, Str::from_static("agent archived"))?;
@@ -881,6 +981,38 @@ impl DefaultAgent {
             self.policy = identity.policy;
         }
         self.identity = IdentityBinding::Bound(identity);
+        Ok(())
+    }
+
+    #[agent]
+    fn on_restore_state(&mut self, restore: AgentStateRestore, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let raw = turn.read(&restore.state_envelope);
+        let restored = match from_envelope_bytes::<DefaultAgentState>(raw, &mut Budget::new(MAX_AGENT_STATE_BYTES)) {
+            Ok(state) => state,
+            Err(error) => {
+                turn.log(Level::Warn, format_args!("DefaultAgent ignored unreadable state checkpoint: {error}"));
+                return Ok(());
+            }
+        };
+        self.turn_count = restored.turn_count;
+        self.reflex_count = restored.reflex_count;
+        self.timer_count = restored.timer_count;
+        self.event_count = restored.event_count;
+        self.mail_count = restored.mail_count;
+        self.last_note = restored.last_note;
+        self.auto_reply_enabled = restored.auto_reply_enabled;
+        self.paused = restored.paused;
+        self.code_source = restored.code_source;
+        self.policy_source = restored.policy_source;
+        self.policy = match restored.policy_source {
+            PolicySource::Custom => restored.policy,
+            PolicySource::HostDefault => match &self.identity {
+                IdentityBinding::Bound(identity) => identity.policy,
+                IdentityBinding::Unbound => restored.policy,
+            },
+        };
+        self.compaction_count = restored.compaction_count;
+        self.hibernation_count = restored.hibernation_count;
         Ok(())
     }
 }

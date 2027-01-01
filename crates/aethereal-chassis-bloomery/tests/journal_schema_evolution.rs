@@ -10,6 +10,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_bloomery_acp::{AcpTurnTelemetry, ConfiguredThoughtLevel};
+use aethereal_bloomery_agent::AgentStateSaved;
 use aethereal_bloomery_build::{
     BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, BuildStage, SabiToolchain, StepCompleted,
     StepFailed,
@@ -47,8 +48,8 @@ use aethereal_bloomery_views::{
 use aethereal_chassis_bloomery::runtime::{DeployedScreenTried, DeploysKept, TrialOutcome};
 use aethereal_data::base64;
 use aethereal_data::{
-    Budget, Decode, Digest, Kind, KindId, KindName, Migrate, NamedSchema, Plain, Schema, SchemaNodes, Str, from_bytes,
-    from_json, text, to_bytes, to_json,
+    ActorPath, Budget, Decode, Digest, Kind, KindId, KindName, Migrate, NamedSchema, Plain, Schema, SchemaNodes, Str,
+    from_bytes, from_json, text, to_bytes, to_json,
 };
 use aethereal_math::Vec2;
 use std::collections::BTreeMap;
@@ -525,6 +526,14 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
         &[],
     );
     verify_and_migrate_kind(ledger, &AgentPatchClosed { agent_id: AgentId(1), patch_id: 1 }, &[]);
+    verify_and_migrate_kind(
+        ledger,
+        &AgentStateSaved {
+            actor: ActorPath::new("bloomery.agent_bridge/bloomery.agents.default_agent:1"),
+            state_envelope: vec![1, 2, 3, 4],
+        },
+        &[],
+    );
 }
 
 #[test]

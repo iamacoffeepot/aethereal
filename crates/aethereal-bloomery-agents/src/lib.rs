@@ -32,9 +32,9 @@ pub const BUILD_MEDIC_SOURCE_PATH: &str = "crates/aethereal-bloomery-agents/src/
 pub const DEFAULT_AGENT_SOURCE_PATH: &str = "crates/aethereal-bloomery-agents/src/default_agent.rs";
 
 pub use default_agent::{
-    AutoReplyUpdate, ChildSpawnConfig, DefaultAgent, DefaultAgentConfig, DefaultBuildEvent, IdentityBinding,
-    IdleTimerState, PatchReviewer, PolicyOverride, PolicySource, ReadSelfStateIn, ReadSelfStateOut, SendMailIn,
-    SendMailOut, SendPatchIn, SendPatchOut, SetCodeSourceIn, SetCodeSourceOut, SetCompactionPolicyIn,
+    AutoReplyUpdate, ChildSpawnConfig, DefaultAgent, DefaultAgentConfig, DefaultAgentState, DefaultBuildEvent,
+    IdentityBinding, IdleTimerState, PatchReviewer, PolicyOverride, PolicySource, ReadSelfStateIn, ReadSelfStateOut,
+    SendMailIn, SendMailOut, SendPatchIn, SendPatchOut, SetCodeSourceIn, SetCodeSourceOut, SetCompactionPolicyIn,
     SetCompactionPolicyOut, SetSelfNoteIn, SetSelfNoteOut, SpawnChildIn, SpawnChildOut, TerminateChildIn,
     TerminateChildOut,
 };

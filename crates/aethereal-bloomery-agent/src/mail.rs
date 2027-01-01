@@ -5,8 +5,9 @@
 //! ([`crate::format_relative_path`], [`crate::parse_relative_path`]) are strictly prompt/wire boundary codecs.
 
 use crate::{Patch, PatchProposal};
+use aethereal_actor::Bytes;
 use aethereal_bloomery_journal::{AgentSessionId, Batch, Blob, Entry, ErasedRef, Ref, Seq};
-use aethereal_data::{ActorPath, Key, Kind, KindKey, KindName, Migrate, Plain, Str};
+use aethereal_data::{ActorPath, Bound, Key, Kind, KindKey, KindName, Migrate, Plain, Str};
 use aethereal_tools::{Caller, ToolScope};
 use alloc::boxed::Box;
 use std::vec::Vec;
@@ -564,6 +565,27 @@ impl PromptRequest {
         self.attachments.push(attachment);
         self
     }
+}
+
+/// Persisted ADR-0063 [`Envelope`](aethereal_data::Envelope) checkpoint delivered back to a live `#[agent]` actor on
+/// cold start (full Bloomery restart or same-slot code swap) so the actor restores its durable state (Bloomery
+/// ADR-0005).
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.agent.state_restore")]
+pub struct AgentStateRestore {
+    /// Self-describing ADR-0063 envelope bytes previously persisted via `agent::save_state`.
+    pub state_envelope: Bytes,
+}
+
+/// Journal event recording the latest opaque ADR-0063 [`Envelope`](aethereal_data::Envelope) checkpoint of a live
+/// `#[agent]` actor's durable state so `AgentBridge` restores it across full Bloomery restarts (Bloomery ADR-0005).
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "bloomery.agent.state_saved")]
+pub struct AgentStateSaved {
+    /// Canonical logical colony [`ActorPath`] of the agent actor that saved this checkpoint.
+    pub actor: ActorPath,
+    /// Self-describing ADR-0063 envelope bytes encoding the actor's durable state.
+    pub state_envelope: Vec<u8>,
 }
 
 #[cfg(test)]

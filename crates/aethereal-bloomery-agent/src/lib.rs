@@ -49,10 +49,10 @@ pub use aethereal_tools::{ToolSheet, ToolSpec, Tooling, tools};
 pub use agent::{
     Agent, AgentActor, AgentBus, AgentBusConfig, AgentBusEvent, AgentGuest, AgentToolsSnapshot, BroadcastEvent,
     CompactSelf, DefaultAgent, DefaultAgentConfig, DeliverControl, DeliverEvent, DeliverIdentity, DeliverMail,
-    DeliverPatchVerified, DeliverTimer, DeliverTurnDone, HibernateSelf, InterruptSelf, MAX_AGENT_TOOLS_PER_AGENT,
-    OfferAgentTools, PromptSelf, RESERVED_AGENT_TOOL_NAMES, ReadAgentTools, RegisterAgent, ReportStatus, ScheduleSelf,
-    SendMail, SetCodeSource, SpawnChild, SubscribeColonyBridge, ToolsEndpoint, VerifyPatchProposal, WithdrawAgentTools,
-    resolve_logical_path,
+    DeliverPatchVerified, DeliverStateRestore, DeliverTimer, DeliverTurnDone, HibernateSelf, InterruptSelf,
+    MAX_AGENT_STATE_BYTES, MAX_AGENT_TOOLS_PER_AGENT, OfferAgentTools, PromptSelf, RESERVED_AGENT_TOOL_NAMES,
+    ReadAgentTools, RegisterAgent, ReportStatus, SaveAgentState, ScheduleSelf, SendMail, SetCodeSource, SpawnChild,
+    SubscribeColonyBridge, ToolsEndpoint, VerifyPatchProposal, WithdrawAgentTools, resolve_logical_path,
 };
 #[cfg(feature = "actor")]
 pub use inbox::{
@@ -61,10 +61,10 @@ pub use inbox::{
 };
 #[cfg(feature = "actor")]
 pub use mail::{
-    AgentControl, AgentEvent, AgentIdentity, AgentLifetime, AgentMail, AgentStatus, AgentTimer, CompactionPolicy,
-    DEFAULT_COMPACT_AFTER_TOKENS, DEFAULT_IDLE_HIBERNATE_SECONDS, DataLink, DataLinkPatch, InitialPrompt,
-    MailAttachment, MailPayload, PromptRequest, SessionScope, SpawnAgentSpec, SupervisionScope, TimerToken, TurnDone,
-    TurnOutcome,
+    AgentControl, AgentEvent, AgentIdentity, AgentLifetime, AgentMail, AgentStateRestore, AgentStateSaved, AgentStatus,
+    AgentTimer, CompactionPolicy, DEFAULT_COMPACT_AFTER_TOKENS, DEFAULT_IDLE_HIBERNATE_SECONDS, DataLink,
+    DataLinkPatch, InitialPrompt, MailAttachment, MailPayload, PromptRequest, SessionScope, SpawnAgentSpec,
+    SupervisionScope, TimerToken, TurnDone, TurnOutcome,
 };
 #[cfg(feature = "actor")]
 pub use manifest::{
@@ -103,6 +103,7 @@ macro_rules! agent_handles {
             $crate::AgentControl,
             $crate::AgentIdentity,
             $crate::PatchVerified,
+            $crate::AgentStateRestore,
             $($own,)*
         )
     };
@@ -266,6 +267,26 @@ macro_rules! impl_agent_handlers {
                     turn: &mut $crate::__private::Turn<'_, Self>,
                 ) -> ::core::result::Result<(), $crate::__private::Fault> {
                     $crate::agent::__handle_patch_verified(self, verified, turn)
+                }
+            }
+
+            impl $crate::__private::Takes<$crate::AgentStateRestore> for $agent {
+                type From = $crate::__private::Anyone;
+            }
+
+            impl $crate::__private::Carries<$crate::AgentStateRestore> for $agent {
+                type Answers = ();
+            }
+
+            impl $crate::__private::Handles<$crate::AgentStateRestore> for $agent {
+                type Returns = ();
+
+                fn handle(
+                    &mut self,
+                    restore: $crate::AgentStateRestore,
+                    turn: &mut $crate::__private::Turn<'_, Self>,
+                ) -> ::core::result::Result<(), $crate::__private::Fault> {
+                    $crate::agent::__handle_restore_state(self, restore, turn)
                 }
             }
         )+

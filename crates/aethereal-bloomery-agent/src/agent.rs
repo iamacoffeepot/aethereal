@@ -16,20 +16,25 @@ pub use crate::agent_handles as handles;
 use alloc::boxed::Box;
 
 use crate::{
-    AgentControl, AgentEvent, AgentIdentity, AgentKeyed, AgentMail, AgentStatus, AgentTimer, CodeSource, PatchProposal,
-    PatchVerified, PromptRequest, SpawnAgentSpec, TimerToken, TurnDone, strip_generation_segment,
+    AgentControl, AgentEvent, AgentIdentity, AgentKeyed, AgentMail, AgentStateRestore, AgentStatus, AgentTimer,
+    CodeSource, PatchProposal, PatchVerified, PromptRequest, SpawnAgentSpec, TimerToken, TurnDone, colony_supervisor,
+    logical_actor_path, parse_relative_path, strip_generation_segment,
 };
 use aethereal_actor::{
-    Actor, Anywhere, Beginning, ChildOf, Conforms, DependsOnProtocol, Ended, ErasedActorRef, Fault, Guard, Mailing,
-    Portability, ProtocolRef, Speaks, Subscribers, SyncTurn, Turn, Upgrades, actor, path_as, protocol,
+    Actor, Anywhere, Beginning, Bytes, ChildOf, Conforms, DependsOnProtocol, Ended, ErasedActorRef, Fault, Guard,
+    Level, Mailing, Portability, ProtocolRef, Speaks, Subscribers, SyncTurn, Turn, Upgrades, actor, path_as, protocol,
 };
-use aethereal_data::{ActorId, ActorKey, ActorPath, Bound, Keyed, KindKey, Plain, Str, text};
+use aethereal_data::{ActorId, ActorKey, ActorPath, Bound, Keyed, Kind, KindKey, Plain, Str, text, to_envelope_bytes};
 use aethereal_tools::{Offered, Table, ToolSheet, Tooling};
 use std::collections::BTreeMap;
 use std::vec::Vec;
 
 /// Maximum number of live tools one agent may offer simultaneously through [`OfferAgentTools`].
 pub const MAX_AGENT_TOOLS_PER_AGENT: usize = 64;
+
+/// Maximum serialized ADR-0063 envelope size in bytes accepted by [`AgentBus`] for one persisted agent state
+/// checkpoint (`SaveAgentState`).
+pub const MAX_AGENT_STATE_BYTES: usize = 256 * 1024;
 
 /// Fixed colony discovery/dispatch tool names reserved across ACP / MCP that no agent may shadow (Bloomery ADR-0005
 /// §2.5). Outgoing actor capabilities (`send_mail`, `spawn_child`, `terminate_child`, `set_code_source`) are ordinary
@@ -88,7 +93,7 @@ pub const RESERVED_AGENT_TOOL_NAMES: &[&str] = &["list_agents", "describe_agent"
 ///     }
 /// }
 /// ```
-#[protocol(AgentMail, AgentEvent, TurnDone, AgentTimer, AgentControl, AgentIdentity, PatchVerified)]
+#[protocol(AgentMail, AgentEvent, TurnDone, AgentTimer, AgentControl, AgentIdentity, PatchVerified, AgentStateRestore)]
 pub struct AgentActor;
 
 /// Lifecycle and reflex contract implemented by every programmable Bloomery `#[agent]` actor (Bloomery ADR-0005 §2.3).
@@ -151,6 +156,12 @@ pub trait Agent: Actor<Mode = SyncTurn> {
     /// Receives host verification results for a [`PatchProposal`] previously requested through [`verify_patch`]
     /// (Bloomery ADR-0006 §2.3).
     fn on_patch_verified(&mut self, _verified: PatchVerified, _turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    /// Restores durable actor state from the latest persisted ADR-0063 envelope checkpoint on cold start (full
+    /// Bloomery app restart or same-slot code swap) (Bloomery ADR-0005).
+    fn on_restore_state(&mut self, _restore: AgentStateRestore, _turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         Ok(())
     }
 }
@@ -274,6 +285,20 @@ pub struct VerifyPatchProposal {
     pub proposal: PatchProposal,
 }
 
+/// Fault reason returned when [`save_state`] cannot stage its envelope blob on the host seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent.state_save_unput")]
+pub struct StateSaveUnput;
+
+/// Persists an opaque ADR-0063 [`Envelope`](aethereal_data::Envelope) checkpoint of the calling `#[agent]` actor's
+/// durable state to the host `Journal` so it survives full Bloomery restarts (Bloomery ADR-0005).
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.agent.save_state")]
+pub struct SaveAgentState {
+    /// Self-describing ADR-0063 envelope bytes encoding the actor's durable state.
+    pub state_envelope: Bytes,
+}
+
 /// Narrow protocol covering the guest-facing messages on [`AgentBus`] (Bloomery ADR-0005).
 ///
 /// Guest `#[agent]` crates declare `depends(AgentBus as AgentGuest)` (injected automatically by `with(agent)`) and
@@ -293,7 +318,8 @@ pub struct VerifyPatchProposal {
     ScheduleSelf,
     ReportStatus,
     SetCodeSource,
-    VerifyPatchProposal
+    VerifyPatchProposal,
+    SaveAgentState
 )]
 pub struct AgentGuest;
 
@@ -531,6 +557,23 @@ where
     Ok(())
 }
 
+/// Persists an opaque ADR-0063 [`Envelope`](aethereal_data::Envelope) checkpoint of `state` over [`AgentGuest`] so the
+/// host restores it via [`Agent::on_restore_state`] across full Bloomery restarts (Bloomery ADR-0005).
+pub fn save_state<A, From, I, S>(turn: &mut Turn<'_, A, From>, state: &S) -> Result<(), Fault>
+where
+    A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
+    From: Guard<A>,
+    S: Plain + Kind,
+{
+    let raw = to_envelope_bytes(state)?;
+    let Ok(state_envelope) = turn.put(raw) else {
+        return Err(Fault::bare::<StateSaveUnput>());
+    };
+    let bus = path_as::<AgentBus, AgentGuest>(());
+    turn.to(bus).send(&SaveAgentState { state_envelope })?;
+    Ok(())
+}
+
 /// Resolves a potentially multi-hop logical (or concrete) [`ActorPath`] across any number of ADR-0076 replaceable
 /// ancestors by walking segment by segment through `turn.resolve` and `turn.path_of` (Bloomery ADR-0005 §2.2).
 ///
@@ -606,6 +649,16 @@ pub fn __handle_patch_verified<A: Agent>(
     turn: &mut Turn<'_, A>,
 ) -> Result<(), Fault> {
     agent.on_patch_verified(verified, turn)
+}
+
+/// Dispatches [`AgentStateRestore`] to [`Agent::on_restore_state`]. Invoked by [`crate::agents!`].
+#[doc(hidden)]
+pub fn __handle_restore_state<A: Agent>(
+    agent: &mut A,
+    restore: AgentStateRestore,
+    turn: &mut Turn<'_, A>,
+) -> Result<(), Fault> {
+    agent.on_restore_state(restore, turn)
 }
 
 /// Configuration for [`DefaultAgent`].
@@ -752,6 +805,16 @@ pub struct DeliverPatchVerified {
     pub verified: PatchVerified,
 }
 
+/// Host-to-bus command delivering a persisted [`AgentStateRestore`] checkpoint to a live `#[agent]` actor at `target`.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.agent.deliver_state_restore")]
+pub struct DeliverStateRestore {
+    /// Target logical, concrete, or colony-relative [`ActorPath`].
+    pub target: ActorPath,
+    /// Persisted ADR-0063 envelope checkpoint to restore.
+    pub restore: AgentStateRestore,
+}
+
 /// Subscribes a host colony bridge actor to live [`AgentBusEvent`] notifications.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent.subscribe_bridge")]
@@ -849,6 +912,8 @@ pub enum AgentBusEvent {
     CodeSourceChanged { actor: ActorPath, source: CodeSource },
     /// A reviewer agent requested host verification of a received [`PatchProposal`].
     VerifyPatchRequested { actor: ActorPath, request_id: u64, sender: ActorPath, proposal: Box<PatchProposal> },
+    /// An agent persisted an opaque ADR-0063 envelope checkpoint of its durable state.
+    StateSaved { actor: ActorPath, state_envelope: Bytes },
     /// A registered concrete agent actor instance terminated and was cleaned up.
     Unregistered { actor: ActorPath, concrete: ActorPath },
 }
@@ -899,19 +964,66 @@ impl AgentBus {
     }
 
     fn resolve_agent(&self, turn: &mut Turn<'_, Self>, target: &ActorPath) -> Option<ProtocolRef<AgentActor>> {
+        self.resolve_agent_with_path(turn, target).map(|(actor, _)| actor)
+    }
+
+    fn resolve_agent_with_path(
+        &self,
+        turn: &mut Turn<'_, Self>,
+        target: &ActorPath,
+    ) -> Option<(ProtocolRef<AgentActor>, ActorPath)> {
         if let Some(erased) = resolve_logical_path(turn, target) {
-            if let Some(entry) = self.registered.iter().find(|entry| entry.actor.id() == erased.id()) {
-                return Some(entry.actor);
+            if let Some(entry) = self.registered.iter().rev().find(|entry| entry.actor.id() == erased.id()) {
+                return Some((entry.actor, entry.logical_path.clone()));
             }
             if let Some(casted) = turn.cast::<AgentActor>(erased) {
-                return Some(casted);
+                let logical = turn.path_of(erased).map_or_else(|| target.clone(), |path| logical_actor_path(&path));
+                return Some((casted, logical));
             }
         }
-        self.registered
-            .iter()
-            .rev()
-            .find(|entry| entry.concrete_path == *target || entry.logical_path == *target)
-            .map(|entry| entry.actor)
+        if let Some(entry) =
+            self.registered.iter().rev().find(|entry| entry.concrete_path == *target || entry.logical_path == *target)
+        {
+            return Some((entry.actor, entry.logical_path.clone()));
+        }
+        self.resolve_relative_agent(turn, target)
+    }
+
+    fn resolve_relative_agent(
+        &self,
+        turn: &mut Turn<'_, Self>,
+        target: &ActorPath,
+    ) -> Option<(ProtocolRef<AgentActor>, ActorPath)> {
+        let mut checked_supervisors: Vec<ActorPath> = Vec::new();
+        for entry in self.registered.iter().rev() {
+            let supervisor = colony_supervisor(&entry.logical_path);
+            if !entry.logical_path.is_beneath(&supervisor) || checked_supervisors.contains(&supervisor) {
+                continue;
+            }
+            checked_supervisors.push(supervisor.clone());
+            let Ok(expanded) = parse_relative_path(&supervisor, target.as_str()) else {
+                continue;
+            };
+            if let Some(matched) = self
+                .registered
+                .iter()
+                .rev()
+                .find(|candidate| candidate.logical_path == expanded || candidate.concrete_path == expanded)
+            {
+                return Some((matched.actor, matched.logical_path.clone()));
+            }
+            if let Some(erased) = resolve_logical_path(turn, &expanded) {
+                if let Some(matched) =
+                    self.registered.iter().rev().find(|candidate| candidate.actor.id() == erased.id())
+                {
+                    return Some((matched.actor, matched.logical_path.clone()));
+                }
+                if let Some(casted) = turn.cast::<AgentActor>(erased) {
+                    return Some((casted, expanded));
+                }
+            }
+        }
+        None
     }
 
     fn concrete_path_for(&self, turn: &Turn<'_, Self>, target: &ActorPath) -> Option<ActorPath> {
@@ -920,11 +1032,36 @@ impl AgentBus {
         {
             return Some(path);
         }
-        self.registered
-            .iter()
-            .rev()
-            .find(|entry| entry.concrete_path == *target || entry.logical_path == *target)
-            .map(|entry| entry.concrete_path.clone())
+        if let Some(entry) =
+            self.registered.iter().rev().find(|entry| entry.concrete_path == *target || entry.logical_path == *target)
+        {
+            return Some(entry.concrete_path.clone());
+        }
+        let mut checked_supervisors: Vec<ActorPath> = Vec::new();
+        for entry in self.registered.iter().rev() {
+            let supervisor = colony_supervisor(&entry.logical_path);
+            if !entry.logical_path.is_beneath(&supervisor) || checked_supervisors.contains(&supervisor) {
+                continue;
+            }
+            checked_supervisors.push(supervisor.clone());
+            let Ok(expanded) = parse_relative_path(&supervisor, target.as_str()) else {
+                continue;
+            };
+            if let Some(matched) = self
+                .registered
+                .iter()
+                .rev()
+                .find(|candidate| candidate.logical_path == expanded || candidate.concrete_path == expanded)
+            {
+                return Some(matched.concrete_path.clone());
+            }
+            if let Some(erased) = resolve_logical_path(turn, &expanded)
+                && let Some(path) = turn.path_of(erased)
+            {
+                return Some(path);
+            }
+        }
+        None
     }
 
     fn emit_bridge(&self, event: &AgentBusEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -1049,10 +1186,17 @@ impl AgentBus {
         };
         let mut mail = send.mail;
         mail.sender = logical_path.clone();
-        if let Some(actor) = self.resolve_agent(turn, &send.to) {
+        let resolved_to = if let Some((actor, canonical_logical)) = self.resolve_agent_with_path(turn, &send.to) {
             turn.to(actor).send(&mail)?;
-        }
-        self.emit_bridge(&AgentBusEvent::MailSent { actor: logical_path, to: send.to, mail }, turn)
+            canonical_logical
+        } else {
+            turn.log(
+                Level::Warn,
+                format_args!("AgentBus dropped mail from `{logical_path}` to unresolved target `{}`", send.to),
+            );
+            send.to
+        };
+        self.emit_bridge(&AgentBusEvent::MailSent { actor: logical_path, to: resolved_to, mail }, turn)
     }
 
     #[tell]
@@ -1171,9 +1315,33 @@ impl AgentBus {
     }
 
     #[tell]
+    fn save_state(&mut self, save: SaveAgentState, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some((logical_path, _)) = self.sender_paths(turn) else {
+            return Ok(());
+        };
+        let len = turn.read(&save.state_envelope).len();
+        if len == 0 || len > MAX_AGENT_STATE_BYTES {
+            turn.log(
+                Level::Warn,
+                format_args!("AgentBus ignored state checkpoint from `{logical_path}` ({len} bytes)"),
+            );
+            return Ok(());
+        }
+        self.emit_bridge(&AgentBusEvent::StateSaved { actor: logical_path, state_envelope: save.state_envelope }, turn)
+    }
+
+    #[tell]
     fn deliver_mail(&mut self, deliver: DeliverMail, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Some(actor) = self.resolve_agent(turn, &deliver.to) {
             turn.to(actor).send(&deliver.mail)?;
+        } else {
+            turn.log(
+                Level::Warn,
+                format_args!(
+                    "AgentBus dropped host-delivered mail from `{}` to unresolved target `{}`",
+                    deliver.mail.sender, deliver.to,
+                ),
+            );
         }
         Ok(())
     }
@@ -1236,6 +1404,14 @@ impl AgentBus {
     ) -> Result<(), Fault> {
         if let Some(actor) = self.resolve_agent(turn, &deliver.target) {
             turn.to(actor).send(&deliver.verified)?;
+        }
+        Ok(())
+    }
+
+    #[tell]
+    fn deliver_state_restore(&mut self, deliver: DeliverStateRestore, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(actor) = self.resolve_agent(turn, &deliver.target) {
+            turn.to(actor).send(&deliver.restore)?;
         }
         Ok(())
     }
@@ -1449,6 +1625,17 @@ mod tests {
 
     crate::impl_agent_handlers!(SubWatchdog);
 
+    #[derive(Debug, Clone, PartialEq, Eq, Plain, aethereal_data::Migrate)]
+    #[kind(name = "bloomery.agent.test.watchdog_state")]
+    struct WatchdogSavedState {
+        budget: u32,
+        mail_seen: u32,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.agent.test.save_checkpoint")]
+    struct SaveCheckpoint;
+
     #[derive(Debug, Clone, PartialEq, Eq, Plain)]
     #[kind(name = "bloomery.agent.test.watchdog")]
     struct Watchdog {
@@ -1499,6 +1686,24 @@ mod tests {
         #[tell]
         fn send_to_path(&mut self, req: SendToPath, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
             send_mail(turn, req.to, AgentMail::new(turn.path().clone(), req.body))
+        }
+
+        #[tell]
+        fn save_checkpoint(&mut self, _: SaveCheckpoint, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            save_state(turn, &WatchdogSavedState { budget: self.budget, mail_seen: self.mail_seen })
+        }
+
+        #[agent]
+        fn on_restore_state(&mut self, restore: AgentStateRestore, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            let raw = turn.read(&restore.state_envelope);
+            if let Ok(saved) = aethereal_data::from_envelope_bytes::<WatchdogSavedState>(
+                raw,
+                &mut aethereal_data::Budget::new(MAX_AGENT_STATE_BYTES),
+            ) {
+                self.budget = saved.budget;
+                self.mail_seen = saved.mail_seen;
+            }
+            Ok(())
         }
 
         #[agent]
@@ -1594,29 +1799,91 @@ mod tests {
         Waiting { held: aethereal_actor::Held<ResetOut>, budget: u32 },
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.agents.default_agent")]
+    struct FakeDefaultStarter {
+        received: Vec<Str>,
+    }
+
+    #[crate::agent(crate = crate, label = "DefaultStarter", bundle = false)]
+    #[actor(parent = Anywhere, key = u64)]
+    impl FakeDefaultStarter {
+        fn begin(_: ProbeCfg, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            begin(turn)?;
+            Ok(Self { received: Vec::new() })
+        }
+
+        #[agent]
+        fn on_mail(&mut self, mail: AgentMail, _turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.received.push(mail.body);
+            Ok(())
+        }
+    }
+
+    crate::impl_agent_handlers!(FakeDefaultStarter);
+
+    #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.agents.human")]
+    struct StarterHuman {
+        received: Vec<Str>,
+    }
+
+    #[crate::agent(crate = crate, label = "StarterHuman", bundle = false)]
+    #[actor(parent = Anywhere)]
+    impl StarterHuman {
+        fn begin(_: ProbeCfg, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            begin(turn)?;
+            Ok(Self { received: Vec::new() })
+        }
+
+        #[agent]
+        fn on_mail(&mut self, mail: AgentMail, _turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.received.push(mail.body);
+            Ok(())
+        }
+    }
+
+    crate::impl_agent_handlers!(StarterHuman);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.agent.test.spawn_starter_human")]
+    struct SpawnStarterHuman;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.agent.test.spawn_starter_default")]
+    struct SpawnStarterDefault {
+        key: u64,
+    }
+
     #[derive(Bound)]
     #[kind(name = "bloomery.agent.test.probe")]
     struct ColonyProbe {
         events: Vec<Str>,
+        saved_envelopes: Vec<(ActorPath, Bytes)>,
         pending_tool: PendingToolCall,
         watchdogs: Vec<ActorRef<Watchdog>>,
         defaults: Vec<ActorRef<DefaultAgent>>,
+        starter_humans: Vec<ActorRef<StarterHuman>>,
+        starter_defaults: Vec<ActorRef<FakeDefaultStarter>>,
     }
 
-    #[actor(spawns(Watchdog, DefaultAgent), depends(AgentBus))]
+    #[actor(spawns(Watchdog, DefaultAgent, StarterHuman, FakeDefaultStarter), depends(AgentBus))]
     impl ColonyProbe {
         fn begin(_: ProbeCfg, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
             turn.to(path::<AgentBus>(())).send(&SubscribeColonyBridge)?;
             Ok(Self {
                 events: Vec::new(),
+                saved_envelopes: Vec::new(),
                 pending_tool: PendingToolCall::Idle,
                 watchdogs: Vec::new(),
                 defaults: Vec::new(),
+                starter_humans: Vec::new(),
+                starter_defaults: Vec::new(),
             })
         }
 
         #[tell]
-        fn on_bus_event(&mut self, event: AgentBusEvent) -> Result<(), Fault> {
+        fn on_bus_event(&mut self, event: AgentBusEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
             let tag = match event {
                 AgentBusEvent::Registered { label, .. } => text!("registered:{label}"),
                 AgentBusEvent::PromptRequested { request, .. } => text!("prompt:{}", request.text),
@@ -1634,6 +1901,11 @@ mod tests {
                     text!("timer:{delay_millis}:{}", token.raw())
                 }
                 AgentBusEvent::StatusReported { status, detail, .. } => text!("status:{}:{detail}", status.label()),
+                AgentBusEvent::StateSaved { actor, state_envelope } => {
+                    let len = turn.read(&state_envelope).len();
+                    self.saved_envelopes.push((actor, state_envelope));
+                    text!("state_saved:{len}")
+                }
                 AgentBusEvent::VerifyPatchRequested { .. } | AgentBusEvent::Unregistered { .. } => {
                     Str::from_static("unregistered")
                 }
@@ -1657,6 +1929,24 @@ mod tests {
                 return Err(Fault::new(&ProbeErr(Str::from_static("failed to spawn DefaultAgent")))?);
             };
             self.defaults.push(actor);
+            Ok(())
+        }
+
+        #[tell]
+        fn spawn_starter_human(&mut self, _: SpawnStarterHuman, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            let Ok(actor) = turn.spawn::<StarterHuman>(&(), ProbeCfg) else {
+                return Err(Fault::new(&ProbeErr(Str::from_static("failed to spawn StarterHuman")))?);
+            };
+            self.starter_humans.push(actor);
+            Ok(())
+        }
+
+        #[tell]
+        fn spawn_starter_default(&mut self, req: SpawnStarterDefault, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            let Ok(actor) = turn.spawn::<FakeDefaultStarter>(&req.key, ProbeCfg) else {
+                return Err(Fault::new(&ProbeErr(Str::from_static("failed to spawn FakeDefaultStarter")))?);
+            };
+            self.starter_defaults.push(actor);
             Ok(())
         }
 
@@ -1823,6 +2113,96 @@ mod tests {
             .with_prompt(Str::from_static("Check shader"));
         assert_eq!(spec.lifetime, AgentLifetime::Ephemeral);
         assert_eq!(spec.initial_prompt.as_str(), Some("Check shader"));
+        Ok(())
+    }
+
+    #[test]
+    fn agent_bus_resolves_colony_relative_paths_and_roundtrips_state_checkpoints() -> Result<(), Unheard> {
+        // Catches silent drops when agents address peers or `human` using colony-relative paths (`"human"`,
+        // `"default_agent:32"`, multi-hop relative paths), broken canonical `MailSent` bridge paths, or broken
+        // `SaveAgentState` / `DeliverStateRestore` checkpoint delivery.
+        let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
+            .with_cycle::<()>()
+            .add_root::<AgentBus>(&(), AgentBusConfig)?
+            .add_root::<ColonyProbe>(&(), ProbeCfg)?
+            .ready();
+        let mut harness = Harness::<Bench>::bare(engine)?;
+        harness.settle();
+        let bus = harness.root::<AgentBus>();
+        let probe = harness.root::<ColonyProbe>();
+
+        harness.tell(probe, &SpawnWatchdog { key: 1, budget: 7 })?;
+        harness.tell(probe, &SpawnStarterHuman)?;
+        harness.tell(probe, &SpawnStarterDefault { key: 32 })?;
+        harness.settle();
+
+        let watchdog = harness.state(probe)?.watchdogs[0];
+        let starter_human = harness.state(probe)?.starter_humans[0];
+        let starter_default = harness.state(probe)?.starter_defaults[0];
+
+        harness.tell(watchdog, &SpawnSubWatchdog { key: 2, budget: 5 })?;
+        harness.settle();
+
+        // Send mail using concise colony-relative paths (`"human"`, `"default_agent:32"`, and qualified relative).
+        harness.tell(watchdog, &SendToPath { to: ActorPath::new("human"), body: Str::from_static("hello human") })?;
+        harness.tell(
+            watchdog,
+            &SendToPath { to: ActorPath::new("default_agent:32"), body: Str::from_static("ping relative") },
+        )?;
+        harness.tell(
+            watchdog,
+            &SendToPath {
+                to: ActorPath::new("bloomery.agent.test.watchdog:1/bloomery.agent.test.sub_watchdog:2"),
+                body: Str::from_static("hop:relative-child"),
+            },
+        )?;
+        harness.tell(
+            watchdog,
+            &SendToPath { to: ActorPath::new("default_agent:999"), body: Str::from_static("unresolved") },
+        )?;
+        harness.settle();
+
+        assert_eq!(harness.state(starter_human)?.received.as_slice(), &[Str::from_static("hello human")]);
+        assert_eq!(harness.state(starter_default)?.received.as_slice(), &[Str::from_static("ping relative")]);
+
+        // ReadAgentTools + tool dispatch must also resolve colony-relative paths cleanly.
+        let asked_reset =
+            harness.ask(probe, &CallReset { target: ActorPath::new("bloomery.agent.test.watchdog:1"), budget: 19 })?;
+        let Answered::Yes(reset) = harness.answer(asked_reset)? else {
+            panic!("CallReset with relative path did not reply");
+        };
+        assert_eq!(reset, ResetOut { previous: 7, current: 19 });
+
+        // Bridge `MailSent` events must carry the resolved canonical logical paths (not raw `"human"`).
+        let probe_root = ActorPath::from_root(&PathSegment::new(ColonyProbe::NAME, &()));
+        let canonical_human = crate::colony_human_path(&probe_root);
+        let canonical_default =
+            probe_root.child(&PathSegment::new(FakeDefaultStarter::NAME, &32_u64)).expect("default");
+        let events = harness.state(probe)?.events.clone();
+        assert!(events.iter().any(|e| e.as_str() == format!("mail:{canonical_human}:hello human")), "{events:?}");
+        assert!(events.iter().any(|e| e.as_str() == format!("mail:{canonical_default}:ping relative")), "{events:?}");
+        assert!(events.iter().any(|e| e.as_str() == "status:Reflex:hop:relative-child"), "{events:?}");
+
+        // State checkpoint save -> restore across a fresh watchdog instance.
+        harness.tell(watchdog, &SaveCheckpoint)?;
+        harness.settle();
+        let saved = harness.state(probe)?.saved_envelopes.last().cloned().expect("saved envelope");
+        assert_eq!(saved.0, probe_root.child(&PathSegment::new(Watchdog::NAME, &1_u64)).expect("watchdog"));
+
+        harness.tell(probe, &SpawnWatchdog { key: 9, budget: 0 })?;
+        harness.settle();
+        let fresh_watchdog = harness.state(probe)?.watchdogs[1];
+        assert_eq!(harness.state(fresh_watchdog)?.budget, 0);
+
+        harness.tell(
+            bus,
+            &DeliverStateRestore {
+                target: ActorPath::new("bloomery.agent.test.watchdog:9"),
+                restore: AgentStateRestore { state_envelope: saved.1 },
+            },
+        )?;
+        harness.settle();
+        assert_eq!(harness.state(fresh_watchdog)?.budget, 19);
         Ok(())
     }
 }

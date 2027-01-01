@@ -13,8 +13,8 @@ use super::super::roster::KnownGoodWasm;
 use super::{AgentBridge, OpeningAgentLibrary, ReadingAgents};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Origin, ProtocolRef, Refused, Spawn, Turn, path};
 use aethereal_bloomery_agent::{
-    AgentActor, AgentBundleManifest, AgentBus, AgentIdentity, CodeSource, DeliverIdentity, SessionScope,
-    SupervisionScope, colony_agent_path, colony_human_path, read_agent_manifest,
+    AgentActor, AgentBundleManifest, AgentBus, AgentIdentity, AgentStateRestore, CodeSource, DeliverIdentity,
+    SessionScope, SupervisionScope, colony_agent_path, colony_human_path, read_agent_manifest,
 };
 use aethereal_bloomery_agents::{HumanActor, HumanActorConfig, HumanMailbox};
 use aethereal_bloomery_journal::{AgentId, ArtifactRead, Blob, HeadRef, Journal, ReadArtifact, Ref, Seq};
@@ -916,6 +916,11 @@ impl AgentBridge {
                 turn.watch(mailbox);
                 let identity = self.human_identity();
                 turn.to(mailbox).send(&identity)?;
+                if let Some(raw_state) = self.saved_actor_states.get(&logical_path)
+                    && let Ok(state_envelope) = turn.put(raw_state.clone())
+                {
+                    turn.to(mailbox).send(&AgentStateRestore { state_envelope })?;
+                }
                 self.live_human = LiveHumanActor::Live {
                     mailbox,
                     logical_path: logical_path.clone(),
@@ -961,6 +966,11 @@ impl AgentBridge {
                 turn.watch(new_actor);
                 let identity = self.identity_for(agent_id);
                 turn.to(new_actor).send(&identity)?;
+                if let Some(raw_state) = self.saved_actor_states.get(&logical_path)
+                    && let Ok(state_envelope) = turn.put(raw_state.clone())
+                {
+                    turn.to(new_actor).send(&AgentStateRestore { state_envelope })?;
+                }
 
                 self.live_actors.insert(
                     agent_id,
