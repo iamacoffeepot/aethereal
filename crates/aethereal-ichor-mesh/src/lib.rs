@@ -32,7 +32,10 @@ mod work;
 pub use baked::{
     BakeRefused, Baked, BakedForm, BakedLevel, BakedPart, Delta, Layer, MOST_DROPPED_WEIGHT, Morphs, RestVertex, Span,
 };
-pub use baker::{Bake, BakeGround, BakeWorker, Baker, BakerConfig, Close, Pace};
+pub use baker::{
+    Bake, BakeCache, BakeGround, BakeKey, BakeWorker, Baker, BakerConfig, BakerDaemon, BakerDaemonConfig, Baking,
+    Close, DEFAULT_CACHE_BYTES, DetailKey, Pace,
+};
 pub use detail::Detail;
 pub use form_bake::FormBake;
 pub use ground::GroundBake;

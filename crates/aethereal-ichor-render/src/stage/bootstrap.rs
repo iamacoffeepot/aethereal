@@ -29,7 +29,7 @@ impl<H: Host> Bootstrap<H> for Stage {
             target,
             mood: StorybookMood::default(),
             look: Look::default(),
-            baker: BakerSource::At(baker),
+            baker: BakerSource::At(baker.protocol()),
         };
         let stage = cx.begin(&(), config)?;
 

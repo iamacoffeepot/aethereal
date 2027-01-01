@@ -3,7 +3,9 @@
 
 use aethereal_actor::{Bytes, Fault, Portability, Turn, Upgrade, Upgrades, actor};
 use aethereal_data::{Bound, Budget, Digest, Plain, from_bytes};
-use aethereal_ichor_mesh::{BakeRefused, Detail, FormBake, GroundBake, MeshPart, Progress, Sculpt, SculptRefused};
+use aethereal_ichor_mesh::{
+    BakeRefused, BakeWorker, BakerDaemon, Detail, FormBake, GroundBake, MeshPart, Progress, Sculpt, SculptRefused,
+};
 use aethereal_ichor_sdf::{Form, Terrain};
 
 /// The most bytes the test's documents take as they are read.
@@ -121,4 +123,4 @@ fn bytes_of(part: &MeshPart) -> Vec<u8> {
         .collect()
 }
 
-aethereal_actor::guest!(Digester);
+aethereal_actor::guest!(Digester, BakerDaemon, BakeWorker);

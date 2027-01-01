@@ -294,7 +294,7 @@ pub struct Detail { pub cell_meters: f32, pub halvings: u8 }   // the coarsest c
 /// What `Baker` is set up with, by a program that knows its host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.mesh.baker_config")]
-pub struct BakerConfig { pub pace: Pace, pub slab_cells: u32 }
+pub struct BakerConfig { pub pace: Pace, pub slab_cells: u32, pub cache_bytes: u64 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub enum Pace { Eager, EachTick }   // the next slab at once, or one slab a `Tick`
 
@@ -362,8 +362,10 @@ pub const MOST_DROPPED_WEIGHT: f32 = 1.0 / 512.0;
 - **`Baker` is a root or anyone's child, and `BakeWorker` is its blocking child, one for each bake:**
 
   ```text
-  #[actor(parent = Anywhere, spawns(BakeWorker))]          Baker       handles Bake and BakeGround, holds the request
-  #[actor(blocking, parent = Baker, key = u64)]            BakeWorker  one slab a turn, its partial mesh its state
+  #[protocol(Bake(answers = Baked), BakeGround(answers = Baked))]  Baking
+  #[actor(parent = Anywhere, spawns(BakeWorker))]          Baker       speaks Baking, GDSF BakeCache, coalesces in-flight bakes
+  #[actor(parent = Daemons, replaceable, spawns(BakeWorker))] BakerDaemon shared replaceable daemon speaking Baking + Supervised
+  #[actor(blocking, parent = Anywhere, key = u64)]         BakeWorker  one slab a turn, its partial mesh its state
   ```
 
   The baker stands `Anywhere` (ADR-0022), so `mesh` names no actor above it, and the actor that wants the mesh lives in `render`. An actor that may stand anywhere has no path its type says, so it is asked through a reference: its bootstrap provides one to the roots after it, and whoever spawns it holds one. It holds the document and sends it with each slab it asks for, as a blocking turn reads only the blobs its own mail pins (ADR-0072: `Snapshot`). An asker has one `Bake` and one `BakeGround` at a time. When it ends, or asks for a newer one of the same kind, the baker interrupts the worker and tells it to stop.
@@ -689,7 +691,7 @@ pub struct StageConfig { pub target: StageTarget, pub mood: StorybookMood, pub l
 /// Which `Baker` a stage and its performers ask: one of the stage's own, which ends with it, or one that stands already.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
 #[kind(name = "ichor.render.baker_source")]
-pub enum BakerSource { Owned(BakerConfig), At(ActorRef<Baker>) }   // by default `Owned`, of the default config
+pub enum BakerSource { Owned(BakerConfig), At(ProtocolRef<Baking>) }   // by default `Owned`, of the default config
 /// Where a stage draws its picture: a window, or a texture of a size until a `Resize` (ICDR-0004).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.stage_target")]
@@ -821,7 +823,7 @@ impl Pass for Compose {}
 - **A stage stands wherever it is wanted.** An actor spawns one beneath itself, and several stand in one engine, each with its own frames, entities, camera, and time.
   - **A stage in a texture is drawn wherever it stands**, as a texture's frame is walked from its maker's list (ADR-0055), so no program lists it. A stage on a window is drawn only where the program's root list, or its parent's list, calls it.
   - **There is one beneath each parent.** Its key is `()`, since only an actor of that key can be among a program's `.draws`, so an actor that shows two stages has a child to hold each.
-  - **`BakerSource` says who bakes, and a performer is handed the reference as it begins.** There is no case for "the program's root baker": what may stand anywhere has no typed path, and no root is looked up by its name (ADR-0059). As a root, the stage's bootstrap needs the `ActorRef<Baker>` that the baker's provides, and begins with `At`, so a program still lists `.root::<Baker>().root::<Stage>()`.
+  - **`BakerSource` says who bakes, and a performer is handed the reference as it begins.** There is no case for "the program's root baker": what may stand anywhere has no typed path, and no root is looked up by its name (ADR-0059). As a root, the stage's bootstrap needs the `ActorRef<Baker>` that the baker's provides and converts it via `.protocol::<Baking>()` into `At`, so a program still lists `.root::<Baker>().root::<Stage>()`. Any caller holding a stage can also swap its baker (for example after a `BakerDaemon` generation restart) with `SetBaker { baker: ProtocolRef<Baking> }` without tearing down the stage.
 - **A stage has a time of its own, which it hands to its performers.** The stage alone subscribes to `Tick`. It works out how much of the tick passes on it, moves the air on by that, and tells every performer in an `Advance`. So one picture is slowed, paused, or stepped while the interface around it, its camera, and other stages go on. `Pacer` (ADR-0045) holds the whole program, and draws nothing while it does; a stage's scale works on whatever `Tick`s it lets through.
   - At a scale of 1 a tick's `delta_nanos` is passed on as it is. At any other the part of a nanosecond left over is kept for the next tick, so slow motion never falls behind. The rig still takes whole steps, and is drawn between two of them, so nothing it does is less stable for being slow.
   - **While the stage is paused, `Advance` of no time is sent only while a performer has work to swap in**, so who enters a paused stage is seen at once, and a performer refines its fineness as `Vantage` arrives. When nothing is pending and no time passes, performers stay idle and write nothing.

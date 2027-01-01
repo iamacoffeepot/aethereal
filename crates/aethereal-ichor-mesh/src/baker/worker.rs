@@ -1,12 +1,12 @@
 //! The blocking child that makes one bake, a slab a turn (ADR-0072), its partial mesh its own from one to the next.
 
-use super::{Baker, Document};
+use super::Document;
 use crate::part::including;
 use crate::{
     BakeRefused, Baked, BakedForm, BakedLevel, BakedPart, Detail, FormBake, GroundBake, MeshPart, Morphs, Progress,
     SculptBake, SculptPart, Span,
 };
-use aethereal_actor::{BlockingTurn, Fault, Portability, Refused, Upgrades, actor};
+use aethereal_actor::{Anywhere, BlockingTurn, Fault, Portability, Refused, Upgrades, actor};
 use aethereal_data::{Bound, Budget, Digest, Ephemeral, Plain, from_bytes};
 use aethereal_ichor_sdf::{BoneId, Form, Terrain};
 use aethereal_math::Aabb;
@@ -80,7 +80,7 @@ pub struct BakeWorker {
     making: Ephemeral<Making>,
 }
 
-#[actor(blocking, parent = Baker, key = u64)]
+#[actor(blocking, parent = Anywhere, key = u64)]
 impl BakeWorker {
     fn begin(config: BakeWorkerConfig) -> Result<Self, Fault> {
         Ok(Self { slab_cells: config.slab_cells, making: Ephemeral::default() })

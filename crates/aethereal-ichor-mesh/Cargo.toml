@@ -19,6 +19,7 @@ aethereal-guest-build = { path = "../aethereal-guest-build" }
 
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor" }
+aethereal-daemons = { path = "../aethereal-daemons", default-features = false }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-ichor-sdf = { path = "../aethereal-ichor-sdf" }
 aethereal-math = { path = "../aethereal-math" }
@@ -29,8 +30,11 @@ miniz_oxide = { version = "0.9", default-features = false, features = ["with-all
 
 # The test of the bytes bakes on wasm32 in a guest, whose types it names, on the chassis that runs guests.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
+aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
+aethereal-daemons = { path = "../aethereal-daemons", features = ["host"] }
+aethereal-files = { path = "../aethereal-files" }
 aethereal-guest-ichor-bake = { path = "guests/bake" }
+aethereal-library = { path = "../aethereal-library" }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 
 [lints]

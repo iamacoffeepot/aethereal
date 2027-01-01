@@ -5,11 +5,13 @@ mod state;
 
 pub use run::{Lens, MOST_ADVANCED_NANOS};
 
-use crate::stage::{Screen, Studio};
+use crate::stage::{Screen, SetBaker, Studio};
 use crate::{CharacterRefused, EntityId, Material, Stage};
-use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Ended, Fault, Portability, Reply, Turn, Upgrades, actor};
+use aethereal_actor::{
+    Answered, Beginning, Bytes, Ended, Fault, Portability, ProtocolRef, Reply, Turn, Upgrades, actor,
+};
 use aethereal_data::{Bound, Plain};
-use aethereal_ichor_mesh::{Baked, Baker};
+use aethereal_ichor_mesh::{Baked, Baking};
 use aethereal_ichor_rig::{Contact, Intent};
 use aethereal_ichor_sdf::RigidPose;
 use aethereal_math::{Aabb, Vec3};
@@ -27,7 +29,7 @@ pub struct PerformerConfig {
     pub role: Role,
     pub studio: Studio,
     /// Who bakes what it is drawn from.
-    pub baker: ActorRef<Baker>,
+    pub baker: ProtocolRef<Baking>,
     /// The ground that is drawn as it begins.
     pub floor: Floor,
     pub vantage: Vantage,
@@ -172,7 +174,7 @@ pub struct Performer {
     #[upgrade(required)]
     studio: Studio,
     #[upgrade(required)]
-    baker: ActorRef<Baker>,
+    baker: ProtocolRef<Baking>,
     #[upgrade(required)]
     underfoot: Underfoot,
     #[upgrade(required)]
@@ -235,6 +237,13 @@ impl Performer {
     #[tell]
     fn cue(&mut self, cue: Cue, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_cue(cue, turn)
+    }
+
+    #[tell]
+    fn set_baker(&mut self, set: SetBaker) -> Result<(), Fault> {
+        self.baker = set.baker;
+
+        Ok(())
     }
 
     #[tell]
