@@ -542,6 +542,45 @@ fn a_diff_tab_numbers_its_rows_by_the_file_tints_them_and_pins_the_line_it_shows
 
 #[cfg(feature = "bundled")]
 #[test]
+fn the_hex_view_shows_the_bytes_of_the_file_and_not_of_the_text_made_of_it() -> Result<(), Unheard> {
+    // Catches a binary file's dump being of the sentence its text view says in its place, and a text file's being of its
+    // lines joined again, each carriage return lost.
+    let mut harness = program_with_source_tools(true)?;
+    mount_branch_view(&mut harness)?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let files = [("noise.dat", vec![0x00, 0xff, 0x13, 0x80]), ("notes.txt", b"a\r\nb".to_vec())];
+    let _ = commit_branch_bytes(&mut harness, "project/1", &files)?;
+    wait_for_branch_heads(&mut harness, &["project/1"])?;
+    let sidebar_prefix = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList).path().format_str();
+    click_button_containing(&mut harness, desk, sidebar_prefix.as_str(), "Pong")?;
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
+    harness.settle_blocking();
+    run(&mut harness, 6);
+
+    let bus = harness.root::<StageBus>();
+    let tree_prefix = DeskNode::files(FilesPaneNode::FilesTreeList).path().format_str();
+    for (file, hex, ascii) in [("noise.dat", "00 ff 13 80", "...."), ("notes.txt", "61 0d 0a 62", "a..b")] {
+        click_button_containing(&mut harness, desk, tree_prefix.as_str(), file)?;
+        run(&mut harness, 4);
+        let mut snapshot = resolved_character(file);
+        let Some(target) = &mut snapshot.active_target else {
+            panic!("the character is resolved");
+        };
+        target.selected = ViewerKind::Builtin(BuiltinViewer::Hex);
+        harness.tell(bus, &StageViewerSync { snapshot })?;
+        run(&mut harness, 3);
+
+        let rows = harness.state(desk)?.file_hex_line_items();
+        let shown: Vec<(&str, &str)> = rows.iter().map(|row| (row.hex.as_str(), row.ascii.as_str())).collect();
+        assert_eq!(shown, [(hex, ascii)], "{file}");
+    }
+
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
 fn scrollable_center_tab_bar_preserves_min_width_with_ten_open_file_tabs() -> Result<(), Unheard> {
     // Catches center file tabs shrinking below readable `min_width` (104px) or triggering layout overflow/clipping
     // errors when 10 file tabs are opened simultaneously across all 4 themes.
