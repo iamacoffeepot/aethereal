@@ -10,7 +10,8 @@ use crate::stream::{AcpStreamEvent, StreamEvent};
 use crate::telemetry::TurnTarget;
 use crate::telemetry::{TurnTrace, elapsed_millis};
 use aethereal_acp::protocol::{
-    AcpStopReason, CancelParams, PermissionRequest, PromptContent, PromptParams, Prompted, SessionUpdate,
+    AcpStopReason, CancelParams, PermissionRequest, PromptContent, PromptParams, Prompted, RequestFailure,
+    SessionUpdate,
 };
 use aethereal_acp::{AcpEvent, AnswerPermission, Cancel, Prompt};
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
@@ -241,8 +242,13 @@ impl AcpSession {
         }
         let outcome = match answered {
             Answered::Yes(Prompted::Done(outcome)) => outcome,
+            // A login that expired since the session opened. The prompt is not sent again, as the agent may have acted
+            // on part of it: it stays in the journal, and whoever wrote it sends it again once logged in.
+            Answered::Yes(Prompted::Failed(RequestFailure::Rpc(error))) if error.is_auth_required() => {
+                return self.require_sign_in(&error, turn);
+            }
             Answered::Yes(Prompted::Failed(failure)) => {
-                return self.fault(text!("the prompt failed: {failure:?}"), turn);
+                return self.fault(text!("the prompt failed: {failure}"), turn);
             }
             Answered::No(unanswered) => return self.fault(text!("the prompt was not answered: {unanswered:?}"), turn),
         };

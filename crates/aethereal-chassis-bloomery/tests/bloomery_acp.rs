@@ -75,6 +75,8 @@ enum Agent {
     Holds,
     /// Offers a way to log in, and opens no session until it is logged in.
     Login,
+    /// Offers a way to log in and opens a session, but its login has expired by its first prompt, which it refuses.
+    Expires,
     /// Says its message in the chunks [`STREAMED`], then holds its turn until the turn is cancelled.
     Streams,
     /// Begins a call of its own shell tool, [`BUILT_IN`], and asks permission to run it; once answered, reports the call
@@ -110,7 +112,7 @@ const BUILT_IN_CALL: &str = "call-1";
 const PERMISSION_ID: &str = r#""permission-1""#;
 
 impl Agent {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Parity,
         Self::Parallel,
         Self::Errors,
@@ -118,6 +120,7 @@ impl Agent {
         Self::Guarded,
         Self::Holds,
         Self::Login,
+        Self::Expires,
         Self::Streams,
         Self::BuiltIn,
         Self::ToolsRefresh,
@@ -133,6 +136,7 @@ impl Agent {
             Self::Guarded => "guarded",
             Self::Holds => "holds",
             Self::Login => "login",
+            Self::Expires => "expires",
             Self::Streams => "streams",
             Self::BuiltIn => "built-in",
             Self::ToolsRefresh => "tools-refresh",
@@ -216,6 +220,11 @@ fn result(id: &str, result: &str) -> String {
     format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#)
 }
 
+/// The response to the request `id` of an agent that is logged out.
+fn logged_out(id: &str) -> String {
+    format!(r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":-32000,"message":"Authentication required"}}}}"#)
+}
+
 /// A chunk of the agent's message saying `said`, as a notification.
 fn said(said: &str) -> String {
     let text = quoted(said);
@@ -244,7 +253,7 @@ fn permission_request() -> String {
 /// What `initialize` answers, as `agent` behaves.
 fn initialize_result(agent: Agent) -> String {
     let methods = match agent {
-        Agent::Login => r#"[{"id":"oauth","name":"Sign in","description":"Sign in with a browser"}]"#,
+        Agent::Login | Agent::Expires => r#"[{"id":"oauth","name":"Sign in","description":"Sign in with a browser"}]"#,
         _ => "[]",
     };
 
@@ -513,7 +522,7 @@ fn turn(agent: Agent, server: &Server, params: JsonView<'_, '_>) -> Option<Strin
             None
         }
         Agent::Login => Some(String::from("logged out")),
-        Agent::Streams | Agent::BuiltIn | Agent::ToolsRefresh => {
+        Agent::Expires | Agent::Streams | Agent::BuiltIn | Agent::ToolsRefresh => {
             panic!("{agent:?} is served as its turn runs, by `serve`")
         }
     }
@@ -537,10 +546,8 @@ fn serve(input: impl BufRead, output: &mut impl Write, agent: Agent) {
         let params = root.field("params");
         match (method, id, params) {
             (Some("initialize"), Some(id), _) => send(output, &result(&id, &initialize_result(agent))),
-            (Some("session/new"), Some(id), _) if agent == Agent::Login => {
-                let refused = r#"{"code":-32000,"message":"Authentication required"}"#;
-                send(output, &format!(r#"{{"jsonrpc":"2.0","id":{id},"error":{refused}}}"#));
-            }
+            (Some("session/new"), Some(id), _) if agent == Agent::Login => send(output, &logged_out(&id)),
+            (Some("session/prompt"), Some(id), _) if agent == Agent::Expires => send(output, &logged_out(&id)),
             (Some("session/new"), Some(id), Some(params)) => {
                 told = Some(server(params));
                 let created = format!(
@@ -1304,28 +1311,32 @@ fn a_cancelled_session_ends_its_agent_and_a_subscriber_hears_what_the_agent_says
 #[test]
 fn an_agent_that_asks_for_a_login_faults_its_session_and_tells_its_subscriber_how_to_log_in() -> Result<(), Unheard> {
     // Catches an agent's refusal to open a session until it is logged in left unrecorded, so the session hangs
-    // running; and the ways to log in it offers never told to whoever watches the session.
+    // running; the ways to log in it offers never told to whoever watches the session; and a login that expires once
+    // the session is open told as a bare fault, with no word that it is a sign-in that is wanted.
     let dir = Dir::new("login");
     let mut harness = engine(&dir)?;
     let deployed = deploy(&mut harness)?;
-    open_agent(&mut harness, deployed, "peer", Agent::Login)?;
-    subscribe(&mut harness, "peer")?;
+    for (agent, name) in [(Agent::Login, "logged-out"), (Agent::Expires, "expired")] {
+        open_agent(&mut harness, deployed, name, agent)?;
+        subscribe(&mut harness, name)?;
 
-    let prompted = record(&mut harness, &prompt("peer", "go", Vec::new()), Cause::Seed)?;
-    let entries = logged(&mut harness, |entries| {
-        !of_session::<SessionFaulted>(entries, "peer", |faulted| &faulted.session).is_empty()
-    })?;
-    let methods = loop {
-        let AcpStreamEvent { event, .. } = harness.heard::<AcpStreamEvent>()?;
-        if let StreamEvent::AuthRequired { methods, .. } = event {
-            break methods;
-        }
-    };
+        let prompted = record(&mut harness, &prompt(name, "go", Vec::new()), Cause::Seed)?;
+        let entries = logged(&mut harness, |entries| {
+            !of_session::<SessionFaulted>(entries, name, |faulted| &faulted.session).is_empty()
+        })?;
+        let methods = loop {
+            let AcpStreamEvent { session, event } = harness.heard::<AcpStreamEvent>()?;
+            if let StreamEvent::AuthRequired { methods, .. } = event {
+                assert_eq!(session, session_id(name));
+                break methods;
+            }
+        };
 
-    let faulted = of_session::<SessionFaulted>(&entries, "peer", |faulted| &faulted.session);
-    assert!(matches!(faulted.as_slice(), [(_, cause, _)] if *cause == Cause::Entry(prompted)), "{faulted:?}");
-    assert_eq!(methods.iter().map(|method| &*method.id).collect::<Vec<_>>(), ["oauth"]);
-    assert_eq!(completions(&entries, "peer").len(), 0);
+        let faulted = of_session::<SessionFaulted>(&entries, name, |faulted| &faulted.session);
+        assert!(matches!(faulted.as_slice(), [(_, cause, _)] if *cause == Cause::Entry(prompted)), "{faulted:?}");
+        assert_eq!(methods.iter().map(|method| &*method.id).collect::<Vec<_>>(), ["oauth"], "{name}");
+        assert_eq!(completions(&entries, name).len(), 0, "{name}");
+    }
 
     Ok(())
 }

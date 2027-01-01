@@ -15,8 +15,8 @@ use crate::stream::{AcpStreamEvent, ReportedModels, ReportedModes, StreamEvent};
 use crate::{ConfiguredThoughtLevel, Token};
 use aethereal_acp::protocol::{
     AgentProfileName, ClientCapabilities, ConfigOptionSet, InitializeParams, Initialized, LoadSessionParams, McpHeader,
-    McpServer, NewSessionParams, RequestFailure, SessionOpened as AcpSessionOpened, SetSessionConfigOptionParams,
-    ToolLoading,
+    McpServer, NewSessionParams, RequestFailure, RpcError, SessionOpened as AcpSessionOpened,
+    SetSessionConfigOptionParams, ToolLoading,
 };
 use aethereal_acp::{
     Acp, Initialize, LoadSession, NewSession, OpenConnection, OpenRemoteConnection, Opened, SetSessionConfigOption,
@@ -375,7 +375,7 @@ impl AcpSession {
         let result = match answered {
             Answered::Yes(Initialized::Ready(result)) => result,
             Answered::Yes(Initialized::Failed(failure)) => {
-                let detail = text!("the agent did not initialize: {}", failed(&failure));
+                let detail = text!("the agent did not initialize: {failure}");
                 let event =
                     StreamEvent::ProviderUnavailable { profile: self.agent.agent.clone(), detail: detail.clone() };
                 turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event })?;
@@ -457,6 +457,7 @@ impl AcpSession {
                         connection,
                         external: created.session_id,
                         capabilities,
+                        methods,
                         fresh,
                         model: created.current_model,
                         mode: created.current_mode,
@@ -469,11 +470,15 @@ impl AcpSession {
                     connection,
                     external: created.session_id,
                     capabilities,
+                    methods,
                     fresh,
                     model: created.current_model,
                     mode: created.current_mode,
                 };
                 return self.advance(turn);
+            }
+            Answered::Yes(AcpSessionOpened::Failed(RequestFailure::Rpc(error))) if error.is_auth_required() => {
+                return self.require_sign_in(&error, turn);
             }
             Answered::Yes(AcpSessionOpened::Failed(failure)) => failure,
             Answered::No(unanswered) => {
@@ -484,20 +489,7 @@ impl AcpSession {
                 return self.fault(detail, turn);
             }
         };
-        if let RequestFailure::Rpc(error) = &failure {
-            if error.is_auth_required() {
-                let detail = text!(
-                    "the agent {} requires sign-in before it opens a session: {}",
-                    self.agent.agent,
-                    error.message
-                );
-                let event = StreamEvent::AuthRequired { methods, detail: detail.clone() };
-                turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event })?;
-                return self.fault(detail, turn);
-            }
-        }
-
-        let detail = text!("the agent did not open its session: {}", failed(&failure));
+        let detail = text!("the agent did not open its session: {failure}");
         let event = match attempt {
             JoinAttempt::LoadSession(external_session_id) => {
                 StreamEvent::SessionDetached { external_session_id, detail: detail.clone() }
@@ -510,21 +502,33 @@ impl AcpSession {
         self.fault(detail, turn)
     }
 
+    /// Ends the session on a request its agent refused with `error` until it is logged in: one to open its session, or
+    /// a prompt once its login has expired. Subscribers are told so, with the methods it offers, so a UI offers a
+    /// sign-in.
+    pub fn require_sign_in(&mut self, error: &RpcError, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let detail = text!("the agent {} requires sign-in: {}", self.agent.agent, error.message);
+        let event = StreamEvent::AuthRequired { methods: self.link.methods().to_vec(), detail: detail.clone() };
+        turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event })?;
+
+        self.fault(detail, turn)
+    }
+
     /// Moves through any pending initial [`SessionConfig`] options into `Ready`.
     pub(super) fn take_configured(
         &mut self,
         answered: &Answered<ConfigOptionSet>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Link::Configuring { connection, external, capabilities, fresh, model, mode, applied, remaining } =
+        let Link::Configuring { connection, external, capabilities, methods, fresh, model, mode, applied, remaining } =
             &self.link
         else {
             return Ok(());
         };
-        let (connection, external, capabilities, fresh, mut model, mut mode, applied, mut remaining) = (
+        let (connection, external, capabilities, methods, fresh, mut model, mut mode, applied, mut remaining) = (
             *connection,
             external.clone(),
             *capabilities,
+            methods.clone(),
             *fresh,
             model.clone(),
             mode.clone(),
@@ -542,11 +546,20 @@ impl AcpSession {
                 value: next.wire_value(),
             };
             turn.to(connection).ask(&SetSessionConfigOption(params), &Linking)?;
-            self.link =
-                Link::Configuring { connection, external, capabilities, fresh, model, mode, applied: next, remaining };
+            self.link = Link::Configuring {
+                connection,
+                external,
+                capabilities,
+                methods,
+                fresh,
+                model,
+                mode,
+                applied: next,
+                remaining,
+            };
             return Ok(());
         }
-        self.link = Link::Ready { connection, external, capabilities, fresh, model, mode };
+        self.link = Link::Ready { connection, external, capabilities, methods, fresh, model, mode };
         self.advance(turn)
     }
 
@@ -654,16 +667,6 @@ pub(super) fn static_tool_sheets(
 /// the worker checks a call's against itself, and `output` as what its calls may answer.
 fn sheet(tool: &ToolDeclaration, output: Output) -> ToolSheet {
     ToolSheet::raw_json(tool.name.clone().into_text(), tool.description.clone(), tool.input_schema.clone(), output)
-}
-
-/// What a failed request of the agent's came to, for a reader.
-fn failed(failure: &RequestFailure) -> Str {
-    match failure {
-        RequestFailure::Rpc(error) => text!("error {}: {}", error.code, error.message),
-        RequestFailure::UnsupportedVersion { version } => text!("it speaks protocol version {version}"),
-        RequestFailure::Malformed { detail } => text!("its answer was malformed: {detail}"),
-        RequestFailure::Disconnected => text!("its connection ended"),
-    }
 }
 
 fn apply_config_metadata(config: &SessionConfig, model: &mut Option<Str>, mode: &mut Option<Str>) {

@@ -2,6 +2,7 @@
 
 use super::{InitializeResult, PromptOutcome, SessionCreated};
 use aethereal_data::{Json, Plain, Str};
+use core::fmt;
 
 /// JSON-RPC's code for an agent that wants to be logged in to before it goes on, ACP's `auth_required`.
 pub const AUTH_REQUIRED: i32 = -32000;
@@ -35,6 +36,18 @@ pub enum RequestFailure {
     Malformed { detail: Str },
     /// The connection ended before the agent answered.
     Disconnected,
+}
+
+/// What the request came to, for a reader.
+impl fmt::Display for RequestFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rpc(error) => write!(f, "error {}: {}", error.code, error.message),
+            Self::UnsupportedVersion { version } => write!(f, "it speaks protocol version {version}"),
+            Self::Malformed { detail } => write!(f, "its answer was malformed: {detail}"),
+            Self::Disconnected => f.write_str("its connection ended"),
+        }
+    }
 }
 
 /// What `initialize` came to.
