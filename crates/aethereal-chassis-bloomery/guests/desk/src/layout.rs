@@ -895,12 +895,6 @@ impl Desk {
 
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
-    pub fn mark_code_file(&self) -> SvgSource {
-        marks::code_file()
-    }
-
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    #[must_use]
     pub fn mark_inbox(&self) -> SvgSource {
         marks::inbox()
     }

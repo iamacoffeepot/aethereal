@@ -312,7 +312,7 @@ fn assert_strict_zero_layout_defects(report: &ScreenInspected, label: &str) {
 
 #[test]
 fn four_theme_strict_viewport_and_scale_audit_matrix() -> Result<(), Unheard> {
-    use aethereal_bloomery_desk::{AppStageNode, ProjectsSidebarNode, StageLens};
+    use aethereal_bloomery_desk::{AppStageNode, ProjectsSidebarNode};
     use aethereal_bloomery_stage::{
         AgentId, AgentSessionId, AttentionSummary, CostSummary, HeadRef, MergeStatus, PatchDiffStats, QueuedPatch,
         StageAction, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary,
@@ -453,26 +453,12 @@ fn four_theme_strict_viewport_and_scale_audit_matrix() -> Result<(), Unheard> {
         }
     }
 
-    // Verify Inbox tab and CodeStage audit cleanly at 1024x700 in Washi, and CodeStage uses snake_case.
+    // Verify Inbox tab audits cleanly at 1024x700 in Washi.
     harness.tell(desk, &Resize { viewport: Viewport::window(1024, 700, 1.0) })?;
     run(&mut harness, 2);
     click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabQueue))?;
     run(&mut harness, 3);
     assert_strict_zero_layout_defects(&inspect(&mut harness, desk)?, "Inbox right panel at 1024x700 (Washi)");
-
-    // Open CodeStage for DefaultAgent and verify filename is `default_agent.rs` (never `defaultagent.rs`).
-    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabChat))?;
-    run(&mut harness, 2);
-    click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::AgentOpenCodeBtn))?;
-    run(&mut harness, 3);
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Code { agent_id: AgentId(1) });
-    assert!(
-        harness.state(desk)?.code_stage_header_title().as_str().contains("default_agent.rs"),
-        "expected snake_case filename `default_agent.rs`, got `{}`",
-        harness.state(desk)?.code_stage_header_title()
-    );
-    assert!(!harness.state(desk)?.code_stage_guidance_label().is_empty());
-    assert_strict_zero_layout_defects(&inspect(&mut harness, desk)?, "CodeStage at 1024x700 (Washi)");
 
     let _ = AppStageNode::AppPlayBtn;
     let _ = ProjectsSidebarNode::ArchiveUndoToast;

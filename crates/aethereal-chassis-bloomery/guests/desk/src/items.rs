@@ -87,8 +87,6 @@ pub enum StageLens {
     History,
     /// Full-width Stage Well source and Markdown viewer for the active workspace file.
     File,
-    /// Full-width Stage Well Rust source editor/viewer for one agent's `codeBranch` (Bloomery ADR-0007 §2.4).
-    Code { agent_id: AgentId },
     /// Full-width Stage Well view of `HumanActor`'s `Inbox` (Bloomery ADR-0006 §2.4).
     Inbox,
 }

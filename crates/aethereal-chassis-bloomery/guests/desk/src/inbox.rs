@@ -313,7 +313,7 @@ impl Desk {
 
 #[aethereal_ui::events]
 impl Desk {
-    /// Opens an `Inbox` alert: jumps into the sender agent's `Chat` (and Code Stage for compile errors) and surfaces
+    /// Opens an `Inbox` alert: jumps into the sender agent's `Chat` (and to its code for compile errors) and surfaces
     /// the single quiet `<- Back to Inbox` return bar at the top of Chat.
     pub fn open_inbox_alert(&mut self, turn: &mut Turn<'_, Self>, entry_id: u64) -> Result<(), Fault> {
         let Some(entry) = self.drawer_cache.inbox.entries.iter_mut().find(|e| e.id == entry_id) else {
@@ -338,7 +338,7 @@ impl Desk {
         if let Some(agent_id) = sender_id {
             self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)?;
             if is_compile_error {
-                self.open_agent_code_stage(turn, u64::from(agent_id.raw()))?;
+                self.open_agent_code(turn, u64::from(agent_id.raw()))?;
             }
         }
         self.drawer_tab = DrawerTab::Chat;
@@ -399,27 +399,13 @@ impl Desk {
         } else {
             self.stage_hub.colony.human_source_path.clone()
         };
-        if self.active_file_branch_root().is_some() {
-            self.open_file_path_at_line(path, None, turn)?;
+        let branch = if self.file_branch.is_empty() {
+            text!("engine/main")
         } else {
-            let branch = if self.file_branch.is_empty() {
-                Str::from_static("engine/main")
-            } else {
-                self.file_branch.clone()
-            };
-            self.file_status = text!("Loading {}…", path.as_str());
-            self.open_file_tab_with_lines(
-                branch,
-                path.clone(),
-                Vec::new(),
-                None,
-                crate::desk_state::OpenFileDiffMode::File,
-                turn,
-            )?;
-            self.drawer_cache.pending_open_file = Some((path, None));
-            self.request_file_browser_root(turn)?;
-        }
-        self.sync_stage_rect(turn)
+            self.file_branch.clone()
+        };
+
+        self.open_branch_file(branch, path, turn)
     }
 
     /// Returns from an agent's `Chat` back to the Right Panel `Inbox` tab (single quiet return bar action).

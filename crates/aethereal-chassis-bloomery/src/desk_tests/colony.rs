@@ -7,8 +7,8 @@
 //!   invariant (root agent subtree move + rejection of child agent & non-project targets), and searchable `Archive` footer
 //!   with read-only transcript inspection and `Restore (Persistent)`.
 //! - Right Panel `Inbox` tab + `Open Stage`, single quiet `<- Back to Inbox` return bar round-trip, searchable `<Agent> ▾`
-//!   colony switcher, collapsible `Root › … › Parent › Current` hierarchy trail + `[ N children ▾ ]`, always-visible Code
-//!   Source strip, `Code` Stage override/promote/reset, peer/trigger message headers + clickable Patch chips, `/` direct
+//!   colony switcher, collapsible `Root › … › Parent › Current` hierarchy trail + `[ N children ▾ ]`, Code Source
+//!   strip and the file it opens, peer/trigger message headers + clickable Patch chips, `/` direct
 //!   0-token tool autocomplete & dispatch, and per-chat markup isolation.
 //! - Settings -> Agents colony controls (Ephemeral auto-archive, per-(provider, model) compaction & TTL, guardrails).
 //! - Zero `ViewportOverflow`, `ClippedContent`, `ZeroSizeInteractive`, `OverlappingInteractive`, `LowContrastText`, or
@@ -24,17 +24,18 @@ use crate::tests::{Bench, desk_of};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_desk::styles::STAGE_LENS_STRIP_HEIGHT_PIXELS;
 use aethereal_bloomery_desk::{
-    ActiveAgent, AgentColonyMeta, AgentLifecycleState, AgentPersistence, AgentToolSpec, AttentionLevel, ChatPaneNode,
-    ChatPatchRef, CodeSourceState, CodeStageNode, ColonyCommand, ColonyNodeId, CompactionThreshold, ComposerNode,
-    DeskNode, DrawerTab, EphemeralAutoArchive, IdleCacheTtl, InboxPaneNode, InboxStageNode, LensStripNode, MoveOutcome,
-    ProjectsSidebarNode, RightPanelNode, SettingsModalNode, StageLens, TitlebarNode,
+    ActiveAgent, AgentLifecycleState, AttentionLevel, ChatPaneNode, ChatPatchRef, ColonyCommand, ColonyNodeId,
+    CompactionThreshold, ComposerNode, DeskNode, DrawerTab, EphemeralAutoArchive, IdleCacheTtl, InboxPaneNode,
+    InboxStageNode, LensStripNode, MoveOutcome, ProjectsSidebarNode, RightPanelNode, SettingsModalNode, StageLens,
+    TitlebarNode,
 };
 use aethereal_bloomery_stage::{
-    AgentId, CostSummary, HeadRef, MergeStatus, ProjectId, QueuedPatch, StageAgentPhase, StageAgentRole,
-    StageAgentRoster, StageAgentScope, StageAgentSummary, StageBus, StageId, StageQueueSync, StageThoughtLevel,
-    SteeringCadence,
+    AgentId, AgentLifetime, AgentStatus, CostSummary, DEFAULT_AGENT_KIND_NAME, HeadRef, MergeStatus, ProjectId,
+    QueuedPatch, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary, StageBus,
+    StageColonyAgent, StageColonySnapshot, StageColonySync, StageColonyTool, StageId, StageQueueSync,
+    StageThoughtLevel, SteeringCadence, colony_agent_path,
 };
-use aethereal_data::Str;
+use aethereal_data::{ActorPath, KindName, Str, text};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{
     InspectScreen, ItemKey, KeyPath, LayoutFindingKind, LayoutSeverity, Resize, SandboxAction, ScreenInspected,
@@ -110,7 +111,41 @@ fn make_agent(id: u32, title: &'static str, scope: StageAgentScope, phase: Stage
     }
 }
 
-fn seed_colony_agents(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<(), Unheard> {
+/// The host's record of the colony agent `id` under `parent`, its code in `source_file` and followed from `engine/main`.
+pub fn colony_agent(
+    (id, parent): (u32, Option<u32>),
+    lifetime: AgentLifetime,
+    status: AgentStatus,
+    source_file: &'static str,
+) -> StageColonyAgent {
+    StageColonyAgent {
+        agent_id: AgentId::new(id),
+        path: colony_agent_path(
+            &ActorPath::new("bloomery.agent_bridge.actor"),
+            KindName::new(DEFAULT_AGENT_KIND_NAME),
+            u64::from(id),
+        ),
+        crate_name: Str::from_static("colony"),
+        label: text!("Agent {id}"),
+        parent: parent.map(AgentId::new),
+        project: StageId::Project(ProjectId::new(1)),
+        depth: 0,
+        lifetime,
+        status,
+        status_detail: Str::empty(),
+        archived: false,
+        provider: Str::from_static("claude"),
+        model: Str::from_static("claude-sonnet"),
+        code_branch: None,
+        inherited_from: None,
+        source_file: Str::from_static(source_file),
+        tools: Vec::new(),
+        done_deadline_millis: None,
+        last_known_good_wasm: None,
+    }
+}
+
+fn seed_colony_agents(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
     let bus = harness.root::<StageBus>();
     let p1 = StageAgentScope::Project(ProjectId::new(1));
     let mut archived = make_agent(9, "Old Sculptor", StageAgentScope::General, StageAgentPhase::Idle);
@@ -158,93 +193,35 @@ fn seed_colony_agents(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Res
     run(harness, 3);
 
     // Wire 4-level supervision tree: Overseer (1) -> Architect (2) -> Builder (3) -> {ShaderLeaf (4), AudioLeaf (5)}
-    for meta in [
-        AgentColonyMeta {
-            agent_id: AgentId::new(1),
-            parent_id: None,
-            persistence: AgentPersistence::Persistent,
-            lifecycle_override: Some(AgentLifecycleState::Reflex),
-            archetype: Str::from_static("Overseer"),
-            source_file: Str::from_static("guests/agents/src/overseer.rs"),
-            source_body: Str::from_static("#[agent]\npub struct Overseer;"),
-            code_source: CodeSourceState::FollowingMain,
-            offered_tools: vec![AgentToolSpec {
-                name: Str::from_static("status"),
-                description: Str::from_static("Inspect colony status at 0 tokens"),
-                args_hint: Str::empty(),
-            }],
+    let (persistent, ephemeral) = (AgentLifetime::Persistent, AgentLifetime::Ephemeral);
+    let tool = |name, description| StageColonyTool {
+        name: Str::from_static(name),
+        description: Str::from_static(description),
+    };
+    let agents = vec![
+        StageColonyAgent {
+            tools: vec![tool("status", "Inspect colony status at 0 tokens")],
+            ..colony_agent((1, None), persistent, AgentStatus::Reflex, "src/overseer.rs")
         },
-        AgentColonyMeta {
-            agent_id: AgentId::new(2),
-            parent_id: Some(AgentId::new(1)),
-            persistence: AgentPersistence::Persistent,
-            lifecycle_override: Some(AgentLifecycleState::Resting),
-            archetype: Str::from_static("Architect"),
-            source_file: Str::from_static("guests/agents/src/architect.rs"),
-            source_body: Str::from_static("#[agent]\npub struct Architect;"),
-            code_source: CodeSourceState::FollowingAncestor {
-                ancestor_id: AgentId::new(1),
-                ancestor_title: Str::from_static("Overseer"),
-            },
-            offered_tools: Vec::new(),
+        StageColonyAgent {
+            inherited_from: Some(AgentId::new(1)),
+            ..colony_agent((2, Some(1)), persistent, AgentStatus::Resting, "src/architect.rs")
         },
-        AgentColonyMeta {
-            agent_id: AgentId::new(3),
-            parent_id: Some(AgentId::new(2)),
-            persistence: AgentPersistence::Persistent,
-            lifecycle_override: Some(AgentLifecycleState::Thinking),
-            archetype: Str::from_static("Builder"),
-            source_file: Str::from_static("guests/agents/src/builder.rs"),
-            source_body: Str::from_static("#[agent]\npub struct Builder;"),
-            code_source: CodeSourceState::LocalOverride {
-                target_label: Str::from_static("Architect"),
-                branch: HeadRef::DeskAgent(AgentId::new(3)),
-            },
-            offered_tools: Vec::new(),
+        StageColonyAgent {
+            code_branch: Some(HeadRef::DeskAgent(AgentId::new(3))),
+            ..colony_agent((3, Some(2)), persistent, AgentStatus::Thinking, "src/builder.rs")
         },
-        AgentColonyMeta {
-            agent_id: AgentId::new(4),
-            parent_id: Some(AgentId::new(3)),
-            persistence: AgentPersistence::Ephemeral,
-            lifecycle_override: Some(AgentLifecycleState::NeedsYou),
-            archetype: Str::from_static("ShaderLeaf"),
-            source_file: Str::from_static("guests/agents/src/shader_leaf.rs"),
-            source_body: Str::from_static("#[agent]\npub struct ShaderLeaf;"),
-            code_source: CodeSourceState::LocalOverride {
-                target_label: Str::from_static("main"),
-                branch: HeadRef::DeskAgent(AgentId::new(4)),
-            },
-            offered_tools: vec![AgentToolSpec {
-                name: Str::from_static("lint_shader"),
-                description: Str::from_static("Run WGSL validation at 0 tokens"),
-                args_hint: Str::from_static("<file>"),
-            }],
+        StageColonyAgent {
+            code_branch: Some(HeadRef::DeskAgent(AgentId::new(4))),
+            tools: vec![tool("lint_shader", "Run WGSL validation at 0 tokens")],
+            ..colony_agent((4, Some(3)), ephemeral, AgentStatus::NeedsYou, "src/shader_leaf.rs")
         },
-        AgentColonyMeta {
-            agent_id: AgentId::new(5),
-            parent_id: Some(AgentId::new(3)),
-            persistence: AgentPersistence::Ephemeral,
-            lifecycle_override: Some(AgentLifecycleState::Done { remaining_seconds: 240 }),
-            archetype: Str::from_static("AudioLeaf"),
-            source_file: Str::from_static("guests/agents/src/audio_leaf.rs"),
-            source_body: Str::from_static("#[agent]\npub struct AudioLeaf;"),
-            code_source: CodeSourceState::FollowingMain,
-            offered_tools: Vec::new(),
-        },
-        AgentColonyMeta {
-            agent_id: AgentId::new(6),
-            parent_id: None,
-            persistence: AgentPersistence::Persistent,
-            lifecycle_override: Some(AgentLifecycleState::Error),
-            archetype: Str::from_static("Watchdog"),
-            source_file: Str::from_static("guests/agents/src/watchdog.rs"),
-            source_body: Str::from_static("#[agent]\npub struct Watchdog;"),
-            code_source: CodeSourceState::FollowingMain,
-            offered_tools: Vec::new(),
-        },
-    ] {
-        harness.tell(desk, &ColonyCommand::UpsertAgentMeta(meta))?;
-    }
+        colony_agent((5, Some(3)), ephemeral, AgentStatus::Done, "src/audio_leaf.rs"),
+        colony_agent((6, None), persistent, AgentStatus::Error, "src/watchdog.rs"),
+    ];
+    let snapshot =
+        StageColonySnapshot { revision: 1, agents, ephemeral_auto_archive_seconds: Some(900), ..Default::default() };
+    harness.tell(bus, &StageColonySync { snapshot })?;
     run(harness, 2);
     Ok(())
 }
@@ -257,7 +234,7 @@ fn unified_tree_horizon_general_group_attention_bubbling_archive_and_move_invari
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    seed_colony_agents(&mut harness, desk)?;
+    seed_colony_agents(&mut harness)?;
 
     // 1. Aligned 34px horizon across Left Sidebar header, Center LensStrip, and Right Panel tab bar.
     {
@@ -437,8 +414,8 @@ fn unified_tree_horizon_general_group_attention_bubbling_archive_and_move_invari
 
     click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::AgentRestoreBtn))?;
     assert_eq!(
-        harness.state(desk)?.agent_persistence(AgentId::new(9)),
-        AgentPersistence::Persistent,
+        harness.state(desk)?.agent_lifetime(AgentId::new(9)),
+        AgentLifetime::Persistent,
         "Restore promotes agent to Persistent"
     );
 
@@ -454,7 +431,7 @@ fn right_panel_inbox_back_bar_hierarchy_trail_code_source_slash_tools_and_four_t
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    seed_colony_agents(&mut harness, desk)?;
+    seed_colony_agents(&mut harness)?;
 
     // Push a Needs You escalation into HumanInbox from ShaderLeaf (Agent 4).
     harness.tell(
@@ -584,12 +561,10 @@ fn right_panel_inbox_back_bar_hierarchy_trail_code_source_slash_tools_and_four_t
     )?;
     assert!(harness.state(desk)?.state.draft().is_empty(), "direct / tool dispatch clears draft");
 
-    // 7. Click `Code` button -> opens Code Stage tab; audit Code Stage across all 4 themes!
+    // 7. Click `Code` button -> opens the agent's own source file in a file tab.
     click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::AgentOpenCodeBtn))?;
-    assert!(matches!(harness.state(desk)?.active_lens(), StageLens::Code { .. }));
-    assert!(harness.state(desk)?.ui.laid(&DeskNode::CodeStage(CodeStageNode::CodeStageSurface).path()).is_some());
-    audit_four_themes_at_viewport(&mut harness, desk, 1024, 700, "Code Stage")?;
-    audit_four_themes_at_viewport(&mut harness, desk, 1440, 900, "Code Stage")?;
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::File);
+    assert_eq!(harness.state(desk)?.file_open_path(), Some("src/shader_leaf.rs"));
 
     // 8. Click `<- Back to Inbox` -> returns cleanly to Inbox and dismisses return bar!
     click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::BackToInboxBtn))?;
@@ -981,8 +956,7 @@ fn stages_stay_in_creating_project_markup_is_isolated_lifo_undo_and_play_resumes
 #[test]
 fn honest_commands_hotswap_promote_model_persistence_and_archive_search() -> Result<(), Unheard> {
     use aethereal_bloomery_desk::{
-        ActiveAgent, AgentColonyMeta, AgentPersistence, CodeSourceState, CodeStageNode, ColonyCommand, ComposerNode,
-        DeskNode, EffortLevel, ProjectsSidebarNode, SessionModelChoice,
+        ActiveAgent, ColonyCommand, ComposerNode, DeskNode, EffortLevel, ProjectsSidebarNode, SessionModelChoice,
     };
     use aethereal_bloomery_stage::{
         AgentId, ProjectId, StageAgentPhase, StageAgentScope, StageBus, StageBusCommand, StageQueueSync,
@@ -1064,32 +1038,8 @@ fn honest_commands_hotswap_promote_model_persistence_and_archive_search() -> Res
         "unknown /command must print a clear local error"
     );
 
-    // Open Code Stage for Agent 1 -> pure read-only Rust source inspector (no human Promote/Customize/Hot-Swap controls).
-    harness.tell(
-        desk,
-        &ColonyCommand::UpsertAgentMeta(AgentColonyMeta {
-            agent_id: AgentId::new(1),
-            parent_id: None,
-            persistence: AgentPersistence::Persistent,
-            lifecycle_override: None,
-            archetype: Str::from_static("Builder"),
-            source_file: Str::from_static("guests/agents/src/builder.rs"),
-            source_body: Str::from_static("pub struct Builder { pub fast: bool }"),
-            code_source: CodeSourceState::LocalOverride {
-                target_label: Str::from_static("Builder"),
-                branch: aethereal_bloomery_stage::HeadRef::DeskAgent(AgentId::new(1)),
-            },
-            offered_tools: Vec::new(),
-        }),
-    )?;
-    run(&mut harness, 2);
-    click_desk_node(&mut harness, desk, DeskNode::chat(aethereal_bloomery_desk::ChatPaneNode::AgentOpenCodeBtn))?;
-    run(&mut harness, 2);
-    assert!(harness.state(desk)?.has_open_code_stage(), "CodeStage opens in read-only inspector mode");
-    assert!(
-        harness.state(desk)?.ui.laid(&DeskNode::CodeStage(CodeStageNode::CodeStageScroll).path()).is_some(),
-        "CodeStage renders read-only Rust source scroll"
-    );
+    // An agent whose code the host has not named offers no Code button, and never a made-up file.
+    assert!(!harness.state(desk)?.has_active_agent_code());
 
     // Delete Alpha folder only -> Alpha's agent moves cleanly into General!
     let alpha_idx = harness
@@ -1686,7 +1636,7 @@ fn dropdown_chevrons_sit_flush_at_right_edge_new_project_sits_below_tree_and_row
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    seed_colony_agents(&mut harness, desk)?;
+    seed_colony_agents(&mut harness)?;
     resize_viewport(&mut harness, desk, 1280, 760)?;
 
     // 1. + New Project button sits at the bottom of the projects tree inside Scroll, below header and project list.
@@ -1802,36 +1752,30 @@ fn dropdown_chevrons_sit_flush_at_right_edge_new_project_sits_below_tree_and_row
     }
 
     // 5. Tooltip explanations cover every lifecycle state + persistence combination and stage rows.
+    assert_eq!(AgentLifecycleState::Thinking.tooltip_label(AgentLifetime::Persistent), "Thinking — working on a turn");
     assert_eq!(
-        AgentLifecycleState::Thinking.tooltip_label(AgentPersistence::Persistent),
-        "Thinking — working on a turn"
-    );
-    assert_eq!(
-        AgentLifecycleState::Reflex.tooltip_label(AgentPersistence::Persistent),
+        AgentLifecycleState::Reflex.tooltip_label(AgentLifetime::Persistent),
         "Reflex — running 0-token Rust actor hooks"
     );
     assert_eq!(
-        AgentLifecycleState::NeedsYou.tooltip_label(AgentPersistence::Persistent),
+        AgentLifecycleState::NeedsYou.tooltip_label(AgentLifetime::Persistent),
         "Needs you — waiting for your input"
     );
+    assert_eq!(AgentLifecycleState::Paused.tooltip_label(AgentLifetime::Persistent), "Paused — turn execution paused");
     assert_eq!(
-        AgentLifecycleState::Paused.tooltip_label(AgentPersistence::Persistent),
-        "Paused — turn execution paused"
-    );
-    assert_eq!(
-        AgentLifecycleState::Error.tooltip_label(AgentPersistence::Persistent),
+        AgentLifecycleState::Error.tooltip_label(AgentLifetime::Persistent),
         "Error — last turn or actor faulted"
     );
     assert_eq!(
-        AgentLifecycleState::Done { remaining_seconds: 120 }.tooltip_label(AgentPersistence::Ephemeral),
+        AgentLifecycleState::Done { remaining_seconds: 120 }.tooltip_label(AgentLifetime::Ephemeral),
         "Done — completed"
     );
     assert_eq!(
-        AgentLifecycleState::Resting.tooltip_label(AgentPersistence::Persistent),
+        AgentLifecycleState::Resting.tooltip_label(AgentLifetime::Persistent),
         "Persistent — stays alive across turns"
     );
     assert_eq!(
-        AgentLifecycleState::Resting.tooltip_label(AgentPersistence::Ephemeral),
+        AgentLifecycleState::Resting.tooltip_label(AgentLifetime::Ephemeral),
         "Ephemeral — auto-archives after idle"
     );
 

@@ -277,9 +277,9 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                     Column {
                                         style: agent_dropdown_panel(self.theme),
                                         Button {
-                                            show: child.is_agent,
+                                            show: child.has_code,
                                             style: agent_dropdown_row(self.theme, false),
-                                            click => self.open_agent_code_stage(child.agent_id),
+                                            click => self.open_agent_code(child.agent_id),
                                             Text { style: agent_dropdown_label(self.theme, false), "Open Code" }
                                         }
                                         Button {

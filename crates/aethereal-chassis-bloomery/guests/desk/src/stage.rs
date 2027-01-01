@@ -31,7 +31,6 @@ impl Desk {
     pub fn has_open_overlay_tab(&self) -> bool {
         self.show_agent_stage_surface()
             || self.show_history_stage_surface()
-            || self.show_code_stage_surface()
             || self.show_inbox_stage_surface()
             || (self.show_file_stage_surface() && !self.is_actor_file_viewer_active())
     }
@@ -344,7 +343,6 @@ impl Desk {
             }
             StageLens::Agent { .. } => format_pair("Agent"),
             StageLens::History => format_pair("History"),
-            StageLens::Code { .. } => format_pair("Code"),
             StageLens::Inbox => format_pair("Inbox"),
             StageLens::File => {
                 let tab = self.file_tab_label();
@@ -373,7 +371,6 @@ impl Desk {
     pub fn has_any_instanced_lens_tab(&self) -> bool {
         self.has_open_app_tab()
             || self.has_open_stage_tabs()
-            || self.has_open_code_stage()
             || self.has_open_inbox_stage()
             || self.has_open_agent_stage_tab()
             || self.is_history_lens_active()
@@ -406,8 +403,6 @@ impl Desk {
             StageLens::App
         } else if self.has_open_file_tab() {
             StageLens::File
-        } else if let Some(agent_id) = self.drawer_cache.colony.open_code_agent {
-            StageLens::Code { agent_id }
         } else if self.has_open_inbox_stage() {
             StageLens::Inbox
         } else if let super::OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
@@ -563,7 +558,6 @@ impl Desk {
             StageLens::App => DeskNode::LensStrip(LensStripNode::LensAppTab).path(),
             StageLens::Agent { .. } => DeskNode::LensStrip(LensStripNode::LensAgentTab).path(),
             StageLens::History => DeskNode::LensStrip(LensStripNode::LensHistoryTab).path(),
-            StageLens::Code { .. } => DeskNode::LensStrip(LensStripNode::LensCodeTab).path(),
             StageLens::Inbox => DeskNode::LensStrip(LensStripNode::LensInboxTab).path(),
             StageLens::StageTab(tab_id) => {
                 DeskNode::LensStrip(LensStripNode::LensStageTabsRow).path().child(Segment::Item(ItemKey::new(tab_id.0)))
