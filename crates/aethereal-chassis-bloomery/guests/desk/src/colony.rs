@@ -2409,16 +2409,22 @@ impl Desk {
         self.all_create_archetypes()
             .into_iter()
             .enumerate()
-            .filter(|(_, (name, desc, _))| {
-                filter.is_empty()
-                    || name.as_str().to_ascii_lowercase().contains(filter.as_str())
-                    || desc.as_str().to_ascii_lowercase().contains(filter.as_str())
-            })
-            .map(|(idx, (name, desc, _))| ArchetypeOptionItem {
-                id: (project_index << 16) | (idx as u64),
-                name,
-                description: desc,
-                project_index,
+            .filter_map(|(idx, (raw_name, desc, _))| {
+                let display_name = if raw_name.as_str() == "DefaultAgent" {
+                    Str::from_static("General")
+                } else {
+                    raw_name.clone()
+                };
+                let matches = filter.is_empty()
+                    || raw_name.as_str().to_ascii_lowercase().contains(filter.as_str())
+                    || display_name.as_str().to_ascii_lowercase().contains(filter.as_str())
+                    || desc.as_str().to_ascii_lowercase().contains(filter.as_str());
+                matches.then_some(ArchetypeOptionItem {
+                    id: (project_index << 16) | (idx as u64),
+                    name: display_name,
+                    description: desc,
+                    project_index,
+                })
             })
             .collect()
     }

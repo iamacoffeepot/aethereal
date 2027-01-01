@@ -88,15 +88,22 @@ aethereal_ui::style! {
     pub tree_archetype_row(theme: WorkbenchTheme) {
         let palette = chrome(theme);
         width: Length::Share(1.0),
-        padding: pad(8.0, 8.0, 5.0, 5.0),
+        padding: pad(8.0, 8.0, 6.0, 6.0),
         radius: 4.0,
         background: Colour::CLEAR,
         hover_background: palette.popup_hover,
         press_background: palette.popup_selected,
-        align_items: Alignment::Start,
-        justify_content: Distribute::Center,
-        gap: gap(0.0, 2.0),
+        align_items: Alignment::Stretch,
+        justify_content: Distribute::Start,
         shrink: 0.0,
+    }
+
+    /// Vertical stack holding the archetype title above its description inside `tree_archetype_row`.
+    pub tree_archetype_col {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(0.0, 2.0),
+        align_items: Alignment::Start,
     }
 
     /// Unbroken archetype name inside `tree_archetype_row`.
@@ -110,6 +117,8 @@ aethereal_ui::style! {
 
     /// Wrapping secondary archetype description underneath `tree_archetype_name`.
     pub tree_archetype_desc(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
         font: Font::Sans,
         font_size: 11.0,
         colour: chrome(theme).ink_secondary,

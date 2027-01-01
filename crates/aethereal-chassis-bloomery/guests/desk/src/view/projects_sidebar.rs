@@ -17,10 +17,10 @@ use crate::styles::{
     projects_header_add_btn, projects_header_add_text, projects_header_title, projects_sidebar_body,
     projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll, projects_sidebar_shell,
     queue_inline_x_btn, rail_resize_handle, remove_x_text, spacer, status_dot, tiny_glyph_slot, tip_box, tip_text,
-    tree_archetype_desc, tree_archetype_name, tree_archetype_row, tree_create_popover, tree_create_tab_btn,
-    tree_create_tab_row, tree_create_tab_text, tree_disclosure_btn, tree_disclosure_spacer, tree_empty_cta,
-    tree_empty_cta_actions, tree_empty_cta_body, tree_empty_cta_title, tree_nested_glyph_slot, tree_project_add_btn,
-    tree_provider_chip, tree_provider_chip_text, tree_provider_row,
+    tree_archetype_col, tree_archetype_desc, tree_archetype_name, tree_archetype_row, tree_create_popover,
+    tree_create_tab_btn, tree_create_tab_row, tree_create_tab_text, tree_disclosure_btn, tree_disclosure_spacer,
+    tree_empty_cta, tree_empty_cta_actions, tree_empty_cta_body, tree_empty_cta_title, tree_nested_glyph_slot,
+    tree_project_add_btn, tree_provider_chip, tree_provider_chip_text, tree_provider_row,
 };
 use aethereal_bloomery_desk_ui::marks::AgentStatusMark;
 use aethereal_lattice::icons::Icon;
@@ -162,8 +162,10 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                                     Button {
                                                         style: tree_archetype_row(self.theme),
                                                         click => self.create_scoped_colony_agent(arch.id),
-                                                        Text { style: tree_archetype_name(self.theme), text: arch.name }
-                                                        Text { style: tree_archetype_desc(self.theme), text: arch.description }
+                                                        Column { style: tree_archetype_col,
+                                                            Text { style: tree_archetype_name(self.theme), text: arch.name }
+                                                            Text { style: tree_archetype_desc(self.theme), text: arch.description }
+                                                        }
                                                     }
                                                 }
                                             }
