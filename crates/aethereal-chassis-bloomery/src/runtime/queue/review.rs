@@ -2,13 +2,14 @@
 //! preview loading for [`QueueBridge`].
 
 use super::{ArtifactContext, PendingJournalEvent, QueueBridge};
-use aethereal_actor::{Answered, Fault, Reply, Turn, path};
+use crate::runtime::asked::Asked;
+use aethereal_actor::{Answered, Fault, Level, Reply, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, Batch, Blob, Cause, HeadRef, Journal, ReadArtifact, Ref, Symbol};
 use aethereal_bloomery_stage::{
     AttachReviewCard, AudioComparison, AudioComparisonInput, DomainReviewAttached, DomainReviewCard,
     ReviewAudioCommand, ReviewCardAttached, VisualComparison, VisualComparisonInput,
 };
-use aethereal_data::{Budget, Str, from_bytes, text};
+use aethereal_data::{Str, text};
 use aethereal_tools::Called;
 use std::collections::BTreeMap;
 
@@ -203,13 +204,9 @@ pub fn on_review_audio_blob_read(
     blob: Ref<Blob>,
     turn: &mut Turn<'_, QueueBridge>,
 ) {
-    let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
-        return;
-    };
-    let bytes = turn.read(&payload);
-    let mut budget = Budget::new(bytes.len().saturating_mul(4).max(65_536));
-    if let Ok(decoded) = from_bytes::<Blob>(bytes, &mut budget) {
-        bridge.review_store.loaded_audio_preview = Some((blob, decoded.0.len()));
+    match turn.artifact::<Blob>(blob.digest(), answered) {
+        Ok(audio) => bridge.review_store.loaded_audio_preview = Some((blob, audio.0.len())),
+        Err(why) => turn.log(Level::Warn, format_args!("a review's audio does not read: {why}")),
     }
 }
 

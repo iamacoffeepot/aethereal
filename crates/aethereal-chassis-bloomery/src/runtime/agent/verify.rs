@@ -25,6 +25,7 @@ use aethereal_bloomery_agent::{
 };
 use aethereal_bloomery_build::BuildGraph;
 use aethereal_bloomery_journal::{Batch, Blob, Found, KindSchema, Ref, Seq, StageId, Vault};
+use aethereal_bloomery_program::unpack;
 use aethereal_bloomery_programs::{BuildQueued, PlanCrateGraph, PlanMode, RequestBuild};
 use aethereal_bloomery_stage::{
     AttentionSummary, CostSummary, LoadPatch, PatchCommitRef, PatchTreeRef, StageBus, VerifiedPatchPin,
@@ -599,7 +600,10 @@ async fn load_sabi_artifacts_from_vault(
     let Ok(payload) = verify_framed(&stored.framed, result_blob.digest(), Blob::KEY, KindId::of::<Blob>()) else {
         return collected;
     };
-    let reads = plan_output_reads(payload, staged);
+    let Ok(framed_result) = unpack::<Blob>(payload) else {
+        return collected;
+    };
+    let reads = plan_output_reads(&framed_result, staged);
     for (slot, digest) in reads {
         let Ok(Found::Found(blob_stored)) = vault.read_artifact(digest).await else {
             continue;
@@ -607,7 +611,10 @@ async fn load_sabi_artifacts_from_vault(
         let Ok(blob_payload) = verify_framed(&blob_stored.framed, digest, Blob::KEY, KindId::of::<Blob>()) else {
             continue;
         };
-        let decoded = decode_sabi_blob_text(blob_payload);
+        let Ok(framed) = unpack::<Blob>(blob_payload) else {
+            continue;
+        };
+        let decoded = decode_sabi_blob_text(&framed);
         match slot {
             SabiOutputSlot::CostLedger => collected.cost_ledger_text = decoded,
             SabiOutputSlot::CostSurvey => collected.cost_survey_text = decoded,

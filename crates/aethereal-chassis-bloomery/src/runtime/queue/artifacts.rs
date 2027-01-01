@@ -4,7 +4,7 @@
 use aethereal_bloomery_build::SabiBlob;
 use aethereal_bloomery_build::sabi::{classify_sabi_outputs, from_sabi};
 use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_data::{Budget, Digest, Plain, Str, from_bytes};
+use aethereal_data::{Digest, Plain, Str};
 use sabi_contracts::{AnalyseResult, Blob as SabiBlobKind, unframe};
 
 /// Recorded `BuildStage::Analyse` output references for one target crate build.
@@ -40,14 +40,11 @@ pub struct PendingOutputReads {
     pub collected: BuildSabiArtifacts,
 }
 
-/// Unframes `result_bytes` as `sabi_contracts::AnalyseResult` and resolves the journal blob digests for any Sabi Cost
+/// Unframes `framed_result` as `sabi_contracts::AnalyseResult` and resolves the journal blob digests for any Sabi Cost
 /// or Sabi Attention files listed in `AnalyseResult.outputs`.
 #[must_use]
-pub fn plan_output_reads(journal_payload: &[u8], staged: &[SabiBlob]) -> Vec<(SabiOutputSlot, Digest)> {
-    let Some(framed_result) = unwrap_journal_blob(journal_payload) else {
-        return Vec::new();
-    };
-    let Ok(analysed) = unframe::<AnalyseResult>(&framed_result) else {
+pub fn plan_output_reads(framed_result: &Blob, staged: &[SabiBlob]) -> Vec<(SabiOutputSlot, Digest)> {
+    let Ok(analysed) = unframe::<AnalyseResult>(&framed_result.0) else {
         return Vec::new();
     };
     let refs = classify_sabi_outputs(&analysed.outputs);
@@ -76,16 +73,10 @@ pub fn plan_output_reads(journal_payload: &[u8], staged: &[SabiBlob]) -> Vec<(Sa
 
 /// Unframes one staged `sabi_contracts::Blob` and decodes its UTF-8 text payload.
 #[must_use]
-pub fn decode_sabi_blob_text(journal_payload: &[u8]) -> Option<Str> {
-    let framed_bytes = unwrap_journal_blob(journal_payload)?;
-    let SabiBlobKind(raw) = unframe::<SabiBlobKind>(&framed_bytes).ok()?;
+pub fn decode_sabi_blob_text(framed: &Blob) -> Option<Str> {
+    let SabiBlobKind(raw) = unframe::<SabiBlobKind>(&framed.0).ok()?;
     let text = String::from_utf8(raw).ok()?;
     Some(Str::from_owned(text))
-}
-
-fn unwrap_journal_blob(journal_payload: &[u8]) -> Option<Vec<u8>> {
-    let mut budget = Budget::new(journal_payload.len().saturating_mul(4).max(65_536));
-    from_bytes::<Blob>(journal_payload, &mut budget).ok().map(|blob| blob.0)
 }
 
 fn resolve_staged_digest(staged: &[SabiBlob], sabi_digest: Digest) -> Option<Digest> {
