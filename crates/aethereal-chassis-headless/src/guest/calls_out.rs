@@ -6,7 +6,7 @@ use super::replay::lying;
 
 use aethereal_actor::records::{self, Naming, Span, Spawning, refusal};
 use aethereal_actor::{
-    BlobId, Cancels, Check, HolderSet, Proof, ProtocolId, RecentWire, Refused, Relying, SeatNumber, Seated,
+    BlobId, Cancels, Check, HolderSet, Proof, ProtocolId, RecentWire, Refused, Relying, SeatNumber, Seated, Unreached,
 };
 use aethereal_data::{ActorId, ActorPath, Budget, KindId, KindKey, KindName, from_bytes, to_bytes};
 use std::mem;
@@ -204,6 +204,45 @@ pub(super) fn reads_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
     linker.func_wrap("aethereal", "aethereal_next_generation", |mut caller: Caller<'_, Lending>, slot: u64| {
         answer(&mut caller, |answering| answering.table.next_generation(ActorId::new(slot)))
     })?;
+    linker.func_wrap("aethereal", "aethereal_parent_of", |mut caller: Caller<'_, Lending>, id: u64| {
+        answer(&mut caller, |answering| answering.table.parent_of(ActorId::new(id)).map_or(u64::MAX, ActorId::bits))
+    })?;
+    linker.func_wrap(
+        "aethereal",
+        "aethereal_holds_protocol",
+        |mut caller: Caller<'_, Lending>,
+         path_at: u32,
+         path_len: u32,
+         key: u64,
+         relying_at: u32,
+         relying_len: u32,
+         replaceable: u32| {
+            let path = guest_bytes(&mut caller, Span { at: path_at, len: path_len });
+            let path = path.and_then(|bytes| from_bytes::<ActorPath>(&bytes, &mut Budget::new(1 << 16)).ok());
+            let key = from_bytes::<KindKey>(&key.to_le_bytes(), &mut Budget::new(8)).ok();
+            let relying = if relying_len == 0 {
+                Some(Vec::new())
+            } else {
+                guest_bytes(&mut caller, Span { at: relying_at, len: relying_len })
+                    .and_then(|bytes| Relying::read_all(&bytes).map(Iterator::collect))
+            };
+            answer(&mut caller, |answering| {
+                let (Some(path), Some(key), Some(relying)) = (path, key, relying) else {
+                    return 1_u32;
+                };
+                let checked = if replaceable == 1 {
+                    answering.table.holds_protocol_binding(&path, key, &relying)
+                } else {
+                    answering.table.holds_protocol(&path, key, &relying)
+                };
+                match checked {
+                    Ok(()) => 0,
+                    Err(Unreached::Missing) => 1,
+                    Err(Unreached::Incompatible) => 2,
+                }
+            })
+        },
+    )?;
     linker.func_wrap("aethereal", "aethereal_is_live", |mut caller: Caller<'_, Lending>, id: u64| {
         answer(&mut caller, |answering| u32::from(answering.table.is_live(ActorId::new(id))))
     })?;
@@ -429,6 +468,29 @@ pub(super) fn spawns_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
             write_guest(&mut caller, blob, &written)?;
 
             Ok(1)
+        },
+    )?;
+    linker.func_wrap(
+        "aethereal",
+        "aethereal_named_len",
+        |mut caller: Caller<'_, Lending>, engine: u32, bits: u64, at: u32, len: u32| {
+            let kind = guest_bytes(&mut caller, Span { at, len });
+            let kind = kind.and_then(|kind| from_bytes::<KindName>(&kind, &mut Budget::new(1 << 10)).ok());
+            answer(&mut caller, |answering| {
+                let encoded = kind.and_then(|kind| answering.named(BlobId::new(engine, bits), &kind));
+                let Some(encoded) = encoded else {
+                    answering.reply.clear();
+                    return 0_u32;
+                };
+                let len = u32::try_from(encoded.len()).unwrap_or(0);
+                answering.reply = if len == 0 {
+                    Vec::new()
+                } else {
+                    encoded
+                };
+
+                len
+            })
         },
     )?;
 

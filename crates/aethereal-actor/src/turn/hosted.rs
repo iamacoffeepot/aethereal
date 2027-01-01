@@ -687,7 +687,7 @@ impl<'a> Hosted<'a> {
         };
 
         let stands = declared.admits(by_declared.id());
-        let listed = by_declared.spawns_kind(declared.id());
+        let listed = by_declared.spawns_target(&declared);
         let is_admitted = stands && listed;
         if !is_admitted {
             return Err(Unspawned::Unadmitted);
@@ -845,10 +845,11 @@ impl<'a> Hosted<'a> {
             Staging::Unsubscribe(kind) => What::Unsubscribe(kind),
             Staging::Quit => What::Quit,
             Staging::Unsent { bytes, most } => What::Unsent { bytes: u64::from(bytes), most: u64::from(most) },
+            Staging::Terminate(child) => What::Terminate { child },
         };
         let is_allowed = match asked {
             Staging::Subscribe(kind) | Staging::Unsubscribe(kind) => declared.stages(kind),
-            Staging::Quit => by == self.seat.me && self.may_close(),
+            Staging::Quit | Staging::Terminate(_) => by == self.seat.me && self.may_close(),
             Staging::Unsent { .. } => by == self.seat.me,
         };
         if !is_allowed {

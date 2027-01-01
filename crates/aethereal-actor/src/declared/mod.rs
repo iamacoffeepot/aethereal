@@ -236,6 +236,76 @@ impl ExactSizeIterator for DependsIter<'_> {
     }
 }
 
+/// Spawned-protocol storage: static slices for native actors, owned slices for guest sections.
+#[derive(Debug)]
+enum SpawnedProtocolsStorage {
+    Static(&'static [&'static [Relying]]),
+    Owned(Box<[Box<[Relying]>]>),
+}
+
+impl SpawnedProtocolsStorage {
+    fn iter(&self) -> SpawnedProtocolsIter<'_> {
+        match self {
+            Self::Static(protocols) => SpawnedProtocolsIter(SpawnedProtocolsIterInner::Static(protocols.iter())),
+            Self::Owned(protocols) => SpawnedProtocolsIter(SpawnedProtocolsIterInner::Owned(protocols.iter())),
+        }
+    }
+}
+
+impl PartialEq for SpawnedProtocolsStorage {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().eq(other.iter())
+    }
+}
+
+impl Eq for SpawnedProtocolsStorage {}
+
+/// Iterator over the protocol reliances of each named protocol a [`Declared`] type spawns dynamically (ADR-0059).
+#[derive(Debug, Clone)]
+pub struct SpawnedProtocolsIter<'a>(SpawnedProtocolsIterInner<'a>);
+
+#[derive(Debug, Clone)]
+enum SpawnedProtocolsIterInner<'a> {
+    Static(slice::Iter<'a, &'static [Relying]>),
+    Owned(slice::Iter<'a, Box<[Relying]>>),
+}
+
+impl<'a> Iterator for SpawnedProtocolsIter<'a> {
+    type Item = &'a [Relying];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match &mut self.0 {
+            SpawnedProtocolsIterInner::Static(iter) => iter.next().copied(),
+            SpawnedProtocolsIterInner::Owned(iter) => iter.next().map(Box::as_ref),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match &self.0 {
+            SpawnedProtocolsIterInner::Static(iter) => iter.size_hint(),
+            SpawnedProtocolsIterInner::Owned(iter) => iter.size_hint(),
+        }
+    }
+}
+
+impl DoubleEndedIterator for SpawnedProtocolsIter<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        match &mut self.0 {
+            SpawnedProtocolsIterInner::Static(iter) => iter.next_back().copied(),
+            SpawnedProtocolsIterInner::Owned(iter) => iter.next_back().map(Box::as_ref),
+        }
+    }
+}
+
+impl ExactSizeIterator for SpawnedProtocolsIter<'_> {
+    fn len(&self) -> usize {
+        match &self.0 {
+            SpawnedProtocolsIterInner::Static(iter) => iter.len(),
+            SpawnedProtocolsIterInner::Owned(iter) => iter.len(),
+        }
+    }
+}
+
 /// What an actor type declares, as the engine reads it: its name, its state's schema, the kind it is configured by,
 /// what it reaches by typed path, what it spawns, and what it handles and answers (ADR-0013, ADR-0054, ADR-0059).
 /// Why a singleton typed-path dependency was not satisfied at spawn time (ADR-0022).
@@ -273,6 +343,9 @@ pub struct Declared {
     depends: DependsStorage,
     /// The kind of each type it spawns: what a guest's host checks each spawn its turn makes against (ADR-0059).
     spawns: Slice<KindId>,
+    /// Each named protocol it spawns dynamically by kind name: what a guest's host checks dynamic spawns against
+    /// (ADR-0059).
+    spawns_protocols: SpawnedProtocolsStorage,
     /// Each thing it handles.
     handlers: Slice<Handler>,
     /// Which kinds a reference to it may be cast to, and whether an actor of it runs code that may move.
@@ -337,6 +410,25 @@ impl Declared {
         spawns: &'static [KindId],
         handlers: &'static [Handler],
     ) -> Self {
+        Self::build(name, id, key, state, config, config_schema, keyed, spawner, depends, spawns, &[], handlers)
+    }
+
+    /// Internal compile-time constructor including spawned protocol reliances.
+    #[allow(clippy::too_many_arguments, reason = "each is one part of what a type declares, as the engine reads it")]
+    const fn build(
+        name: KindName,
+        id: KindId,
+        key: KindKey,
+        state: StateSchema,
+        config: KindId,
+        config_schema: StateSchema,
+        keyed: Keyed,
+        spawner: Spawner,
+        depends: &'static [&'static TypeSegment],
+        spawns: &'static [KindId],
+        spawns_protocols: &'static [&'static [Relying]],
+        handlers: &'static [Handler],
+    ) -> Self {
         let (takes, running) = (Casts::Listed, Running::InSteps);
 
         Self {
@@ -350,6 +442,7 @@ impl Declared {
             spawner,
             depends: DependsStorage::Static(depends),
             spawns: Slice::Static(spawns),
+            spawns_protocols: SpawnedProtocolsStorage::Static(spawns_protocols),
             handlers: Slice::Static(handlers),
             takes,
             running,
@@ -384,11 +477,20 @@ impl Declared {
             spawner,
             depends: DependsStorage::Owned(depends),
             spawns: Slice::Owned(spawns),
+            spawns_protocols: SpawnedProtocolsStorage::Owned(Box::new([])),
             handlers: Slice::Owned(handlers),
             takes: Casts::ListedByGuest,
             running: Running::InSteps,
             replaceable: false,
         }
+    }
+
+    /// The same guest declaration, with the named protocols it declares spawning dynamically (ADR-0059).
+    #[must_use]
+    pub fn spawns_under_owned(mut self, protocols: Box<[Box<[Relying]>]>) -> Self {
+        self.spawns_protocols = SpawnedProtocolsStorage::Owned(protocols);
+
+        self
     }
 
     /// The same declaration, with whether it opts into replaceable mode (ADR-0076).
@@ -467,6 +569,7 @@ impl Declared {
             spawner,
             depends: DependsStorage::Static(&[]),
             spawns: Slice::Static(&[]),
+            spawns_protocols: SpawnedProtocolsStorage::Static(&[]),
             handlers: Slice::Static(&[]),
             takes,
             running,
@@ -586,11 +689,44 @@ impl Declared {
         }
     }
 
+    /// Each named protocol it spawns dynamically by kind name (ADR-0059).
+    #[must_use]
+    pub fn spawns_protocols(&self) -> SpawnedProtocolsIter<'_> {
+        self.spawns_protocols.iter()
+    }
+
+    /// The static spawned-protocols list of a compile-time declaration: for section serialization in `const`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on a runtime guest declaration rather than a compile-time static declaration.
+    #[must_use]
+    pub const fn built_spawns_protocols(&self) -> &'static [&'static [Relying]] {
+        match &self.spawns_protocols {
+            SpawnedProtocolsStorage::Static(protocols) => protocols,
+            SpawnedProtocolsStorage::Owned(_) => panic!("a section is written from compile-time static declarations"),
+        }
+    }
+
     /// Whether it lists the type of kind `kind` among what it spawns: what a guest's host checks a spawn its turn
     /// makes by, as a native spawn is checked where it is built (ADR-0059).
     #[must_use]
     pub fn spawns_kind(&self, kind: KindId) -> bool {
         self.spawns().contains(&kind)
+    }
+
+    /// Whether `target` satisfies any non-empty named protocol listed in this type's `spawns(...)` (ADR-0059).
+    #[must_use]
+    pub fn spawns_protocol(&self, target: &Self) -> bool {
+        self.spawns_protocols()
+            .any(|protocol| !protocol.is_empty() && protocol.iter().all(|relying| relying.kept_by(target)))
+    }
+
+    /// Whether this type declares spawning `target`, either by concrete actor kind or by a spawned protocol it
+    /// conforms to (ADR-0059).
+    #[must_use]
+    pub fn spawns_target(&self, target: &Self) -> bool {
+        self.spawns_kind(target.id()) || self.spawns_protocol(target)
     }
 
     /// Whether the actor at `path`, whose root is the first of its segments, stands beneath a root of a type it
@@ -805,6 +941,7 @@ impl PartialEq for Declared {
             spawner,
             depends,
             spawns,
+            spawns_protocols,
             handlers,
             takes,
             running,
@@ -821,6 +958,7 @@ impl PartialEq for Declared {
             && *spawner == other.spawner
             && *depends == other.depends
             && *spawns == other.spawns
+            && *spawns_protocols == other.spawns_protocols
             && *handlers == other.handlers
             && takes_every == other_takes_every
             && *running == other.running
@@ -834,7 +972,7 @@ impl Eq for Declared {}
 struct Of<A>(PhantomData<A>);
 
 impl<A: Actor> Of<A> {
-    const DECLARED: &'static Declared = &Declared::new(
+    const DECLARED: &'static Declared = &Declared::build(
         A::NAME,
         KindId::of::<A>(),
         A::KEY,
@@ -845,6 +983,7 @@ impl<A: Actor> Of<A> {
         <A::Parent as Placement>::SPAWNER,
         <A::Depends as Depends>::CHAINS,
         <A::Spawns as Spawns>::KINDS,
+        <A::Spawns as Spawns>::PROTOCOLS,
         <A::Handles as HandledList<A>>::HANDLERS,
     )
     .running(<A::Mode as TurnMode>::BLOCKING, A::DEADLINE_NANOS)

@@ -11,7 +11,7 @@ use aethereal_actor::{
     Seats, SentAs, StoodUp, Stored, Table, Was, take_loose_ticket,
 };
 use aethereal_data::Digest;
-use aethereal_data::{ActorId, ActorPath, KindName};
+use aethereal_data::{ActorId, ActorPath, KindName, to_bytes};
 use std::collections::VecDeque;
 use std::mem;
 use std::sync::{Arc, Weak};
@@ -330,6 +330,16 @@ impl<'a> Answering<'a> {
         Some(id)
     }
 
+    /// Encodes the full [`section::Made`] declaration for `kind` in `blob` when this guest holds or was offered `blob`
+    /// and `blob` defines `kind`, so dynamic `spawn_named*` can validate the target type (ADR-0015, ADR-0059).
+    pub fn named(&self, blob: BlobId, kind: &KindName) -> Option<Vec<u8>> {
+        let pin = self.knows(blob)?;
+        let codes = self.codes.upgrade()?;
+        let made = codes.read().ok().and_then(|codes| codes.get(&pin.id())?.of_kind(kind))?;
+
+        to_bytes(&section::to_made(&made.declared)).ok()
+    }
+
     /// Puts `bytes` as a blob made by the actor whose call it is, into the worker's puts, and offers it to the call:
     /// answers with its id.
     pub(super) fn put(&mut self, bytes: Vec<u8>) -> Result<BlobId, Refused> {
@@ -464,6 +474,13 @@ impl<'a> Answering<'a> {
                 if !is_same {
                     return Err(Refused::NotMade);
                 }
+                if let Some(by_declared) = table.declared(spawning.by().id) {
+                    let stands = link.declared.admits(by_declared.id());
+                    let listed = by_declared.spawns_target(link.declared);
+                    if !(stands && listed) {
+                        return Err(Refused::Unplaced);
+                    }
+                }
                 let instances = &mut *self.instances;
                 let defers = &mut Deferring { turn: spawning.turn, given: &mut *self.given };
                 let birth =
@@ -471,7 +488,8 @@ impl<'a> Answering<'a> {
 
                 Ok((aethereal_actor::Code::Linked(link.declared), (link.begin)(&spawning.config, birth)?))
             }
-            Other::Blob { engine, bits } => {
+            Other::Blob { engine, bits } | Other::Locked { engine, bits } => {
+                let is_locked = matches!(spawning.from, Other::Locked { .. });
                 // The guest spawns only from code it holds a reference to, as a native turn does.
                 let pin = self.knows(BlobId::new(engine, bits)).ok_or(Refused::NotMade)?;
                 let blob = pin.id();
@@ -482,6 +500,13 @@ impl<'a> Answering<'a> {
                 if !is_same {
                     return Err(Refused::NotMade);
                 }
+                if let Some(by_declared) = table.declared(spawning.by().id) {
+                    let stands = made.declared.admits(by_declared.id());
+                    let listed = by_declared.spawns_target(&made.declared);
+                    if !(stands && listed) {
+                        return Err(Refused::Unplaced);
+                    }
+                }
                 let guests = self.instances.guests();
                 let instances = &mut *self.instances;
                 let defers = &mut Deferring { turn: spawning.turn, given: &mut *self.given };
@@ -489,7 +514,13 @@ impl<'a> Answering<'a> {
                     Birth { me, path, above: &above, table, asked, instances, refers, keeping, carried, defers };
 
                 let begun = guests.begin(&pin, &made, &spawning.config, birth)?;
-                Ok((aethereal_actor::Code::Blob(made), begun))
+                let code = if is_locked {
+                    aethereal_actor::Code::Locked(made)
+                } else {
+                    aethereal_actor::Code::Blob(made)
+                };
+
+                Ok((code, begun))
             }
         }
     }

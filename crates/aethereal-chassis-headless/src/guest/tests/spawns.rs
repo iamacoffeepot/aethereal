@@ -1324,3 +1324,205 @@ fn wasm_supervisor_spawns_and_respawns_replaceable_wasm_child_with_wasm_path_cli
 
     Ok(())
 }
+
+#[test]
+fn wasm_guest_spawn_named_head_replaceable_terminate_cascade_and_respawn() -> Result<(), Unheard> {
+    // Catches broken WASM guest `spawn_named::<Protocol>` (`aethereal_named_len`, protocol-level `spawns(P)` in
+    // `aethereal.declared`, `Hosted::spawn` protocol admission, `Refused` validation) or broken WASM guest
+    // `turn.terminate_child` (`aethereal_parent_of`, `Staging::Terminate`, cascading subtree teardown, ADR-0076
+    // auto-unbind and generation+1 respawn at the same logical slot).
+    let (mut engine, worker_blob) = with_echo(Engine::new(NonZeroUsize::MIN, 1 << 20, 0, 1 << 24, 0));
+    let Ok(boss_blob) = engine.put_code(include_bytes!(env!("AETHEREAL_GUEST_ECHO_PEER")).to_vec()) else {
+        panic!("peer boss blob is fit to run");
+    };
+    let Ok(publisher) = engine.publisher() else {
+        panic!("engine hands out its publisher once");
+    };
+    let _ = engine.add_root::<Publishing>(&(), Publishes { publisher, groups: vec![vec![worker_blob]] })?;
+    let _ = engine.add_root_from::<echo::NamedBoss>(&boss_blob, &(), &echo::NamedEmpty)?;
+    let mut harness = Harness::bare(engine)?;
+    harness.settle();
+
+    let boss = harness.root::<echo::NamedBoss>();
+    let key = 7_u64;
+
+    // 1. Unauthorized / invalid `spawn_named` cases are cleanly refused before child `begin` runs.
+    let wrong_proto = harness.ask(boss, &echo::SpawnNamedHead { kind: echo::WrongLeaf::NAME, key, tag: 1 })?;
+    harness.settle();
+    assert_eq!(harness.answer(wrong_proto)?, Answered::Yes(echo::NamedOutcome::Nonconforming));
+
+    let wrong_parent = harness.ask(boss, &echo::SpawnNamedHead { kind: echo::RestrictedLeaf::NAME, key, tag: 2 })?;
+    harness.settle();
+    assert_eq!(harness.answer(wrong_parent)?, Answered::Yes(echo::NamedOutcome::Unplaced));
+
+    let no_head =
+        harness.ask(boss, &echo::SpawnNamedHead { kind: KindName::new("aether.guest.no_such_head"), key, tag: 3 })?;
+    harness.settle();
+    assert_eq!(harness.answer(no_head)?, Answered::Yes(echo::NamedOutcome::NoHead));
+
+    let bad_config = harness.ask(
+        boss,
+        &echo::SpawnNamedRawHead { kind: echo::NamedLeaf::NAME, key, input: echo::RawConfigKind::Invalid },
+    )?;
+    harness.settle();
+    assert_eq!(harness.answer(bad_config)?, Answered::Yes(echo::NamedOutcome::Config));
+
+    // 2. Authorized `spawn_named::<NamedWorker>` spawns published replaceable child gen 0 + grandchild `NamedSub`.
+    let spawn0 = harness.ask(boss, &echo::SpawnNamedHead { kind: echo::NamedLeaf::NAME, key, tag: 10 })?;
+    harness.settle();
+    let got0 = harness.answer(spawn0)?;
+    let Answered::Yes(echo::NamedOutcome::Spawned { child: gen0 }) = got0 else {
+        let log = lines(aethereal_substrate::harness::Steps::engine(harness.host()), boss.seated().id);
+        panic!("WASM boss spawns published replaceable NamedLeaf gen 0 under NamedWorker: got={got0:?}, log={log:?}");
+    };
+
+    // Duplicate spawn at the same logical key is refused with KeyTaken.
+    let dup = harness.ask(boss, &echo::SpawnNamedHead { kind: echo::NamedLeaf::NAME, key, tag: 11 })?;
+    harness.settle();
+    assert_eq!(harness.answer(dup)?, Answered::Yes(echo::NamedOutcome::KeyTaken));
+
+    // Reachable via logical ActorPath both from host Table::resolve and from inside WASM `turn.resolve`.
+    let logical_path = ActorPath::from_root(&PathSegment::new(echo::NamedBoss::NAME, &()))
+        .child(&PathSegment::new(echo::NamedLeaf::NAME, &key))
+        .expect("logical path within depth");
+    let resolved_host = aethereal_actor::Table::resolve(
+        aethereal_substrate::harness::Steps::engine(harness.host()).table(),
+        &logical_path,
+    );
+    assert_eq!(resolved_host, Some(gen0.seated()));
+
+    let resolved_wasm = harness.ask(boss, &echo::ResolveLogical { kind: echo::NamedLeaf::NAME, key })?;
+    harness.settle();
+    assert_eq!(harness.answer(resolved_wasm)?, Answered::Yes(echo::ResolvedTarget::Found { actor: gen0 }));
+
+    let gen0_ref = ActorRef::<echo::NamedLeaf>::found(gen0.seated());
+    let ping0 = harness.ask(gen0_ref, &echo::Ping { n: 0 })?;
+    harness.settle();
+    let Answered::Yes(reply0) = harness.answer(ping0)? else {
+        panic!("gen 0 answers Ping");
+    };
+    assert_eq!((reply0.generation, reply0.tag), (0, 10));
+
+    let ping_sub0 = harness.ask(reply0.sub, &echo::Ping { n: 0 })?;
+    harness.settle();
+    assert!(matches!(harness.answer(ping_sub0)?, Answered::Yes(echo::Pong { n: 10 })));
+
+    // 3. `terminate_child` refuses non-direct children (grandchild and self) while leaving them live.
+    let kill_grandchild = harness.ask(boss, &echo::TerminateTarget { target: reply0.sub.into() })?;
+    harness.settle();
+    assert_eq!(harness.answer(kill_grandchild)?, Answered::Yes(echo::TerminateOutcome { accepted: false }));
+
+    let kill_self = harness.ask(boss, &echo::TerminateTarget { target: boss.into() })?;
+    harness.settle();
+    assert_eq!(harness.answer(kill_self)?, Answered::Yes(echo::TerminateOutcome { accepted: false }));
+
+    // 4. `terminate_child(gen0)` tears down gen 0 AND grandchild `NamedSub`, and auto-clears the logical binding.
+    let kill0 = harness.ask(boss, &echo::TerminateTarget { target: gen0 })?;
+    harness.settle();
+    assert_eq!(harness.answer(kill0)?, Answered::Yes(echo::TerminateOutcome { accepted: true }));
+
+    let ping_dead_child = harness.ask(gen0_ref, &echo::Ping { n: 0 })?;
+    let ping_dead_sub = harness.ask(reply0.sub, &echo::Ping { n: 0 })?;
+    harness.settle();
+    assert_eq!(harness.answer(ping_dead_child)?, Answered::No(aethereal_actor::Unanswered::Ended));
+    assert!(matches!(harness.answer(ping_dead_sub)?, Answered::No(aethereal_actor::Unanswered::Ended)));
+
+    let resolved_after_kill = harness.ask(boss, &echo::ResolveLogical { kind: echo::NamedLeaf::NAME, key })?;
+    harness.settle();
+    assert_eq!(harness.answer(resolved_after_kill)?, Answered::Yes(echo::ResolvedTarget::Missing));
+
+    // 5. Immediate respawn at the exact same logical slot allocates generation 1 with a distinct ActorId.
+    let spawn1 = harness.ask(boss, &echo::SpawnNamedHead { kind: echo::NamedLeaf::NAME, key, tag: 20 })?;
+    harness.settle();
+    let Answered::Yes(echo::NamedOutcome::Spawned { child: gen1 }) = harness.answer(spawn1)? else {
+        panic!("WASM boss respawns generation 1 at same logical slot after terminate_child");
+    };
+    assert_ne!(gen0.seated().id, gen1.seated().id);
+
+    let gen1_ref = ActorRef::<echo::NamedLeaf>::found(gen1.seated());
+    let ping1 = harness.ask(gen1_ref, &echo::Ping { n: 0 })?;
+    harness.settle();
+    let Answered::Yes(reply1) = harness.answer(ping1)? else {
+        panic!("gen 1 answers Ping");
+    };
+    assert_eq!((reply1.generation, reply1.tag), (1, 20));
+    assert_ne!(reply0.sub.seated().id, reply1.sub.seated().id);
+
+    let resolved_gen1 = harness.ask(boss, &echo::ResolveLogical { kind: echo::NamedLeaf::NAME, key })?;
+    harness.settle();
+    assert_eq!(harness.answer(resolved_gen1)?, Answered::Yes(echo::ResolvedTarget::Found { actor: gen1 }));
+
+    Ok(())
+}
+
+#[test]
+fn wasm_guest_spawn_named_from_locked_works_and_respawns_after_terminate() -> Result<(), Unheard> {
+    // Catches `Origin::Locked` losing `Code::Locked` across the WASM guest boundary (`Other::Locked`) or failing to
+    // work with `spawn_named_from::<Protocol>` + `terminate_child` + respawn.
+    let (mut engine, locked_blob) = with_echo(Engine::new(NonZeroUsize::MIN, 1 << 20, 0, 1 << 24, 0));
+    let Ok(boss_blob) = engine.put_code(include_bytes!(env!("AETHEREAL_GUEST_ECHO_PEER")).to_vec()) else {
+        panic!("peer boss blob is fit to run");
+    };
+    let _ = engine.add_root_from::<echo::NamedBoss>(&boss_blob, &(), &echo::NamedEmpty)?;
+    let mut harness = Harness::bare(engine)?;
+    harness.settle();
+
+    let boss = harness.root::<echo::NamedBoss>();
+    let key = 42_u64;
+
+    // Spawn from `Origin::Locked` without any published head for `NamedLeaf`.
+    let spawn0 = harness
+        .ask(boss, &echo::SpawnNamedLocked { blob: locked_blob.clone(), kind: echo::NamedLeaf::NAME, key, tag: 77 })?;
+    harness.settle();
+    let Answered::Yes(echo::NamedOutcome::Spawned { child: gen0 }) = harness.answer(spawn0)? else {
+        panic!("WASM boss spawns locked NamedLeaf gen 0 without a published head");
+    };
+
+    let gen0_ref = ActorRef::<echo::NamedLeaf>::found(gen0.seated());
+    let ping0 = harness.ask(gen0_ref, &echo::Ping { n: 0 })?;
+    harness.settle();
+    let Answered::Yes(reply0) = harness.answer(ping0)? else {
+        panic!("locked gen 0 answers Ping");
+    };
+    assert_eq!((reply0.generation, reply0.tag), (0, 77));
+
+    // Publishing a new head must NOT upgrade or move a `Code::Locked` child spawned from WASM.
+    let engine = aethereal_substrate::harness::Steps::engine(harness.host());
+    let Ok(published_blob) = engine.put_code(salted(ECHO)) else {
+        panic!("published worker blob is fit to run");
+    };
+    let Ok(publisher) = engine.publisher() else {
+        panic!("engine hands out its publisher once");
+    };
+    let _ = engine.add_root::<Publishing>(&(), Publishes { publisher, groups: vec![vec![published_blob]] })?;
+    harness.settle();
+    let locked_log = lines(aethereal_substrate::harness::Steps::engine(harness.host()), gen0.seated().id);
+    assert!(
+        locked_log.iter().all(|line| !line.contains("moved to publish")),
+        "Origin::Locked child must not move on publish: {locked_log:?}",
+    );
+
+    // Terminate and respawn gen 1 via `Origin::Locked` at the same logical slot.
+    let kill0 = harness.ask(boss, &echo::TerminateTarget { target: gen0 })?;
+    harness.settle();
+    assert_eq!(harness.answer(kill0)?, Answered::Yes(echo::TerminateOutcome { accepted: true }));
+
+    let spawn1 =
+        harness.ask(boss, &echo::SpawnNamedLocked { blob: locked_blob, kind: echo::NamedLeaf::NAME, key, tag: 88 })?;
+    harness.settle();
+    let Answered::Yes(echo::NamedOutcome::Spawned { child: gen1 }) = harness.answer(spawn1)? else {
+        panic!("WASM boss respawns locked NamedLeaf gen 1 after terminate_child");
+    };
+    assert_ne!(gen0.seated().id, gen1.seated().id);
+
+    let gen1_ref = ActorRef::<echo::NamedLeaf>::found(gen1.seated());
+    let ping1 = harness.ask(gen1_ref, &echo::Ping { n: 0 })?;
+    harness.settle();
+    let Answered::Yes(reply1) = harness.answer(ping1)? else {
+        panic!("locked gen 1 answers Ping");
+    };
+
+    assert_eq!((reply1.generation, reply1.tag), (1, 88));
+
+    Ok(())
+}

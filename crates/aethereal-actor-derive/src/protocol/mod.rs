@@ -58,9 +58,12 @@ pub fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<TokenStr
             type Form = ::aethereal_actor::ByName;
         }
 
-        // A protocol names no type, so its children are no kinds of the spawner's.
+        // A protocol names no concrete actor type, and exposes its reliances for dynamic `spawn_named`.
         impl #impl_generics ::aethereal_actor::Spawns for #name #type_generics #where_clause {
             const KINDS: &'static [::aethereal_actor::__derive::KindId] = &[];
+            const PROTOCOLS: &'static [&'static [::aethereal_actor::Relying]] = &[
+                <Self as ::aethereal_actor::Listed>::RELYING,
+            ];
         }
     })
 }

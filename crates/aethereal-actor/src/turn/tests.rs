@@ -1039,6 +1039,72 @@ fn a_hosted_subscription_to_a_stage_its_actors_type_does_not_handle_fails() {
     assert_eq!(hosted.stage(child, Staging::Unsubscribe(tick)), Ok(()));
 }
 
+#[test]
+fn a_hosted_spawn_admits_protocol_conforming_child_and_refuses_nonconforming() {
+    // Catches `Hosted::spawn` rejecting a dynamic `spawn_named` child whose protocol is listed in `spawns(P)` or
+    // admitting a child that does not conform to any listed protocol (ADR-0059).
+    #[derive(Plain)]
+    #[kind(name = "aether.test.hosted.proto_boss")]
+    struct ProtoBoss;
+
+    #[actor(spawns(Poking))]
+    impl ProtoBoss {
+        fn begin(config: Self) -> Result<Self, Fault> {
+            Ok(config)
+        }
+    }
+
+    let table = Listed::default();
+    let mut asked = Asked::new();
+    let mut keeping = Keeping::default();
+    let mut hosted = Hosted::beginning(
+        ME,
+        &ROOT,
+        &Above::CHASSIS,
+        &table,
+        &mut asked,
+        Declared::of_ref::<ProtoBoss>(),
+        &mut keeping,
+    );
+    let leaf = Code::Linked(Declared::of::<Leaf>());
+    let herald = Code::Linked(Declared::of::<Herald>());
+
+    let admitted = hosted.spawn(ME, leaf, Some(KeyName::new("0")), SeatNumber::new(1));
+    assert!(admitted.is_ok(), "a leaf conforms to Poking and stands anywhere");
+
+    let refused = hosted.spawn(ME, herald, None, SeatNumber::new(2));
+    assert_eq!(refused, Err(Unspawned::Unadmitted), "a herald does not conform to Poking");
+}
+
+#[test]
+fn a_hosted_terminate_stage_is_accepted_only_from_sync_item_turn() {
+    // Catches `Hosted::stage(Staging::Terminate)` being rejected in a sync turn or improperly accepted during `begin`
+    // or on behalf of a child actor (ADR-0075).
+    let table = Listed::default();
+    let child_id = ActorId::new(99);
+    let mut asked_begin = Asked::new();
+    let mut keeping_begin = Keeping::default();
+    let mut hosted_begin = Hosted::beginning(
+        ME,
+        &ROOT,
+        &Above::CHASSIS,
+        &table,
+        &mut asked_begin,
+        Declared::of_ref::<Herald>(),
+        &mut keeping_begin,
+    );
+    assert_eq!(hosted_begin.stage(ME, Staging::Terminate(child_id)), Err(FalseStage), "begin cannot emit Terminate",);
+
+    let mut asked_turn = Asked::new();
+    let mut hosted_turn = hosting(&table, &mut asked_turn, Declared::of_ref::<Herald>());
+    assert_eq!(hosted_turn.stage(ME, Staging::Terminate(child_id)), Ok(()));
+    assert_eq!(
+        hosted_turn.stage(seated(9, 4), Staging::Terminate(child_id)),
+        Err(FalseStage),
+        "another actor cannot emit Terminate on this turn",
+    );
+}
+
 /// Flip-switch [`Cancels`] implementation for testing mid-turn cancellation fail-fast behavior.
 struct SwitchCancel(AtomicBool);
 

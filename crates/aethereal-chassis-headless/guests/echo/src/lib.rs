@@ -2,6 +2,7 @@
 
 mod blocking;
 mod moving;
+mod named;
 mod peer;
 mod replaceable;
 mod scribe;
@@ -14,6 +15,11 @@ pub use moving::{
     AskKeeper, Asker, Breaker, Dropper, Hold, Keep, Keeper, Lantern, Lanterns, LetGo, Lit, Look, Mark, Marker, Marks,
     Mover, MoverConfig, Nagger, Onlooker, Pinner, Probe, Probes, Probing, ProbingSince, Rallied, Rallier, Rally,
     Reframer, Report, Score, Scores, Scout, Scouting, Stubborn, Tallier, Tallies, Tally, Tocker, Unasker,
+};
+pub use named::{
+    NamedBoss, NamedEmpty, NamedLeaf, NamedLeafConfig, NamedOutcome, NamedReply, NamedSub, NamedWorker, RawConfigKind,
+    ResolveLogical, ResolvedTarget, RestrictedLeaf, SpawnNamedHead, SpawnNamedLocked, SpawnNamedRawHead,
+    TerminateOutcome, TerminateTarget, WrongLeaf,
 };
 pub use peer::{Inquire, Inquiring, Peer, Rely};
 pub use replaceable::{
@@ -2454,6 +2460,11 @@ moves_when_asked!(
     Phoenix,
     PhoenixHost,
     PhoenixClient,
+    NamedBoss,
+    NamedLeaf,
+    NamedSub,
+    WrongLeaf,
+    RestrictedLeaf,
 );
 
 // Every build but the peer's makes the echo's guests; the peer's makes the peer alone.
@@ -2534,8 +2545,12 @@ aethereal_actor::guest!(
     Warden,
     Phoenix,
     PhoenixHost,
-    PhoenixClient
+    PhoenixClient,
+    NamedLeaf,
+    NamedSub,
+    WrongLeaf,
+    RestrictedLeaf
 );
 
 #[cfg(echo_peer)]
-aethereal_actor::guest!(Peer);
+aethereal_actor::guest!(Peer, NamedBoss);

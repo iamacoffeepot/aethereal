@@ -553,11 +553,13 @@ pub struct Spawning {
     pub carried: Vec<u64>,
 }
 
-/// The code of a child a guest asks its host to begin: a native kind the program keeps by name, or a blob's.
+/// The code of a child a guest asks its host to begin: a native kind the program keeps by name, a head-tracked
+/// blob's, or a locked blob's excluded from head-upgrade sweeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub enum Other {
     Linked,
     Blob { engine: u32, bits: u64 },
+    Locked { engine: u32, bits: u64 },
 }
 
 impl Spawning {
@@ -968,6 +970,8 @@ pub enum Staging {
     /// To count it as holding `bytes` unsent, of the most it may hold, `most` (ADR-0053). A guest says each in four
     /// bytes, so a figure of 4 GiB or more reads as `u32::MAX`.
     Unsent { bytes: u32, most: u32 },
+    /// To forcibly terminate a direct live child actor and its live subtree between steps (ADR-0075).
+    Terminate(ActorId),
 }
 
 impl StageRecord {
@@ -982,6 +986,7 @@ impl StageRecord {
             Staging::Unsubscribe(kind) => (1, kind.plain_bytes()),
             Staging::Quit => (2, [0; 8]),
             Staging::Unsent { bytes, most } => (3, unsent_bytes(bytes, most)),
+            Staging::Terminate(child) => (4, child.bits().to_le_bytes()),
         };
         let mut out = [0; Self::BYTES];
         out[..16].copy_from_slice(&seated_bytes(self.by));
@@ -999,6 +1004,7 @@ impl StageRecord {
             1 => Staging::Unsubscribe(kind_at(bytes, 20)?),
             2 => Staging::Quit,
             3 => Staging::Unsent { bytes: u32_at(bytes, 20)?, most: u32_at(bytes, 24)? },
+            4 => Staging::Terminate(ActorId::new(u64_at(bytes, 20)?)),
             _ => return None,
         };
 
@@ -1346,7 +1352,7 @@ pub fn guest_abi_hash(section: Option<&[u8]>) -> Option<u64> {
 /// The FNV-1a hash of the bytes each record, and each code that crosses as a number, is written in, for the samples the
 /// tests below hold: what no list of names says, where each field lies and which number each case takes. A test holds
 /// it to what is written, so a field that moves within a record changes [`GUEST_ABI_HASH`] too.
-const ENCODED: u64 = 0x45bd_9ab6_7a59_959a;
+const ENCODED: u64 = 0xe85c_bdae_e545_baa0;
 
 /// All that [`GUEST_ABI_HASH`] is made from.
 #[derive(Clone, Copy)]
@@ -1501,7 +1507,7 @@ const ABI: Abi<'static> = Abi {
         cases!(Stopped { No, Failed, Closed }),
         cases!(Requesting { Not, Replies, Asks, Answers }),
         cases!(Keying { Singleton, Keyed }),
-        cases!(Staging { Subscribe, Unsubscribe, Quit, Unsent }),
+        cases!(Staging { Subscribe, Unsubscribe, Quit, Unsent, Terminate }),
         cases!(Kept { Here, Out, Elsewhere }),
         cases!(Due { Never, Before }),
         cases!(Claimed { Took, TookConfig, Gave, Carried, Configured }),
@@ -1688,6 +1694,7 @@ mod tests {
             Staging::Unsubscribe(kind),
             Staging::Quit,
             Staging::Unsent { bytes: 141, most: 142 },
+            Staging::Terminate(ActorId::new(149)),
         ];
         for asked in asks {
             out.extend(StageRecord { by, asked }.to_bytes());

@@ -811,6 +811,7 @@ fn section_declared<A: aethereal_actor::Actor>() -> DeclaredRef {
         },
         depends: Vec::new(),
         spawns: declared.spawns().to_vec(),
+        spawns_protocols: Vec::new(),
         handlers: declared
             .handlers()
             .iter()
