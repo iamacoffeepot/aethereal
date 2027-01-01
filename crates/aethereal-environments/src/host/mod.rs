@@ -1,0 +1,450 @@
+//! Host runtime for app-supplied sandboxed environments (ADR-0077).
+
+mod control;
+mod jobs;
+mod overlay;
+mod raw;
+mod root;
+mod runner;
+mod scheduler;
+
+pub use control::VerdictSink;
+pub use overlay::{OverlayMount, OverlayMountConfig, OverlayTracker};
+pub use raw::{
+    RawCapabilitySpec, RawEnvironmentOutcome, RawEnvironmentSpec, RawEvidenceItem, RawFilesCapability, RawModuleSource,
+    RawOverlayDiff, RawSeededFile,
+};
+pub use root::{EnvRunner, RunCompleted, RunJobContext};
+
+use crate::FilesAccess;
+use aethereal_actor::{Actor, Given, Guests, NoGuests, Refused, Resource, Root, Service, Services, WallTime};
+use aethereal_data::{ActorId, Digest, FilePath, KindName, Str};
+use aethereal_files::{Mount, MountInfo, RegisterMount};
+use aethereal_substrate::{Clock, Engine};
+use std::collections::BTreeMap;
+use std::mem;
+use std::sync::Arc;
+use std::vec::Vec;
+
+/// Error returned by a host-supplied [`CapabilityProvider`], [`HostMountProvider`], or [`ModuleResolver`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderError {
+    /// The host cannot satisfy a requested capability.
+    MissingCapability(Str),
+    /// Installing or resolving the capability failed with a diagnostic message.
+    Failed(Str),
+}
+
+/// Base files and mount declarations produced by a [`HostMountProvider`] for one child environment.
+#[derive(Debug, Clone)]
+pub struct SeededMount {
+    /// Initial base files mounted into the child's [`OverlayMount`], grouped by target [`Mount`].
+    pub files: BTreeMap<Mount, BTreeMap<FilePath, Vec<u8>>>,
+    /// Optional additional mount kinds beyond the built-in four (`Assets`, `Save`, `Code`, `Cache`) to register on `Files`.
+    pub extra_mounts: Vec<MountInfo>,
+}
+
+impl SeededMount {
+    /// Creates a seeded mount populating `mount` with `files`.
+    #[must_use]
+    pub fn for_mount(mount: Mount, files: Vec<RawSeededFile>) -> Self {
+        let mut by_path = BTreeMap::new();
+        for file in files {
+            by_path.insert(file.path, file.bytes);
+        }
+
+        Self { files: BTreeMap::from([(mount, by_path)]), extra_mounts: Vec::new() }
+    }
+
+    /// Adds a custom [`MountInfo`] declaration to be registered on the child's `Files` root.
+    #[must_use]
+    pub fn with_extra_mount(mut self, info: MountInfo) -> Self {
+        self.extra_mounts.push(info);
+        self
+    }
+}
+
+/// Host-supplied provider that populates a child environment's [`OverlayMount`] for [`FilesCapability::HostMount`](crate::FilesCapability::HostMount).
+pub trait HostMountProvider: Send + Sync + 'static {
+    /// Capability kind name matched against [`FilesCapability::HostMount::kind`](crate::FilesCapability::HostMount).
+    fn kind(&self) -> KindName;
+
+    /// Builds the initial read-only base files and optional extra mount registrations from `params` and `access`.
+    fn build_mount(&self, params: &[u8], access: FilesAccess) -> Result<SeededMount, ProviderError>;
+}
+
+/// Host-supplied provider that installs a custom capability into a child `Engine` for [`CapabilitySpec::Custom`](crate::CapabilitySpec::Custom).
+pub trait CapabilityProvider: Send + Sync + 'static {
+    /// Capability kind name matched against [`CapabilitySpec::Custom::kind`](crate::CapabilitySpec::Custom).
+    fn kind(&self) -> KindName;
+
+    /// Installs roots and/or host services onto `builder` for one child environment.
+    fn install(&self, config: &[u8], builder: &mut ChildEngineBuilder<'_>) -> Result<(), ProviderError>;
+}
+
+/// Host-supplied content-addressed module resolver used for [`ModuleSource::Digest`](crate::ModuleSource::Digest).
+pub trait ModuleResolver: Send + Sync + 'static {
+    /// Resolves `digest` into raw WebAssembly module bytes.
+    fn resolve(&self, digest: Digest) -> Result<Vec<u8>, ProviderError>;
+}
+
+/// Explicit module-resolution policy for [`EnvironmentHost`] (Rule 7: no `Option<Arc<dyn ModuleResolver>>`).
+#[derive(Clone, Default)]
+pub(crate) enum ModuleResolution {
+    /// Only inline bytes are accepted.
+    #[default]
+    InlineOnly,
+    /// Resolves digests through the registered host resolver.
+    Resolver(Arc<dyn ModuleResolver>),
+}
+
+/// Deterministic zero-time fallback [`Clock`] used when no real monotonic host clock is attached.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StoppedClock;
+
+impl Clock for StoppedClock {
+    fn nanos(&self) -> u64 {
+        0
+    }
+}
+
+/// Resource limits and defaults applied to every freshly instantiated child `Engine`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnvironmentRunnerConfig {
+    /// Maximum encoded bytes read per actor turn (`read_limit`).
+    pub read_limit_bytes: usize,
+    /// Maximum mail buffer bytes per child engine (`0` = unlimited inside step budget).
+    pub mail_bytes: usize,
+    /// Maximum blob store bytes per child engine.
+    pub blob_bytes: usize,
+    /// Maximum fused intra-step hops per child engine.
+    pub max_hops: usize,
+    /// Initial deterministic wall-clock timestamp passed to child `Engine` steps.
+    pub initial_wall_time: WallTime,
+}
+
+impl Default for EnvironmentRunnerConfig {
+    fn default() -> Self {
+        Self {
+            read_limit_bytes: 16 << 20,
+            mail_bytes: 0,
+            blob_bytes: 64 << 20,
+            max_hops: 16,
+            initial_wall_time: WallTime::from_millis(1_700_000_000_000),
+        }
+    }
+}
+
+/// Mutable builder handed to [`CapabilityProvider::install`] while assembling a child `Engine`.
+pub struct ChildEngineBuilder<'a> {
+    engine: &'a mut Engine,
+    services: Services,
+    extra_registers: Vec<RegisterMount>,
+}
+
+impl<'a> ChildEngineBuilder<'a> {
+    /// Creates a builder over a fresh child `Engine`.
+    pub(crate) fn new(engine: &'a mut Engine) -> Self {
+        Self { engine, services: Services::none(), extra_registers: Vec::new() }
+    }
+
+    /// Direct mutable access to the child `Engine` during capability setup.
+    pub fn engine_mut(&mut self) -> &mut Engine {
+        self.engine
+    }
+
+    /// Adds a root actor `A` to the child `Engine`.
+    pub fn add_root<A: Root + Actor>(&mut self, key: &A::Key, config: A::Config) -> Result<ActorId, Refused> {
+        self.engine.add_root::<A>(key, config)
+    }
+
+    /// Hands a resource `value` into the child `Engine` for a root actor's config.
+    pub fn hand<R: Resource>(&mut self, value: R) -> Given<R> {
+        self.engine.hand(value)
+    }
+
+    /// Registers a host [`Service`] made available to jobs running inside the child `Engine` (e.g. a `Vault`).
+    pub fn add_service<S: ?Sized + Send + Sync + 'static>(&mut self, service: Service<S>) {
+        let current = mem::replace(&mut self.services, Services::none());
+        self.services = service.added_to(current);
+    }
+
+    /// Extracts the accumulated [`Services`] once all capability providers have finished installing.
+    pub(crate) fn into_services(self) -> Services {
+        let _ = self.extra_registers;
+
+        self.services
+    }
+}
+
+/// Immutable shared registry backing [`EnvironmentHost`].
+pub(crate) struct EnvironmentHostInner {
+    pub(crate) guests: Arc<dyn Guests>,
+    pub(crate) clock: Arc<dyn Clock + Send + Sync>,
+    pub(crate) resolver: ModuleResolution,
+    pub(crate) runner_config: EnvironmentRunnerConfig,
+    pub(crate) library_enabled: bool,
+    pub(crate) daemons_enabled: bool,
+    pub(crate) files_enabled: bool,
+    pub(crate) audio_silent_enabled: bool,
+    pub(crate) capabilities: BTreeMap<KindName, Arc<dyn CapabilityProvider>>,
+    pub(crate) host_mounts: BTreeMap<KindName, Arc<dyn HostMountProvider>>,
+}
+
+/// Host application's vendored environment registry, shared guest compiler/runtime, and clock (ADR-0077).
+///
+/// Cloning is an `Arc` increment so [`Environments`](crate::Environments) can hand a clone to every spawned
+/// [`EnvRunner`] blocking worker.
+#[derive(Clone)]
+pub struct EnvironmentHost {
+    pub(crate) inner: Arc<EnvironmentHostInner>,
+}
+
+impl Resource for EnvironmentHost {}
+
+impl EnvironmentHost {
+    /// Starts constructing an [`EnvironmentHost`] via [`EnvironmentHostBuilder`].
+    #[must_use]
+    pub fn builder() -> EnvironmentHostBuilder {
+        EnvironmentHostBuilder::new()
+    }
+
+    /// Returns a sorted list of all canonical capability names vendored by this host.
+    #[must_use]
+    pub fn list_capabilities(&self) -> Vec<Str> {
+        let mut names = Vec::new();
+        if self.inner.audio_silent_enabled {
+            names.push(Str::from_static("audio.silent"));
+        }
+        if self.inner.daemons_enabled && self.inner.library_enabled && self.inner.files_enabled {
+            names.push(Str::from_static("daemons"));
+        }
+        if self.inner.files_enabled {
+            names.push(Str::from_static("files"));
+        }
+        if self.inner.library_enabled && self.inner.files_enabled {
+            names.push(Str::from_static("library"));
+        }
+        for kind in self.inner.capabilities.keys() {
+            names.push(Str::copy_str(kind.as_str()));
+        }
+        for kind in self.inner.host_mounts.keys() {
+            names.push(Str::copy_str(kind.as_str()));
+        }
+        names.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+        names.dedup();
+
+        names
+    }
+
+    /// Validates `spec`'s capabilities upfront against this host's vendored providers without booting a child `Engine`.
+    #[must_use]
+    pub fn check_capabilities(&self, spec: &RawEnvironmentSpec) -> Option<RawEnvironmentOutcome> {
+        runner::validate_capabilities(self, spec)
+    }
+
+    /// Executes `spec` synchronously on the current thread inside an isolated child `Engine`.
+    #[must_use]
+    pub fn run_sync(&self, spec: &RawEnvironmentSpec) -> RawEnvironmentOutcome {
+        runner::run_environment_sync(self, spec, &|| false)
+    }
+
+    /// Executes `spec` synchronously on the current thread while polling `is_cancelled` between steps.
+    #[must_use]
+    pub fn run_sync_with_cancel(
+        &self,
+        spec: &RawEnvironmentSpec,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> RawEnvironmentOutcome {
+        runner::run_environment_sync(self, spec, is_cancelled)
+    }
+
+    /// Resolves a module digest if a [`ModuleResolver`] was configured.
+    pub(crate) fn resolve_module_digest(&self, digest: Digest) -> Result<Vec<u8>, ProviderError> {
+        match &self.inner.resolver {
+            ModuleResolution::InlineOnly => Err(ProviderError::Failed(aethereal_data::text!(
+                "module digest `{digest}` requested but host registered no ModuleResolver"
+            ))),
+            ModuleResolution::Resolver(resolver) => resolver.resolve(digest),
+        }
+    }
+
+    /// Checks whether a single [`RawCapabilitySpec`] is vendored by this host.
+    pub(crate) fn is_vendored(&self, cap: &RawCapabilitySpec) -> Result<(), Str> {
+        match cap {
+            RawCapabilitySpec::Files(RawFilesCapability::EmptyMemory | RawFilesCapability::SeededFiles { .. }) => {
+                if self.inner.files_enabled {
+                    Ok(())
+                } else {
+                    Err(Str::from_static("files"))
+                }
+            }
+            RawCapabilitySpec::Files(RawFilesCapability::HostMount { kind, .. }) => {
+                if !self.inner.files_enabled {
+                    return Err(Str::from_static("files"));
+                }
+                if self.inner.host_mounts.contains_key(kind) {
+                    Ok(())
+                } else {
+                    Err(Str::copy_str(kind.as_str()))
+                }
+            }
+            RawCapabilitySpec::Library => {
+                if self.inner.library_enabled && self.inner.files_enabled {
+                    Ok(())
+                } else {
+                    Err(Str::from_static("library"))
+                }
+            }
+            RawCapabilitySpec::Daemons => {
+                if self.inner.daemons_enabled && self.inner.library_enabled && self.inner.files_enabled {
+                    Ok(())
+                } else {
+                    Err(Str::from_static("daemons"))
+                }
+            }
+            RawCapabilitySpec::AudioSilent => {
+                if self.inner.audio_silent_enabled {
+                    Ok(())
+                } else {
+                    Err(Str::from_static("audio.silent"))
+                }
+            }
+            RawCapabilitySpec::Custom { kind, .. } => {
+                if self.inner.capabilities.contains_key(kind) {
+                    Ok(())
+                } else {
+                    Err(Str::copy_str(kind.as_str()))
+                }
+            }
+        }
+    }
+}
+
+/// Fluent builder for constructing an [`EnvironmentHost`] with built-in and application-specific providers.
+pub struct EnvironmentHostBuilder {
+    guests: Arc<dyn Guests>,
+    clock: Arc<dyn Clock + Send + Sync>,
+    resolver: ModuleResolution,
+    runner_config: EnvironmentRunnerConfig,
+    library_enabled: bool,
+    daemons_enabled: bool,
+    files_enabled: bool,
+    audio_silent_enabled: bool,
+    capabilities: BTreeMap<KindName, Arc<dyn CapabilityProvider>>,
+    host_mounts: BTreeMap<KindName, Arc<dyn HostMountProvider>>,
+}
+
+impl Default for EnvironmentHostBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EnvironmentHostBuilder {
+    /// Creates a builder with all built-in CPU providers enabled (`Files`, `Library`, `Daemons`, `AudioSilent`).
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            guests: Arc::new(NoGuests),
+            clock: Arc::new(StoppedClock),
+            resolver: ModuleResolution::InlineOnly,
+            runner_config: EnvironmentRunnerConfig::default(),
+            library_enabled: true,
+            daemons_enabled: true,
+            files_enabled: true,
+            audio_silent_enabled: true,
+            capabilities: BTreeMap::new(),
+            host_mounts: BTreeMap::new(),
+        }
+    }
+
+    /// Sets the shared [`Guests`] runtime (e.g. a shared Wasmtime `Runtime`) reused across every child `Engine`.
+    #[must_use]
+    pub fn with_guests(mut self, guests: Arc<dyn Guests>) -> Self {
+        self.guests = guests;
+        self
+    }
+
+    /// Sets the monotonic [`Clock`] used for measuring `elapsed_millis` and enforcing `timeout_millis`.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock + Send + Sync>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Sets the content-addressed [`ModuleResolver`] for [`ModuleSource::Digest`](crate::ModuleSource::Digest).
+    #[must_use]
+    pub fn with_module_resolver(mut self, resolver: Arc<dyn ModuleResolver>) -> Self {
+        self.resolver = ModuleResolution::Resolver(resolver);
+        self
+    }
+
+    /// Overrides the child `Engine` resource limits and initial wall-clock timestamp.
+    #[must_use]
+    pub const fn with_runner_config(mut self, runner_config: EnvironmentRunnerConfig) -> Self {
+        self.runner_config = runner_config;
+        self
+    }
+
+    /// Enables or disables the built-in `Library` capability provider.
+    #[must_use]
+    pub const fn with_library(mut self, enabled: bool) -> Self {
+        self.library_enabled = enabled;
+        self
+    }
+
+    /// Enables or disables the built-in `Daemons` capability provider.
+    #[must_use]
+    pub const fn with_daemons(mut self, enabled: bool) -> Self {
+        self.daemons_enabled = enabled;
+        self
+    }
+
+    /// Enables or disables the built-in `Files` (`OverlayMount`) capability provider.
+    #[must_use]
+    pub const fn with_files(mut self, enabled: bool) -> Self {
+        self.files_enabled = enabled;
+        self
+    }
+
+    /// Enables or disables the built-in `AudioSilent` capability marker.
+    #[must_use]
+    pub const fn with_audio_silent(mut self, enabled: bool) -> Self {
+        self.audio_silent_enabled = enabled;
+        self
+    }
+
+    /// Registers a custom host [`CapabilityProvider`].
+    #[must_use]
+    pub fn register_capability(mut self, provider: Arc<dyn CapabilityProvider>) -> Self {
+        self.capabilities.insert(provider.kind(), provider);
+        self
+    }
+
+    /// Registers a custom [`HostMountProvider`] for [`FilesCapability::HostMount`](crate::FilesCapability::HostMount).
+    #[must_use]
+    pub fn register_host_mount(mut self, provider: Arc<dyn HostMountProvider>) -> Self {
+        self.host_mounts.insert(provider.kind(), provider);
+        self
+    }
+
+    /// Finalizes the immutable [`EnvironmentHost`].
+    #[must_use]
+    pub fn build(self) -> EnvironmentHost {
+        EnvironmentHost {
+            inner: Arc::new(EnvironmentHostInner {
+                guests: self.guests,
+                clock: self.clock,
+                resolver: self.resolver,
+                runner_config: self.runner_config,
+                library_enabled: self.library_enabled,
+                daemons_enabled: self.daemons_enabled,
+                files_enabled: self.files_enabled,
+                audio_silent_enabled: self.audio_silent_enabled,
+                capabilities: self.capabilities,
+                host_mounts: self.host_mounts,
+            }),
+        }
+    }
+}

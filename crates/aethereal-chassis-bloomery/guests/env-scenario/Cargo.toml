@@ -1,0 +1,17 @@
+[package]
+name = "aethereal-guest-env-scenario"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Sample Bloomery WASM scenario guest exercising TreeOverlay, OverlayVault Journal, Files, and TestControl (ADR-0077)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal" }
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-environments = { path = "../../../aethereal-environments", default-features = false }
+aethereal-files = { path = "../../../aethereal-files" }

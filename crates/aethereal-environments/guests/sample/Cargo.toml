@@ -1,0 +1,17 @@
+[package]
+name = "aethereal-guest-environments-sample"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Sample WASM scenario actors compiled for wasm32-unknown-unknown for aethereal-environments tests (ADR-0077)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-daemons = { path = "../../../aethereal-daemons", default-features = false }
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-environments = { path = "../..", default-features = false }
+aethereal-files = { path = "../../../aethereal-files" }

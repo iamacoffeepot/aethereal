@@ -71,6 +71,7 @@ pub mod daemons;
 mod data;
 #[cfg(test)]
 mod desk_reactor;
+pub mod environments;
 pub mod git;
 mod placing;
 pub mod proof;
@@ -97,6 +98,10 @@ pub use boot::{
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
 pub use daemons::{DaemonsBridge, DaemonsBridgeConfig};
 pub use data::Platform;
+pub use environments::{
+    BLOOMERY_JOURNAL_OVERLAY_KIND, BLOOMERY_TREE_OVERLAY_KIND, BloomeryJournalOverlay, BloomeryTreeOverlay,
+    JournalOverlayMode, TreeOverlayParams, bloomery_child_journal_settings, bloomery_cpu_environment_host,
+};
 pub use git::{GitBridge, GitBridgeConfig};
 pub use proof::{
     ProofCommitted, ProofQueryOutput, ProofRequirementCheck, ProofTarget, ProofTools, ProofToolsConfig, QueryProofs,

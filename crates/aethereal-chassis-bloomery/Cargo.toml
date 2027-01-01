@@ -47,7 +47,7 @@ aethereal-bloomery-build = { path = "../aethereal-bloomery-build" }
 aethereal-bloomery-effects = { path = "../aethereal-bloomery-effects", features = ["https", "tools", "library"] }
 aethereal-bloomery-ichor = { path = "guests/ichor" }
 aethereal-bloomery-kind = { path = "guests/kind" }
-aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal" }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
 aethereal-bloomery-llm = { path = "../aethereal-bloomery-llm" }
 aethereal-bloomery-patch = { path = "../aethereal-bloomery-patch" }
 aethereal-bloomery-pong = { path = "guests/pong" }
@@ -65,6 +65,7 @@ aethereal-bloomery-views = { path = "guests/views", default-features = false }
 aethereal-chassis-desktop = { path = "../aethereal-chassis-desktop" }
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
 aethereal-daemons = { path = "../aethereal-daemons", features = ["host"] }
+aethereal-environments = { path = "../aethereal-environments" }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-files = { path = "../aethereal-files", features = ["tools"] }
 aethereal-http = { path = "../aethereal-http" }
@@ -84,6 +85,7 @@ aethereal-tls = { path = "../aethereal-tls" }
 aethereal-tools = { path = "../aethereal-tools" }
 aethereal-ui = { path = "../aethereal-ui", features = ["board"] }
 aethereal-wasi = { path = "../aethereal-wasi" }
+pollster = { workspace = true }
 aethereal-window = { path = "../aethereal-window", features = ["tools"] }
 # Sabi's release artifacts are gzipped; a seed unpacks them, bounded, over the pure-Rust backend (ADR-0071).
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
@@ -117,6 +119,7 @@ aethereal-bloomery-reload = { path = "guests/reload" }
 # reaches runs that test (ADR-0071).
 aethereal-bloomery-sabi-base = { path = "../aethereal-bloomery-sabi-base" }
 # Native Bloomery test guests and harnesses moved from `aethereal-chassis-headless` (ADR-0064, ADR-0065, ADR-0070).
+aethereal-guest-env-scenario = { path = "guests/env-scenario" }
 aethereal-guest-program = { path = "guests/program" }
 aethereal-guest-reactor = { path = "guests/reactor" }
 aethereal-guest-view = { path = "guests/view" }
