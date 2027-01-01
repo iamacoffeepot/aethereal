@@ -25,6 +25,11 @@ impl Fetched {
         Self::default()
     }
 
+    /// The cached directory for `tree`, when already fetched.
+    pub fn get(&self, tree: Ref<Tree>) -> Option<&Tree> {
+        self.trees.get(&tree)
+    }
+
     /// The tree `tree`, read through `env` unless it was already.
     pub async fn fetch<M: ProgramMode>(&mut self, env: &mut Env<M>, tree: Ref<Tree>) -> Result<&Tree, FaultError> {
         let fetched = match self.trees.entry(tree) {

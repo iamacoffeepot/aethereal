@@ -30,8 +30,8 @@ use aethereal_bloomery_stage::{
     AttentionSummary, CostSummary, LoadPatch, PatchCommitRef, PatchTreeRef, StageBus, VerifiedPatchPin,
     VerifiedPatchRegistration,
 };
-use aethereal_bloomery_tree::programs::{DiffFile, EntryKind, diff_trees_in_vault, find_enclosing_crate_dir_in_vault};
-use aethereal_bloomery_tree::{Commit, Tree};
+use aethereal_bloomery_tree::programs::{DiffFile, EntryKind, diff_trees_in_vault, resolve_guest_crate_dir_in_vault};
+use aethereal_bloomery_tree::{Commit, Tree, TreePath};
 use aethereal_data::{ActorPath, Budget, Kind, KindId, Plain, Str, from_bytes, text, to_bytes, verify_framed};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Tools};
 use std::collections::BTreeMap;
@@ -131,6 +131,34 @@ pub enum DetectCrateDirDone {
     Unavailable(Str),
 }
 
+impl DetectCrateDirJob {
+    /// Diffs `base_tree` against `head_tree` in `vault` and resolves the edited crate(s) to a guest `cdylib` target.
+    async fn resolve_in_vault(self, vault: &dyn Vault) -> DetectCrateDirDone {
+        let diff =
+            match diff_trees_in_vault(vault, self.base_tree.tree(), self.head_tree, None, Some(false), Some(0), None)
+                .await
+            {
+                Ok(diff) => diff,
+                Err(error) => {
+                    return DetectCrateDirDone::Unavailable(text!("diff failed while detecting crate: {error}"));
+                }
+            };
+        let changed_paths: Vec<TreePath> =
+            diff.files.into_iter().filter(|file| file.kind != EntryKind::Directory).map(|file| file.path).collect();
+        let resolution = match resolve_guest_crate_dir_in_vault(vault, self.head_tree, &changed_paths).await {
+            Ok(resolution) => resolution,
+            Err(error) => {
+                return DetectCrateDirDone::Unavailable(text!("failed resolving guest crate directory: {error}"));
+            }
+        };
+
+        match resolution.into_target_dir() {
+            Ok(dir) => DetectCrateDirDone::Found(dir),
+            Err(error) => DetectCrateDirDone::Unavailable(error.detail().clone()),
+        }
+    }
+}
+
 impl Job for DetectCrateDirJob {
     type Done = DetectCrateDirDone;
     const RUNNER: Runner = Runner::Io;
@@ -141,28 +169,10 @@ impl Job for DetectCrateDirJob {
                 "journal vault unavailable to auto-detect crate directory",
             )));
         };
-        let diff =
-            match diff_trees_in_vault(vault, self.base_tree.tree(), self.head_tree, None, Some(false), Some(0), None)
-                .await
-            {
-                Ok(diff) => diff,
-                Err(error) => {
-                    return Ok(DetectCrateDirDone::Unavailable(text!("diff failed while detecting crate: {error}")));
-                }
-            };
-        for file in &diff.files {
-            if file.kind == EntryKind::Directory {
-                continue;
-            }
-            if let Ok(Some(dir)) = find_enclosing_crate_dir_in_vault(vault, self.head_tree, &file.path).await
-                && !dir.is_empty()
-            {
-                return Ok(DetectCrateDirDone::Found(dir));
-            }
-        }
-        Ok(DetectCrateDirDone::Unavailable(Str::from_static(
-            "could not infer crate directory from changed files; pass `ProposalCrateTarget::CrateDir` explicitly",
-        )))
+
+        let outcome = self.resolve_in_vault(vault).await;
+
+        Ok(outcome)
     }
 }
 
@@ -1358,5 +1368,127 @@ impl AgentBridge {
             return Some((seq, req.target.clone()));
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DetectCrateDirDone, DetectCrateDirJob};
+    use aethereal_bloomery_journal::memory::Memory;
+    use aethereal_bloomery_journal::{Batch, Blob, Ref, Seq, Vault};
+    use aethereal_bloomery_stage::PatchTreeRef;
+    use aethereal_bloomery_tree::{Name, Node, Tree};
+    use aethereal_data::text;
+    use core::future::Future;
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+    use std::collections::BTreeMap;
+
+    fn block_ready<F: Future>(future: F) -> F::Output {
+        let mut context = Context::from_waker(Waker::noop());
+        match pin!(future).poll(&mut context) {
+            Poll::Ready(out) => out,
+            Poll::Pending => panic!("Memory vault future unexpectedly yielded Pending"),
+        }
+    }
+
+    fn stage_dir<const N: usize>(batch: &mut Batch, entries: [(&str, Node); N]) -> Ref<Tree> {
+        let map: BTreeMap<Name, Node> =
+            entries.into_iter().map(|(label, node)| (Name::parse(label).expect("valid name"), node)).collect();
+        batch.stage(&Tree::new(map)).expect("tree stages")
+    }
+
+    fn stage_file(batch: &mut Batch, bytes: &[u8]) -> Node {
+        Node::File(batch.stage(&Blob(bytes.to_vec())).expect("blob stages"))
+    }
+
+    #[test]
+    fn detect_crate_dir_job_maps_edited_library_to_downstream_cdylib() {
+        // Catches `send_patch` with `AutoDetect` selecting an edited `rlib` instead of its downstream `cdylib` guest.
+        let mut batch = Batch::new();
+
+        let root_manifest = stage_file(
+            &mut batch,
+            b"[workspace]\nmembers = [\"crates/shared-ui\", \"crates/host-only\", \"crates/desk-guest\"]\n",
+        );
+        let shared_manifest = stage_file(&mut batch, b"[package]\nname = \"shared-ui\"\n");
+        let shared_v1_file = stage_file(&mut batch, b"pub fn color() -> u32 { 1 }\n");
+        let shared_src_v1 = stage_dir(&mut batch, [("lib.rs", shared_v1_file)]);
+        let shared_v2_file = stage_file(&mut batch, b"pub fn color() -> u32 { 2 }\n");
+        let shared_src_v2 = stage_dir(&mut batch, [("lib.rs", shared_v2_file)]);
+        let shared_dir_v1 =
+            stage_dir(&mut batch, [("Cargo.toml", shared_manifest.clone()), ("src", Node::Directory(shared_src_v1))]);
+        let shared_dir_v2 =
+            stage_dir(&mut batch, [("Cargo.toml", shared_manifest), ("src", Node::Directory(shared_src_v2))]);
+
+        let host_manifest = stage_file(&mut batch, b"[package]\nname = \"host-only\"\n");
+        let host_v1_file = stage_file(&mut batch, b"pub fn host() -> u32 { 1 }\n");
+        let host_src_v1 = stage_dir(&mut batch, [("lib.rs", host_v1_file)]);
+        let host_v2_file = stage_file(&mut batch, b"pub fn host() -> u32 { 2 }\n");
+        let host_src_v2 = stage_dir(&mut batch, [("lib.rs", host_v2_file)]);
+        let host_dir_v1 =
+            stage_dir(&mut batch, [("Cargo.toml", host_manifest.clone()), ("src", Node::Directory(host_src_v1))]);
+        let host_dir_v2 = stage_dir(&mut batch, [("Cargo.toml", host_manifest), ("src", Node::Directory(host_src_v2))]);
+
+        let guest_manifest = stage_file(
+            &mut batch,
+            b"[package]\nname = \"desk-guest\"\n[lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n[dependencies]\nshared-ui = { path = \"../shared-ui\" }\n",
+        );
+        let guest_file = stage_file(&mut batch, b"pub fn render() {}\n");
+        let guest_src = stage_dir(&mut batch, [("lib.rs", guest_file)]);
+        let guest_dir = stage_dir(&mut batch, [("Cargo.toml", guest_manifest), ("src", Node::Directory(guest_src))]);
+
+        let crates_v1 = stage_dir(
+            &mut batch,
+            [
+                ("desk-guest", Node::Directory(guest_dir)),
+                ("host-only", Node::Directory(host_dir_v1)),
+                ("shared-ui", Node::Directory(shared_dir_v1)),
+            ],
+        );
+        let crates_v2_shared = stage_dir(
+            &mut batch,
+            [
+                ("desk-guest", Node::Directory(guest_dir)),
+                ("host-only", Node::Directory(host_dir_v1)),
+                ("shared-ui", Node::Directory(shared_dir_v2)),
+            ],
+        );
+        let crates_v2_host = stage_dir(
+            &mut batch,
+            [
+                ("desk-guest", Node::Directory(guest_dir)),
+                ("host-only", Node::Directory(host_dir_v2)),
+                ("shared-ui", Node::Directory(shared_dir_v1)),
+            ],
+        );
+
+        let base_tree =
+            stage_dir(&mut batch, [("Cargo.toml", root_manifest.clone()), ("crates", Node::Directory(crates_v1))]);
+        let shared_head = stage_dir(
+            &mut batch,
+            [("Cargo.toml", root_manifest.clone()), ("crates", Node::Directory(crates_v2_shared))],
+        );
+        let host_head =
+            stage_dir(&mut batch, [("Cargo.toml", root_manifest), ("crates", Node::Directory(crates_v2_host))]);
+
+        let vault = Memory::default();
+        let _ = block_ready(vault.open()).expect("vault opens");
+        let (artifacts, events, schemas) = batch.into_parts();
+        let _ = block_ready(vault.append(Seq::ZERO, 1, events, artifacts, schemas)).expect("seed appends");
+
+        let shared_job = DetectCrateDirJob { base_tree: PatchTreeRef::At(base_tree), head_tree: shared_head };
+        let shared_done = block_ready(shared_job.resolve_in_vault(&vault));
+        assert_eq!(shared_done, DetectCrateDirDone::Found(text!("crates/desk-guest")));
+
+        let host_job = DetectCrateDirJob { base_tree: PatchTreeRef::At(base_tree), head_tree: host_head };
+        let host_done = block_ready(host_job.resolve_in_vault(&vault));
+        match host_done {
+            DetectCrateDirDone::Unavailable(detail) => {
+                assert!(detail.contains("crates/host-only"), "expected edited crate in detail: {detail}");
+                assert!(detail.contains("run_tests"), "expected run_tests hint in detail: {detail}");
+            }
+            other @ DetectCrateDirDone::Found(_) => panic!("expected Unavailable for host-only library, got {other:?}"),
+        }
     }
 }

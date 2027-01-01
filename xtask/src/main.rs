@@ -40,6 +40,8 @@ mod failure;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod guest_graphs;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod guest_targets;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod kind_names;
 #[cfg(not(target_arch = "wasm32"))]
 mod release;
