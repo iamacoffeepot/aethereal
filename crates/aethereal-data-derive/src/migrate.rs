@@ -1,4 +1,4 @@
-//! `#[derive(Evolve)]`: named-field layout evolution over any boundary with default reader offers (ADR-0054, ADR-0063).
+//! `#[derive(Migrate)]`: named-field layout migration over any boundary with default reader offers (ADR-0054, ADR-0063).
 
 use crate::lifetimes::reject_lifetimes;
 use proc_macro2::TokenStream as TokenStream2;
@@ -24,7 +24,7 @@ struct BuiltField {
 }
 
 pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
-    reject_lifetimes(&input.generics, "Evolve")?;
+    reject_lifetimes(&input.generics, "Migrate")?;
 
     let name = &input.ident;
     let (body, built_fields) = match &input.data {
@@ -33,7 +33,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         Data::Union(_) => {
             return Err(syn::Error::new_spanned(
                 &input.ident,
-                "`Evolve` reads fields by name: derive it on a struct or an enum",
+                "`Migrate` reads fields by name: derive it on a struct or an enum",
             ));
         }
     };
@@ -45,11 +45,11 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
     Ok(quote! {
         #[automatically_derived]
-        impl #impl_generics ::aethereal_data::Evolve<__B> for #name #ty_generics #where_clause {
-            fn evolve_value(
+        impl #impl_generics ::aethereal_data::Migrate<__B> for #name #ty_generics #where_clause {
+            fn migrate_value(
                 value: ::aethereal_data::NamedValue<'_>,
                 budget: &mut ::aethereal_data::Budget,
-            ) -> ::core::result::Result<Self, ::aethereal_data::EvolveError> {
+            ) -> ::core::result::Result<Self, ::aethereal_data::MigrateError> {
                 #body
             }
         }
@@ -64,7 +64,7 @@ fn over_boundary(generics: &Generics) -> Generics {
 
 fn add_bounds(generics: &mut Generics, fields: &[BuiltField]) {
     let predicates = &mut generics.make_where_clause().predicates;
-    predicates.push(parse_quote!(for<'__evolve> __B::ReaderOffers<'__evolve>: ::core::default::Default));
+    predicates.push(parse_quote!(for<'__migrate> __B::ReaderOffers<'__migrate>: ::core::default::Default));
 
     let mut plain_seen = Vec::new();
     let mut nested_seen = Vec::new();
@@ -77,7 +77,7 @@ fn add_bounds(generics: &mut Generics, fields: &[BuiltField]) {
             }
             nested_seen.push(written);
             let span = ty.span();
-            predicates.push(syn::parse_quote_spanned!(span => #ty: ::aethereal_data::Evolve<__B>));
+            predicates.push(syn::parse_quote_spanned!(span => #ty: ::aethereal_data::Migrate<__B>));
         } else {
             if plain_seen.contains(&written) {
                 continue;
@@ -99,7 +99,7 @@ fn expand_struct(name: &syn::Ident, fields: &Fields) -> syn::Result<(TokenStream
     };
     let body = quote! {
         let ::aethereal_data::NamedValue::Struct(#fields_pat) = value else {
-            return ::core::result::Result::Err(::aethereal_data::EvolveError::Decode(
+            return ::core::result::Result::Err(::aethereal_data::MigrateError::Decode(
                 ::aethereal_data::DecodeError::NotAStruct,
             ));
         };
@@ -130,13 +130,13 @@ fn expand_enum(name: &syn::Ident, data: &DataEnum) -> syn::Result<(TokenStream2,
     };
     let body = quote! {
         let ::aethereal_data::NamedValue::Variant { name, selector, fields: #fields_pat } = value else {
-            return ::core::result::Result::Err(::aethereal_data::EvolveError::Decode(
+            return ::core::result::Result::Err(::aethereal_data::MigrateError::Decode(
                 ::aethereal_data::DecodeError::NotAnEnum,
             ));
         };
         match name {
             #( #arms )*
-            _ => ::core::result::Result::Err(::aethereal_data::EvolveError::UnknownVariant {
+            _ => ::core::result::Result::Err(::aethereal_data::MigrateError::UnknownVariant {
                 of: #type_label,
                 selector,
             }),
@@ -179,13 +179,13 @@ fn build_one_field(field: &Field, key: &str) -> syn::Result<BuiltField> {
     let spec = parse_field_spec(field)?;
     let ty = field.ty.clone();
     let fetch = if spec.nested {
-        quote!(::aethereal_data::evolve_nested::<#ty, __B>(&fields, #key, budget)?)
+        quote!(::aethereal_data::migrate_nested::<#ty, __B>(&fields, #key, budget)?)
     } else {
-        quote!(::aethereal_data::evolve_field::<#ty, __B>(&fields, #key, budget)?)
+        quote!(::aethereal_data::migrate_field::<#ty, __B>(&fields, #key, budget)?)
     };
     let read = match spec.default {
         FieldDefault::Required => {
-            quote!(#fetch.ok_or(::aethereal_data::EvolveError::Missing { field: #key })?)
+            quote!(#fetch.ok_or(::aethereal_data::MigrateError::Missing { field: #key })?)
         }
         FieldDefault::TraitDefault => {
             quote!(#fetch.unwrap_or_else(::core::default::Default::default))
@@ -203,13 +203,13 @@ fn parse_field_spec(field: &Field) -> syn::Result<FieldSpec> {
     let mut nested = false;
 
     for attr in &field.attrs {
-        if !attr.path().is_ident("evolve") {
+        if !attr.path().is_ident("migrate") {
             continue;
         }
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("default") {
                 if saw_default {
-                    return Err(syn::Error::new(meta.path.span(), "duplicate `default` in `#[evolve(...)]`"));
+                    return Err(syn::Error::new(meta.path.span(), "duplicate `default` in `#[migrate(...)]`"));
                 }
                 saw_default = true;
                 if meta.input.peek(syn::Token![=]) {
@@ -223,14 +223,14 @@ fn parse_field_spec(field: &Field) -> syn::Result<FieldSpec> {
             }
             if meta.path.is_ident("nested") {
                 if nested {
-                    return Err(syn::Error::new(meta.path.span(), "duplicate `nested` in `#[evolve(...)]`"));
+                    return Err(syn::Error::new(meta.path.span(), "duplicate `nested` in `#[migrate(...)]`"));
                 }
                 nested = true;
                 return Ok(());
             }
             Err(syn::Error::new(
                 meta.path.span(),
-                "expected `default`, `default = <expr>`, or `nested` inside `#[evolve(...)]`",
+                "expected `default`, `default = <expr>`, or `nested` inside `#[migrate(...)]`",
             ))
         })?;
     }

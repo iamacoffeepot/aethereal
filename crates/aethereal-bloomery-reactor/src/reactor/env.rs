@@ -146,7 +146,7 @@ impl<Reads: ViewSet, Emits: EmissionSet, Config: ConfigSpec> ReactorEnv<Reads, E
         Self { batch: Batch::new(), source_seq, config, exchange, contract: PhantomData }
     }
 
-    /// Reads the stored schema of `kind_id` from the journal so a prior-layout entry can evolve.
+    /// Reads the stored schema of `kind_id` from the journal so a prior-layout entry can migrate.
     pub async fn read_schema(&mut self, kind_id: KindId) -> Option<SchemaNodes> {
         let resumed = Ask::new(&self.exchange, ReactorAsk::ReadSchema(kind_id)).await;
         match resumed {

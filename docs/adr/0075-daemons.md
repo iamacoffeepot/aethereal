@@ -134,7 +134,6 @@ To spawn heterogeneous daemons without forcing a single config or key type acros
 **Follow-on work (intentionally out of scope here):**
 - Workspace/Bloomery policy deciding *which* daemons to start for installed bundles or on viewer open.
 - Multi-environment / sandbox isolation across engine scopes (deferred to its own ADR).
-- Ergonomics pass renaming `Evolve` → `Migrate`.
 
 ## Alternatives considered
 

@@ -9,7 +9,7 @@ use aethereal_bloomery_journal::{Ref, Symbol};
 use aethereal_bloomery_tree::Commit;
 use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::git::pack::GitLinkPolicy;
-use aethereal_data::{Evolve, Plain, Str, text};
+use aethereal_data::{Migrate, Plain, Str, text};
 use aethereal_tools::ToolSpec;
 
 /// Maximum byte length accepted for a secret name matching `aethereal-secrets`.
@@ -49,21 +49,21 @@ pub enum GitSyncDirection {
 }
 
 /// Durable Journal event recording a configured or updated per-head Git remote.
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.git.remote_configured")]
 pub struct GitRemoteConfigured {
     pub config: GitRemoteConfig,
 }
 
 /// Durable Journal event recording removal of a per-head Git remote binding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.git.remote_removed")]
 pub struct GitRemoteRemoved {
     pub head: Symbol,
 }
 
 /// Durable Journal event recording a completed Git pull or push synchronization outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.git.synced")]
 pub struct GitSynced {
     pub direction: GitSyncDirection,

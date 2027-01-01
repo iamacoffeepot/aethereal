@@ -6,7 +6,7 @@
 //! generic `SessionId` wire names) and is never parsed back into integers internally.
 
 use crate::{Symbol, SymbolError};
-use aethereal_data::{Evolve, Key, Plain, Str, text};
+use aethereal_data::{Key, Migrate, Plain, Str, text};
 use alloc::string::String;
 use core::fmt;
 
@@ -24,7 +24,7 @@ const STAGE_CODENAME_NOUNS: [&str; 23] = [
 ];
 
 /// Stable numeric identifier for one isolated Bloomery project stage.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.project_id")]
 pub struct ProjectId(pub u32);
 
@@ -71,7 +71,7 @@ impl fmt::Display for ProjectId {
 }
 
 /// Top-level Bloomery workspace stage identity: either the built-in Void home stage or an isolated project.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.stage_id")]
 pub enum StageId {
     /// Built-in Studio Void home stage.
@@ -114,7 +114,7 @@ impl fmt::Display for StageId {
 }
 
 /// Stable numeric identifier for one durable Bloomery peer agent across all of its session generations.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.agent_id")]
 pub struct AgentId(pub u32);
 
@@ -154,7 +154,7 @@ impl fmt::Display for AgentId {
 }
 
 /// Typed session identity pairing a durable [`AgentId`] with its 1-based context generation counter.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.agent_session_id")]
 pub struct AgentSessionId {
     /// Owning durable agent identifier.
@@ -190,7 +190,7 @@ impl fmt::Display for AgentSessionId {
 }
 
 /// Stable numeric identifier for one durable Swarm run.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.swarm_run_id")]
 pub struct SwarmRunId(pub u32);
 
@@ -223,7 +223,7 @@ impl fmt::Display for SwarmRunId {
 /// Typed Merkle/Git branch head reference replacing ad-hoc slash-prefixed strings across Bloomery.
 ///
 /// Convert to a Merkle [`Symbol`] strictly at storage or wire boundaries via [`Self::to_symbol`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.head_ref")]
 pub enum HeadRef {
     /// Canonical engine main head (`engine/main`).

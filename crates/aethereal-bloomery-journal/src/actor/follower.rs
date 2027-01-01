@@ -9,7 +9,7 @@ use crate::{
     BYTES_PER_WRITTEN, DispatchOutcome, EntriesRead, Entry, GetHead, HeadIs, ReadEntries, ReadSchema, SchemaRead, Seq,
 };
 use aethereal_actor::{Answered, Askable, Bytes, Lives, NoContext, Seated, Toward, Within};
-use aethereal_data::{Bound, Budget, Encode, EncodeError, EvolveError, Kind, KindId, SchemaNodes, from_bytes};
+use aethereal_data::{Bound, Budget, Encode, EncodeError, Kind, KindId, MigrateError, SchemaNodes, from_bytes};
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 use core::error::Error;
@@ -116,7 +116,7 @@ pub enum Unfoldable {
     /// It is written under a prior layout whose schema the journal does not keep.
     NoSchema(KindId),
     /// Its payload does not read as the kind it is folded as.
-    Fault(EvolveError),
+    Fault(MigrateError),
 }
 
 impl fmt::Display for Unfoldable {
@@ -472,13 +472,13 @@ mod tests {
     use crate::samples::{Count, entry};
     use crate::{Cause, KindSchema};
     use aethereal_actor::Unanswered;
-    use aethereal_data::{Evolve, Plain, to_bytes};
+    use aethereal_data::{Migrate, Plain, to_bytes};
     use aethereal_substrate::Engine;
     use core::num::NonZeroUsize;
     use std::vec;
 
     /// An event under its present layout.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
     #[kind(name = "test.journal.noted")]
     struct Noted {
         value: u32,

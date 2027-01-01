@@ -18,16 +18,16 @@
 //!
 //! - **Fast path** (`head.id == KindId::of::<K>()`): skips `schema` completely and decodes the inner payload directly
 //!   through [`from_bytes`].
-//! - **Evolve path** (`head.key == K::KEY`, `head.id != KindId::of::<K>()`): decodes [`SchemaNodes`] from `schema`
-//!   within the caller's [`Budget`] and projects the payload field-by-field through [`Evolve`].
+//! - **Migrate path** (`head.key == K::KEY`, `head.id != KindId::of::<K>()`): decodes [`SchemaNodes`] from `schema`
+//!   within the caller's [`Budget`] and projects the payload field-by-field through [`Migrate`].
 //!
 //! With the `json` feature enabled, `envelope_to_json` renders any envelope to JSON from its embedded schema alone,
 //! without requiring the inner Rust type.
 
 use crate::plain::{read_count, take_bytes};
 use crate::{
-    Bare, Budget, DecodeError, EncodeError, Evolve, EvolveError, FrameError, KIND_PREFIX_BYTES, Kind, KindHead, KindId,
-    NamedSchema, Plain, SchemaNodes, from_bytes, peek_kind, to_bytes, to_framed_bytes, unframe_kind,
+    Bare, Budget, DecodeError, EncodeError, FrameError, KIND_PREFIX_BYTES, Kind, KindHead, KindId, Migrate,
+    MigrateError, NamedSchema, Plain, SchemaNodes, from_bytes, peek_kind, to_bytes, to_framed_bytes, unframe_kind,
 };
 #[cfg(feature = "json")]
 use crate::{Json, JsonError, JsonFault, SchemaFault, to_json};
@@ -129,16 +129,16 @@ pub fn wrap_in_envelope<K: Kind>(framed: &[u8]) -> Result<Vec<u8>, EnvelopeError
 ///
 /// When the inner [`KindId`] matches `KindId::of::<K>()`, takes the O(1) fast path: `schema` is never decoded and the
 /// inner payload is decoded directly via [`from_bytes`]. When the inner [`KindKey`](crate::KindKey) matches `K::KEY`
-/// under a different [`KindId`], decodes the embedded [`SchemaNodes`] within `budget` and evolves the payload through
-/// [`Evolve`].
+/// under a different [`KindId`], decodes the embedded [`SchemaNodes`] within `budget` and migrates the payload through
+/// [`Migrate`].
 ///
 /// # Errors
 ///
 /// - [`EnvelopeError::Outer`] when the outer `Envelope` frame is malformed.
 /// - [`EnvelopeError::Inner`] when the inner frame is truncated, holds another kind, or fails fast-path decoding.
-/// - [`EnvelopeError::Schema`] when the embedded [`SchemaNodes`] cannot be decoded within `budget` on the evolve path.
-/// - [`EnvelopeError::Evolve`] when evolving from the prior layout fails.
-pub fn from_envelope_bytes<K: Plain + Kind + Evolve<Bare>>(
+/// - [`EnvelopeError::Schema`] when the embedded [`SchemaNodes`] cannot be decoded within `budget` on the migrate path.
+/// - [`EnvelopeError::Migrate`] when migrating from the prior layout fails.
+pub fn from_envelope_bytes<K: Plain + Kind + Migrate<Bare>>(
     bytes: &[u8],
     budget: &mut Budget,
 ) -> Result<K, EnvelopeError> {
@@ -155,7 +155,7 @@ pub fn from_envelope_bytes<K: Plain + Kind + Evolve<Bare>>(
     let nodes = from_bytes::<SchemaNodes>(parts.schema, budget).map_err(EnvelopeError::Schema)?;
     let named = NamedSchema::of(&nodes);
 
-    K::evolve(&named, payload, budget).map_err(EnvelopeError::Evolve)
+    K::migrate(&named, payload, budget).map_err(EnvelopeError::Migrate)
 }
 
 /// Renders any encoded [`Envelope`] blob to [`Json`] using its embedded [`SchemaNodes`], without requiring the inner
@@ -190,8 +190,8 @@ pub enum EnvelopeError {
     Inner(FrameError),
     /// The embedded [`SchemaNodes`] bytes do not decode as a valid schema within the budget.
     Schema(DecodeError),
-    /// The inner value written under a prior layout could not evolve into the current type.
-    Evolve(EvolveError),
+    /// The inner value written under a prior layout could not migrate into the current type.
+    Migrate(MigrateError),
     /// Encoding the embedded schema or envelope exceeded plain-data count limits.
     Encode(EncodeError),
 }
@@ -202,7 +202,7 @@ impl fmt::Display for EnvelopeError {
             Self::Outer(error) => write!(f, "envelope outer frame: {error}"),
             Self::Inner(error) => write!(f, "envelope inner frame: {error}"),
             Self::Schema(error) => write!(f, "envelope schema: {error}"),
-            Self::Evolve(error) => write!(f, "envelope evolve: {error}"),
+            Self::Migrate(error) => write!(f, "envelope migrate: {error}"),
             Self::Encode(error) => write!(f, "envelope encode: {error}"),
         }
     }
@@ -252,68 +252,68 @@ fn json_fault(error: &JsonError, root: u32) -> EnvelopeError {
 mod tests {
     use super::*;
     use crate::{
-        Answered, Evolve, FieldNode, FieldsNode, Float, Integer, Schema, SchemaNode, Str, VariantNode,
+        Answered, FieldNode, FieldsNode, Float, Integer, Migrate, Schema, SchemaNode, Str, VariantNode,
         from_framed_bytes, text,
     };
     use alloc::vec;
 
-    #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+    #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
     #[kind(name = "test.envelope.note")]
     struct Note {
         pitch: u32,
         tags: Vec<u8>,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+    #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
     #[kind(name = "test.envelope.note")]
     struct OlderNote {
         pitch: u32,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+    #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
     #[kind(name = "test.envelope.note")]
-    struct EvolvedNote {
+    struct MigratedNote {
         tags: Vec<u8>,
         pitch: u32,
-        #[evolve(default)]
+        #[migrate(default)]
         label: Str,
-        #[evolve(default = 7)]
+        #[migrate(default = 7)]
         weight: u32,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+    #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
     #[kind(name = "test.envelope.note")]
     struct StrictNote {
         pitch: u32,
         required_name: Str,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+    #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
     #[kind(name = "test.envelope.note")]
     struct MismatchedNote {
         pitch: Str,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+    #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
     #[kind(name = "test.envelope.rest")]
     struct Rest {
         pitch: u32,
         tags: Vec<u8>,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+    #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
     struct InnerOld {
         title: Str,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+    #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
     struct InnerNew {
         title: Str,
-        #[evolve(default = 3)]
+        #[migrate(default = 3)]
         priority: u32,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+    #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
     #[kind(name = "test.envelope.doc")]
     struct DocOld {
         id: u32,
@@ -321,30 +321,30 @@ mod tests {
         obsolete: u64,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+    #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
     #[kind(name = "test.envelope.doc")]
     struct DocNew {
-        #[evolve(nested)]
+        #[migrate(nested)]
         meta: InnerNew,
         id: u32,
-        #[evolve(default)]
+        #[migrate(default)]
         archived: bool,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+    #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
     #[kind(name = "test.envelope.event")]
     enum EventOld {
         Created { id: u32 },
         Deleted(Str),
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+    #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
     #[kind(name = "test.envelope.event")]
     enum EventNew {
         Deleted(Str),
         Created {
             id: u32,
-            #[evolve(default)]
+            #[migrate(default)]
             author: Str,
         },
     }
@@ -454,39 +454,39 @@ mod tests {
     }
 
     #[test]
-    fn evolve_path_handles_added_reordered_dropped_nested_and_enum_changes() {
+    fn migrate_path_handles_added_reordered_dropped_nested_and_enum_changes() {
         // Catches broken field projection, default evaluation, nested recursion, or variant matching across layouts.
         let note_bytes = to_envelope_bytes(&sample_note()).expect("encode note");
         let mut budget = Budget::new(4096);
-        let evolved: EvolvedNote = from_envelope_bytes(&note_bytes, &mut budget).expect("evolve note -> evolved");
-        assert_eq!(evolved, EvolvedNote { tags: vec![1, 2, 3], pitch: 440, label: Str::default(), weight: 7 });
+        let migrated: MigratedNote = from_envelope_bytes(&note_bytes, &mut budget).expect("migrate note -> migrated");
+        assert_eq!(migrated, MigratedNote { tags: vec![1, 2, 3], pitch: 440, label: Str::default(), weight: 7 });
 
-        let older: OlderNote = from_envelope_bytes(&note_bytes, &mut budget).expect("evolve note -> older");
+        let older: OlderNote = from_envelope_bytes(&note_bytes, &mut budget).expect("migrate note -> older");
         assert_eq!(older, OlderNote { pitch: 440 });
 
         let doc_old = DocOld { id: 9, meta: InnerOld { title: text!("plan") }, obsolete: 99 };
         let doc_bytes = to_envelope_bytes(&doc_old).expect("encode old doc");
-        let doc_new: DocNew = from_envelope_bytes(&doc_bytes, &mut budget).expect("evolve nested doc");
+        let doc_new: DocNew = from_envelope_bytes(&doc_bytes, &mut budget).expect("migrate nested doc");
         assert_eq!(doc_new, DocNew { meta: InnerNew { title: text!("plan"), priority: 3 }, id: 9, archived: false });
 
         let event_old = EventOld::Created { id: 5 };
         let event_bytes = to_envelope_bytes(&event_old).expect("encode old event");
-        let event_new: EventNew = from_envelope_bytes(&event_bytes, &mut budget).expect("evolve reordered enum");
+        let event_new: EventNew = from_envelope_bytes(&event_bytes, &mut budget).expect("migrate reordered enum");
         assert_eq!(event_new, EventNew::Created { id: 5, author: Str::default() });
     }
 
     #[test]
-    fn evolve_path_rejects_missing_required_field_and_type_mismatch() {
+    fn migrate_path_rejects_missing_required_field_and_type_mismatch() {
         // Catches silent defaulting of required fields or misreading bytes after a field type change.
         let old = OlderNote { pitch: 12 };
         let bytes = to_envelope_bytes(&old).expect("encode older note");
         let mut budget = Budget::new(4096);
 
         let missing = from_envelope_bytes::<StrictNote>(&bytes, &mut budget);
-        assert_eq!(missing, Err(EnvelopeError::Evolve(EvolveError::Missing { field: "required_name" })));
+        assert_eq!(missing, Err(EnvelopeError::Migrate(MigrateError::Missing { field: "required_name" })));
 
         let mismatch = from_envelope_bytes::<MismatchedNote>(&bytes, &mut budget);
-        assert_eq!(mismatch, Err(EnvelopeError::Evolve(EvolveError::Mismatch { field: "pitch" })));
+        assert_eq!(mismatch, Err(EnvelopeError::Migrate(MigrateError::Mismatch { field: "pitch" })));
     }
 
     #[test]
@@ -536,17 +536,20 @@ mod tests {
             Err(EnvelopeError::Inner(FrameError::Decode(DecodeError::BudgetExceeded { requested: 3, remaining: 1 })))
         );
 
-        let schema_budget_err = from_envelope_bytes::<EvolvedNote>(&encoded, &mut Budget::new(4));
+        let schema_budget_err = from_envelope_bytes::<MigratedNote>(&encoded, &mut Budget::new(4));
         assert!(matches!(schema_budget_err, Err(EnvelopeError::Schema(DecodeError::BudgetExceeded { .. }))));
 
         let schema_bytes = to_bytes(&SchemaNodes::of(&Note::SHAPE)).expect("encode schema");
         let mut measure_budget = Budget::new(4096);
         let _ = from_bytes::<SchemaNodes>(&schema_bytes, &mut measure_budget).expect("measure schema budget");
         let schema_cost = 4096 - measure_budget.remaining();
-        let inner_evolve_err = from_envelope_bytes::<EvolvedNote>(&encoded, &mut Budget::new(schema_cost + 1));
+        let inner_migrate_err = from_envelope_bytes::<MigratedNote>(&encoded, &mut Budget::new(schema_cost + 1));
         assert_eq!(
-            inner_evolve_err,
-            Err(EnvelopeError::Evolve(EvolveError::Decode(DecodeError::BudgetExceeded { requested: 3, remaining: 1 })))
+            inner_migrate_err,
+            Err(EnvelopeError::Migrate(MigrateError::Decode(DecodeError::BudgetExceeded {
+                requested: 3,
+                remaining: 1
+            })))
         );
     }
 

@@ -1,7 +1,7 @@
 //! Typed desk markup and request events shared between `Desk`, [`GenesisView`](crate::GenesisView), and `DeskReactor`.
 
 use aethereal_bloomery_llm::{IdError, MediaRef, SessionId};
-use aethereal_data::{ActorPath, Evolve, KindName, Plain, Str, text};
+use aethereal_data::{ActorPath, KindName, Migrate, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -127,7 +127,7 @@ pub enum PinTarget {
 }
 
 /// Semantic context captured by a file viewer actor (`ProbePin`) when `:pin_N:` is dropped on it (ADR-0007).
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.viewer_pin")]
 pub struct ViewerPin {
     /// Viewer actor kind that answered `ProbePin` (for example `ichor.viewer.character`).
@@ -141,7 +141,7 @@ pub struct ViewerPin {
 }
 
 /// Associates a [`PickPin::id`] with its semantic [`ViewerPin`] context on [`DeskRequested`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.pin_viewer")]
 pub struct PinViewer {
     /// Identifier of the matching [`PickPin`].
@@ -151,7 +151,7 @@ pub struct PinViewer {
 }
 
 /// Compile-time source location (`file`, 1-indexed `line`, and optional `style` symbol) attached to an X-ray pin.
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.element_source")]
 pub struct ElementSource {
     /// Source file path recorded by `file!()`.
@@ -163,7 +163,7 @@ pub struct ElementSource {
 }
 
 /// Associates a [`PickPin::id`] with its compile-time [`ElementSource`] on [`DeskRequested`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.pin_source")]
 pub struct PinSource {
     /// Identifier of the matching [`PickPin`].
@@ -201,7 +201,7 @@ pub struct ScreenOf {
 }
 
 /// One request submitted by a person from Bloomery's `Desk`, recorded in `Journal`.
-#[derive(Debug, Clone, PartialEq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Plain, Migrate)]
 #[kind(name = "bloomery.desk_requested")]
 pub struct DeskRequested {
     /// The desk session the request goes to, which the desk chose and subscribed to before asking.
@@ -217,10 +217,10 @@ pub struct DeskRequested {
     /// Binary media attachments (e.g. screenshots / images) staged in the journal for this request.
     pub media: Vec<MediaRef>,
     /// Optional compile-time source spans keyed by `PickPin::id` for Turn-1 X-ray snippet injection.
-    #[evolve(default)]
+    #[migrate(default)]
     pub pin_sources: Vec<PinSource>,
     /// Optional semantic viewer contexts keyed by `PickPin::id` returned by `ProbePin` (ADR-0007).
-    #[evolve(default)]
+    #[migrate(default)]
     pub pin_viewers: Vec<PinViewer>,
 }
 
@@ -426,7 +426,7 @@ fn ink_name(ink: u8) -> &'static str {
 }
 
 /// Requests that `DeskReactor` open `session` eagerly on boot so its ACP subprocess can pre-warm before the first turn.
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.desk_prewarm")]
 pub struct DeskPrewarm {
     pub session: DeskSession,

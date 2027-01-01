@@ -1,32 +1,32 @@
-use crate::{Bare, Budget, Evolve, EvolveError, NamedSchema, Plain, Schema, SchemaNodes, Str, text, to_bytes};
+use crate::{Bare, Budget, Migrate, MigrateError, NamedSchema, Plain, Schema, SchemaNodes, Str, text, to_bytes};
 
-#[derive(Debug, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, PartialEq, Eq, Plain, Migrate)]
 struct OldToolCall {
     tool_name: Str,
     content: Str,
     is_error: bool,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Default, PartialEq, Eq, Plain, Migrate)]
 enum ToolInput {
     Recorded(Str),
     #[default]
     Omitted,
 }
 
-#[derive(Debug, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, PartialEq, Eq, Plain, Migrate)]
 struct NewToolCall {
     content: Str,
-    #[evolve(default)]
+    #[migrate(default)]
     input: ToolInput,
     is_error: bool,
     tool_name: Str,
-    #[evolve(default = 42)]
+    #[migrate(default = 42)]
     retry_budget: u32,
 }
 
 #[test]
-fn additive_and_reordered_fields_evolve_with_explicit_defaults() {
+fn additive_and_reordered_fields_migrate_with_explicit_defaults() {
     // Catches broken named-field projection when a newer struct reorders fields and adds defaulted fields.
     let old = OldToolCall { tool_name: text!("read_file"), content: text!("ok"), is_error: false };
     let bytes = to_bytes(&old).expect("encode old");
@@ -34,9 +34,9 @@ fn additive_and_reordered_fields_evolve_with_explicit_defaults() {
     let named = NamedSchema::of(&schema);
     let mut budget = Budget::new(4096);
 
-    let evolved = <NewToolCall as Evolve<Bare>>::evolve(&named, &bytes, &mut budget).expect("evolve old -> new");
+    let migrated = <NewToolCall as Migrate<Bare>>::migrate(&named, &bytes, &mut budget).expect("migrate old -> new");
     assert_eq!(
-        evolved,
+        migrated,
         NewToolCall {
             content: text!("ok"),
             input: ToolInput::Omitted,
@@ -62,11 +62,11 @@ fn removed_extra_fields_are_skipped_when_older_reader_reads_newer_layout() {
     let named = NamedSchema::of(&schema);
     let mut budget = Budget::new(4096);
 
-    let evolved = <OldToolCall as Evolve<Bare>>::evolve(&named, &bytes, &mut budget).expect("evolve new -> old");
-    assert_eq!(evolved, OldToolCall { tool_name: text!("edit"), content: text!("done"), is_error: true });
+    let migrated = <OldToolCall as Migrate<Bare>>::migrate(&named, &bytes, &mut budget).expect("migrate new -> old");
+    assert_eq!(migrated, OldToolCall { tool_name: text!("edit"), content: text!("done"), is_error: true });
 }
 
-#[derive(Debug, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, PartialEq, Eq, Plain, Migrate)]
 struct StrictRequired {
     tool_name: Str,
     must_exist: u64,
@@ -82,11 +82,11 @@ fn missing_required_field_fails_loudly_without_inventing_default() {
     let mut budget = Budget::new(4096);
 
     let error =
-        <StrictRequired as Evolve<Bare>>::evolve(&named, &bytes, &mut budget).expect_err("missing field must fail");
-    assert_eq!(error, EvolveError::Missing { field: "must_exist" });
+        <StrictRequired as Migrate<Bare>>::migrate(&named, &bytes, &mut budget).expect_err("missing field must fail");
+    assert_eq!(error, MigrateError::Missing { field: "must_exist" });
 }
 
-#[derive(Debug, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, PartialEq, Eq, Plain, Migrate)]
 struct ChangedFieldType {
     tool_name: u32,
 }
@@ -101,48 +101,48 @@ fn incompatible_field_layout_returns_mismatch() {
     let mut budget = Budget::new(4096);
 
     let error =
-        <ChangedFieldType as Evolve<Bare>>::evolve(&named, &bytes, &mut budget).expect_err("type change must fail");
-    assert_eq!(error, EvolveError::Mismatch { field: "tool_name" });
+        <ChangedFieldType as Migrate<Bare>>::migrate(&named, &bytes, &mut budget).expect_err("type change must fail");
+    assert_eq!(error, MigrateError::Mismatch { field: "tool_name" });
 }
 
-#[derive(Debug, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, PartialEq, Eq, Plain, Migrate)]
 struct OuterOld {
     inner: OldToolCall,
 }
 
-#[derive(Debug, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, PartialEq, Eq, Plain, Migrate)]
 struct OuterNew {
-    #[evolve(nested)]
+    #[migrate(nested)]
     inner: NewToolCall,
 }
 
 #[test]
-fn nested_attribute_evolves_inner_struct_recursively() {
-    // Catches `#[evolve(nested)]` failing to recurse when an inner struct also changed layout.
+fn nested_attribute_migrates_inner_struct_recursively() {
+    // Catches `#[migrate(nested)]` failing to recurse when an inner struct also changed layout.
     let old = OuterOld { inner: OldToolCall { tool_name: text!("ls"), content: text!("."), is_error: false } };
     let bytes = to_bytes(&old).expect("encode outer old");
     let schema = SchemaNodes::of(&OuterOld::SHAPE);
     let named = NamedSchema::of(&schema);
     let mut budget = Budget::new(4096);
 
-    let evolved = <OuterNew as Evolve<Bare>>::evolve(&named, &bytes, &mut budget).expect("evolve nested");
-    assert_eq!(evolved.inner.tool_name, text!("ls"));
-    assert_eq!(evolved.inner.input, ToolInput::Omitted);
-    assert_eq!(evolved.inner.retry_budget, 42);
+    let migrated = <OuterNew as Migrate<Bare>>::migrate(&named, &bytes, &mut budget).expect("migrate nested");
+    assert_eq!(migrated.inner.tool_name, text!("ls"));
+    assert_eq!(migrated.inner.input, ToolInput::Omitted);
+    assert_eq!(migrated.inner.retry_budget, 42);
 }
 
-#[derive(Debug, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, PartialEq, Eq, Plain, Migrate)]
 enum OldEvent {
     First { id: u32 },
     Second(Str),
 }
 
-#[derive(Debug, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, PartialEq, Eq, Plain, Migrate)]
 enum NewEvent {
     Second(Str),
     First {
         id: u32,
-        #[evolve(default)]
+        #[migrate(default)]
         note: Str,
     },
 }
@@ -156,6 +156,6 @@ fn enum_variants_match_by_name_across_reordered_selectors() {
     let named = NamedSchema::of(&schema);
     let mut budget = Budget::new(4096);
 
-    let evolved = <NewEvent as Evolve<Bare>>::evolve(&named, &bytes, &mut budget).expect("evolve reordered enum");
-    assert_eq!(evolved, NewEvent::First { id: 9, note: Str::default() });
+    let migrated = <NewEvent as Migrate<Bare>>::migrate(&named, &bytes, &mut budget).expect("migrate reordered enum");
+    assert_eq!(migrated, NewEvent::First { id: 9, note: Str::default() });
 }

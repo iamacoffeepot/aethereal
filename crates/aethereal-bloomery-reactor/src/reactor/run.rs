@@ -16,7 +16,7 @@ use core::task::{Context, Poll, Waker};
 /// One reaction: suspended at a read or a query, or none (ADR-0065).
 ///
 /// ```rust
-/// use aethereal_data::{Kind, KindId, Evolve, Plain, to_bytes};
+/// use aethereal_data::{Kind, KindId, Migrate, Plain, to_bytes};
 /// use aethereal_bloomery_journal::{Cause, Entry, Seq};
 /// use aethereal_bloomery_program::FaultError;
 /// use aethereal_bloomery_reactor::{Event, Reactor, ReactorEnv, ReactorName, ReactorRun, ReactorStep};
@@ -278,7 +278,7 @@ mod tests {
             bias: u32,
         }
 
-        #[derive(Debug, Clone, PartialEq, Eq, Plain, aethereal_data::Evolve)]
+        #[derive(Debug, Clone, PartialEq, Eq, Plain, aethereal_data::Migrate)]
         #[kind(name = "test.reactor.mixed_trigger")]
         struct MixedTrigger {
             tag: Ref<Tag>,
@@ -378,7 +378,7 @@ mod tests {
 
     /// An event asking for a run of `program` on a value of the kind `schema` describes, whose plain bytes are
     /// `payload`: all a reactor needs to stage a program's input it was not built with.
-    #[derive(Debug, Clone, PartialEq, Eq, aethereal_data::Plain, aethereal_data::Evolve)]
+    #[derive(Debug, Clone, PartialEq, Eq, aethereal_data::Plain, aethereal_data::Migrate)]
     #[kind(name = "test.reactor.commission")]
     struct Commission {
         program: ProgramRef,
@@ -589,26 +589,26 @@ mod tests {
     }
 
     #[test]
-    fn reactor_macro_evolves_prior_layout_entry_through_read_schema() {
-        // Catches a `#[reactor]` `#[on]` handler faulting on a prior-layout entry instead of evolving via `ReadSchema`.
-        use aethereal_data::{Evolve, KindId, Plain, Schema, SchemaNodes};
+    fn reactor_macro_migrates_prior_layout_entry_through_read_schema() {
+        // Catches a `#[reactor]` `#[on]` handler faulting on a prior-layout entry instead of migrating via `ReadSchema`.
+        use aethereal_data::{KindId, Migrate, Plain, Schema, SchemaNodes};
 
         #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-        #[kind(name = "test.evolve.reactor_trigger")]
+        #[kind(name = "test.migrate.reactor_trigger")]
         struct TriggerV1 {
             value: u32,
         }
 
-        #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
-        #[kind(name = "test.evolve.reactor_trigger")]
+        #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
+        #[kind(name = "test.migrate.reactor_trigger")]
         struct TriggerV2 {
             value: u32,
-            #[evolve(default = 5)]
+            #[migrate(default = 5)]
             scale: u32,
         }
 
         #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-        #[kind(name = "test.evolve.reactor_output")]
+        #[kind(name = "test.migrate.reactor_output")]
         struct Emitted(u32);
 
         #[derive(Default)]
