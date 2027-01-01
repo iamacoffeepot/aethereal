@@ -33,13 +33,16 @@ pub const DEFAULT_AGENT_SOURCE_PATH: &str = "crates/aethereal-bloomery-agents/sr
 
 pub use default_agent::{
     AutoReplyUpdate, ChildSpawnConfig, DefaultAgent, DefaultAgentConfig, DefaultBuildEvent, IdentityBinding,
-    ReadSelfStateIn, ReadSelfStateOut, SendMailIn, SendMailOut, SetCodeSourceIn, SetCodeSourceOut, SetSelfNoteIn,
-    SetSelfNoteOut, SpawnChildIn, SpawnChildOut, TerminateChildIn, TerminateChildOut,
+    IdleTimerState, PatchReviewer, PolicyOverride, PolicySource, ReadSelfStateIn, ReadSelfStateOut, SendMailIn,
+    SendMailOut, SendPatchIn, SendPatchOut, SetCodeSourceIn, SetCodeSourceOut, SetCompactionPolicyIn,
+    SetCompactionPolicyOut, SetSelfNoteIn, SetSelfNoteOut, SpawnChildIn, SpawnChildOut, TerminateChildIn,
+    TerminateChildOut,
 };
 pub use human::{
     AutoTriagePolicy, HumanActor, HumanActorConfig, HumanMailbox, ListInboxIn, ListInboxOut, MarkHumanInboxRead,
-    MarkResolvedIn, MarkResolvedOut, ReadHumanActorInbox, RecordCircuitBreaker, RecordCompileError, RecordPatchEntry,
-    ResolveHumanInboxEntry, ResolveHumanInboxPatch, SetAutoTriageIn, SetAutoTriageOut, SetHumanAutoTriage,
+    MarkResolvedIn, MarkResolvedOut, PatchPolicy, PendingPatchVerification, ReadHumanActorInbox, RecordCircuitBreaker,
+    RecordCompileError, RecordPatchEntry, ResolveHumanInboxEntry, ResolveHumanInboxPatch, SetAutoTriageIn,
+    SetAutoTriageOut, SetHumanAutoTriage, SetHumanPatchPolicy, SetPatchPolicyIn, SetPatchPolicyOut,
 };
 pub use medic::{
     BranchFailureEntry, BranchFailureTracker, BuildMedic, BuildMedicConfig, DEFAULT_WAKE_THRESHOLD, ObserveBuildResult,

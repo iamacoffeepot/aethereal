@@ -102,6 +102,7 @@ dependencies = [
  "aethereal-bloomery-derive",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-program",
+ "aethereal-bloomery-tree",
  "aethereal-data",
  "aethereal-guest-agent-sample",
  "aethereal-guest-build",

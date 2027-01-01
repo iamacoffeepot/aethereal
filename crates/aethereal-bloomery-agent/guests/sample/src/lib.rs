@@ -95,7 +95,7 @@ impl SampleWatchdog {
 
     #[agent]
     fn on_turn_done(&mut self, done: TurnDone, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let status = if done.succeeded {
+        let status = if done.succeeded() {
             AgentStatus::Resting
         } else {
             AgentStatus::Error

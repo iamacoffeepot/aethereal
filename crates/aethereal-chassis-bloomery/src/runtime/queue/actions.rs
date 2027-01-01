@@ -217,6 +217,9 @@ pub fn handle_queue_action(
             return agents::handle_stage_agent_action(bridge, agent_action, turn);
         }
         StageQueueAction::SetProjectRoster(changed) => return bridge.record_project_roster(changed, turn),
+        StageQueueAction::RegisterVerifiedPatch(registration) => {
+            return bridge.handle_register_verified_patch(*registration, turn);
+        }
         StageQueueAction::TogglePreviewPatch(_)
         | StageQueueAction::DiscardPatch(_)
         | StageQueueAction::CompletePatch(_) => {}
@@ -263,6 +266,10 @@ pub fn pump_next_action(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBridg
             }
             StageQueueAction::SetProjectRoster(changed) => {
                 bridge.record_project_roster(changed, turn)?;
+                false
+            }
+            StageQueueAction::RegisterVerifiedPatch(registration) => {
+                bridge.handle_register_verified_patch(*registration, turn)?;
                 false
             }
         };

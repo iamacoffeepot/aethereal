@@ -26,7 +26,8 @@ pub use aethereal_bloomery_agent::{
     colony_agent_path, is_human_actor_path,
 };
 pub use aethereal_bloomery_derive::stage;
-pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, StageId, SwarmRunId};
+pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, Ref, Seq, StageId, SwarmRunId};
+use aethereal_bloomery_tree::{Commit, Tree};
 pub use agent::{
     StageAgentAction, StageAgentApplyOutcome, StageAgentPhase, StageAgentRole, StageAgentRoster,
     StageAgentRuntimeSettings, StageAgentScope, StageAgentSummary, StageHibernationPolicy, StageThoughtLevel,
@@ -94,9 +95,9 @@ use aethereal_actor::{
     Beginning, Checks, Conforms, Ended, Fault, Guard, Held, Kinds, Listed, ProtocolRef, Reply, Sender, SenderTypes,
     Sent, SentBy, Speaks, Subscribers, Turn, actor, protocol,
 };
-use aethereal_data::{ActorId, ActorPath, Bound, Digest, Kind, Plain, Str, text};
+use aethereal_data::{ActorId, ActorPath, Bound, Digest, Kind, KindName, Plain, Str, text};
 use aethereal_tools::{ToolSheet, Tooling};
-use aethereal_ui::PinName;
+use aethereal_ui::{PinLayer, PinName};
 use core::mem;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -670,6 +671,108 @@ pub enum StageQueueAction {
     LoadPatchFileDiff { request_id: u64, patch_id: u64, path: Str },
     Agent(StageAgentAction),
     SetProjectRoster(ProjectRosterChanged),
+    RegisterVerifiedPatch(Box<VerifiedPatchRegistration>),
+}
+
+/// Optional commit reference carried on [`VerifiedPatchRegistration`] without `Option<T>`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.patch_commit_ref")]
+pub enum PatchCommitRef {
+    #[default]
+    Absent,
+    At(Ref<Commit>),
+}
+
+impl PatchCommitRef {
+    /// Referenced commit when [`Self::At`].
+    #[must_use]
+    pub const fn commit(self) -> Option<Ref<Commit>> {
+        match self {
+            Self::Absent => None,
+            Self::At(commit) => Some(commit),
+        }
+    }
+}
+
+/// Optional tree reference carried on [`VerifiedPatchRegistration`] without `Option<T>`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.patch_tree_ref")]
+pub enum PatchTreeRef {
+    #[default]
+    Absent,
+    At(Ref<Tree>),
+}
+
+impl PatchTreeRef {
+    /// Referenced tree when [`Self::At`].
+    #[must_use]
+    pub const fn tree(self) -> Option<Ref<Tree>> {
+        match self {
+            Self::Absent => None,
+            Self::At(tree) => Some(tree),
+        }
+    }
+}
+
+/// Optional kind override for a [`VerifiedPatchPin`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.patch_pin_kind")]
+pub enum PatchPinKind {
+    #[default]
+    Auto,
+    Kind(KindName),
+}
+
+/// Optional layer override for a [`VerifiedPatchPin`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.patch_pin_layer")]
+pub enum PatchPinLayer {
+    #[default]
+    Auto,
+    Layer(PinLayer),
+}
+
+/// Optional board pin specification attached to a [`VerifiedPatchRegistration`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.verified_patch_pin")]
+pub enum VerifiedPatchPin {
+    #[default]
+    Absent,
+    Pin {
+        name: PinName,
+        kind: PatchPinKind,
+        layer: PatchPinLayer,
+    },
+}
+
+/// Host-internal registration handing a receiver-verified [`Patch`] execution record from `AgentBridge` to
+/// `QueueBridge` so `PatchStage` actions (`Apply to main`, `Live Preview`, `Dismiss`, `LoadPatchFileDiff`,
+/// `RecordAttentionVerdict`) operate without legacy sender-side `enqueue_patch`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.verified_patch_registration")]
+pub struct VerifiedPatchRegistration {
+    pub patch_id: u64,
+    pub stage: StageId,
+    pub title: Str,
+    pub summary: Str,
+    pub branch: HeadRef,
+    pub crate_dir: Str,
+    pub commit: PatchCommitRef,
+    pub parents: Vec<Ref<Commit>>,
+    pub base_commit: PatchCommitRef,
+    pub base_tree: PatchTreeRef,
+    pub tree: Ref<Tree>,
+    pub build: Seq,
+    pub pin: VerifiedPatchPin,
+    pub files_touched: Str,
+    pub files_changed: u32,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub diff_lines: Vec<Str>,
+    pub merge_clean: bool,
+    pub cost: CostSummary,
+    pub attention: AttentionSummary,
+    pub attention_report_json: Str,
 }
 
 /// Authoritative worker and patch queue projection pushed from the host `QueueBridge` into [`StageBus`].
@@ -1037,7 +1140,8 @@ impl StageBus {
             }
             StageQueueAction::ReviewAudioPreview(_)
             | StageQueueAction::LoadPatchFileDiff { .. }
-            | StageQueueAction::SetProjectRoster(_) => false,
+            | StageQueueAction::SetProjectRoster(_)
+            | StageQueueAction::RegisterVerifiedPatch(_) => false,
             StageQueueAction::Agent(agent_action) => self.apply_standalone_agent_action(&agent_action),
         };
         if changed {
@@ -2050,6 +2154,16 @@ impl StageBus {
             turn.to(&self.viewer_bridges).send(&StageViewerEvent::StageStateReported { path: actor_path, report })?;
         }
         Ok(())
+    }
+
+    /// Host-internal registration forwarding a receiver-verified patch from `AgentBridge` to `QueueBridge`.
+    #[tell]
+    fn register_verified_patch(
+        &mut self,
+        registration: VerifiedPatchRegistration,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.dispatch_queue_action(StageQueueAction::RegisterVerifiedPatch(Box::new(registration)), turn)
     }
 
     #[tell]

@@ -488,3 +488,366 @@ impl Pending {
         Ok(())
     }
 }
+
+#[cfg(feature = "vault")]
+pub use vault_diff::{diff_trees_in_vault, find_enclosing_crate_dir_in_vault};
+
+#[cfg(feature = "vault")]
+mod vault_diff {
+    use super::{
+        BLOB_BATCH_SIZE, DEFAULT_CONTEXT_LINES, DEFAULT_MAX_PATCH_BYTES, MAX_ALLOWED_PATCH_BYTES, MAX_CONTEXT_LINES,
+        Pending, WholeSide, blob_pair, prefix_changes, summary_of, trim_at_line_boundary,
+    };
+    use crate::diff::child;
+    use crate::programs::patch::{count_diff_lines, unified_diff};
+    use crate::programs::{DiffTreesOutput, fault, text_blob};
+    use crate::{MemoryError, Node, Tree, TreeChange, TreePath, TreeRead, diff, lookup};
+    use aethereal_bloomery_journal::{Blob, Found, Ref, Stored, Vault};
+    use aethereal_bloomery_program::FaultError;
+    use aethereal_data::{Budget, Digest, Kind, KindId, Plain, Str, from_bytes, text, verify_framed};
+    use alloc::collections::BTreeMap;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    const VAULT_DECODE_BUDGET_BYTES: usize = 16 * 1024 * 1024;
+
+    fn decode_vault_entry<T: Kind + Plain>(digest: Digest, found: Found<Stored>) -> Result<T, FaultError> {
+        let stored = match found {
+            Found::Found(stored) => stored,
+            Found::Missing => return Err(FaultError::new(text!("missing artifact {digest} in vault"))),
+        };
+        let payload = verify_framed(&stored.framed, digest, T::KEY, KindId::of::<T>())
+            .map_err(|_| FaultError::new(text!("corrupt or mismatched artifact {digest} in vault")))?;
+        from_bytes::<T>(payload, &mut Budget::new(VAULT_DECODE_BUDGET_BYTES))
+            .map_err(|error| FaultError::new(text!("failed to decode vault artifact {digest}: {error}")))
+    }
+
+    struct VaultFetched {
+        trees: BTreeMap<Ref<Tree>, Tree>,
+    }
+
+    impl VaultFetched {
+        const fn new() -> Self {
+            Self { trees: BTreeMap::new() }
+        }
+
+        async fn fetch(&mut self, vault: &dyn Vault, reference: Ref<Tree>) -> Result<(), FaultError> {
+            if self.trees.contains_key(&reference) {
+                return Ok(());
+            }
+            let found = vault
+                .read_artifact(reference.digest())
+                .await
+                .map_err(|_| FaultError::new(text!("vault read error for {}", reference.digest())))?;
+            let tree: Tree = decode_vault_entry(reference.digest(), found)?;
+            self.trees.insert(reference, tree);
+            Ok(())
+        }
+
+        async fn fetch_all(
+            &mut self,
+            vault: &dyn Vault,
+            refs: impl IntoIterator<Item = Ref<Tree>>,
+        ) -> Result<(), FaultError> {
+            for reference in refs {
+                self.fetch(vault, reference).await?;
+            }
+            Ok(())
+        }
+
+        async fn fetch_path(
+            &mut self,
+            vault: &dyn Vault,
+            root: Ref<Tree>,
+            dir: Option<&TreePath>,
+        ) -> Result<(), FaultError> {
+            self.fetch(vault, root).await?;
+            let Some(dir) = dir else {
+                return Ok(());
+            };
+            let mut current = root;
+            for segment in dir.segments() {
+                let next = {
+                    let Some(tree) = self.trees.get(&current) else {
+                        return Ok(());
+                    };
+                    tree.entries
+                        .iter()
+                        .find(|(name, _)| name.as_str() == segment)
+                        .and_then(|(_, node)| node.directory())
+                };
+                let Some(next) = next else {
+                    return Ok(());
+                };
+                self.fetch(vault, next).await?;
+                current = next;
+            }
+            Ok(())
+        }
+    }
+
+    impl TreeRead for VaultFetched {
+        type Error = MemoryError;
+
+        fn read_tree(&self, reference: Ref<Tree>) -> Result<Tree, Self::Error> {
+            self.trees.get(&reference).cloned().ok_or(MemoryError::Missing { digest: reference.digest() })
+        }
+    }
+
+    /// Walks up from `file_path` inside `root` in `vault` to find the nearest enclosing directory holding `Cargo.toml`.
+    pub async fn find_enclosing_crate_dir_in_vault(
+        vault: &dyn Vault,
+        root: Ref<Tree>,
+        file_path: &TreePath,
+    ) -> Result<Option<Str>, FaultError> {
+        let mut fetched = VaultFetched::new();
+        let mut dir = file_path.parent();
+        loop {
+            fetched.fetch_path(vault, root, dir.as_ref()).await?;
+            let manifest_path = match &dir {
+                Some(prefix) => TreePath::parse(&alloc::format!("{prefix}/Cargo.toml")).map_err(fault)?,
+                None => TreePath::parse("Cargo.toml").map_err(fault)?,
+            };
+            if let Some(Node::File(_) | Node::Executable(_)) = lookup(&fetched, root, &manifest_path).map_err(fault)? {
+                return Ok(Some(dir.map_or_else(Str::empty, |p| Str::copy_str(p.as_str()))));
+            }
+            match dir {
+                Some(current) => dir = current.parent(),
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// Compares `base` (`None` for a root commit with no parent) to `target` directly over a host [`Vault`], returning
+    /// changed paths and bounded unified line diffs.
+    pub async fn diff_trees_in_vault(
+        vault: &dyn Vault,
+        base: Option<Ref<Tree>>,
+        target: Ref<Tree>,
+        path: Option<&TreePath>,
+        include_patch: Option<bool>,
+        context_lines: Option<u32>,
+        max_patch_bytes: Option<u32>,
+    ) -> Result<DiffTreesOutput, FaultError> {
+        let include_patch = include_patch.unwrap_or(true);
+        let context_lines = context_lines.unwrap_or(DEFAULT_CONTEXT_LINES).min(MAX_CONTEXT_LINES);
+        let max_patch_bytes =
+            usize::try_from(max_patch_bytes.unwrap_or(DEFAULT_MAX_PATCH_BYTES).clamp(1, MAX_ALLOWED_PATCH_BYTES))
+                .unwrap_or(32 * 1024);
+
+        let changes = match base {
+            Some(base_tree) => collect_changes_vault(vault, base_tree, target, path).await?,
+            None => collect_root_changes_vault(vault, target, path).await?,
+        };
+        if changes.is_empty() {
+            return Ok(DiffTreesOutput { files: Vec::new(), truncated: false });
+        }
+        if !include_patch {
+            let files = changes.iter().map(summary_of).collect();
+            return Ok(DiffTreesOutput { files, truncated: false });
+        }
+
+        let mut files = Vec::with_capacity(changes.len());
+        let mut blobs: BTreeMap<Ref<Blob>, Blob> = BTreeMap::new();
+        let mut used_bytes = 0usize;
+        let mut truncated = false;
+        let mut index = 0usize;
+
+        while index < changes.len() {
+            let mut to_fetch: Vec<Ref<Blob>> = Vec::new();
+            let mut lookahead = index;
+            while lookahead < changes.len() && to_fetch.len() < BLOB_BATCH_SIZE {
+                let (old_ref, new_ref) = blob_pair(&changes[lookahead]);
+                for blob_ref in old_ref.into_iter().chain(new_ref) {
+                    if !blobs.contains_key(&blob_ref) && !to_fetch.contains(&blob_ref) {
+                        to_fetch.push(blob_ref);
+                    }
+                }
+                lookahead += 1;
+            }
+            for blob_ref in to_fetch {
+                let found = vault
+                    .read_artifact(blob_ref.digest())
+                    .await
+                    .map_err(|_| FaultError::new(text!("vault read error for {}", blob_ref.digest())))?;
+                let blob: Blob = decode_vault_entry(blob_ref.digest(), found)?;
+                blobs.insert(blob_ref, blob);
+            }
+
+            let batch_end = lookahead.max(index + 1);
+            for change in &changes[index..batch_end] {
+                let mut file = summary_of(change);
+                let (old_ref, new_ref) = blob_pair(change);
+                if old_ref.is_none() && new_ref.is_none() {
+                    files.push(file);
+                    continue;
+                }
+                let old_text = old_ref.map_or(Some(""), |blob_ref| blobs.get(&blob_ref).and_then(text_blob));
+                let new_text = new_ref.map_or(Some(""), |blob_ref| blobs.get(&blob_ref).and_then(text_blob));
+                let (Some(old_str), Some(new_str)) = (old_text, new_text) else {
+                    file.binary = true;
+                    files.push(file);
+                    continue;
+                };
+
+                if truncated {
+                    let (added_lines, removed_lines) = count_diff_lines(old_str, new_str);
+                    file.added_lines = added_lines;
+                    file.removed_lines = removed_lines;
+                    files.push(file);
+                    continue;
+                }
+
+                let diffed = unified_diff(old_str, new_str, context_lines);
+                file.added_lines = diffed.added_lines;
+                file.removed_lines = diffed.removed_lines;
+                if !diffed.patch.is_empty() {
+                    let remaining = max_patch_bytes.saturating_sub(used_bytes);
+                    if diffed.patch.len() <= remaining {
+                        used_bytes += diffed.patch.len();
+                        file.patch = Some(Str::from_owned(diffed.patch));
+                    } else if used_bytes == 0 {
+                        let trimmed = trim_at_line_boundary(&diffed.patch, max_patch_bytes);
+                        used_bytes = max_patch_bytes;
+                        file.patch = Some(Str::from_owned(trimmed));
+                        truncated = true;
+                    } else {
+                        truncated = true;
+                    }
+                }
+                files.push(file);
+            }
+
+            blobs.clear();
+            index = batch_end;
+        }
+
+        Ok(DiffTreesOutput { files, truncated })
+    }
+
+    async fn collect_root_changes_vault(
+        vault: &dyn Vault,
+        target: Ref<Tree>,
+        scope: Option<&TreePath>,
+    ) -> Result<Vec<TreeChange>, FaultError> {
+        let mut fetched = VaultFetched::new();
+        let mut out = Vec::new();
+        let Some(scope_path) = scope else {
+            walk_whole_vault(vault, &mut fetched, None, target, WholeSide::Added, &mut out).await?;
+            return Ok(out);
+        };
+        fetched.fetch_path(vault, target, scope_path.parent().as_ref()).await?;
+        let Some(node) = lookup(&fetched, target, scope_path).map_err(fault)? else {
+            return Ok(out);
+        };
+        out.push(TreeChange::Added { path: scope_path.clone(), node: node.clone() });
+        if let Node::Directory(dir) = node {
+            walk_whole_vault(vault, &mut fetched, Some(scope_path), dir, WholeSide::Added, &mut out).await?;
+        }
+        Ok(out)
+    }
+
+    async fn collect_changes_vault(
+        vault: &dyn Vault,
+        base: Ref<Tree>,
+        target: Ref<Tree>,
+        scope: Option<&TreePath>,
+    ) -> Result<Vec<TreeChange>, FaultError> {
+        if base == target {
+            return Ok(Vec::new());
+        }
+        let mut fetched = VaultFetched::new();
+        let Some(scope_path) = scope else {
+            let mut level = vec![Pending::Compare(base, target)];
+            while !level.is_empty() {
+                fetched.fetch_all(vault, level.iter().flat_map(Pending::trees)).await?;
+                let mut next = Vec::new();
+                for pending in level {
+                    pending.beneath(&fetched, &mut next).map_err(fault)?;
+                }
+                level = next;
+            }
+            return diff(&fetched, base, target).map_err(fault);
+        };
+
+        fetched.fetch_path(vault, base, scope_path.parent().as_ref()).await?;
+        fetched.fetch_path(vault, target, scope_path.parent().as_ref()).await?;
+        let base_node = lookup(&fetched, base, scope_path).map_err(fault)?;
+        let target_node = lookup(&fetched, target, scope_path).map_err(fault)?;
+
+        match (base_node, target_node) {
+            (None, None) => Ok(Vec::new()),
+            (Some(was), Some(is)) if was == is => Ok(Vec::new()),
+            (Some(Node::Directory(from)), Some(Node::Directory(to))) => {
+                let mut level = vec![Pending::Compare(from, to)];
+                while !level.is_empty() {
+                    fetched.fetch_all(vault, level.iter().flat_map(Pending::trees)).await?;
+                    let mut next = Vec::new();
+                    for pending in level {
+                        pending.beneath(&fetched, &mut next).map_err(fault)?;
+                    }
+                    level = next;
+                }
+                let sub_changes = diff(&fetched, from, to).map_err(fault)?;
+                prefix_changes(scope_path, sub_changes)
+            }
+            (was, is) => {
+                let mut out = Vec::new();
+                match (&was, &is) {
+                    (None, Some(node)) => out.push(TreeChange::Added { path: scope_path.clone(), node: node.clone() }),
+                    (Some(node), None) => {
+                        out.push(TreeChange::Removed { path: scope_path.clone(), node: node.clone() })
+                    }
+                    (Some(from), Some(to)) => {
+                        out.push(TreeChange::Modified { path: scope_path.clone(), from: from.clone(), to: to.clone() });
+                    }
+                    (None, None) => {}
+                }
+                if let Some(Node::Directory(dir)) = was {
+                    walk_whole_vault(vault, &mut fetched, Some(scope_path), dir, WholeSide::Removed, &mut out).await?;
+                }
+                if let Some(Node::Directory(dir)) = is {
+                    walk_whole_vault(vault, &mut fetched, Some(scope_path), dir, WholeSide::Added, &mut out).await?;
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    async fn walk_whole_vault(
+        vault: &dyn Vault,
+        fetched: &mut VaultFetched,
+        prefix: Option<&TreePath>,
+        root_dir: Ref<Tree>,
+        side: WholeSide,
+        out: &mut Vec<TreeChange>,
+    ) -> Result<(), FaultError> {
+        fetched.fetch(vault, root_dir).await?;
+        let mut level = vec![(prefix.cloned(), root_dir)];
+        let mut collected = Vec::new();
+        while !level.is_empty() {
+            let mut next = Vec::new();
+            for (dir_path, dir_ref) in level {
+                let tree = fetched.read_tree(dir_ref).map_err(fault)?;
+                for (name, node) in tree.entries {
+                    let entry_path = child::<MemoryError>(dir_path.as_ref(), &name).map_err(fault)?;
+                    if let Some(sub) = node.directory() {
+                        next.push((Some(entry_path.clone()), sub));
+                    }
+                    let change = match side {
+                        WholeSide::Added => TreeChange::Added { path: entry_path, node },
+                        WholeSide::Removed => TreeChange::Removed { path: entry_path, node },
+                    };
+                    collected.push(change);
+                }
+            }
+            if !next.is_empty() {
+                fetched.fetch_all(vault, next.iter().map(|(_, sub)| *sub)).await?;
+            }
+            level = next;
+        }
+        collected.sort_unstable_by(|left, right| left.path().cmp(right.path()));
+        out.extend(collected);
+        Ok(())
+    }
+}

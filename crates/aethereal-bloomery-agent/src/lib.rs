@@ -29,6 +29,8 @@ mod inbox;
 mod mail;
 #[cfg(feature = "actor")]
 pub mod manifest;
+#[cfg(feature = "actor")]
+mod proposal;
 
 pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, StageId};
 pub use vocab::{
@@ -47,9 +49,10 @@ pub use aethereal_tools::{ToolSheet, ToolSpec, Tooling, tools};
 pub use agent::{
     Agent, AgentActor, AgentBus, AgentBusConfig, AgentBusEvent, AgentGuest, AgentToolsSnapshot, BroadcastEvent,
     CompactSelf, DefaultAgent, DefaultAgentConfig, DeliverControl, DeliverEvent, DeliverIdentity, DeliverMail,
-    DeliverTimer, DeliverTurnDone, HibernateSelf, InterruptSelf, MAX_AGENT_TOOLS_PER_AGENT, OfferAgentTools,
-    PromptSelf, RESERVED_AGENT_TOOL_NAMES, ReadAgentTools, RegisterAgent, ReportStatus, ScheduleSelf, SendMail,
-    SetCodeSource, SpawnChild, SubscribeColonyBridge, ToolsEndpoint, WithdrawAgentTools, resolve_logical_path,
+    DeliverPatchVerified, DeliverTimer, DeliverTurnDone, HibernateSelf, InterruptSelf, MAX_AGENT_TOOLS_PER_AGENT,
+    OfferAgentTools, PromptSelf, RESERVED_AGENT_TOOL_NAMES, ReadAgentTools, RegisterAgent, ReportStatus, ScheduleSelf,
+    SendMail, SetCodeSource, SpawnChild, SubscribeColonyBridge, ToolsEndpoint, VerifyPatchProposal, WithdrawAgentTools,
+    resolve_logical_path,
 };
 #[cfg(feature = "actor")]
 pub use inbox::{
@@ -58,13 +61,19 @@ pub use inbox::{
 };
 #[cfg(feature = "actor")]
 pub use mail::{
-    AgentControl, AgentEvent, AgentIdentity, AgentLifetime, AgentMail, AgentStatus, AgentTimer, DataLink,
-    DataLinkPatch, InitialPrompt, MailAttachment, PromptRequest, SessionScope, SpawnAgentSpec, SupervisionScope,
-    TimerToken, TurnDone,
+    AgentControl, AgentEvent, AgentIdentity, AgentLifetime, AgentMail, AgentStatus, AgentTimer, CompactionPolicy,
+    DEFAULT_COMPACT_AFTER_TOKENS, DEFAULT_IDLE_HIBERNATE_SECONDS, DataLink, DataLinkPatch, InitialPrompt,
+    MailAttachment, MailPayload, PromptRequest, SessionScope, SpawnAgentSpec, SupervisionScope, TimerToken, TurnDone,
+    TurnOutcome,
 };
 #[cfg(feature = "actor")]
 pub use manifest::{
     declared_is_replaceable, declared_offers_tooling, declared_spawns_agent_actor, read_agent_manifest,
+};
+#[cfg(feature = "actor")]
+pub use proposal::{
+    AttentionDischarge, PatchProposal, PatchVerificationOutcome, PatchVerified, ProposalBase, ProposalBuildRef,
+    ProposalCrateTarget, ProposalTree,
 };
 
 /// Items named by [`agents!`], `#[agent]`, `agent::handles!`, and `agent::depends!` so agent crates need not import
@@ -93,6 +102,7 @@ macro_rules! agent_handles {
             $crate::AgentTimer,
             $crate::AgentControl,
             $crate::AgentIdentity,
+            $crate::PatchVerified,
             $($own,)*
         )
     };
@@ -236,6 +246,26 @@ macro_rules! impl_agent_handlers {
                     turn: &mut $crate::__private::Turn<'_, Self>,
                 ) -> ::core::result::Result<(), $crate::__private::Fault> {
                     $crate::agent::__handle_identity(self, identity, turn)
+                }
+            }
+
+            impl $crate::__private::Takes<$crate::PatchVerified> for $agent {
+                type From = $crate::__private::Anyone;
+            }
+
+            impl $crate::__private::Carries<$crate::PatchVerified> for $agent {
+                type Answers = ();
+            }
+
+            impl $crate::__private::Handles<$crate::PatchVerified> for $agent {
+                type Returns = ();
+
+                fn handle(
+                    &mut self,
+                    verified: $crate::PatchVerified,
+                    turn: &mut $crate::__private::Turn<'_, Self>,
+                ) -> ::core::result::Result<(), $crate::__private::Fault> {
+                    $crate::agent::__handle_patch_verified(self, verified, turn)
                 }
             }
         )+

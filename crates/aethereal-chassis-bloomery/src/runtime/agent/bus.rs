@@ -3,6 +3,8 @@
 
 #[path = "hotswap.rs"]
 mod hotswap;
+#[path = "verify.rs"]
+mod verify;
 
 use super::code::{
     CodeError, CompileFailureReport, DiagnosticAttachment, PromotionPlan, PromotionTarget, PromotionTargetRequest,
@@ -18,32 +20,33 @@ use super::roster::{
     AgentRecord, AgentRoster, EffortUpdate, EphemeralArchivePolicy, KnownGoodWasm, ModelSelection, ModelUpdate,
     ProviderConstraint, RootAgentSpec, RosterError, SelectedAgent,
 };
+use crate::runtime::queue::artifacts::BuildAnalyseStep;
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Ended, Fault, Held, Level, ProtocolRef, Reply, Sleep, Slept, Turn, actor, path,
 };
 use aethereal_bloomery_acp::{
-    AcpSessions, AgentToolsWorker, BindSessionColony, ColonyAgentEntry, ColonyAgentId, ColonyDispatcher,
-    ColonySessionScope, ColonySnapshot, ColonySupervisor, ColonyWorker, ParentActorPath, SessionColony,
-    UpdateColonySnapshot,
+    AcpSessions, AcpTurnTelemetry, AgentToolsWorker, BindSessionColony, ColonyAgentEntry, ColonyAgentId,
+    ColonyDispatcher, ColonySessionScope, ColonySnapshot, ColonySupervisor, ColonyWorker, ParentActorPath,
+    SessionColony, UpdateColonySnapshot,
 };
 use aethereal_bloomery_agent::{
     ACTIVE_AGENTS, AgentActor, AgentBus, AgentBusEvent, AgentControl, AgentEvent, AgentLifetime, AgentMail, AgentSet,
     AgentStatus, AutoTriagePolicy, BroadcastEvent, CodeSource, DataLinkPatch, DeliverControl, DeliverIdentity,
     DeliverMail, DeliverTimer, DeliverTurnDone, HumanInbox, InboxEntryId, InitialPrompt, MAX_AGENT_TOOLS_PER_AGENT,
     Patch, PatchId, PatchPreviewWasm, PatchReviewCard, PromptRequest, SessionScope, SpawnAgentSpec,
-    SubscribeColonyBridge, TimerToken, TurnDone, colony_human_path, declared_offers_tooling, is_human_actor_path,
-    logical_actor_path, read_agent_manifest,
+    SubscribeColonyBridge, TimerToken, TurnDone, TurnOutcome, colony_human_path, declared_offers_tooling,
+    is_human_actor_path, logical_actor_path, read_agent_manifest,
 };
 use aethereal_bloomery_agents::{
     HumanActor, HumanMailbox, MarkHumanInboxRead, ReadHumanActorInbox, RecordCircuitBreaker, RecordCompileError,
     RecordPatchEntry, ResolveHumanInboxEntry, ResolveHumanInboxPatch, SetHumanAutoTriage as HumanSetAutoTriage,
 };
-use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested};
+use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted};
 use aethereal_bloomery_journal::{
     Advanced, AgentId, ArtifactRead, Batch, Blob, EntriesRead, Entry, HeadMoved, HeadRef, Journal, Listen,
     ReadArtifact, ReadEntries, Ref, Seq, Symbol,
 };
-use aethereal_bloomery_llm::{AgentProfileName, ModelId, SessionId};
+use aethereal_bloomery_llm::{AgentProfileName, ModelId, SessionId, TurnCompleted, TurnStopReason};
 use aethereal_bloomery_stage::{
     ColonyDeskDirective, LoadPatch, StageBus, StageBusCommand, StageColonyAction, StageColonyAgent,
     StageColonySnapshot, StageColonySync, StageColonyTool, StageColonyToolResult, StageDeployedAgent, StageId,
@@ -55,7 +58,7 @@ use aethereal_data::{
 };
 use aethereal_library::{BytesPublished, BytesStaged, Defaulted, Defaults, Library, MadeModule, PublishBytes};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_tools::{Call, Called, Caller, Offered, Output, Table, ToolScope, ToolSheet, Tooling};
+use aethereal_tools::{Call, Called, Caller, Offered, Output, Sheets, Table, ToolScope, ToolSheet, Tooling, Tools};
 use core::time::Duration;
 pub use hotswap::ActiveActorTarget;
 use hotswap::{
@@ -63,6 +66,9 @@ use hotswap::{
     LiveAgentActor, LiveHumanActor, PendingReactiveSwap, PendingRespawn, RequestedBuildRecord, SwapSlot, TreeCrateKey,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use verify::{
+    DetectCrateCtx, DetectCrateDirDone, PendingVerification, VerifyPatchCtx, VerifyPatchJobDone, VerifyToolsListCtx,
+};
 
 /// Page size when scanning `Journal` entries for `ACTIVE_AGENTS` head moves, builds, and subscribed events.
 const HEAD_SCAN_PAGE_ENTRIES: u32 = 256;
@@ -140,13 +146,15 @@ pub struct PublishingAgentModule {
 #[kind(name = "bloomery.agent_bridge.reading_human_inbox")]
 pub struct ReadingHumanInbox;
 
-/// Ask context for a direct `0`-token `/` tool invocation dispatched from Desk through `StageBus`.
+/// Ask context unifying `Answered<Called>` replies on [`AgentBridge`] (direct `/` tool calls and patch-verification
+/// Sabi build tool calls).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.direct_tool_call")]
-pub struct DirectToolCallContext {
-    agent_id: AgentId,
-    tool_name: Str,
-    output: Output,
+pub enum BridgeToolCallContext {
+    /// Direct `0`-token `/` tool invocation dispatched from Desk through `StageBus`.
+    Direct { agent_id: AgentId, tool_name: Str, output: Output },
+    /// `plan_crate_graph` or `request_build` call made while verifying an unbuilt `PatchProposal`.
+    VerifyBuild { verify_id: u64 },
 }
 
 /// Continuation for non-blocking [`Sleep`] timers managed by [`AgentBridge`].
@@ -542,7 +550,13 @@ pub struct AgentBridge {
     published_kinds: BTreeMap<KindName, Ref<Blob>>,
     requested_builds: BTreeMap<Seq, RequestedBuildRecord>,
     completed_by_tree: BTreeMap<TreeCrateKey, CompletedBuildRecord>,
+    completed_by_seq: BTreeMap<Seq, CompletedBuildRecord>,
     failed_builds: BTreeMap<Seq, FailedBuildRecord>,
+    analyse_steps: aethereal_data::Ephemeral<BTreeMap<Seq, BuildAnalyseStep>>,
+    pending_verifications: BTreeMap<u64, PendingVerification>,
+    next_verify_id: u64,
+    latest_turn_tokens: BTreeMap<SessionId, u64>,
+    initial_scan_completed: bool,
     branch_commits: BTreeMap<Symbol, Ref<Commit>>,
     commit_trees: BTreeMap<Ref<Commit>, Ref<Tree>>,
     branch_trees: BTreeMap<Symbol, Ref<Tree>>,
@@ -559,11 +573,11 @@ pub struct AgentBridge {
 }
 
 impl AgentBridge {
-    fn now_millis(turn: &Turn<'_, Self>) -> u64 {
+    pub(super) fn now_millis(turn: &Turn<'_, Self>) -> u64 {
         turn.now().nanos() / 1_000_000
     }
 
-    fn alloc_patch_id(&mut self) -> PatchId {
+    pub(super) fn alloc_patch_id(&mut self) -> PatchId {
         let id = self.next_patch_id;
         self.next_patch_id = id.next();
         id
@@ -929,7 +943,12 @@ impl AgentBridge {
         Ok(paused)
     }
 
-    fn ingest_journal_entry(&mut self, entry: &Entry, commits_to_read: &mut Vec<Ref<Commit>>) -> bool {
+    fn ingest_journal_entry(
+        &mut self,
+        entry: &Entry,
+        commits_to_read: &mut Vec<Ref<Commit>>,
+        live_turns: &mut Vec<TurnCompleted>,
+    ) -> bool {
         self.loader.scanned_seq = entry.seq;
         let mut reactive_changed = false;
         let empty = BTreeMap::new();
@@ -957,18 +976,23 @@ impl AgentBridge {
                 self.requested_builds
                     .insert(entry.seq, RequestedBuildRecord { tree: requested.tree, target: requested.target });
             })
+            .on(|step: StepCompleted| {
+                if step.stage == BuildStage::Analyse {
+                    self.analyse_steps
+                        .insert(step.build, BuildAnalyseStep { result: step.result, staged: step.staged });
+                }
+            })
             .on(|completed: BuildCompleted| {
                 if let Some(requested) = self.requested_builds.get(&completed.build) {
+                    let record = CompletedBuildRecord {
+                        build: completed.build,
+                        tree: requested.tree,
+                        target: completed.target.clone(),
+                        wasm: completed.wasm,
+                    };
                     let key = TreeCrateKey::new(requested.tree, completed.target.as_str());
-                    self.completed_by_tree.insert(
-                        key,
-                        CompletedBuildRecord {
-                            build: completed.build,
-                            tree: requested.tree,
-                            target: completed.target,
-                            wasm: completed.wasm,
-                        },
-                    );
+                    self.completed_by_seq.insert(completed.build, record.clone());
+                    self.completed_by_tree.insert(key, record);
                     reactive_changed = true;
                 }
             })
@@ -981,8 +1005,37 @@ impl AgentBridge {
                         detail: failed.detail,
                     },
                 );
+                reactive_changed = true;
+            })
+            .on(|completed: TurnCompleted| {
+                if self.initial_scan_completed {
+                    live_turns.push(completed);
+                }
+            })
+            .on(|telemetry: AcpTurnTelemetry| {
+                if let Some(usage) = telemetry.usage {
+                    let context_tokens = usage.total_tokens.max(
+                        usage
+                            .input_tokens
+                            .saturating_add(usage.cached_read_tokens)
+                            .saturating_add(usage.cached_write_tokens)
+                            .saturating_add(usage.output_tokens),
+                    );
+                    self.latest_turn_tokens.insert(telemetry.session, context_tokens);
+                }
             });
         reactive_changed
+    }
+
+    fn push_all_live_identities(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let ids: Vec<AgentId> = self.roster.iter().filter(|r| r.is_active()).map(|r| r.agent_id).collect();
+        for id in ids {
+            if let Some(record) = self.roster.get(id) {
+                let identity = self.identity_for(id);
+                turn.to(path::<AgentBus>(())).send(&DeliverIdentity { target: record.actor_path.clone(), identity })?;
+            }
+        }
+        Ok(())
     }
 
     fn dispatch_subscribed_journal_event(&self, entry: &Entry, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -994,7 +1047,7 @@ impl AgentBridge {
         Ok(())
     }
 
-    fn start_head_scan(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn start_head_scan(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.loader.scanning_heads {
             return Ok(());
         }
@@ -1159,14 +1212,15 @@ impl AgentBridge {
             return Ok(());
         };
         let call = Call { tool: tool_name.clone(), input, caller: Caller::Owner };
-        turn.to(offered.worker).ask(&call, &DirectToolCallContext { agent_id, tool_name, output: sheet.output })?;
+        turn.to(offered.worker)
+            .ask(&call, &BridgeToolCallContext::Direct { agent_id, tool_name, output: sheet.output })?;
         Ok(())
     }
 }
 
 #[actor(
     parent = Anywhere,
-    depends(AgentBus, Journal, Library, AcpSessions, StageBus),
+    depends(AgentBus, Journal, Library, AcpSessions, StageBus, Tools),
     spawns(AgentActor, HumanMailbox)
 )]
 impl AgentBridge {
@@ -1210,7 +1264,13 @@ impl AgentBridge {
             published_kinds: BTreeMap::new(),
             requested_builds: BTreeMap::new(),
             completed_by_tree: BTreeMap::new(),
+            completed_by_seq: BTreeMap::new(),
             failed_builds: BTreeMap::new(),
+            analyse_steps: aethereal_data::Ephemeral::default(),
+            pending_verifications: BTreeMap::new(),
+            next_verify_id: 1,
+            latest_turn_tokens: BTreeMap::new(),
+            initial_scan_completed: false,
             branch_commits: BTreeMap::new(),
             commit_trees: BTreeMap::new(),
             branch_trees: BTreeMap::new(),
@@ -1390,6 +1450,7 @@ impl AgentBridge {
                         })?;
                     }
                 }
+                self.push_identity_and_children(cmd.agent_id, turn)?;
                 Ok(UpdateAgentModelResult::Updated)
             }
             Err(error) => Ok(UpdateAgentModelResult::Refused { error }),
@@ -1789,6 +1850,7 @@ impl AgentBridge {
                 if let Some(seconds) = idle_hibernate_seconds {
                     self.compaction.default_policy.idle_hibernate_seconds = seconds;
                 }
+                self.push_all_live_identities(turn)?;
                 self.publish_colony_snapshot(turn)?;
             }
         }
@@ -2007,6 +2069,9 @@ impl AgentBridge {
                 self.start_head_scan(turn)?;
                 self.reconcile_all_agents(turn)
             }
+            AgentBusEvent::VerifyPatchRequested { actor, request_id, sender, proposal } => {
+                self.start_patch_verification(actor, request_id, sender, *proposal, turn)
+            }
             AgentBusEvent::ToolsRefused { actor, reason } => {
                 turn.log(Level::Warn, format_args!("agent `{actor}` tool offer refused by AgentBus: {reason}"));
                 Ok(())
@@ -2050,9 +2115,10 @@ impl AgentBridge {
         let mut budget = Budget::new(AGENT_JOURNAL_DECODE_BUDGET_BYTES);
         let entries: Vec<Entry> = from_bytes(turn.read(&entries_blob), &mut budget).unwrap_or_default();
         let mut commits_to_read = Vec::new();
+        let mut live_turns = Vec::new();
         let mut reactive_changed = false;
         for entry in &entries {
-            if self.ingest_journal_entry(entry, &mut commits_to_read) {
+            if self.ingest_journal_entry(entry, &mut commits_to_read, &mut live_turns) {
                 reactive_changed = true;
             }
             self.dispatch_subscribed_journal_event(entry, turn)?;
@@ -2061,13 +2127,35 @@ impl AgentBridge {
             turn.to(path::<Journal>(()))
                 .ask(&ReadArtifact { digest: commit.digest() }, &ReadingAgents::BranchCommit { commit })?;
         }
+        for completed in live_turns {
+            if let Some(record) = self.roster.iter().find(|r| r.session.matches(&completed.session)) {
+                let context_tokens = self.latest_turn_tokens.get(&completed.session).copied().unwrap_or(0);
+                let outcome = match completed.stop_reason {
+                    TurnStopReason::EndTurn | TurnStopReason::MaxTokens | TurnStopReason::MaxTurns => {
+                        TurnOutcome::Completed
+                    }
+                    TurnStopReason::Refusal => TurnOutcome::Failed,
+                };
+                let done = TurnDone {
+                    session: aethereal_bloomery_journal::AgentSessionId::new(record.agent_id, 1),
+                    outcome,
+                    context_tokens,
+                    context_limit_tokens: 0,
+                    summary: completed.assistant_text,
+                    attachments: Vec::new(),
+                };
+                turn.to(path::<AgentBus>(())).send(&DeliverTurnDone { target: record.actor_path.clone(), done })?;
+            }
+        }
 
         if self.loader.scanned_seq < head && !entries.is_empty() {
             return self.start_head_scan(turn);
         }
+        self.initial_scan_completed = true;
 
         self.maybe_load_agent_set(turn)?;
         if reactive_changed {
+            self.resume_pending_verifications_for_builds(turn)?;
             self.reconcile_all_agents(turn)?;
         }
         Ok(())
@@ -2320,37 +2408,43 @@ impl AgentBridge {
         Ok(())
     }
 
-    /// Delivers the answer of a direct `0`-token `/` tool call back to `Desk` through `StageBus`.
+    /// Delivers `Answered<Called>` replies for direct `0`-token `/` tool calls and patch-verification build tools.
     #[answer]
-    #[allow(clippy::unused_self, reason = "actor answer handler takes &mut self")]
     fn on_direct_tool_called(
         &mut self,
-        (answered, ctx): (Answered<Called>, DirectToolCallContext),
+        (answered, ctx): (Answered<Called>, BridgeToolCallContext),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let (succeeded, output) = match answered {
-            Answered::Yes(Called::Output(bytes)) => match &ctx.output {
-                Output::Value(schema) | Output::ValueOrImage(schema) => {
-                    let raw = turn.read(&bytes);
-                    match to_json(schema, raw, &mut Budget::new(1 << 20)) {
-                        Ok(json) => (true, Str::from_owned(json)),
-                        Err(error) => (false, text!("Output decode failed: {error}")),
-                    }
-                }
-                Output::Json | Output::JsonOrImage => {
-                    let raw = turn.read(&bytes);
-                    (true, Str::copy_str(&String::from_utf8_lossy(raw)))
-                }
-                Output::Image => (true, Str::from_static("<image output>")),
-            },
-            Answered::Yes(Called::Image { text, .. }) => (true, text),
-            Answered::Yes(Called::Refused(reason)) => (false, reason),
-            Answered::No(why) => (false, text!("Tool call did not answer: {why:?}")),
-        };
-        let result = StageColonyToolResult { agent_id: ctx.agent_id, tool_name: ctx.tool_name, succeeded, output };
-        turn.to(path::<StageBus>(()))
-            .send(&StageBusCommand::ColonyDirective(ColonyDeskDirective::ToolResult(result)))?;
-        Ok(())
+        match ctx {
+            BridgeToolCallContext::Direct { agent_id, tool_name, output: output_kind } => {
+                let (succeeded, output) = match answered {
+                    Answered::Yes(Called::Output(bytes)) => match &output_kind {
+                        Output::Value(schema) | Output::ValueOrImage(schema) => {
+                            let raw = turn.read(&bytes);
+                            match to_json(schema, raw, &mut Budget::new(1 << 20)) {
+                                Ok(json) => (true, Str::from_owned(json)),
+                                Err(error) => (false, text!("Output decode failed: {error}")),
+                            }
+                        }
+                        Output::Json | Output::JsonOrImage => {
+                            let raw = turn.read(&bytes);
+                            (true, Str::copy_str(&String::from_utf8_lossy(raw)))
+                        }
+                        Output::Image => (true, Str::from_static("<image output>")),
+                    },
+                    Answered::Yes(Called::Image { text, .. }) => (true, text),
+                    Answered::Yes(Called::Refused(reason)) => (false, reason),
+                    Answered::No(why) => (false, text!("Tool call did not answer: {why:?}")),
+                };
+                let result = StageColonyToolResult { agent_id, tool_name, succeeded, output };
+                turn.to(path::<StageBus>(()))
+                    .send(&StageBusCommand::ColonyDirective(ColonyDeskDirective::ToolResult(result)))?;
+                Ok(())
+            }
+            BridgeToolCallContext::VerifyBuild { verify_id } => {
+                self.on_verify_build_tool_answered(verify_id, answered, turn)
+            }
+        }
     }
 
     /// Initiates same-slot ADR-0076 respawn once `Library::StageBytes` finishes staging a branch `.wasm` candidate.
@@ -2361,6 +2455,33 @@ impl AgentBridge {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.finish_reactive_swap_staged(swap_id, answered, turn)
+    }
+
+    #[answer]
+    fn on_detect_crate_dir(
+        &mut self,
+        (answered, DetectCrateCtx { verify_id }): (Answered<DetectCrateDirDone>, DetectCrateCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_detect_crate_done(verify_id, answered, turn)
+    }
+
+    #[answer]
+    fn on_verify_tools_listed_answer(
+        &mut self,
+        (answered, VerifyToolsListCtx { verify_id }): (Answered<Sheets>, VerifyToolsListCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_verify_tools_listed(verify_id, answered, turn)
+    }
+
+    #[answer]
+    fn on_verify_patch_job_answer(
+        &mut self,
+        (answered, VerifyPatchCtx { verify_id }): (Answered<VerifyPatchJobDone>, VerifyPatchCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_verify_patch_job_done(verify_id, answered, turn)
     }
 }
 

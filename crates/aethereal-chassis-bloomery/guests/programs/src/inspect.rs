@@ -49,7 +49,7 @@ pub enum InspectTarget {
     },
     /// Observe an unpromoted Sabi build's `.wasm` in a temporary offscreen sandbox (auto-closed on return).
     Build {
-        /// Completed Sabi build sequence number returned by `submit_patch`.
+        /// Completed Sabi build sequence number returned by `build`.
         build: Seq,
         /// Actor kind name exported by the build's `.wasm` module (e.g. `bloomery.pong`, `bloomery.desk`).
         kind: KindName,

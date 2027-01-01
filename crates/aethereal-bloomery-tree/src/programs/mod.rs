@@ -27,6 +27,8 @@ mod tests;
 
 pub use branch::BranchName;
 pub use diff::{ChangeStatus, DiffFile, DiffTrees, DiffTreesInput, DiffTreesOutput, diff_trees_in};
+#[cfg(feature = "vault")]
+pub use diff::{diff_trees_in_vault, find_enclosing_crate_dir_in_vault};
 pub use directory::DirectoryPath;
 #[cfg(feature = "vault")]
 pub use edit::edit_files_in_vault;

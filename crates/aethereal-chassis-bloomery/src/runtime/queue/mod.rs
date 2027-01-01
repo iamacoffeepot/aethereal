@@ -8,12 +8,12 @@
 mod actions;
 mod agents;
 mod append;
-mod artifacts;
+pub(crate) mod artifacts;
 mod diff;
 mod fold;
 mod journal;
 mod review;
-mod sabi;
+pub(crate) mod sabi;
 
 pub use actions::resolve_stage_pin_layer;
 pub use fold::truncate_utf8;
@@ -41,21 +41,21 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_llm::{SessionCancelled, SessionId};
 use aethereal_bloomery_programs::{
-    AgentSnapshotList, AgentSpawned, AgentTranscript, CheckSteeringCadence, DeployPin, EnqueuePatch,
-    EvaluateBuildSteering, ListAgents, ReadAgentTranscript, SpawnAgent, SteeringCadenceChecked,
+    AgentSnapshotList, AgentSpawned, AgentTranscript, CheckSteeringCadence, DeployPin, EvaluateBuildSteering,
+    ListAgents, ReadAgentTranscript, SpawnAgent, SteeringCadenceChecked,
 };
-use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
+use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_bloomery_stage::{
     AttachReviewCard, DomainReviewAttached, ProjectRosterChanged, QueuedPatch, ReviewCardAttached,
     StageAgentRuntimeSettings, StageBus, StageQueueAction, StageToolWorker, StageToolsChanged, SteeringCadence,
-    SubscribeAllStageTools, SubscribeQueueBridge, WorkerJob,
+    SubscribeAllStageTools, SubscribeQueueBridge, VerifiedPatchRegistration, WorkerJob,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentPatchClosed, AgentPatchLinked, AgentPinned,
-    AgentPrompted, AgentRenamed, AgentRescoped, AgentRosterChanged, AgentView, BranchQuery, BranchView, StagePinned,
+    AgentPrompted, AgentRenamed, AgentRescoped, AgentRosterChanged, AgentView, StagePinned,
 };
-use aethereal_data::{Bound, Ephemeral, Plain, Str, text};
+use aethereal_data::{Bound, Ephemeral, Plain, Str};
 use aethereal_tools::{Called, Sheets, Tools, tools};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -74,8 +74,6 @@ pub struct QueueBridgeConfig;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue_bridge.view_check")]
 pub enum ViewCheck {
-    /// Checking `BranchView` for `engine/main` during `enqueue_patch`.
-    Branches { call: u64 },
     /// Reading `BuildView` deployment baseline before entering Live Preview.
     Baseline,
 }
@@ -84,7 +82,6 @@ pub enum ViewCheck {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue_bridge.artifact_context")]
 pub enum ArtifactContext {
-    Commit { call: u64 },
     AnalyseResult { call: u64 },
     OutputBlob { call: u64, slot: SabiOutputSlot },
     ReviewAudio { blob: Ref<Blob> },
@@ -151,45 +148,17 @@ pub enum PendingJournalEvent {
     },
 }
 
-/// Pending `enqueue_patch` tool call held while `QueueBridge` queries `BranchView` and `Journal`.
-/// Maximum commit-graph ancestry hops walked when checking whether a queued patch descends from `engine/main`.
-const MAX_ANCESTRY_HOPS: u32 = 64;
-
+/// Pending `evaluate_build_steering` tool call held while `QueueBridge` reads `BuildStage::Analyse` artifacts.
 #[derive(Bound)]
 #[kind(name = "bloomery.queue_bridge.pending_enqueue")]
-pub enum PendingEnqueue {
-    CheckingBranches {
-        held: Held<Called>,
-        request: EnqueuePatch,
-    },
-    ReadingCommit {
-        held: Held<Called>,
-        request: EnqueuePatch,
-        main_commit: Option<Ref<Commit>>,
-        base_tree: Option<Ref<Tree>>,
-        ancestors: Vec<Ref<Commit>>,
-        frontier: Vec<Ref<Commit>>,
-        hops_left: u32,
-    },
-    LoadingEnqueueArtifacts {
-        held: Held<Called>,
-        request: EnqueuePatch,
-        parents: Vec<Ref<Commit>>,
-        base_tree: Option<Ref<Tree>>,
-        clean: bool,
-    },
-    LoadingSteerArtifacts {
-        held: Held<Called>,
-        request: EvaluateBuildSteering,
-    },
+pub enum PendingSteerCheck {
+    LoadingSteerArtifacts { held: Held<Called>, request: EvaluateBuildSteering },
 }
 
-impl PendingEnqueue {
-    fn build_seq(&self) -> Option<Seq> {
+impl PendingSteerCheck {
+    const fn build_seq(&self) -> Seq {
         match self {
-            Self::LoadingEnqueueArtifacts { request, .. } => Some(request.build),
-            Self::LoadingSteerArtifacts { request, .. } => Some(request.build),
-            Self::CheckingBranches { .. } | Self::ReadingCommit { .. } => None,
+            Self::LoadingSteerArtifacts { request, .. } => request.build,
         }
     }
 }
@@ -318,7 +287,7 @@ pub struct QueueBridge {
     next_call: u64,
     next_worker_id: u64,
     next_patch_id: u64,
-    calls: BTreeMap<u64, PendingEnqueue>,
+    calls: BTreeMap<u64, PendingSteerCheck>,
     /// The calls, by their keys in `calls`, that wait for the log to be folded as far as their build's analysis.
     analyses_awaited: Vec<u64>,
     main_commit: MainCommitHead,
@@ -374,18 +343,14 @@ impl QueueBridge {
         })
     }
 
-    #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn enqueue_patch(&mut self, request: EnqueuePatch, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let Ok(query) = turn.put(to_bare(&BranchQuery::All)?) else {
-            return Ok(Reply::Now(Called::Refused(text!("the engine had no room to hold the branch query"))));
-        };
-        let id = self.alloc_call_id();
-        turn.to(path::<Reactors>(()))
-            .ask(&QueryView { view: BranchView::NAME, query }, &ViewCheck::Branches { call: id })?;
-        let (held, later) = turn.hold();
-        self.calls.insert(id, PendingEnqueue::CheckingBranches { held, request });
-
-        Ok(Reply::Later(later))
+    /// Registers a receiver-verified patch record directly (host/test entry point; not offered as an agent tool).
+    #[tell]
+    fn register_verified_patch(
+        &mut self,
+        registration: VerifiedPatchRegistration,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_register_verified_patch(registration, turn)
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
@@ -406,7 +371,7 @@ impl QueueBridge {
         let id = self.alloc_call_id();
         let (held, later) = turn.hold();
         let build = request.build;
-        self.begin_build_artifact_load(id, build, PendingEnqueue::LoadingSteerArtifacts { held, request }, turn)?;
+        self.begin_build_artifact_load(id, build, PendingSteerCheck::LoadingSteerArtifacts { held, request }, turn)?;
 
         Ok(Reply::Later(later))
     }

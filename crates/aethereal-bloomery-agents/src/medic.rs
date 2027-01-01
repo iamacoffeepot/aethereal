@@ -375,13 +375,13 @@ impl BuildMedic {
 
     #[agent]
     fn on_turn_done(&mut self, done: TurnDone, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let status = if done.succeeded {
+        let status = if done.succeeded() {
             AgentStatus::Resting
         } else {
             AgentStatus::Error
         };
         agent::report_status(turn, status, done.summary.clone())?;
-        if done.succeeded && !done.summary.is_empty() {
+        if done.succeeded() && !done.summary.is_empty() {
             let human_path = colony_human_path(turn.path());
             let mut mail = AgentMail::new(turn.path().clone(), done.summary);
             mail.attachments = done.attachments;

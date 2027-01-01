@@ -9,12 +9,61 @@
 use crate::medic::{BuildMedic, BuildMedicConfig};
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Turn, Upgrades, actor};
 use aethereal_bloomery_agent::{
-    AgentActor, AgentControl, AgentEvent, AgentIdentity, AgentMail, AgentStatus, CodeSource, HeadRef, MailAttachment,
-    PromptRequest, TimerToken, TurnDone, agent,
+    AgentActor, AgentControl, AgentEvent, AgentIdentity, AgentMail, AgentStatus, CodeSource, CompactionPolicy, HeadRef,
+    MailAttachment, PatchProposal, PromptRequest, TimerToken, TurnDone, agent, colony_human_path, colony_supervisor,
 };
 use aethereal_bloomery_journal::Seq;
 use aethereal_data::{ActorPath, Kind, KindName, PathSegment, Plain, Str, text};
 use aethereal_tools::{Caller, ToolError, ToolSpec, tools};
+
+/// Base token offset reserving internal idle-hibernation timer tokens away from user-scheduled timer tokens.
+const IDLE_HIBERNATE_TIMER_BASE: u64 = 0x4944_4c45_0000_0000;
+
+/// Source of [`DefaultAgent`]'s active compaction and idle-hibernation policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.policy_source")]
+pub enum PolicySource {
+    /// Inherit the host's `(provider, model)` defaults delivered through [`AgentIdentity`].
+    #[default]
+    HostDefault,
+    /// Explicitly overridden in actor configuration or via `set_compaction_policy`.
+    Custom,
+}
+
+/// Optional compaction/idle policy override supplied in [`DefaultAgentConfig`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.policy_override")]
+pub enum PolicyOverride {
+    /// Use the host `(provider, model)` defaults delivered in [`AgentIdentity`].
+    #[default]
+    InheritFromHost,
+    /// Pin an explicit actor-owned compaction and idle-hibernation policy.
+    Custom(CompactionPolicy),
+}
+
+/// Armed state of [`DefaultAgent`]'s programmable idle-hibernation timer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.idle_timer_state")]
+pub enum IdleTimerState {
+    /// No idle hibernation timer is currently armed.
+    #[default]
+    Inactive,
+    /// Idle hibernation timer armed for activity generation `generation` under `token`.
+    Armed { generation: u64, token: TimerToken },
+}
+
+/// Target reviewer selector for [`DefaultAgent`]'s session-local, `Caller`-guarded `send_patch` tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.patch_reviewer")]
+pub enum PatchReviewer {
+    /// Route to this agent's direct supervising parent (when nested) or to `.../human` (when a root agent).
+    #[default]
+    DefaultSupervisor,
+    /// Route directly to `.../human`.
+    Human,
+    /// Route to an explicit logical or concrete reviewer [`ActorPath`].
+    Path(ActorPath),
+}
 
 /// Startup configuration for [`DefaultAgent`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
@@ -24,6 +73,8 @@ pub struct DefaultAgentConfig {
     pub note: Str,
     /// When `true`, handles simple `"ping"` mail at `0` LLM tokens with a `"pong"` reply instead of waking the cortex.
     pub auto_reply_enabled: bool,
+    /// Optional explicit compaction and idle-hibernation policy overriding host `(provider, model)` defaults.
+    pub policy: PolicyOverride,
 }
 
 /// Typed build notification handled by [`DefaultAgent::on_build_event`] at `0` LLM tokens.
@@ -71,6 +122,12 @@ pub struct ReadSelfStateOut {
     pub paused: bool,
     /// Current live code source requested by this agent (`Inherit` or `Branch(HeadRef)`).
     pub code_source: CodeSource,
+    /// Active compaction and idle-hibernation policy owned by this actor.
+    pub policy: CompactionPolicy,
+    /// Number of transcript compactions triggered by this actor.
+    pub compaction_count: u32,
+    /// Number of idle hibernations triggered by this actor.
+    pub hibernation_count: u32,
 }
 
 /// Tri-state update for [`DefaultAgent`]'s built-in `0`-token `"ping"` -> `"pong"` reflex.
@@ -175,6 +232,60 @@ pub struct SendMailOut {
     pub to: ActorPath,
 }
 
+/// Input payload for [`DefaultAgent`]'s session-local, `Caller`-guarded `send_patch` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
+#[kind(name = "bloomery.agents.send_patch_in")]
+#[tool(
+    name = "send_patch",
+    output = SendPatchOut,
+    doc = "Sends a typed `PatchProposal` via colony mail to a reviewer actor (`DefaultSupervisor` routes to this \
+           agent's direct parent or `.../human`, `Human` routes to `.../human`, or `{\"Path\": ...}` targets an \
+           explicit reviewer `ActorPath`). Receiver-side verification checks the `(tree, crate)` Sabi build, \
+           computes unified diff and Sabi evidence, and either delivers an enriched `Patch` into the reviewer's \
+           inbox or bounces compile diagnostics back at 0 tokens. Authorized strictly for the host owner, this \
+           agent's own ACP session, or its direct supervising parent.",
+)]
+pub struct SendPatchIn {
+    /// Target reviewer (`DefaultSupervisor`, `Human`, or explicit `Path(ActorPath)`).
+    pub reviewer: PatchReviewer,
+    /// Typed patch proposal to mail for receiver-owned verification.
+    pub proposal: PatchProposal,
+}
+
+/// Output payload returned by [`DefaultAgent`]'s `send_patch` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.send_patch_out")]
+pub struct SendPatchOut {
+    /// Logical [`ActorPath`] of the reviewer actor that received the `PatchProposal`.
+    pub reviewer: ActorPath,
+    /// Source branch carried by the sent proposal.
+    pub branch: HeadRef,
+}
+
+/// Input payload for [`DefaultAgent`]'s session-local, `Caller`-guarded `set_compaction_policy` tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
+#[kind(name = "bloomery.agents.set_compaction_policy_in")]
+#[tool(
+    name = "set_compaction_policy",
+    output = SetCompactionPolicyOut,
+    doc = "Updates this agent's own compaction token threshold and idle-hibernation timeout policy in Rust. \
+           Authorized strictly for the host owner, this agent's own ACP session, or its direct supervising parent.",
+)]
+pub struct SetCompactionPolicyIn {
+    /// Explicit policy to pin, or `InheritFromHost` to follow host `(provider, model)` defaults.
+    pub policy: PolicyOverride,
+}
+
+/// Output payload returned by [`DefaultAgent`]'s `set_compaction_policy` tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.set_compaction_policy_out")]
+pub struct SetCompactionPolicyOut {
+    /// Active compaction and idle-hibernation policy after the update.
+    pub policy: CompactionPolicy,
+    /// Whether the policy now tracks host defaults or a custom override.
+    pub source: PolicySource,
+}
+
 /// Startup configuration selector for [`DefaultAgent`]'s `spawn_child` tool.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agents.child_spawn_config")]
@@ -262,6 +373,18 @@ pub struct DefaultAgent {
     paused: bool,
     identity: IdentityBinding,
     code_source: CodeSource,
+    #[upgrade(default = CompactionPolicy::default())]
+    policy: CompactionPolicy,
+    #[upgrade(default = PolicySource::HostDefault)]
+    policy_source: PolicySource,
+    #[upgrade(default = 0)]
+    idle_generation: u64,
+    #[upgrade(default = IdleTimerState::Inactive)]
+    idle_timer: IdleTimerState,
+    #[upgrade(default = 0)]
+    compaction_count: u32,
+    #[upgrade(default = 0)]
+    hibernation_count: u32,
 }
 
 impl DefaultAgent {
@@ -330,19 +453,58 @@ impl DefaultAgent {
         }
     }
 
+    /// Active compaction and idle-hibernation policy owned by this actor.
+    #[must_use]
+    pub const fn policy(&self) -> CompactionPolicy {
+        self.policy
+    }
+
+    /// Number of transcript compactions triggered by this actor.
+    #[must_use]
+    pub const fn compaction_count(&self) -> u32 {
+        self.compaction_count
+    }
+
+    /// Number of idle hibernations triggered by this actor.
+    #[must_use]
+    pub const fn hibernation_count(&self) -> u32 {
+        self.hibernation_count
+    }
+
     fn sender_logical_path(&self, turn: &Turn<'_, Self>) -> ActorPath {
         match &self.identity {
             IdentityBinding::Bound(identity) => identity.path.clone(),
             IdentityBinding::Unbound => turn.path().clone(),
         }
     }
+
+    fn resolve_patch_reviewer(&self, reviewer: PatchReviewer, turn: &Turn<'_, Self>) -> ActorPath {
+        let sender = self.sender_logical_path(turn);
+        match reviewer {
+            PatchReviewer::Path(path) => path,
+            PatchReviewer::Human => colony_human_path(&sender),
+            PatchReviewer::DefaultSupervisor => {
+                let supervisor = colony_supervisor(&sender);
+                match sender.parent() {
+                    Some(parent) if parent != supervisor => parent,
+                    _ => colony_human_path(&sender),
+                }
+            }
+        }
+    }
+
+    fn disarm_idle_timer(&mut self) {
+        self.idle_generation = self.idle_generation.saturating_add(1);
+        self.idle_timer = IdleTimerState::Inactive;
+    }
 }
 
 #[aethereal_bloomery_agent::agent(
     label = "DefaultAgent",
     prompt = "Help the human build, verify, and evolve Bloomery stages or agents. Read your own source file from \
-              [Self: ...], edit it on your `code_branch`, compile with `build`, then call your native session-local \
-              `set_code_source` tool to run on your branch or revert to `Inherit`.",
+              [Self: ...], edit on your branch, compile via `build`, call your session-local `set_code_source` tool \
+              to preview live on your branch, and send a typed `PatchProposal` via your session-local `send_patch` \
+              tool for receiver-side verification and review.",
     bundle = false
 )]
 #[tools]
@@ -351,6 +513,10 @@ impl DefaultAgent {
     fn begin(config: DefaultAgentConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         agent::begin(turn)?;
         agent::offer_tools(turn, Self::tool_sheets(), turn.me().protocol())?;
+        let (policy, policy_source) = match config.policy {
+            PolicyOverride::InheritFromHost => (CompactionPolicy::default(), PolicySource::HostDefault),
+            PolicyOverride::Custom(custom) => (custom, PolicySource::Custom),
+        };
         Ok(Self {
             turn_count: 0,
             reflex_count: 0,
@@ -361,6 +527,12 @@ impl DefaultAgent {
             paused: false,
             identity: IdentityBinding::Unbound,
             code_source: CodeSource::Inherit,
+            policy,
+            policy_source,
+            idle_generation: 0,
+            idle_timer: IdleTimerState::Inactive,
+            compaction_count: 0,
+            hibernation_count: 0,
         })
     }
 
@@ -376,6 +548,9 @@ impl DefaultAgent {
             auto_reply_enabled: self.auto_reply_enabled,
             paused: self.paused,
             code_source: self.code_source.clone(),
+            policy: self.policy,
+            compaction_count: self.compaction_count,
+            hibernation_count: self.hibernation_count,
         }
     }
 
@@ -435,6 +610,57 @@ impl DefaultAgent {
         agent::send_mail(turn, input.to.clone(), mail)?;
         self.reflex_count = self.reflex_count.saturating_add(1);
         Ok(SendMailOut { to: input.to })
+    }
+
+    /// Sends a typed [`PatchProposal`] via colony mail to the selected reviewer actor (`DefaultSupervisor`, `Human`,
+    /// or explicit `Path`), strictly allowing only `Caller::Owner`, this agent's own ACP session, or its direct
+    /// supervising parent.
+    #[tool(spec)]
+    fn send_patch(
+        &mut self,
+        input: SendPatchIn,
+        caller: Caller,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<SendPatchOut, ToolError> {
+        if !self.is_authorized_caller(caller) {
+            return Err(ToolError::refused(Str::from_static(
+                "unauthorized caller: only the host owner, this agent's own session, or its direct parent may call `send_patch`",
+            )));
+        }
+        let reviewer = self.resolve_patch_reviewer(input.reviewer, turn);
+        let branch = input.proposal.branch.clone();
+        let mail = AgentMail::patch_proposal(self.sender_logical_path(turn), input.proposal);
+        agent::send_mail(turn, reviewer.clone(), mail)?;
+        self.reflex_count = self.reflex_count.saturating_add(1);
+        Ok(SendPatchOut { reviewer, branch })
+    }
+
+    /// Updates this agent's own programmable compaction threshold and idle-hibernation timeout policy.
+    #[tool(spec)]
+    fn set_compaction_policy(
+        &mut self,
+        input: SetCompactionPolicyIn,
+        caller: Caller,
+    ) -> Result<SetCompactionPolicyOut, ToolError> {
+        if !self.is_authorized_caller(caller) {
+            return Err(ToolError::refused(Str::from_static(
+                "unauthorized caller: only the host owner, this agent's own session, or its direct parent may call `set_compaction_policy`",
+            )));
+        }
+        match input.policy {
+            PolicyOverride::InheritFromHost => {
+                self.policy_source = PolicySource::HostDefault;
+                if let IdentityBinding::Bound(identity) = &self.identity {
+                    self.policy = identity.policy;
+                }
+            }
+            PolicyOverride::Custom(custom) => {
+                self.policy_source = PolicySource::Custom;
+                self.policy = custom;
+            }
+        }
+        self.reflex_count = self.reflex_count.saturating_add(1);
+        Ok(SetCompactionPolicyOut { policy: self.policy, source: self.policy_source })
     }
 
     /// Spawns a replaceable child `#[agent]` directly beneath this agent via native Aethereal
@@ -551,6 +777,7 @@ impl DefaultAgent {
         if self.paused {
             return Ok(());
         }
+        self.disarm_idle_timer();
         if self.auto_reply_enabled && mail.body.as_str().trim().eq_ignore_ascii_case("ping") {
             self.reflex_count = self.reflex_count.saturating_add(1);
             agent::report_status(turn, AgentStatus::Reflex, Str::from_static("0-token ping reflex"))?;
@@ -577,7 +804,18 @@ impl DefaultAgent {
     #[agent]
     fn on_turn_done(&mut self, done: TurnDone, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.turn_count = self.turn_count.saturating_add(1);
-        let status = if done.succeeded {
+        if done.succeeded() && self.policy.should_compact(done.context_tokens) {
+            agent::compact(turn)?;
+            self.compaction_count = self.compaction_count.saturating_add(1);
+        }
+        let idle_millis = self.policy.idle_hibernate_millis();
+        if idle_millis > 0 && !self.paused {
+            self.idle_generation = self.idle_generation.saturating_add(1);
+            let token = TimerToken::new(IDLE_HIBERNATE_TIMER_BASE.wrapping_add(self.idle_generation));
+            self.idle_timer = IdleTimerState::Armed { generation: self.idle_generation, token };
+            agent::schedule_after(turn, idle_millis, token)?;
+        }
+        let status = if done.succeeded() {
             AgentStatus::Resting
         } else {
             AgentStatus::Error
@@ -587,6 +825,23 @@ impl DefaultAgent {
 
     #[agent]
     fn on_timer(&mut self, token: TimerToken, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if matches!(self.idle_timer, IdleTimerState::Armed { token: armed, .. } if armed == token) {
+            self.idle_timer = IdleTimerState::Inactive;
+            if self.paused {
+                return Ok(());
+            }
+            if self.policy.compact_before_hibernate {
+                agent::compact(turn)?;
+                self.compaction_count = self.compaction_count.saturating_add(1);
+            }
+            agent::hibernate(turn)?;
+            self.hibernation_count = self.hibernation_count.saturating_add(1);
+            self.reflex_count = self.reflex_count.saturating_add(1);
+            return agent::report_status(turn, AgentStatus::Resting, Str::from_static("hibernated after idle timeout"));
+        }
+        if token.raw() >= IDLE_HIBERNATE_TIMER_BASE {
+            return Ok(());
+        }
         self.timer_count = self.timer_count.saturating_add(1);
         self.reflex_count = self.reflex_count.saturating_add(1);
         if self.paused {
@@ -605,6 +860,7 @@ impl DefaultAgent {
             }
             AgentControl::Resume | AgentControl::Wake => {
                 self.paused = false;
+                self.disarm_idle_timer();
                 agent::report_status(turn, AgentStatus::Resting, Str::from_static("ready"))
             }
             AgentControl::StopTurn => agent::interrupt(turn),
@@ -621,6 +877,9 @@ impl DefaultAgent {
 
     #[agent]
     fn on_identity(&mut self, identity: AgentIdentity, _turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.policy_source == PolicySource::HostDefault {
+            self.policy = identity.policy;
+        }
         self.identity = IdentityBinding::Bound(identity);
         Ok(())
     }
