@@ -1,12 +1,14 @@
 //! Read-only `Files` panel `Diff vs. main` branch diff state and handlers for [`Desk`].
 
 use crate::Desk;
-use crate::items::format_search_file_path;
+use crate::items::{FileLineItem, format_search_file_path};
 use crate::live::DeskToolCall;
 use aethereal_actor::{Answered, Fault, Turn, path};
-use aethereal_bloomery_desk_ui::styles::SabiTone;
+use aethereal_bloomery_desk_ui::review::PlacedDiffReader;
+use aethereal_bloomery_desk_ui::styles::{SabiTone, WorkbenchTheme, diff_ink};
 use aethereal_bloomery_stage::{BranchDiff, BranchDiffFile, BranchDiffStatus, DiffBranch};
 use aethereal_data::{Budget, Str, from_bytes, text};
+use aethereal_render::text::Run;
 use aethereal_tools::{CallTool, Called, Caller, ToolSpec as _, Tools};
 
 /// Ephemeral Files `Diff vs. main` state held inside `DrawerViewCache`.
@@ -162,4 +164,29 @@ fn shown_diff_lines(file: &BranchDiffFile) -> Vec<Str> {
     }
 
     lines
+}
+
+/// The rows a diff tab shows of `lines`, each numbered by the line of the file it is, as the change leaves it or, for one
+/// it removes, as it was.
+pub fn diff_line_items(lines: &[Str], theme: WorkbenchTheme) -> Vec<FileLineItem> {
+    let mut reader = PlacedDiffReader::default();
+
+    lines
+        .iter()
+        .zip(1..)
+        .map(|(line, number)| {
+            let (read, place) = reader.read(line.as_str());
+            let diff = read.kind();
+            FileLineItem {
+                number,
+                source_line: place.standing(),
+                diff,
+                gutter: place.shown().map_or_else(Str::empty, |line| text!("{line:>3}")),
+                text: line.clone(),
+                runs: vec![Run::new(line.clone(), diff_ink(theme, diff))],
+                matched: false,
+                active_match: false,
+            }
+        })
+        .collect()
 }

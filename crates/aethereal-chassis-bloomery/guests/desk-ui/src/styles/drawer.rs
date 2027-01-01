@@ -2,7 +2,9 @@
 
 use super::chat::pill_indicator_colour;
 use super::settings::{hover_tint, press_tint};
+use super::stage::diff_background;
 use super::theme::{STAGE_LENS_STRIP_HEIGHT_PIXELS, WorkbenchTheme, chrome, desk_popover_surface};
+use crate::review::DiffLineKind;
 use crate::tool_group::PillTone;
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
@@ -625,7 +627,7 @@ aethereal_ui::style! {
         colour: chrome(theme).scroll_thumb,
     }
     /// One line row inside `file_stage_lines_scroll`, tinted when matching the active file search query.
-    pub file_code_line(theme: WorkbenchTheme, matched: bool, active_match: bool) {
+    pub file_code_line(theme: WorkbenchTheme, kind: DiffLineKind, matched: bool, active_match: bool) {
         width: Length::Share(1.0),
         radius: 4.0,
         padding: pad(8.0, 8.0, 1.0, 1.0),
@@ -635,7 +637,7 @@ aethereal_ui::style! {
         } else if matched {
             Colour { alpha: 0.42, ..chrome(theme).accent_bg }
         } else {
-            Colour::CLEAR
+            diff_background(theme, kind)
         },
         border: Border {
             width: 1.0,

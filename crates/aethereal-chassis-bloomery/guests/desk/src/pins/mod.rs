@@ -143,26 +143,29 @@ impl Desk {
         self.hold(held);
     }
 
-    /// Pins one code line from the currently open file tab (`:file/<path>:L<num>:`) plus its snippet into the composer.
-    pub fn pin_open_file_line(&mut self, line_number: u64) -> bool {
+    /// Pins the code line in the row `row` of the currently open file tab (`:file/<path>:L<num>:`, `num` its line in the
+    /// file) plus its snippet into the composer.
+    pub fn pin_open_file_line(&mut self, row: u64) -> bool {
         let Some(open_path) = self.file_open.as_deref().map(Str::copy_str) else {
             return false;
         };
-        let found = self.drawer_cache.file_line_items.iter().find(|item| item.number == line_number).cloned();
+        let found = self.drawer_cache.file_line_items.iter().find(|item| item.number == row).cloned();
         let Some(line_item) = found else {
             return false;
         };
-        let line_u32 = u32::try_from(line_number).unwrap_or(u32::MAX);
+        let Some(line) = line_item.source_line else {
+            return false;
+        };
         let short_path = short_review_path(open_path.as_str());
         let id = self.take_pin_id();
-        let label = text!(":file/{short_path}:L{line_u32}:");
+        let label = text!(":file/{short_path}:L{line}:");
         let trimmed = line_item.text.as_str().trim();
         let snippet = (!trimmed.is_empty()).then(|| clamp_chip_label(trimmed, 120));
         let pin = PickPin { id, label, at: Vec2::ZERO, target: PinTarget::Spot };
         self.hold(HeldPin {
             pin,
             anchor: Anchor::Loose,
-            source: Some(ElementSource { file: open_path, line: line_u32, style: None }),
+            source: Some(ElementSource { file: open_path, line, style: None }),
             snippet,
             viewer: None,
         });
