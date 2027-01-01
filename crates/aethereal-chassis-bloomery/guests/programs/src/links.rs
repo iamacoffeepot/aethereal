@@ -4,7 +4,7 @@
 use crate::branch::{CommitWorkspace, CreateBranch, ListBranches, WorkspaceCommitted};
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Ref, Symbol};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_program::{FaultError, program};
 use aethereal_bloomery_tree::{Tree, TreePath};
 use aethereal_bloomery_views::{
     BranchHead, BranchLinks, BranchSnapshot, LinkBranch, LinkRemoved, LinkUpdated, ListLinks, OwnedBranch, SyncLink,
@@ -100,74 +100,66 @@ pub enum GitLinkOutput {
     Unlinked(LinkRemoved),
 }
 
-/// Consolidated branch and cross-branch Merkle link program (`manage_git_links`) offered to `Main` sessions.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ManageGitLinksProgram;
+/// Manage Merkle branches and cross-branch links via `action`: `ListBranches`, `CreateBranch { name, from }`,
+/// `CommitWorkspace { branch, message }`, `ListLinks { branch }`,
+/// `Link { branch, local_path, head, source_path, follow }`, `Sync { branch, local_path, follow_only }`, or
+/// `Unlink { branch, local_path }`.
+#[program(name = "bloomery.branch.manage_git_links", effects = CallToolRequest, as = ManageGitLinksProgram)]
+pub async fn manage_git_links(input: &ManageGitLinksInput, env: &mut Env<_>) -> Result<GitLinkOutput, FaultError> {
+    let owned = env.read(input.owned_branch).await?;
+    let parse_target = |raw: &Str| -> Result<Symbol, FaultError> {
+        Symbol::parse(raw.as_str()).map_err(|error| FaultError::new(text!("invalid branch `{raw}`: {error}")))
+    };
+    let output = match &input.action {
+        GitLinkAction::ListBranches => GitLinkOutput::Branches(env.call_typed(&ListBranches).await?),
+        GitLinkAction::CreateBranch { name, from } => {
+            owned.refuse_create_branch(name.as_str()).map_err(FaultError::new)?;
+            let req = CreateBranch { name: name.clone(), from: from.clone(), owned_branch: Some(owned) };
+            GitLinkOutput::BranchCreated(env.call_typed(&req).await?)
+        }
+        GitLinkAction::CommitWorkspace { branch, message } => {
+            owned.check_write(parse_target(branch)?).map_err(FaultError::new)?;
+            let req = CommitWorkspace {
+                branch: branch.clone(),
+                tree: input.tree,
+                message: message.clone(),
+                owned_branch: Some(owned),
+            };
+            GitLinkOutput::Committed(env.call_typed(&req).await?)
+        }
+        GitLinkAction::ListLinks { branch } => {
+            let req = ListLinks { branch: branch.clone() };
+            GitLinkOutput::Links(env.call_typed(&req).await?)
+        }
+        GitLinkAction::Link { branch, local_path, head, source_path, follow } => {
+            owned.check_write(parse_target(branch)?).map_err(FaultError::new)?;
+            let req = LinkBranch {
+                branch: branch.clone(),
+                local_path: local_path.clone(),
+                head: head.clone(),
+                source_path: source_path.clone(),
+                follow: *follow,
+                owned_branch: Some(owned),
+            };
+            GitLinkOutput::Linked(env.call_typed(&req).await?)
+        }
+        GitLinkAction::Sync { branch, local_path, follow_only } => {
+            owned.check_write(parse_target(branch)?).map_err(FaultError::new)?;
+            let req = SyncLink {
+                branch: branch.clone(),
+                local_path: local_path.clone(),
+                follow_only: *follow_only,
+                owned_branch: Some(owned),
+            };
+            GitLinkOutput::Synced(env.call_typed(&req).await?)
+        }
+        GitLinkAction::Unlink { branch, local_path } => {
+            owned.check_write(parse_target(branch)?).map_err(FaultError::new)?;
+            let req =
+                UnlinkBranch { branch: branch.clone(), local_path: local_path.clone(), owned_branch: Some(owned) };
+            GitLinkOutput::Unlinked(env.call_typed(&req).await?)
+        }
+    };
 
-impl Program for ManageGitLinksProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.branch.manage_git_links");
-    const DOC: &'static str = "Manage Merkle branches and cross-branch links via `action`: `ListBranches`,                                `CreateBranch { name, from }`, `CommitWorkspace { branch, message }`,                                `ListLinks { branch }`, `Link { branch, local_path, head, source_path, follow }`,                                `Sync { branch, local_path, follow_only }`, or `Unlink { branch, local_path }`.";
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = ManageGitLinksInput;
-    type Result = GitLinkOutput;
-
-    async fn run(&self, input: &ManageGitLinksInput, env: &mut Env<Self::Mode>) -> Result<GitLinkOutput, FaultError> {
-        let owned = env.read(input.owned_branch).await?;
-        let parse_target = |raw: &Str| -> Result<Symbol, FaultError> {
-            Symbol::parse(raw.as_str()).map_err(|error| FaultError::new(text!("invalid branch `{raw}`: {error}")))
-        };
-        let output = match &input.action {
-            GitLinkAction::ListBranches => GitLinkOutput::Branches(env.call_typed(&ListBranches).await?),
-            GitLinkAction::CreateBranch { name, from } => {
-                owned.refuse_create_branch(name.as_str()).map_err(FaultError::new)?;
-                let req = CreateBranch { name: name.clone(), from: from.clone(), owned_branch: Some(owned) };
-                GitLinkOutput::BranchCreated(env.call_typed(&req).await?)
-            }
-            GitLinkAction::CommitWorkspace { branch, message } => {
-                owned.check_write(parse_target(branch)?).map_err(FaultError::new)?;
-                let req = CommitWorkspace {
-                    branch: branch.clone(),
-                    tree: input.tree,
-                    message: message.clone(),
-                    owned_branch: Some(owned),
-                };
-                GitLinkOutput::Committed(env.call_typed(&req).await?)
-            }
-            GitLinkAction::ListLinks { branch } => {
-                let req = ListLinks { branch: branch.clone() };
-                GitLinkOutput::Links(env.call_typed(&req).await?)
-            }
-            GitLinkAction::Link { branch, local_path, head, source_path, follow } => {
-                owned.check_write(parse_target(branch)?).map_err(FaultError::new)?;
-                let req = LinkBranch {
-                    branch: branch.clone(),
-                    local_path: local_path.clone(),
-                    head: head.clone(),
-                    source_path: source_path.clone(),
-                    follow: *follow,
-                    owned_branch: Some(owned),
-                };
-                GitLinkOutput::Linked(env.call_typed(&req).await?)
-            }
-            GitLinkAction::Sync { branch, local_path, follow_only } => {
-                owned.check_write(parse_target(branch)?).map_err(FaultError::new)?;
-                let req = SyncLink {
-                    branch: branch.clone(),
-                    local_path: local_path.clone(),
-                    follow_only: *follow_only,
-                    owned_branch: Some(owned),
-                };
-                GitLinkOutput::Synced(env.call_typed(&req).await?)
-            }
-            GitLinkAction::Unlink { branch, local_path } => {
-                owned.check_write(parse_target(branch)?).map_err(FaultError::new)?;
-                let req =
-                    UnlinkBranch { branch: branch.clone(), local_path: local_path.clone(), owned_branch: Some(owned) };
-                GitLinkOutput::Unlinked(env.call_typed(&req).await?)
-            }
-        };
-
-        Ok(output)
-    }
+    Ok(output)
 }

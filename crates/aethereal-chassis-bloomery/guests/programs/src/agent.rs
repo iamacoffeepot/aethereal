@@ -1,7 +1,7 @@
 //! Multi-agent orchestration tools offered to Main (`spawn_agent`, `list_agents`, `read_agent_transcript`).
 
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_program::program;
 use aethereal_bloomery_views::AgentScope;
 use aethereal_data::{Plain, Str};
 use aethereal_tools::ToolSpec;
@@ -188,45 +188,33 @@ pub enum AgentOutput {
     Transcript(AgentTranscript),
 }
 
-/// Consolidated multi-agent orchestration program (`manage_agents`) offered to `Main` sessions.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ManageAgentsProgram;
+/// Manage isolated background Bloomery agents via `action`: `Spawn { title, prompt, scope, profile, model,
+/// thought_level }` (non-blocking, returns immediately on its own Merkle branch), `List { include_archived }`, or
+/// `ReadTranscript { agent_id, limit, before }` (the newest `limit` entries, 40 by default: while the answer's
+/// `omitted` is not 0, older ones are left out, read with `before` set to its first entry's `seq`).
+#[program(name = "bloomery.agent.manage_agents", effects = CallToolRequest, as = ManageAgentsProgram)]
+pub async fn manage_agents(input: &ManageAgentsInput, env: &mut Env<_>) -> Result<AgentOutput, FaultError> {
+    let output = match &input.action {
+        AgentAction::Spawn { title, prompt, scope, profile, model, thought_level } => {
+            let req = SpawnAgent {
+                title: title.clone(),
+                prompt: prompt.clone(),
+                scope: *scope,
+                profile: profile.clone(),
+                model: model.clone(),
+                thought_level: thought_level.clone(),
+            };
+            AgentOutput::Spawned(env.call_typed(&req).await?)
+        }
+        AgentAction::List { include_archived } => {
+            let req = ListAgents { include_archived: *include_archived };
+            AgentOutput::Listed(env.call_typed(&req).await?)
+        }
+        AgentAction::ReadTranscript { agent_id, limit, before } => {
+            let req = ReadAgentTranscript { agent_id: *agent_id, limit: *limit, before: *before };
+            AgentOutput::Transcript(env.call_typed(&req).await?)
+        }
+    };
 
-impl Program for ManageAgentsProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.agent.manage_agents");
-    const DOC: &'static str = "Manage isolated background Bloomery agents via `action`: `Spawn { title, prompt, scope, \
-                               profile, model, thought_level }` (non-blocking, returns immediately on its own Merkle \
-                               branch), `List { include_archived }`, or `ReadTranscript { agent_id, limit, before }` \
-                               (the newest `limit` entries, 40 by default: while the answer's `omitted` is not 0, \
-                               older ones are left out, read with `before` set to its first entry's `seq`).";
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = ManageAgentsInput;
-    type Result = AgentOutput;
-
-    async fn run(&self, input: &ManageAgentsInput, env: &mut Env<Self::Mode>) -> Result<AgentOutput, FaultError> {
-        let output = match &input.action {
-            AgentAction::Spawn { title, prompt, scope, profile, model, thought_level } => {
-                let req = SpawnAgent {
-                    title: title.clone(),
-                    prompt: prompt.clone(),
-                    scope: *scope,
-                    profile: profile.clone(),
-                    model: model.clone(),
-                    thought_level: thought_level.clone(),
-                };
-                AgentOutput::Spawned(env.call_typed(&req).await?)
-            }
-            AgentAction::List { include_archived } => {
-                let req = ListAgents { include_archived: *include_archived };
-                AgentOutput::Listed(env.call_typed(&req).await?)
-            }
-            AgentAction::ReadTranscript { agent_id, limit, before } => {
-                let req = ReadAgentTranscript { agent_id: *agent_id, limit: *limit, before: *before };
-                AgentOutput::Transcript(env.call_typed(&req).await?)
-            }
-        };
-
-        Ok(output)
-    }
+    Ok(output)
 }

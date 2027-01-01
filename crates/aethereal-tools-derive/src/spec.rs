@@ -5,11 +5,11 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::parse::ParseStream;
 use syn::spanned::Spanned;
-use syn::{DeriveInput, Ident, LitStr, Token, Type};
+use syn::{DeriveInput, Expr, Ident, LitStr, Token, Type};
 
 struct SpecAttrs {
     name: Option<LitStr>,
-    doc: Option<LitStr>,
+    doc: Option<Expr>,
     input: Option<Type>,
     output: Option<Type>,
 }
@@ -85,23 +85,26 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         LitStr::new(&snake, ident.span())
     });
 
-    let written_doc = attrs.doc.or_else(|| {
-        let doc = extract_doc(&input.attrs)?;
-        Some(LitStr::new(&doc, input.span()))
-    });
-    let doc_lit = written_doc.ok_or_else(|| {
-        syn::Error::new(
-            input.ident.span(),
-            "`#[derive(ToolSpec)]` requires a `///` doc comment or `#[tool(doc = \"...\")]`",
-        )
-    })?;
+    let doc_tokens = match attrs.doc {
+        Some(expr) => quote!(#expr),
+        None => {
+            let doc = extract_doc(&input.attrs).ok_or_else(|| {
+                syn::Error::new(
+                    input.ident.span(),
+                    "`#[derive(ToolSpec)]` requires a `///` doc comment or `#[tool(doc = ...)]`",
+                )
+            })?;
+            let lit = LitStr::new(&doc, input.span());
+            quote!(#lit)
+        }
+    };
 
     let input_ty = attrs.input.map_or_else(|| quote!(Self), |ty| quote!(#ty));
 
     Ok(quote! {
         impl #impl_generics ::aethereal_tools::ToolSpec for #ident #ty_generics #where_clause {
             const NAME: &'static str = #name_lit;
-            const DOC: &'static str = #doc_lit;
+            const DOC: &'static str = #doc_tokens;
             type Input = #input_ty;
             type Output = #output_ty;
         }

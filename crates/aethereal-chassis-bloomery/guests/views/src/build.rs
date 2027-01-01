@@ -273,13 +273,9 @@ impl BuildSnapshot {
     }
 }
 
-#[view(
-    name = "bloomery.build",
-    doc = "Tracks Bloomery's seeded Sabi toolchain and base layer, and each build: active, \
-           queued, completed with its module, or failed with its diagnostics.",
-    query = BuildQuery,
-    answer = BuildSnapshot,
-)]
+/// Tracks Bloomery's seeded Sabi toolchain and base layer, and each build: active, queued, completed with its module,
+/// or failed with its diagnostics.
+#[view(name = "bloomery.build", query = BuildQuery, answer = BuildSnapshot)]
 impl BuildView {
     #[query]
     fn query(&self, query: &BuildQuery) -> Result<BuildSnapshot, FaultError> {

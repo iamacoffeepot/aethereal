@@ -7,7 +7,7 @@ use super::fetched::Fetched;
 use super::read::{ReadFileOutput, read_file_in_tree};
 use crate::{Commit, Tree, TreePath, lookup};
 use aethereal_bloomery_journal::{ErasedRef, Ref};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramMode, ProgramName, Pure};
+use aethereal_bloomery_program::{Env, FaultError, ProgramMode, program};
 use aethereal_data::{Digest, Kind, KindId, Plain, Str, text};
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
@@ -57,22 +57,13 @@ pub struct CommitLogOutput {
     pub truncated: bool,
 }
 
-/// Walks first-parent commit history from a commit digest, with optional `limit` and `path` filtering (ADR-0068 §6).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct CommitLog;
-
-impl Program for CommitLog {
-    const NAME: ProgramName = ProgramName::new("bloomery.tree.commit_log");
-    const DOC: &'static str = "Walks commit history backwards from `commit` (64-character hex digest), returning each                                commit's digest, tree digest, parents, message, and author. Pass optional `limit`                                (default 20, max 100) and optional `path` to include only commits where that file or                                directory changed.";
-
-    type Mode = Pure;
-    type Input = CommitLogInput;
-    type Result = CommitLogOutput;
-
-    async fn run(&self, input: &CommitLogInput, env: &mut Env) -> Result<CommitLogOutput, FaultError> {
-        let start = commit_ref_from_digest(input.commit);
-        commit_log_from(env, start, input.limit, input.path.as_ref()).await
-    }
+/// Walks commit history backwards from `commit` (64-character hex digest), returning each commit's digest, tree
+/// digest, parents, message, and author. Pass optional `limit` (default 20, max 100) and optional `path` to include
+/// only commits where that file or directory changed.
+#[program(name = "bloomery.tree.commit_log")]
+pub async fn commit_log(input: &CommitLogInput, env: &mut Env<_>) -> Result<CommitLogOutput, FaultError> {
+    let start = commit_ref_from_digest(input.commit);
+    commit_log_from(env, start, input.limit, input.path.as_ref()).await
 }
 
 /// Input of [`ShowCommit`].
@@ -111,30 +102,14 @@ pub struct ShowCommitOutput {
     pub truncated: bool,
 }
 
-/// Inspects one commit: its metadata and unified diff relative to its first parent (ADR-0068 §6).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ShowCommit;
-
-impl Program for ShowCommit {
-    const NAME: ProgramName = ProgramName::new("bloomery.tree.show_commit");
-    const DOC: &'static str = "Inspects one commit by its 64-character hex `commit` digest, returning its message,                                author, parents, tree digest, and unified line diff against its first parent (or                                against an empty tree for a root commit). Pass optional `path`, `include_patch`,                                `context_lines`, and `max_patch_bytes`.";
-
-    type Mode = Pure;
-    type Input = ShowCommitInput;
-    type Result = ShowCommitOutput;
-
-    async fn run(&self, input: &ShowCommitInput, env: &mut Env) -> Result<ShowCommitOutput, FaultError> {
-        let target = commit_ref_from_digest(input.commit);
-        show_commit_in(
-            env,
-            target,
-            input.path.as_ref(),
-            input.include_patch,
-            input.context_lines,
-            input.max_patch_bytes,
-        )
+/// Inspects one commit by its 64-character hex `commit` digest, returning its message, author, parents, tree digest,
+/// and unified line diff against its first parent (or against an empty tree for a root commit). Pass optional `path`,
+/// `include_patch`, `context_lines`, and `max_patch_bytes`.
+#[program(name = "bloomery.tree.show_commit")]
+pub async fn show_commit(input: &ShowCommitInput, env: &mut Env<_>) -> Result<ShowCommitOutput, FaultError> {
+    let target = commit_ref_from_digest(input.commit);
+    show_commit_in(env, target, input.path.as_ref(), input.include_patch, input.context_lines, input.max_patch_bytes)
         .await
-    }
 }
 
 /// Input of [`ReadFileAt`]: read a bounded, line-numbered slice of a file from a historical commit.
@@ -151,22 +126,12 @@ pub struct ReadFileAtInput {
     pub end_line: Option<u32>,
 }
 
-/// Reads a file from a historical commit as bounded, line-numbered UTF-8 text (ADR-0068 §6).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ReadFileAt;
-
-impl Program for ReadFileAt {
-    const NAME: ProgramName = ProgramName::new("bloomery.tree.read_file_at");
-    const DOC: &'static str = "Reads a file from a historical `commit` (64-character hex digest) as 1-indexed                                line-numbered UTF-8 text (`1 | ...`), bounded to 400 lines or 32 KiB per call with                                optional `start_line` and `end_line`.";
-
-    type Mode = Pure;
-    type Input = ReadFileAtInput;
-    type Result = ReadFileOutput;
-
-    async fn run(&self, input: &ReadFileAtInput, env: &mut Env) -> Result<ReadFileOutput, FaultError> {
-        let target = commit_ref_from_digest(input.commit);
-        read_commit_file(env, target, &input.path, input.start_line, input.end_line).await
-    }
+/// Reads a file from a historical `commit` (64-character hex digest) as 1-indexed line-numbered UTF-8 text
+/// (`1 | ...`), bounded to 400 lines or 32 KiB per call with optional `start_line` and `end_line`.
+#[program(name = "bloomery.tree.read_file_at")]
+pub async fn read_file_at(input: &ReadFileAtInput, env: &mut Env<_>) -> Result<ReadFileOutput, FaultError> {
+    let target = commit_ref_from_digest(input.commit);
+    read_commit_file(env, target, &input.path, input.start_line, input.end_line).await
 }
 
 /// Types `digest` as a [`Ref<Commit>`] for reading through [`Env::read`], which verifies the artifact exists and holds

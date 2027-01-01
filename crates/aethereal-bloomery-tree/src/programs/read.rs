@@ -6,7 +6,7 @@ use super::lines::format_numbered_slice;
 use super::{byte_count, fault, file_contents, no_branch, text_of};
 use crate::{MemoryError, Node, Tree, TreeError, TreePath, list, lookup};
 use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramMode, ProgramName, Pure};
+use aethereal_bloomery_program::{Env, FaultError, ProgramMode, program};
 use aethereal_data::{Plain, Str};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -90,36 +90,18 @@ pub enum FileRead {
     },
 }
 
-/// Reads a file of a tree, or an executable, as UTF-8 text with 1-indexed line numbers and optional line bounds, or
-/// several whole files in one call (ADR-0068 §6).
-///
-/// It reads the directories from the root down to the one holding each file, through links, then every file's blob in
-/// one round. Nothing at the path, a directory or a symbolic link there, invalid line bounds, or contents that are not
-/// UTF-8 fail the run, saying which; among several files each is refused alone. A miss names what is nearby.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ReadFile;
+/// Reads a file of the tree as UTF-8 text, by its `path` from the tree's root (such as `src/lib.rs`), returning
+/// 1-indexed line-numbered text (`1 | ...`) bounded to 500 lines or 48 KiB per call. Pass optional `start_line` and
+/// `end_line` (1-indexed inclusive) to read a specific range or continue when `truncated` is true. Pass `paths` (up to
+/// 16) to read several files from their first line in one call, sharing the 48 KiB, each read or refused alone. Pass
+/// `branch` (`engine/main` or `branch/<name>`) to read that branch instead of the workspace. Reads through mounted
+/// branch links. Fails when nothing is at the path, bounds are invalid, or what is there is a directory, a symbolic
+/// link, or not UTF-8 text.
+#[program(name = "bloomery.tree.read_file")]
+pub async fn read_file(input: &ReadFileInput, env: &mut Env<_>) -> Result<ReadFileResult, FaultError> {
+    no_branch(input.branch.as_ref())?;
 
-impl Program for ReadFile {
-    const NAME: ProgramName = ProgramName::new("bloomery.tree.read_file");
-    const DOC: &'static str = "Reads a file of the tree as UTF-8 text, by its `path` from the tree's root (such as \
-                               `src/lib.rs`), returning 1-indexed line-numbered text (`1 | ...`) bounded to 500 lines \
-                               or 48 KiB per call. Pass optional `start_line` and `end_line` (1-indexed inclusive) to \
-                               read a specific range or continue when `truncated` is true. Pass `paths` (up to 16) to \
-                               read several files from their first line in one call, sharing the 48 KiB, each read or \
-                               refused alone. Pass `branch` (`engine/main` or `branch/<name>`) to read that branch \
-                               instead of the workspace. Reads through mounted branch links. Fails when nothing is at \
-                               the path, bounds are invalid, or what is there is a directory, a symbolic link, or not \
-                               UTF-8 text.";
-
-    type Mode = Pure;
-    type Input = ReadFileInput;
-    type Result = ReadFileResult;
-
-    async fn run(&self, input: &ReadFileInput, env: &mut Env) -> Result<ReadFileResult, FaultError> {
-        no_branch(input.branch.as_ref())?;
-
-        read_files_in(env, input.tree, input).await
-    }
+    read_files_in(env, input.tree, input).await
 }
 
 /// Reads the files `input` asks for from `tree` through `env`, whatever tree or branch `input` itself names.

@@ -4,7 +4,7 @@ use crate::inspect::encode_report_json;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Blob, Seq};
 use aethereal_bloomery_llm::{MediaRef, MediaResult, MediaType};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_program::{Env, FaultError, Sampled, program};
 use aethereal_data::{ActorPath, KindName, Plain, Str, text};
 use aethereal_math::Vec2;
 use aethereal_render::Crop;
@@ -23,7 +23,7 @@ use alloc::vec::Vec;
 #[tool(
     output = SandboxInfo,
     doc = "Opens an isolated offscreen UI sandbox from an unpromoted Sabi build's compiled \
-           .wasm                                module without moving live Library heads or touching the live window.",
+           .wasm module without moving live Library heads or touching the live window.",
 )]
 pub struct OpenBuildUiSandbox {
     /// Sabi build sequence number returned by `submit_patch` / `request_build`.
@@ -203,50 +203,37 @@ pub struct TestScreenReport {
     pub actor_logs: Vec<Str>,
 }
 
-/// Declarative multi-step offscreen sandbox test runner (`test_screen`) replacing all 7 `*_ui_sandbox` tools.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TestScreenProgram;
+/// Run a multi-step offscreen sandbox test in ONE call. `target` is a JSON object of one member, `Build` (a Sabi
+/// build), `Live` (a screen kind or pin), or `Sandbox` (one kept open); ids are integers. `steps` is a JSON array run
+/// in order: `Inspect`, `Capture` (PNG), `Click`, `Hover`, `Drag`, `Scroll`, `Type`, `Key`, `StageAction`,
+/// `StepFrames`. A click or hover `target` is `Label`, `Path`, or `At`. Returns each step's outcome and the sandbox's
+/// warning and error logs, and closes the sandbox unless `keep_open: true`. Examples:
+/// `{"target":{"Build":{"build":1370,"kind":"bloomery.pong"}},"steps":[{"Inspect":{}},{"Capture":{}}]}`;
+/// `{"target":{"Live":{"screen":"desk"}},"steps":[{"Click":{"target":{"Label":{"text":"Start"}}}}],"keep_open":true}`;
+/// `{"target":{"Sandbox":{"sandbox_id":10}},"steps":[{"Type":{"text":"hi"}},{"Key":{"code":"Enter","key":"Enter"}}]}`.
+#[program(name = "bloomery.sandbox.test_screen", effects = CallToolRequest, as = TestScreenProgram)]
+pub async fn test_screen(input: &TestScreenInput, env: &mut Env<_>) -> Result<MediaResult, FaultError> {
+    let (sandbox_id, actor) = open_or_locate_sandbox(&input.target, env).await?;
+    let keep_open = input.keep_open.unwrap_or(false);
 
-impl Program for TestScreenProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.sandbox.test_screen");
-    const DOC: &'static str = "Run a multi-step offscreen sandbox test in ONE call. `target` is a JSON object of one \
-                               member, `Build` (a Sabi build), `Live` (a screen kind or pin), or `Sandbox` (one kept \
-                               open); ids are integers. `steps` is a JSON array run in order: `Inspect`, `Capture` \
-                               (PNG), `Click`, `Hover`, `Drag`, `Scroll`, `Type`, `Key`, `StageAction`, `StepFrames`. \
-                               A click or hover `target` is `Label`, `Path`, or `At`. Returns each step's outcome and \
-                               the sandbox's warning and error logs, and closes the sandbox unless `keep_open: true`. \
-                               Examples: \
-                               `{\"target\":{\"Build\":{\"build\":1370,\"kind\":\"bloomery.pong\"}},\"steps\":[{\"Inspect\":{}},{\"Capture\":{}}]}`; \
-                               `{\"target\":{\"Live\":{\"screen\":\"desk\"}},\"steps\":[{\"Click\":{\"target\":{\"Label\":{\"text\":\"Start\"}}}}],\"keep_open\":true}`; \
-                               `{\"target\":{\"Sandbox\":{\"sandbox_id\":10}},\"steps\":[{\"Type\":{\"text\":\"hi\"}},{\"Key\":{\"code\":\"Enter\",\"key\":\"Enter\"}}]}`.";
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = TestScreenInput;
-    type Result = MediaResult;
-
-    async fn run(&self, input: &TestScreenInput, env: &mut Env<Self::Mode>) -> Result<MediaResult, FaultError> {
-        let (sandbox_id, actor) = open_or_locate_sandbox(&input.target, env).await?;
-        let keep_open = input.keep_open.unwrap_or(false);
-
-        let mut outcomes = Vec::with_capacity(input.steps.len());
-        let mut attachments = Vec::new();
-        for step in &input.steps {
-            let outcome = execute_step(sandbox_id, actor.as_ref(), step, &mut attachments, env).await;
-            outcomes.push(outcome);
-        }
-
-        let actor_logs = collect_sandbox_actor_logs(actor.as_ref(), env).await;
-        let closed = if keep_open {
-            false
-        } else {
-            let close_req = CloseUiSandbox { sandbox_id };
-            env.call_typed(&close_req).await.is_ok()
-        };
-
-        let report = TestScreenReport { sandbox_id, actor, closed, steps: outcomes, actor_logs };
-        let text = encode_report_json(&report)?;
-        Ok(MediaResult { text, attachments })
+    let mut outcomes = Vec::with_capacity(input.steps.len());
+    let mut attachments = Vec::new();
+    for step in &input.steps {
+        let outcome = execute_step(sandbox_id, actor.as_ref(), step, &mut attachments, env).await;
+        outcomes.push(outcome);
     }
+
+    let actor_logs = collect_sandbox_actor_logs(actor.as_ref(), env).await;
+    let closed = if keep_open {
+        false
+    } else {
+        let close_req = CloseUiSandbox { sandbox_id };
+        env.call_typed(&close_req).await.is_ok()
+    };
+
+    let report = TestScreenReport { sandbox_id, actor, closed, steps: outcomes, actor_logs };
+    let text = encode_report_json(&report)?;
+    Ok(MediaResult { text, attachments })
 }
 
 async fn open_or_locate_sandbox(
@@ -421,61 +408,42 @@ async fn collect_sandbox_actor_logs(actor: Option<&ActorPath>, env: &mut Env<Sam
 }
 
 /// Opens an isolated offscreen UI sandbox running a completed Sabi build's locked `.wasm` (used by swarm fences).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct OpenBuildUiSandboxProgram;
-
-impl Program for OpenBuildUiSandboxProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.sandbox.open_build_ui_sandbox");
-    const DOC: &'static str = OpenBuildUiSandbox::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = OpenBuildUiSandbox;
-    type Result = SandboxInfo;
-
-    async fn run(&self, input: &OpenBuildUiSandbox, env: &mut Env<Self::Mode>) -> Result<SandboxInfo, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
+#[program(
+    name = "bloomery.sandbox.open_build_ui_sandbox",
+    effects = CallToolRequest,
+    doc = OpenBuildUiSandbox::DOC,
+    as = OpenBuildUiSandboxProgram,
+)]
+pub async fn open_build_ui_sandbox(input: &OpenBuildUiSandbox, env: &mut Env<_>) -> Result<SandboxInfo, FaultError> {
+    Ok(env.call_typed(input).await?)
 }
 
 /// Inspects an offscreen UI sandbox's widget tree and audit findings (used by swarm fences).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct InspectUiSandboxProgram;
-
-impl Program for InspectUiSandboxProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.sandbox.inspect_ui_sandbox");
-    const DOC: &'static str = InspectUiSandbox::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = InspectUiSandbox;
-    type Result = <InspectUiSandbox as ToolSpec>::Output;
-
-    async fn run(
-        &self,
-        input: &InspectUiSandbox,
-        env: &mut Env<Self::Mode>,
-    ) -> Result<<InspectUiSandbox as ToolSpec>::Output, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
+#[program(
+    name = "bloomery.sandbox.inspect_ui_sandbox",
+    effects = CallToolRequest,
+    doc = InspectUiSandbox::DOC,
+    as = InspectUiSandboxProgram,
+)]
+pub async fn inspect_ui_sandbox(
+    input: &InspectUiSandbox,
+    env: &mut Env<_>,
+) -> Result<<InspectUiSandbox as ToolSpec>::Output, FaultError> {
+    Ok(env.call_typed(input).await?)
 }
 
 /// Captures an offscreen UI sandbox's rendered GPU texture as a PNG [`MediaResult`] (used by swarm fences).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct CaptureUiSandboxProgram;
+#[program(
+    name = "bloomery.sandbox.capture_ui_sandbox",
+    effects = CallToolRequest,
+    doc = CaptureUiSandbox::DOC,
+    as = CaptureUiSandboxProgram,
+)]
+pub async fn capture_ui_sandbox(input: &CaptureUiSandbox, env: &mut Env<_>) -> Result<MediaResult, FaultError> {
+    let image = env.call_typed(input).await?;
+    let data = env.stage(&Blob(image.png))?;
 
-impl Program for CaptureUiSandboxProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.sandbox.capture_ui_sandbox");
-    const DOC: &'static str = CaptureUiSandbox::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = CaptureUiSandbox;
-    type Result = MediaResult;
-
-    async fn run(&self, input: &CaptureUiSandbox, env: &mut Env<Self::Mode>) -> Result<MediaResult, FaultError> {
-        let image = env.call_typed(input).await?;
-        let data = env.stage(&Blob(image.png))?;
-
-        Ok(MediaResult { text: image.text, attachments: vec![MediaRef { media_type: MediaType::ImagePng, data }] })
-    }
+    Ok(MediaResult { text: image.text, attachments: vec![MediaRef { media_type: MediaType::ImagePng, data }] })
 }
 
 fn format_logged_entry(entry: aethereal_tools::LoggedEntry) -> Str {

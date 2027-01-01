@@ -6,7 +6,7 @@ use super::{byte_count, fault, file_contents, present, text_of};
 use crate::store::reference_of;
 use crate::{MemoryError, Node, Tree, TreeError, TreePath, find_enclosing_link, lookup, remove, write};
 use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramMode, ProgramName, Pure};
+use aethereal_bloomery_program::{Env, FaultError, ProgramMode, program};
 use aethereal_data::{Plain, Str, text};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -103,36 +103,17 @@ pub struct EditFileOutput {
     pub total_lines: u32,
 }
 
-/// Writes, changes, moves, or removes a file of a tree, making the tree it is in (ADR-0068 §6).
-///
-/// It reads only the directories along the edited path(s), edits through [`write()`] or [`remove`], and stages the new
-/// blob (when rewritten) and every directory the edit made new. A rewritten or moved file keeps whether it is
-/// executable. A directory at the path, a missing file, invalid line ranges, overlapping batch line edits, text to
-/// replace found nowhere or ambiguously without `replace_all`, or walking through a file fail the run, saying which.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct EditFile;
-
-impl Program for EditFile {
-    const NAME: ProgramName = ProgramName::new("bloomery.tree.edit_file");
-    const DOC: &'static str = "Edits a file of the tree, by its path from the tree's root: `Write` writes it whole \
-                               (making missing directories); `Replace` replaces unique `old` text (or all occurrences \
-                               with `replace_all`); `ReplaceLines` replaces 1-indexed inclusive `start_line..=end_line` \
-                               (pass `end_line = start_line - 1` to insert before `start_line`, or empty `content` to \
-                               delete lines); `Batch` applies multiple `ReplaceLines`/`Replace` edits in one call \
-                               (non-overlapping `ReplaceLines` use original line numbers); `Move` renames a file or \
-                               symlink to `to` without reading its contents; `Delete` removes it and prunes empty \
-                               directories. Pass `edit` as a JSON object (never a JSON-encoded string), e.g. \
-                               `{\"Replace\":{\"old\":\"...\",\"new\":\"...\",\"replace_all\":false}}` or \
-                               `{\"Batch\":{\"edits\":[{\"Replace\":{\"old\":\"...\",\"new\":\"...\",\"replace_all\":false}}]}}`, \
-                               or the bare string `\"Delete\"`.";
-
-    type Mode = Pure;
-    type Input = EditFileInput;
-    type Result = EditFileOutput;
-
-    async fn run(&self, input: &EditFileInput, env: &mut Env) -> Result<EditFileOutput, FaultError> {
-        edit_file_in(env, input).await
-    }
+/// Edits a file of the tree, by its path from the tree's root: `Write` writes it whole (making missing directories);
+/// `Replace` replaces unique `old` text (or all occurrences with `replace_all`); `ReplaceLines` replaces 1-indexed
+/// inclusive `start_line..=end_line` (pass `end_line = start_line - 1` to insert before `start_line`, or empty
+/// `content` to delete lines); `Batch` applies multiple `ReplaceLines`/`Replace` edits in one call (non-overlapping
+/// `ReplaceLines` use original line numbers); `Move` renames a file or symlink to `to` without reading its contents;
+/// `Delete` removes it and prunes empty directories. Pass `edit` as a JSON object (never a JSON-encoded string), e.g.
+/// `{"Replace":{"old":"...","new":"...","replace_all":false}}` or
+/// `{"Batch":{"edits":[{"Replace":{"old":"...","new":"...","replace_all":false}}]}}`, or the bare string `"Delete"`.
+#[program(name = "bloomery.tree.edit_file")]
+pub async fn edit_file(input: &EditFileInput, env: &mut Env<_>) -> Result<EditFileOutput, FaultError> {
+    edit_file_in(env, input).await
 }
 
 /// Applies one [`EditFileInput`] against any [`ProgramMode`] environment so composite programs (such as

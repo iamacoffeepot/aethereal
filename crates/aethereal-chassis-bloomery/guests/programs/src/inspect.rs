@@ -8,7 +8,7 @@ use crate::sandbox::OpenBuildUiSandbox;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Blob, Seq};
 use aethereal_bloomery_llm::{MediaRef, MediaResult, MediaType};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_program::{Env, FaultError, Sampled, program};
 use aethereal_data::{ActorPath, Budget, KindName, Plain, SchemaNodes, Str, text, to_bytes, to_json};
 use aethereal_render::{Capture, Crop, ReadRenderStats, RenderStats};
 use aethereal_tools::{
@@ -95,42 +95,34 @@ pub struct InspectScreenReport {
     pub screenshot: Option<Str>,
 }
 
-/// Read-only screen observation program (`inspect_screen`) replacing separate `inspect_screen` + `capture_frame` tools.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct InspectScreenProgram;
+/// Read-only observation of a `Live` board screen/window or unpromoted Sabi `Build`: returns the laid-out widget tree
+/// with source spans & deterministic layout/contrast audit (`include_tree`, default true) and/or a native multimodal
+/// PNG screenshot (`include_screenshot`, default false; supports `crop`, `longest`, `focus_path`,
+/// `include_non_interactive`). Temporary build sandboxes auto-close on return.
+#[program(name = "bloomery.inspect.inspect_screen", effects = CallToolRequest, as = InspectScreenProgram)]
+pub async fn inspect_screen(input: &InspectScreenInput, env: &mut Env<_>) -> Result<MediaResult, FaultError> {
+    let want_tree = input.include_tree.unwrap_or(true);
+    let want_screenshot = input.include_screenshot.unwrap_or(false);
+    if !want_tree && !want_screenshot {
+        return Err(FaultError::new(Str::from_static(
+            "`inspect_screen` requires `include_tree: true` or `include_screenshot: true`",
+        )));
+    }
 
-impl Program for InspectScreenProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.inspect.inspect_screen");
-    const DOC: &'static str = "Read-only observation of a `Live` board screen/window or unpromoted Sabi `Build`:                                returns the laid-out widget tree with source spans & deterministic layout/contrast                                audit (`include_tree`, default true) and/or a native multimodal PNG screenshot                                (`include_screenshot`, default false; supports `crop`, `longest`, `focus_path`,                                `include_non_interactive`). Temporary build sandboxes auto-close on return.";
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = InspectScreenInput;
-    type Result = MediaResult;
-
-    async fn run(&self, input: &InspectScreenInput, env: &mut Env<Self::Mode>) -> Result<MediaResult, FaultError> {
-        let want_tree = input.include_tree.unwrap_or(true);
-        let want_screenshot = input.include_screenshot.unwrap_or(false);
-        if !want_tree && !want_screenshot {
-            return Err(FaultError::new(Str::from_static(
-                "`inspect_screen` requires `include_tree: true` or `include_screenshot: true`",
-            )));
+    match &input.target {
+        InspectTarget::Live { screen, window } => {
+            inspect_live(input, screen.as_ref(), *window, want_tree, want_screenshot, env).await
         }
-
-        match &input.target {
-            InspectTarget::Live { screen, window } => {
-                inspect_live(input, screen.as_ref(), *window, want_tree, want_screenshot, env).await
-            }
-            InspectTarget::Build { build, kind, width, height, scale, name } => {
-                let open = OpenBuildUiSandbox {
-                    build: build.value(),
-                    kind: kind.clone(),
-                    width: *width,
-                    height: *height,
-                    scale: *scale,
-                    name: name.clone(),
-                };
-                inspect_build(input, &open, want_tree, want_screenshot, env).await
-            }
+        InspectTarget::Build { build, kind, width, height, scale, name } => {
+            let open = OpenBuildUiSandbox {
+                build: build.value(),
+                kind: kind.clone(),
+                width: *width,
+                height: *height,
+                scale: *scale,
+                name: name.clone(),
+            };
+            inspect_build(input, &open, want_tree, want_screenshot, env).await
         }
     }
 }
@@ -316,61 +308,38 @@ pub enum DiagnosticsOutput {
     RecentStalls(RecentStallsReport),
 }
 
-/// Unified telemetry and log query program (`read_diagnostics`) replacing 5 fragmented engine-inspection tools.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ReadDiagnosticsProgram;
+/// Read engine logs, memory, render timings, or stalls. Read only. `query` is a JSON object of one member: `ActorLogs`
+/// (`actor`, `since`, `level`, `contains`, `most`), `RecentEvents` (`since`, `level`, `contains`, `most`),
+/// `EngineStats` (`most`), `RenderStats` (`gpu_times`), or `RecentStalls` (`order`, `detail`, `most`, `min_millis`).
+/// Only `actor` is required; pass `{}` for the defaults. `level` is `Debug`, `Info`, `Warn`, or `Error`; `order` is
+/// `Recent` or `Slowest`; `detail` is `Summary` or `Full`. Examples:
+/// `{"query":{"RecentEvents":{"level":"Warn","most":20}}}`; `{"query":{"EngineStats":{}}}`;
+/// `{"query":{"RecentStalls":{"order":"Slowest","detail":"Full"}}}`.
+#[program(name = "bloomery.inspect.read_diagnostics", effects = CallToolRequest, as = ReadDiagnosticsProgram)]
+pub async fn read_diagnostics(input: &ReadDiagnosticsInput, env: &mut Env<_>) -> Result<DiagnosticsOutput, FaultError> {
+    let output = match &input.query {
+        DiagnosticsQuery::ActorLogs { actor, since, level, contains, most } => {
+            let req =
+                ReadLog { actor: actor.clone(), since: *since, level: *level, contains: contains.clone(), most: *most };
+            DiagnosticsOutput::ActorLogs(env.call_typed(&req).await?)
+        }
+        DiagnosticsQuery::RecentEvents { since, level, contains, most } => {
+            let req = ReadRecent { since: *since, level: *level, contains: contains.clone(), most: *most };
+            DiagnosticsOutput::RecentEvents(env.call_typed(&req).await?)
+        }
+        DiagnosticsQuery::EngineStats { most } => {
+            let req = ReadEngineStats { most: *most };
+            DiagnosticsOutput::EngineStats(env.call_typed(&req).await?)
+        }
+        DiagnosticsQuery::RenderStats { gpu_times } => {
+            let req = ReadRenderStats { gpu_times: *gpu_times };
+            DiagnosticsOutput::RenderStats(env.call_typed(&req).await?)
+        }
+        DiagnosticsQuery::RecentStalls { order, detail, most, min_millis } => {
+            let req = ReadRecentStalls { order: *order, detail: *detail, most: *most, min_millis: *min_millis };
+            DiagnosticsOutput::RecentStalls(env.call_typed(&req).await?)
+        }
+    };
 
-impl Program for ReadDiagnosticsProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.inspect.read_diagnostics");
-    const DOC: &'static str = "Read engine logs, memory, render timings, or stalls. Read only. `query` is a JSON \
-                               object of one member: `ActorLogs` (`actor`, `since`, `level`, `contains`, `most`), \
-                               `RecentEvents` (`since`, `level`, `contains`, `most`), `EngineStats` (`most`), \
-                               `RenderStats` (`gpu_times`), or `RecentStalls` (`order`, `detail`, `most`, \
-                               `min_millis`). Only `actor` is required; pass `{}` for the defaults. `level` is \
-                               `Debug`, `Info`, `Warn`, or `Error`; `order` is `Recent` or `Slowest`; `detail` is \
-                               `Summary` or `Full`. Examples: \
-                               `{\"query\":{\"RecentEvents\":{\"level\":\"Warn\",\"most\":20}}}`; \
-                               `{\"query\":{\"EngineStats\":{}}}`; \
-                               `{\"query\":{\"RecentStalls\":{\"order\":\"Slowest\",\"detail\":\"Full\"}}}`.";
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = ReadDiagnosticsInput;
-    type Result = DiagnosticsOutput;
-
-    async fn run(
-        &self,
-        input: &ReadDiagnosticsInput,
-        env: &mut Env<Self::Mode>,
-    ) -> Result<DiagnosticsOutput, FaultError> {
-        let output = match &input.query {
-            DiagnosticsQuery::ActorLogs { actor, since, level, contains, most } => {
-                let req = ReadLog {
-                    actor: actor.clone(),
-                    since: *since,
-                    level: *level,
-                    contains: contains.clone(),
-                    most: *most,
-                };
-                DiagnosticsOutput::ActorLogs(env.call_typed(&req).await?)
-            }
-            DiagnosticsQuery::RecentEvents { since, level, contains, most } => {
-                let req = ReadRecent { since: *since, level: *level, contains: contains.clone(), most: *most };
-                DiagnosticsOutput::RecentEvents(env.call_typed(&req).await?)
-            }
-            DiagnosticsQuery::EngineStats { most } => {
-                let req = ReadEngineStats { most: *most };
-                DiagnosticsOutput::EngineStats(env.call_typed(&req).await?)
-            }
-            DiagnosticsQuery::RenderStats { gpu_times } => {
-                let req = ReadRenderStats { gpu_times: *gpu_times };
-                DiagnosticsOutput::RenderStats(env.call_typed(&req).await?)
-            }
-            DiagnosticsQuery::RecentStalls { order, detail, most, min_millis } => {
-                let req = ReadRecentStalls { order: *order, detail: *detail, most: *most, min_millis: *min_millis };
-                DiagnosticsOutput::RecentStalls(env.call_typed(&req).await?)
-            }
-        };
-
-        Ok(output)
-    }
+    Ok(output)
 }

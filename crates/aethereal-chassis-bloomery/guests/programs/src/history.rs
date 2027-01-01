@@ -4,7 +4,7 @@
 use crate::branch::ListBranches;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{HeadRef, Ref};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_program::{Env, FaultError, Sampled, program};
 use aethereal_bloomery_tree::programs::{
     CommitLogOutput, ReadFileOutput, ShowCommitOutput, commit_log_from, commit_ref_from_digest, read_commit_file,
     show_commit_in,
@@ -76,49 +76,34 @@ pub enum HistoryOutput {
     File(ReadFileOutput),
 }
 
-/// Unified Merkle history program (`read_history`): commit log, commit diff inspection, and historical file reads.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ReadHistoryProgram;
+/// Inspect Merkle commit history. Read only. `query` is a JSON object of one member: `Log` (`revision`, `limit`,
+/// `path`), `ShowCommit` (`revision`, `path`, `include_patch`, `context_lines`, `max_patch_bytes`), or `ReadFileAt`
+/// (`revision`, `path`, `start_line`, `end_line`). `revision` is a branch head (`engine/main`, `engine/deployed`,
+/// `branch/<name>`) or a 64-character hex commit digest, and only `Log` may omit it. Examples:
+/// `{"query":{"Log":{"limit":5}}}`; `{"query":{"ShowCommit":{"revision":"engine/main"}}}`;
+/// `{"query":{"ReadFileAt":{"revision":"engine/main","path":"src/app.rs","start_line":1,"end_line":80}}}`.
+#[program(name = "bloomery.history.read_history", effects = CallToolRequest, as = ReadHistoryProgram)]
+pub async fn read_history(input: &ReadHistoryInput, env: &mut Env<_>) -> Result<HistoryOutput, FaultError> {
+    let output = match &input.query {
+        HistoryQuery::Log { revision, limit, path } => {
+            let rev = revision.as_deref().unwrap_or(DEFAULT_REVISION);
+            let start = resolve_revision(rev, env).await?;
+            HistoryOutput::Log(commit_log_from(env, start, *limit, path.as_ref()).await?)
+        }
+        HistoryQuery::ShowCommit { revision, path, include_patch, context_lines, max_patch_bytes } => {
+            let target = resolve_revision(revision.as_str(), env).await?;
+            let shown =
+                show_commit_in(env, target, path.as_ref(), *include_patch, *context_lines, *max_patch_bytes).await?;
+            HistoryOutput::Commit(shown)
+        }
+        HistoryQuery::ReadFileAt { revision, path, start_line, end_line } => {
+            let target = resolve_revision(revision.as_str(), env).await?;
+            let file = read_commit_file(env, target, path, *start_line, *end_line).await?;
+            HistoryOutput::File(file)
+        }
+    };
 
-impl Program for ReadHistoryProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.history.read_history");
-    const DOC: &'static str = "Inspect Merkle commit history. Read only. `query` is a JSON object of one member: \
-                               `Log` (`revision`, `limit`, `path`), `ShowCommit` (`revision`, `path`, \
-                               `include_patch`, `context_lines`, `max_patch_bytes`), or `ReadFileAt` (`revision`, \
-                               `path`, `start_line`, `end_line`). `revision` is a branch head (`engine/main`, \
-                               `engine/deployed`, `branch/<name>`) or a 64-character hex commit digest, and only \
-                               `Log` may omit it. Examples: \
-                               `{\"query\":{\"Log\":{\"limit\":5}}}`; \
-                               `{\"query\":{\"ShowCommit\":{\"revision\":\"engine/main\"}}}`; \
-                               `{\"query\":{\"ReadFileAt\":{\"revision\":\"engine/main\",\"path\":\"src/lib.rs\",\"start_line\":1,\"end_line\":80}}}`.";
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = ReadHistoryInput;
-    type Result = HistoryOutput;
-
-    async fn run(&self, input: &ReadHistoryInput, env: &mut Env<Self::Mode>) -> Result<HistoryOutput, FaultError> {
-        let output = match &input.query {
-            HistoryQuery::Log { revision, limit, path } => {
-                let rev = revision.as_deref().unwrap_or(DEFAULT_REVISION);
-                let start = resolve_revision(rev, env).await?;
-                HistoryOutput::Log(commit_log_from(env, start, *limit, path.as_ref()).await?)
-            }
-            HistoryQuery::ShowCommit { revision, path, include_patch, context_lines, max_patch_bytes } => {
-                let target = resolve_revision(revision.as_str(), env).await?;
-                let shown =
-                    show_commit_in(env, target, path.as_ref(), *include_patch, *context_lines, *max_patch_bytes)
-                        .await?;
-                HistoryOutput::Commit(shown)
-            }
-            HistoryQuery::ReadFileAt { revision, path, start_line, end_line } => {
-                let target = resolve_revision(revision.as_str(), env).await?;
-                let file = read_commit_file(env, target, path, *start_line, *end_line).await?;
-                HistoryOutput::File(file)
-            }
-        };
-
-        Ok(output)
-    }
+    Ok(output)
 }
 
 /// Resolves `revision` to a [`Ref<Commit>`]: a 64-char hex digest is typed directly (verified on journal read), while

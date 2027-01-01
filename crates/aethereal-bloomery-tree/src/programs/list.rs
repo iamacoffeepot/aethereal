@@ -9,7 +9,7 @@ use crate::diff::child;
 use crate::link::LinksFollowed;
 use crate::{MemoryError, Tree, TreeError, TreePath, TreeRead, list};
 use aethereal_bloomery_journal::Ref;
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramMode, ProgramName, Pure};
+use aethereal_bloomery_program::{Env, FaultError, ProgramMode, program};
 use aethereal_data::{Plain, Str, text};
 use alloc::vec::Vec;
 
@@ -59,34 +59,16 @@ pub struct ListedEntry {
     pub kind: EntryKind,
 }
 
-/// Lists the entries of a directory of a tree, or of the tree's root, with optional depth, glob, and entry bounds
-/// (ADR-0068 §6).
-///
-/// It reads the directories from the root down to the one listed, then each level beneath it (up to `max_depth`) in
-/// one batched round trip per level. Nothing at the path, anything there but a directory, or `max_depth == 0` fails
-/// the run, saying which.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ListTree;
+/// Lists the entries of a directory of the tree, by its path from the tree's root, or of the root when `path` is
+/// left out or empty: each entry's path and kind (`File`, `Executable`, `Symlink`, `Directory`, or `Link`, a mounted
+/// branch listed like a directory). Lists direct children alone by default. Pass `branch` (`engine/main` or
+/// `branch/<name>`) to list that branch instead of the workspace, `recursive: true` (or `max_depth`) to descend,
+/// `glob` (such as `*.rs` or `crates/**/*.rs`) to filter paths, and `max_entries` (default 200) to bound output size.
+#[program(name = "bloomery.tree.list_tree")]
+pub async fn list_tree(input: &ListTreeInput, env: &mut Env<_>) -> Result<ListTreeOutput, FaultError> {
+    no_branch(input.branch.as_ref())?;
 
-impl Program for ListTree {
-    const NAME: ProgramName = ProgramName::new("bloomery.tree.list_tree");
-    const DOC: &'static str = "Lists the entries of a directory of the tree, by its path from the tree's root, or of \
-                               the root when `path` is left out or empty: each entry's path and kind (`File`, \
-                               `Executable`, `Symlink`, `Directory`, or `Link`, a mounted branch listed like a \
-                               directory). Lists direct children alone by default. Pass `branch` (`engine/main` or \
-                               `branch/<name>`) to list that branch instead of the workspace, `recursive: true` (or \
-                               `max_depth`) to descend, `glob` (such as `*.rs` or `crates/**/*.rs`) to filter paths, \
-                               and `max_entries` (default 200) to bound output size.";
-
-    type Mode = Pure;
-    type Input = ListTreeInput;
-    type Result = ListTreeOutput;
-
-    async fn run(&self, input: &ListTreeInput, env: &mut Env) -> Result<ListTreeOutput, FaultError> {
-        no_branch(input.branch.as_ref())?;
-
-        list_tree_in(env, input.tree, input).await
-    }
+    list_tree_in(env, input.tree, input).await
 }
 
 /// Lists `tree` through `env` as `input` asks, whatever tree or branch `input` itself names.

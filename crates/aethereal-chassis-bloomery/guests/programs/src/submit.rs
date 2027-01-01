@@ -11,7 +11,7 @@ use crate::sandbox::OpenBuildUiSandbox;
 use aethereal_bloomery_build::BuildStatus;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Ref, Seq, StageId, Symbol};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_program::{Env, FaultError, Sampled, program};
 use aethereal_bloomery_tree::TreePath;
 use aethereal_bloomery_tree::programs::{DiffFile, EntryKind, FileEdit, diff_trees_in, find_enclosing_crate_dir};
 use aethereal_bloomery_tree::{Commit, Tree};
@@ -289,40 +289,27 @@ pub struct SubmitPatchOutput {
     pub outcome: PatchSubmitted,
 }
 
-/// Unified build, offscreen preview audit, and Review Queue submission program (`submit_patch`).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SubmitPatchProgram;
+/// Apply optional inline `edits`, infer `crate_dir` when omitted, commit to `branch`, compile via Sabi, and by `mode`
+/// check compile diagnostics (`CheckOnly`), run an offscreen layout/contrast audit (`Preview`), or diff against
+/// `engine/main` and enqueue into Ready to Review (`Submit`, default). Never mutates `engine/main`; keeps edits in the
+/// workspace on `BuildFailed` for retry. `edits` is a JSON array (never a JSON-encoded string) of `path` and `edit`,
+/// each `edit` shaped as in `edit_file`: `Write`, `Replace`, `ReplaceLines`, `Batch`, `Move`, or the bare string
+/// `"Delete"`. Examples:
+/// `{"branch":"branch/fix","mode":"CheckOnly","edits":[{"path":"src/app.rs","edit":{"Replace":{"old":"a","new":"b","replace_all":false}}}]}`;
+/// `{"branch":"branch/fix","edits":[{"path":"src/new.rs","edit":{"Write":{"content":"..."}}},{"path":"src/old.rs","edit":"Delete"}]}`.
+#[program(name = "bloomery.build.submit_patch", effects = CallToolRequest, as = SubmitPatchProgram)]
+pub async fn submit_patch(input: &SubmitPatch, env: &mut Env<_>) -> Result<SubmitPatchOutput, FaultError> {
+    let owned = env.read(input.owned_branch).await?;
+    let target_branch = Symbol::parse(input.branch.as_str())
+        .map_err(|error| FaultError::new(text!("invalid branch `{}`: {error}", input.branch)))?;
+    owned.check_write(target_branch).map_err(FaultError::new)?;
 
-impl Program for SubmitPatchProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.build.submit_patch");
-    const DOC: &'static str = "Apply optional inline `edits`, infer `crate_dir` when omitted, commit to `branch`, \
-                               compile via Sabi, and by `mode` check compile diagnostics (`CheckOnly`), run an \
-                               offscreen layout/contrast audit (`Preview`), or diff against `engine/main` and enqueue \
-                               into Ready to Review (`Submit`, default). Never mutates `engine/main`; keeps edits in \
-                               the workspace on `BuildFailed` for retry. `edits` is a JSON array (never a \
-                               JSON-encoded string) of `path` and `edit`, each `edit` shaped as in `edit_file`: \
-                               `Write`, `Replace`, `ReplaceLines`, `Batch`, `Move`, or the bare string `\"Delete\"`. \
-                               Examples: \
-                               `{\"branch\":\"branch/fix\",\"mode\":\"CheckOnly\",\"edits\":[{\"path\":\"src/lib.rs\",\"edit\":{\"Replace\":{\"old\":\"a\",\"new\":\"b\",\"replace_all\":false}}}]}`; \
-                               `{\"branch\":\"branch/fix\",\"edits\":[{\"path\":\"src/new.rs\",\"edit\":{\"Write\":{\"content\":\"...\"}}},{\"path\":\"src/old.rs\",\"edit\":\"Delete\"}]}`.";
+    let (current_tree, edits_applied, crate_dir) =
+        apply_edits_and_resolve_crate_dir(input.tree, input.edits.as_deref(), input.crate_dir.as_ref(), owned, env)
+            .await?;
 
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = SubmitPatch;
-    type Result = SubmitPatchOutput;
-
-    async fn run(&self, input: &SubmitPatch, env: &mut Env<Self::Mode>) -> Result<SubmitPatchOutput, FaultError> {
-        let owned = env.read(input.owned_branch).await?;
-        let target_branch = Symbol::parse(input.branch.as_str())
-            .map_err(|error| FaultError::new(text!("invalid branch `{}`: {error}", input.branch)))?;
-        owned.check_write(target_branch).map_err(FaultError::new)?;
-
-        let (current_tree, edits_applied, crate_dir) =
-            apply_edits_and_resolve_crate_dir(input.tree, input.edits.as_deref(), input.crate_dir.as_ref(), owned, env)
-                .await?;
-
-        let outcome = run_submit_patch(input, owned, current_tree, &crate_dir, env).await?;
-        Ok(SubmitPatchOutput { new_tree: current_tree, edits_applied, crate_dir, outcome })
-    }
+    let outcome = run_submit_patch(input, owned, current_tree, &crate_dir, env).await?;
+    Ok(SubmitPatchOutput { new_tree: current_tree, edits_applied, crate_dir, outcome })
 }
 
 /// Applies optional inline `edits` to `tree` and resolves the target `crate_dir` (explicit, inferred from edits, or

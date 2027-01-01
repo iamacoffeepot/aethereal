@@ -8,7 +8,7 @@
 mod manifest;
 
 use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Pure};
+use aethereal_bloomery_program::{Env, FaultError, program};
 use aethereal_bloomery_tree::{Node, Tree, TreePath};
 use aethereal_data::{Plain, Str, text};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -69,31 +69,18 @@ pub struct DescribeSabiBaseOutput {
     pub wiring: Str,
 }
 
-/// Lists the workspace crates packed for guests, each with its purpose and the dependency line that names it.
-///
-/// It leaves out procedural macros, which a guest never names, and a crate reached only through an optional
-/// dependency, as whether that is packed hangs on features: a crate it lists is packed. A manifest the tree does not
-/// hold fails the run, naming it.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DescribeSabiBaseProgram;
+/// Lists every workspace crate pre-packed for `wasm32` guests (UI, Lattice, Render, Ichor, Audio, Data, Math, Stage,
+/// and the rest), each with its `path`, its `purpose`, and the `Cargo.toml` `dependency` line a guest names it by,
+/// plus how `#[stage]` and `stages!(...)` are written. Call it once before creating a guest crate, instead of
+/// searching the tree for crates. Read only.
+#[program(name = "bloomery.build.describe_sabi_base", as = DescribeSabiBaseProgram)]
+pub async fn describe_sabi_base(
+    input: &DescribeSabiBaseInput,
+    env: &mut Env<_>,
+) -> Result<DescribeSabiBaseOutput, FaultError> {
+    let crates = packed_crates(env, input.tree).await?;
 
-impl Program for DescribeSabiBaseProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.build.describe_sabi_base");
-    const DOC: &'static str = "Lists every workspace crate pre-packed for `wasm32` guests (UI, Lattice, Render, \
-                               Ichor, Audio, Data, Math, Stage, and the rest), each with its `path`, its `purpose`, \
-                               and the `Cargo.toml` `dependency` line a guest names it by, plus how `#[stage]` \
-                               and `stages!(...)` are written. Call it once before creating a guest crate, instead of \
-                               searching the tree for crates. Read only.";
-
-    type Mode = Pure;
-    type Input = DescribeSabiBaseInput;
-    type Result = DescribeSabiBaseOutput;
-
-    async fn run(&self, input: &DescribeSabiBaseInput, env: &mut Env) -> Result<DescribeSabiBaseOutput, FaultError> {
-        let crates = packed_crates(env, input.tree).await?;
-
-        Ok(DescribeSabiBaseOutput { crates, wiring: Str::from_static(WIRING) })
-    }
+    Ok(DescribeSabiBaseOutput { crates, wiring: Str::from_static(WIRING) })
 }
 
 /// A crate the walk reached, and the line a guest depends on it with.

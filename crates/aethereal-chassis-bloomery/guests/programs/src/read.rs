@@ -6,7 +6,7 @@
 use crate::branch::ListBranches;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::Ref;
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_program::{Env, FaultError, Sampled, program};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_tree::programs::{BranchName, ReadFile, ReadFileInput, ReadFileResult, read_files_in};
 use aethereal_data::text;
@@ -14,22 +14,11 @@ use alloc::string::String;
 use core::fmt::Write as _;
 
 /// Program bundling `bloomery.tree.read_file`, reading `branch` when the call names one.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ReadFileProgram;
+#[program(name = ReadFile::NAME, effects = CallToolRequest, doc = ReadFile::DOC, as = ReadFileProgram)]
+pub async fn read_file(input: &ReadFileInput, env: &mut Env<_>) -> Result<ReadFileResult, FaultError> {
+    let tree = source_tree(env, input.tree, input.branch.as_ref()).await?;
 
-impl Program for ReadFileProgram {
-    const NAME: ProgramName = ReadFile::NAME;
-    const DOC: &'static str = ReadFile::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = ReadFileInput;
-    type Result = ReadFileResult;
-
-    async fn run(&self, input: &ReadFileInput, env: &mut Env<Self::Mode>) -> Result<ReadFileResult, FaultError> {
-        let tree = source_tree(env, input.tree, input.branch.as_ref()).await?;
-
-        read_files_in(env, tree, input).await
-    }
+    read_files_in(env, tree, input).await
 }
 
 /// The tree a call reads: `workspace`, or the tree `branch` points at now when the call names one.

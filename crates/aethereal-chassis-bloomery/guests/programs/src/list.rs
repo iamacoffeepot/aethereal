@@ -2,24 +2,13 @@
 
 use crate::read::source_tree;
 use aethereal_bloomery_effects::tools::CallToolRequest;
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_program::program;
 use aethereal_bloomery_tree::programs::{ListTree, ListTreeInput, ListTreeOutput, list_tree_in};
 
 /// Program bundling `bloomery.tree.list_tree`, listing `branch` when the call names one.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ListTreeProgram;
+#[program(name = ListTree::NAME, effects = CallToolRequest, doc = ListTree::DOC, as = ListTreeProgram)]
+pub async fn list_tree(input: &ListTreeInput, env: &mut Env<_>) -> Result<ListTreeOutput, FaultError> {
+    let tree = source_tree(env, input.tree, input.branch.as_ref()).await?;
 
-impl Program for ListTreeProgram {
-    const NAME: ProgramName = ListTree::NAME;
-    const DOC: &'static str = ListTree::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = ListTreeInput;
-    type Result = ListTreeOutput;
-
-    async fn run(&self, input: &ListTreeInput, env: &mut Env<Self::Mode>) -> Result<ListTreeOutput, FaultError> {
-        let tree = source_tree(env, input.tree, input.branch.as_ref()).await?;
-
-        list_tree_in(env, tree, input).await
-    }
+    list_tree_in(env, tree, input).await
 }

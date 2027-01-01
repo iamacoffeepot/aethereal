@@ -8,7 +8,7 @@
 
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Ref, Symbol};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_program::{FaultError, program};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BranchHead, BranchSnapshot, OwnedBranch};
 use aethereal_data::{Plain, Str};
@@ -143,32 +143,25 @@ pub struct CommitWorkspaceInput {
 
 /// `commit_workspace`, offered to swarm fenced workers as a program, with `tree` and `owned_branch` bound to hidden
 /// session slots.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct CommitWorkspaceProgram;
-
-impl Program for CommitWorkspaceProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.branch.commit_workspace");
-    const DOC: &'static str = CommitWorkspace::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = CommitWorkspaceInput;
-    type Result = WorkspaceCommitted;
-
-    async fn run(
-        &self,
-        input: &CommitWorkspaceInput,
-        env: &mut Env<Self::Mode>,
-    ) -> Result<WorkspaceCommitted, FaultError> {
-        let owned = env.read(input.owned_branch).await?;
-        let target = Symbol::parse(input.branch.as_str())
-            .map_err(|error| FaultError::new(aethereal_data::text!("invalid branch `{}`: {error}", input.branch)))?;
-        owned.check_write(target).map_err(FaultError::new)?;
-        let req = CommitWorkspace {
-            branch: input.branch.clone(),
-            tree: input.tree,
-            message: input.message.clone(),
-            owned_branch: Some(owned),
-        };
-        Ok(env.call_typed(&req).await?)
-    }
+#[program(
+    name = "bloomery.branch.commit_workspace",
+    effects = CallToolRequest,
+    doc = CommitWorkspace::DOC,
+    as = CommitWorkspaceProgram,
+)]
+pub async fn commit_workspace(
+    input: &CommitWorkspaceInput,
+    env: &mut Env<_>,
+) -> Result<WorkspaceCommitted, FaultError> {
+    let owned = env.read(input.owned_branch).await?;
+    let target = Symbol::parse(input.branch.as_str())
+        .map_err(|error| FaultError::new(aethereal_data::text!("invalid branch `{}`: {error}", input.branch)))?;
+    owned.check_write(target).map_err(FaultError::new)?;
+    let req = CommitWorkspace {
+        branch: input.branch.clone(),
+        tree: input.tree,
+        message: input.message.clone(),
+        owned_branch: Some(owned),
+    };
+    Ok(env.call_typed(&req).await?)
 }

@@ -12,7 +12,7 @@ use crate::{LinkTarget, Node, Tree, TreeError, TreePath, TreeRead, list, lookup}
 use aethereal_bloomery_journal::{Blob, Ref};
 #[cfg(feature = "vault")]
 use aethereal_bloomery_journal::{Found, Stored, Vault};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Pure};
+use aethereal_bloomery_program::{Env, FaultError, program};
 #[cfg(feature = "vault")]
 use aethereal_data::{Budget, Kind, KindId, from_bytes, verify_framed};
 use aethereal_data::{Plain, Str, text};
@@ -352,41 +352,27 @@ impl ScanAccumulator {
     }
 }
 
-/// Searches UTF-8 files in a tree for a literal string or regular expression (ADR-0068 §6).
-///
-/// Walks directories a level at a time, prunes candidates by `path` and `glob` before reading blobs, fetches blobs in
-/// bounded batches, skips binary/oversized files cleanly, and short-circuits immediately once `max_matches` or the
-/// output byte cap is reached.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SearchTree;
+/// Search UTF-8 files by literal (`regex: false`) or regex (`regex: true`). Optional `path`, `glob` (`*.rs`),
+/// `case_insensitive`, `context_lines` (0..=5), `max_matches` (default 50, max 200).
+#[program(name = "bloomery.tree.search_tree")]
+pub async fn search_tree(input: &SearchTreeInput, env: &mut Env<_>) -> Result<SearchTreeOutput, FaultError> {
+    let mut scan = ScanAccumulator::from_input(input)?;
+    let glob = input.glob.as_deref();
+    let candidates = collect_candidates(env, input.tree, input.path.as_ref(), glob).await?;
 
-impl Program for SearchTree {
-    const NAME: ProgramName = ProgramName::new("bloomery.tree.search_tree");
-    const DOC: &'static str = "Search UTF-8 files by literal (`regex: false`) or regex (`regex: true`). Optional                                `path`, `glob` (`*.rs`), `case_insensitive`, `context_lines` (0..=5), `max_matches`                                (default 50, max 200).";
+    'batches: for chunk in candidates.chunks(BLOB_BATCH_SIZE) {
+        let refs: Vec<Ref<Blob>> = chunk.iter().map(|(_, blob)| *blob).collect();
+        let blobs = env.read_all(&refs).await;
 
-    type Mode = Pure;
-    type Input = SearchTreeInput;
-    type Result = SearchTreeOutput;
-
-    async fn run(&self, input: &SearchTreeInput, env: &mut Env) -> Result<SearchTreeOutput, FaultError> {
-        let mut scan = ScanAccumulator::from_input(input)?;
-        let glob = input.glob.as_deref();
-        let candidates = collect_candidates(env, input.tree, input.path.as_ref(), glob).await?;
-
-        'batches: for chunk in candidates.chunks(BLOB_BATCH_SIZE) {
-            let refs: Vec<Ref<Blob>> = chunk.iter().map(|(_, blob)| *blob).collect();
-            let blobs = env.read_all(&refs).await;
-
-            for ((file_path, _), blob_result) in chunk.iter().zip(blobs) {
-                let blob = blob_result?;
-                if scan.scan_blob(file_path, &blob) == ScanControl::Stop {
-                    break 'batches;
-                }
+        for ((file_path, _), blob_result) in chunk.iter().zip(blobs) {
+            let blob = blob_result?;
+            if scan.scan_blob(file_path, &blob) == ScanControl::Stop {
+                break 'batches;
             }
         }
-
-        Ok(scan.finish())
     }
+
+    Ok(scan.finish())
 }
 
 /// Searches UTF-8 files in a Merkle tree directly against a host [`Vault`] without WASM round-trips, guaranteeing
