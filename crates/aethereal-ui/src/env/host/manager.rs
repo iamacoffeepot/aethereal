@@ -3,7 +3,7 @@
 //! through `Library::StageBytes` without touching live heads, routes inspection, synthetic driving, resizing,
 //! activity transitions, and PNG capture via `aethereal-render`'s [`PngEncoder`].
 
-use super::host::{
+use super::worker::{
     ApplyEnvOverlay, EnvHost, EnvHostActivityReply, EnvHostConfig, EnvHostOverlayReply, EnvHostPinsReply,
     EnvHostPinsSynced, EnvHostResizeReply, EnvHostSetupReply, HostDriveEnv, HostInspectEnv, HostPinScreen,
     HostResizeEnv, HostSetActivity, HostUnpinScreen, SetupEnvHost, ShutdownEnvHost,
