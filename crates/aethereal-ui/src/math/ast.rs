@@ -109,4 +109,16 @@ impl MathNode {
             _ => Self::Row(items),
         }
     }
+
+    /// It with `next` after it, in one row: a row takes `next` in, so a run added to one at a time stays one row deep.
+    #[must_use]
+    pub fn followed_by(self, next: Self) -> Self {
+        match self {
+            Self::Row(mut items) => {
+                items.push(next);
+                Self::Row(items)
+            }
+            first => Self::Row(vec![first, next]),
+        }
+    }
 }

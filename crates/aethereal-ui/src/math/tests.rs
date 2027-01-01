@@ -1,6 +1,6 @@
 //! Tests for LaTeX math parsing, inline formatting, 2D box layout geometry, and Markdown integration.
 
-use super::{Alphabet, AtomStyle, FracStyle, MathBox, MathNode, MathOp, format_inline, layout, parse};
+use super::{Alphabet, AtomStyle, FracStyle, MOST_MATH_DEPTH, MathBox, MathNode, MathOp, format_inline, layout, parse};
 use crate::fonts::{Fonts, Texts};
 use crate::markdown::{Body, Document};
 use aethereal_render::font::{Font as FontFile, Metrics as FontMetrics};
@@ -66,34 +66,50 @@ fn laid(source: &str, display: bool) -> MathBox {
     layout(&parse(source), SIZE, display, &mut measuring)
 }
 
+/// The nodes `node` holds, left to right.
+fn children(node: &MathNode) -> Vec<&MathNode> {
+    match node {
+        MathNode::Atom { .. } | MathNode::Space(_) => Vec::new(),
+        MathNode::Row(items) => items.iter().collect(),
+        MathNode::Frac { numerator, denominator, .. } => vec![numerator, denominator],
+        MathNode::Sqrt { index, radicand } => index.iter().map(AsRef::as_ref).chain([radicand.as_ref()]).collect(),
+        MathNode::Script { base, sub, sup } => {
+            [Some(base), sub.as_ref(), sup.as_ref()].into_iter().flatten().map(AsRef::as_ref).collect()
+        }
+        MathNode::BigOp { sub, sup, .. } => {
+            [sub.as_ref(), sup.as_ref()].into_iter().flatten().map(AsRef::as_ref).collect()
+        }
+        MathNode::Delimited { inner, .. } | MathNode::Accent { base: inner, .. } => vec![inner],
+        MathNode::Matrix { rows, .. } => rows.iter().flatten().collect(),
+    }
+}
+
 /// Every atom of `node`, left to right.
 fn atoms(node: &MathNode) -> Vec<(String, AtomStyle)> {
     let mut found = Vec::new();
     let mut stack = vec![node];
     while let Some(node) = stack.pop() {
-        let children: Vec<&MathNode> = match node {
-            MathNode::Atom { text, style } => {
-                found.push((String::from(text.as_str()), *style));
-                Vec::new()
-            }
-            MathNode::Row(items) => items.iter().collect(),
-            MathNode::Frac { numerator, denominator, .. } => vec![numerator, denominator],
-            MathNode::Sqrt { index, radicand } => index.iter().map(AsRef::as_ref).chain([radicand.as_ref()]).collect(),
-            MathNode::Script { base, sub, sup } => {
-                [Some(base), sub.as_ref(), sup.as_ref()].into_iter().flatten().map(AsRef::as_ref).collect()
-            }
-            MathNode::BigOp { symbol, sub, sup } => {
-                found.push((String::from(symbol.as_str()), AtomStyle::Operator));
-                [sub.as_ref(), sup.as_ref()].into_iter().flatten().map(AsRef::as_ref).collect()
-            }
-            MathNode::Delimited { inner, .. } | MathNode::Accent { base: inner, .. } => vec![inner],
-            MathNode::Matrix { rows, .. } => rows.iter().flatten().collect(),
-            MathNode::Space(_) => Vec::new(),
-        };
-        stack.extend(children.into_iter().rev());
+        match node {
+            MathNode::Atom { text, style } => found.push((String::from(text.as_str()), *style)),
+            MathNode::BigOp { symbol, .. } => found.push((String::from(symbol.as_str()), AtomStyle::Operator)),
+            _ => {}
+        }
+        stack.extend(children(node).into_iter().rev());
     }
 
     found
+}
+
+/// How many nodes lie on the longest way from `root` to a leaf.
+fn deepest(root: &MathNode) -> usize {
+    let mut deepest = 0;
+    let mut stack = vec![(root, 1)];
+    while let Some((node, deep)) = stack.pop() {
+        deepest = deepest.max(deep);
+        stack.extend(children(node).into_iter().map(|child| (child, deep + 1)));
+    }
+
+    deepest
 }
 
 /// The text `source`'s atoms hold, left to right.
@@ -270,6 +286,55 @@ fn malformed_or_partially_streamed_tex_never_panics() {
         assert!(!format!("{ast:?}").is_empty());
         let _ = inline;
     }
+}
+
+#[test]
+fn nesting_past_the_cap_goes_no_deeper_however_it_is_written() {
+    // Catches a way of nesting the cap does not see, a command's argument with no braces, a font command's, which
+    // leaves no node of its own, or a run of primes each wrapping those before it, so a reply of some thousands
+    // overflows the stack of what parses it, lays it out, writes it inline, copies, compares, or drops it.
+    const RUN: usize = 4_000;
+    // A level of nesting makes at most a row, a script in it, and the delimiters and fraction of `\binom`.
+    const MOST_DEEP: usize = 4 * MOST_MATH_DEPTH + 1;
+    let nests = [
+        (r"\sqrt", ""),
+        (r"\frac", ""),
+        (r"\frac1", ""),
+        (r"\binom", ""),
+        (r"\hat", ""),
+        (r"\mathbf", ""),
+        (r"\pmod", ""),
+        (r"^\vec", ""),
+        ("'", ""),
+        ("{", "}"),
+        ("x^{", "}"),
+        (r"\binom{", "}"),
+        (r"\sqrt[", "]x"),
+        (r"\left(", r"\right)"),
+        (r"\begin{cases}", r"\end{cases}"),
+    ];
+    let fonts = test_fonts();
+    let mut texts = Texts::default();
+    let mut measuring = fonts.measuring(&mut texts, 1.0);
+
+    for (open, close) in nests {
+        let source = format!("x{} x{}", open.repeat(RUN), close.repeat(RUN));
+        let parsed = parse(&source);
+        let deep = deepest(&parsed);
+        assert!(deep <= MOST_DEEP, "{RUN} of {open} nest {deep} deep");
+
+        assert_eq!(parsed.clone(), parsed);
+        assert!(layout(&parsed, SIZE, true, &mut measuring).width > 0.0, "{open} is laid out");
+        assert!(!format_inline(&source).is_empty(), "{open} is written inline");
+    }
+}
+
+#[test]
+fn a_command_past_the_cap_shows_its_name_and_loses_nothing_after_it() {
+    // Catches the command at the cap dropped, or taken with the rest of the equation as its argument.
+    let source = r"\sqrt".repeat(MOST_MATH_DEPTH + 1) + " 42";
+
+    assert_eq!(written(&source), r"\sqrt42");
 }
 
 #[test]

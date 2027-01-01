@@ -1,7 +1,8 @@
 //! Depth-bounded recursive-descent parser for LaTeX math expressions.
 //!
 //! Untrusted or partially streamed TeX input never panics: unmatched braces, unknown commands, and nesting past
-//! [`MOST_MATH_DEPTH`] degrade cleanly into plain atoms.
+//! [`MOST_MATH_DEPTH`], with braces or without, degrade cleanly into plain atoms. So what recurses over the tree
+//! parsed, its layout, its inline text, and its drop, goes a few levels deep for each level of nesting and no more.
 
 use super::alphabets::Alphabet;
 use super::ast::{AtomStyle, Delimiter, FracStyle, MathNode, MatrixKind};
@@ -134,7 +135,7 @@ impl<'a> Parser<'a> {
                     let prime = MathNode::Atom { text: Str::from_static("\u{2032}"), style: AtomStyle::Text };
                     sup = Some(Box::new(match sup {
                         None => prime,
-                        Some(prev) => MathNode::row(vec![*prev, prime]),
+                        Some(prev) => prev.followed_by(prime),
                     }));
                 }
                 _ => break,
@@ -152,13 +153,33 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The argument of a command or a script: the group in braces, or the one atom, that follows. Past the cap a
+    /// command there is taken as written, as a group is.
     fn parse_arg(&mut self, depth: usize) -> MathNode {
         self.skip_spaces();
-        if self.peek() == Some('{') {
+        let next = self.peek();
+        if next == Some('{') {
             self.bump();
             return self.parse_row(depth, Stop::Brace);
         }
+
+        // Its own arguments nest again with no brace between, where no row checks the cap.
+        let is_past_cap = depth >= MOST_MATH_DEPTH;
+        let is_command = next == Some('\\');
+        if is_past_cap && is_command {
+            return self.consume_flat_command();
+        }
+
         self.parse_atom(depth).unwrap_or_else(|| MathNode::Row(Vec::new()))
+    }
+
+    /// The command that follows as plain text, its backslash too, its arguments left for what reads on after it.
+    fn consume_flat_command(&mut self) -> MathNode {
+        let start = self.pos;
+        self.bump();
+        let _ = self.read_command_name();
+
+        MathNode::Atom { text: Str::copy_str(&self.source[start..self.pos]), style: AtomStyle::Text }
     }
 
     fn parse_bracket_opt(&mut self, depth: usize) -> Option<MathNode> {
