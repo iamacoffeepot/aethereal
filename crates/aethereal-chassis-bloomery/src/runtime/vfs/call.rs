@@ -3,11 +3,12 @@
 use super::JournalMount;
 use super::measure::Measured;
 use super::step::Answer;
+use crate::runtime::placing::{Placing, Tip};
 use crate::runtime::source::Cache;
-use aethereal_actor::{Bytes, Fault, Held, Turn};
-use aethereal_bloomery_journal::{Blob, Ref, Seq, Symbol};
-use aethereal_bloomery_tree::{Commit, TreePath};
-use aethereal_data::{Bound, Plain};
+use aethereal_actor::{Bytes, Fault, Held, Level, Turn};
+use aethereal_bloomery_journal::{Blob, Ref, Symbol};
+use aethereal_bloomery_tree::TreePath;
+use aethereal_data::{Bound, Str};
 use aethereal_files::{
     ByteRange, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, RangeRead, Unlisted, Unread,
     Unremoved, Unwritten, Writes,
@@ -131,28 +132,6 @@ pub enum Work {
     },
 }
 
-/// Where a branch's head points.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-pub enum Tip {
-    /// Nowhere: no commit was ever made on it.
-    Unset,
-    /// At this commit.
-    At(Ref<Commit>),
-}
-
-/// Where a call stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-pub enum Stage {
-    /// Asking how far `BranchView` has folded.
-    Placing,
-    /// Asking `BranchView`, which had folded to `reached`, where the head points.
-    Viewing { reached: Seq },
-    /// Reading the entries after `since`, as of which the head pointed at `tip`.
-    Following { tip: Tip, since: Seq },
-    /// The head points at `tip` as of the entry at `position`, the log's head: it reads the tree, or appends.
-    Placed { tip: Tip, position: Seq },
-}
-
 /// The batch of a call's change, kept for as long as the branch stands where it was made.
 #[derive(Bound)]
 pub enum Batched {
@@ -169,8 +148,8 @@ pub struct Call {
     pub branch: Symbol,
     /// What it asks.
     pub work: Work,
-    /// Where it stands.
-    pub stage: Stage,
+    /// Where the placing of its branch's head stands: once placed, it reads the tree, or appends.
+    pub placing: Placing,
     /// The commits, trees, and blobs it has read.
     pub cache: Cache,
     /// What the journal recorded of each blob it only measures.
@@ -185,11 +164,18 @@ impl Call {
         Self {
             branch,
             work,
-            stage: Stage::Placing,
+            placing: Placing::Reaching,
             cache: Cache::default(),
             measured: BTreeMap::new(),
             batched: Batched::Nothing,
         }
+    }
+
+    /// As [`fail`](Self::fail), its branch's head not placed, as `why` says.
+    pub fn unplaced(self, failure: Failure, why: &Str, turn: &mut Turn<'_, JournalMount>) -> Result<(), Fault> {
+        turn.log(Level::Warn, format_args!("`{}` could not be placed: {why}", self.branch));
+
+        self.fail(failure, turn)
     }
 
     /// Answers whoever asked that it came to nothing, and why.

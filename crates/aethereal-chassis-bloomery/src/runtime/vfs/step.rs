@@ -3,8 +3,9 @@
 //! A step runs the tree crate's own operations over what the call has read. One that meets a tree not yet read stops
 //! there, the tree is read, and the step is run again, so no operation is written a second time for reading in parts.
 
-use super::call::{Batched, Call, Failure, Tip, Work};
+use super::call::{Batched, Call, Failure, Work};
 use super::measure::Measured;
+use crate::runtime::placing::Tip;
 use crate::runtime::source::Cache;
 use aethereal_bloomery_journal::{Batch, Blob, Cause, ErasedRef, Head, Ref, Symbol};
 use aethereal_bloomery_tree::{

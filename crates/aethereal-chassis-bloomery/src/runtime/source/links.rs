@@ -234,7 +234,7 @@ pub fn step_link(stage: &mut LinkStage, call: u64, turn: &mut Turn<'_, SourceToo
         changed: true,
     };
 
-    Ok(appended(&batch, &output))
+    Ok(appended(branch.head, &batch, &output))
 }
 
 /// Advances `unlink_branch` once pending artifact reads finish.
@@ -262,7 +262,7 @@ pub fn step_unlink(stage: &mut UnlinkStage, call: u64, turn: &mut Turn<'_, Sourc
     };
     let output = LinkRemoved { branch: branch.head, commit, tree: new_tree, local_path: local_path.clone(), removed };
 
-    Ok(appended(&batch, &output))
+    Ok(appended(branch.head, &batch, &output))
 }
 
 /// Advances `list_links` once pending artifact reads finish.
@@ -447,7 +447,7 @@ fn apply_sync_links(
         changed: true,
     };
 
-    appended(&batch, &output)
+    appended(branch.head, &batch, &output)
 }
 
 /// Evaluates `link`'s live status against `heads` using trees already fetched into `cache`.

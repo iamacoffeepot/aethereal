@@ -6,19 +6,16 @@
 //! points at. Every source head is read; only a `branch/<name>` is written, and each change is one commit onto it,
 //! appended with its blob, its trees, and the head's move in one batch.
 //!
-//! `BranchView` says where a head pointed as of the entry it had folded, which may be short of the log's head. A call
-//! therefore reads how far the view had reached before it is asked, and then the entries after that, so it knows where
-//! the head points at an exact position of the log. A change is appended against that position, so one that another
-//! writer overtook is refused by the journal, and made again on what that writer left:
+//! A call first places the heads ([`Placing`]), so it knows where the branch's points at an exact position of the log. A
+//! change is appended against that position, so one that another writer overtook is refused by the journal, and made
+//! again on what that writer left:
 //!
 //! ```text
 //! Files ─ ReadFile, WriteFile, … ─> JournalMount
-//!   ─ InspectReactors ─> Reactors          how far `BranchView` has folded
-//!   ─ QueryView ─> BranchView              where the head points there, or later
-//!   ─ ReadEntries ─> Journal               the head's moves since: where it points at the log's head
+//!   ─ InspectReactors, QueryView, ReadEntries ─>    where the head points at the log's head
 //!   ─ ReadArtifact ─> Journal              the commit, and the trees and blobs the call walks
 //!   ─ StatArtifact, StatArtifacts ─> Journal    how large the blobs it only measures are, and when each was kept
-//!   ─ Append { blob, trees, commit, head } ─> Journal     ─ HeadMoved ─> from the top
+//!   ─ Append { blob, trees, commit, head } ─> Journal     ─ HeadMoved ─> ReadEntries, and on from there
 //! ```
 
 #[cfg(all(test, feature = "bundled"))]
@@ -34,15 +31,16 @@ pub use host::{HostWriteTool, HostWriteToolConfig};
 
 use super::MOST_ARTIFACT_BYTES;
 use super::asked::Asked;
+use super::placing::Placing;
 use aethereal_actor::{Answered, Beginning, Fault, Later, Level, Reply, Top, Turn, actor, path};
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, ArtifactStat, ArtifactsStat, Blob, DispatchOutcome, EntriesRead, Entry, HeadMoved,
-    Journal, JournalSettings, ReadArtifact, ReadEntries, Ref, Seq, StatArtifact, StatArtifacts, Symbol,
+    Append, Appended, ArtifactRead, ArtifactStat, ArtifactsStat, Blob, EntriesRead, Journal, JournalSettings,
+    ReadArtifact, Ref, StatArtifact, StatArtifacts, Symbol,
 };
 use aethereal_bloomery_reactor::{InspectReactors, QueryView, Reactors, ReactorsSnapshot, View, ViewQueried, to_bare};
 use aethereal_bloomery_tree::{Commit, Tree, TreePath};
 use aethereal_bloomery_views::{BRANCH_PREFIX, BranchQuery, BranchView};
-use aethereal_data::{Bound, Budget, FilePath, Plain, from_bytes};
+use aethereal_data::{Bound, Budget, FilePath, Plain};
 use aethereal_files::{
     EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, Files, FilesListed, ListEntries, ListFiles,
     MOUNT_PARAMS_BYTES, Mount, MountCapabilities, MountCommitStaged, MountDecodeError, MountDiscardStaged,
@@ -50,15 +48,11 @@ use aethereal_files::{
     StatFile, WriteFile, Writes,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use call::{Batched, Call, Failure, Stage, Tip, Work};
+use call::{Batched, Call, Failure, Work};
 use measure::Measured;
 use std::collections::BTreeMap;
 use step::{Next, Wanted};
 
-/// The most entries one read of the log asks for.
-const PAGE_ENTRIES: u32 = 256;
-/// The least a page of entries may allocate as it is read.
-const LEAST_PAGE_BYTES: usize = 1 << 20;
 /// The most blobs one batch of stats names, so neither the ask nor its answer outgrows a piece of mail however many
 /// files a branch holds.
 const MOST_MEASURED: usize = 1024;
@@ -399,48 +393,31 @@ impl JournalMount {
         let Some(mut pending) = self.calls.remove(&call) else {
             return Ok(());
         };
-        let Answered::Yes(ReactorsSnapshot { views, .. }) = answered else {
-            return pending.fail(Failure::Unavailable, turn);
-        };
-        let Some(view) = views.into_iter().find(|view| view.name == BranchView::NAME) else {
-            return pending.fail(Failure::Unavailable, turn);
-        };
-        let Ok(query) = turn.put(to_bare(&BranchQuery::All)?) else {
-            return pending.fail(Failure::Failed, turn);
-        };
-        turn.to(path::<Reactors>(())).ask(&QueryView { view: BranchView::NAME, query }, &Stepping { call })?;
-        pending.stage = Stage::Viewing { reached: view.reached_seq };
-        self.calls.insert(call, pending);
+        if let Err(why) = pending.placing.reached(answered) {
+            return pending.unplaced(Failure::Unavailable, &why, turn);
+        }
 
-        Ok(())
+        self.place(call, pending, turn)
     }
 
-    /// Where the branch's head pointed as of the view: its moves since are read next.
+    /// Where the heads pointed as of the view: their moves since are read next.
     #[answer]
     fn viewed(
         &mut self,
         (answered, Stepping { call }): (Answered<ViewQueried>, Stepping),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(pending) = self.calls.remove(&call) else {
+        let Some(mut pending) = self.calls.remove(&call) else {
             return Ok(());
         };
-        let Stage::Viewing { reached } = pending.stage else {
-            return pending.fail(Failure::Failed, turn);
-        };
-        let heads = match turn.view_answer::<BranchView>(answered) {
-            Ok(heads) => heads,
-            Err(why) => {
-                turn.log(Level::Warn, format_args!("`{}` could not be placed: {why}", pending.branch));
-                return pending.fail(Failure::Unavailable, turn);
-            }
-        };
-        let tip = heads.get(pending.branch).map_or(Tip::Unset, |head| Tip::At(head.commit));
+        if let Err(why) = pending.placing.viewed(answered, turn) {
+            return pending.unplaced(Failure::Unavailable, &why, turn);
+        }
 
-        self.follow(call, pending, tip, reached, turn)
+        self.place(call, pending, turn)
     }
 
-    /// The head's moves past the view: once none is left, where it points is known at the log's head.
+    /// The heads' moves past the view: once none is left, where they point is known at the log's head.
     #[answer]
     fn followed(
         &mut self,
@@ -450,33 +427,11 @@ impl JournalMount {
         let Some(mut pending) = self.calls.remove(&call) else {
             return Ok(());
         };
-        let Stage::Following { mut tip, mut since } = pending.stage else {
-            return pending.fail(Failure::Failed, turn);
-        };
-        let Answered::Yes(EntriesRead::Read { entries, head }) = answered else {
-            return pending.fail(Failure::Failed, turn);
-        };
-        let bytes = turn.read(&entries);
-        let mut budget = Budget::new(bytes.len().saturating_mul(4).max(LEAST_PAGE_BYTES));
-        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) else {
-            return pending.fail(Failure::Failed, turn);
-        };
-
-        let is_last = page.last().is_none_or(|entry| entry.seq >= head);
-        for entry in &page {
-            since = entry.seq;
-            match moved_to(entry, pending.branch) {
-                Ok(Tip::At(commit)) => tip = Tip::At(commit),
-                Ok(Tip::Unset) => {}
-                Err(failure) => return pending.fail(failure, turn),
-            }
+        if let Err(why) = pending.placing.followed(&answered, turn) {
+            return pending.unplaced(Failure::Failed, &why, turn);
         }
-        if !is_last {
-            return self.follow(call, pending, tip, since, turn);
-        }
-        pending.stage = Stage::Placed { tip, position: head };
 
-        self.advance(call, pending, turn)
+        self.place(call, pending, turn)
     }
 
     /// The journal read an artifact a call walks: it goes on once every one it asked is answered.
@@ -550,12 +505,15 @@ impl JournalMount {
         (answered, Stepping { call }): (Answered<Appended>, Stepping),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(pending) = self.calls.remove(&call) else {
+        let Some(mut pending) = self.calls.remove(&call) else {
             return Ok(());
         };
         match answered {
             Answered::Yes(Appended::Committed { .. }) => pending.changed(turn),
-            Answered::Yes(Appended::HeadMoved { .. }) => self.place(call, pending, turn),
+            Answered::Yes(Appended::HeadMoved { .. }) => match pending.placing.overtaken() {
+                Ok(()) => self.place(call, pending, turn),
+                Err(why) => pending.unplaced(Failure::Failed, &why, turn),
+            },
             refused => {
                 turn.log(Level::Warn, format_args!("a change of `{}` did not land: {refused:?}", pending.branch));
                 pending.fail(Failure::Failed, turn)
@@ -578,26 +536,24 @@ impl JournalMount {
         self.place(call, Call::new(branch, work), turn)
     }
 
-    /// Finds where the branch's head points, from how far `BranchView` has folded on.
-    fn place(&mut self, call: u64, mut pending: Call, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        turn.to(path::<Reactors>(())).ask(&InspectReactors, &Stepping { call })?;
-        pending.stage = Stage::Placing;
-        self.calls.insert(call, pending);
-
-        Ok(())
-    }
-
-    /// Reads the entries after `since`, as of which the branch's head pointed at `tip`.
-    fn follow(
-        &mut self,
-        call: u64,
-        mut pending: Call,
-        tip: Tip,
-        since: Seq,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        turn.to(path::<Journal>(())).ask(&ReadEntries { since, limit: PAGE_ENTRIES }, &Stepping { call })?;
-        pending.stage = Stage::Following { tip, since };
+    /// Goes on placing the branch's head: asks what the placing waits on, or runs the call once the head is placed.
+    fn place(&mut self, call: u64, pending: Call, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match &pending.placing {
+            Placing::Reaching => {
+                turn.to(path::<Reactors>(())).ask(&InspectReactors, &Stepping { call })?;
+            }
+            Placing::Viewing { .. } => {
+                let Ok(query) = turn.put(to_bare(&BranchQuery::All)?) else {
+                    return pending.fail(Failure::Failed, turn);
+                };
+                let ask = QueryView { view: BranchView::NAME, query };
+                turn.to(path::<Reactors>(())).ask(&ask, &Stepping { call })?;
+            }
+            Placing::Following { place, .. } => {
+                turn.to(path::<Journal>(())).ask(&place.next_read(), &Stepping { call })?;
+            }
+            Placing::Placed { .. } => return self.advance(call, pending, turn),
+        }
         self.calls.insert(call, pending);
 
         Ok(())
@@ -679,9 +635,10 @@ impl JournalMount {
     /// Runs the call as far as what it has read goes: it asks for what it reads next, appends its change, or is
     /// answered.
     fn advance(&mut self, call: u64, mut pending: Call, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Stage::Placed { tip, position } = pending.stage else {
+        let Placing::Placed { place, .. } = &pending.placing else {
             return pending.fail(Failure::Failed, turn);
         };
+        let (tip, position) = (place.tip(pending.branch), place.position());
         let batched = match pending.step(tip, self.most_file_bytes) {
             Next::Read(wanted) => {
                 for wanted in wanted {
@@ -712,25 +669,6 @@ impl JournalMount {
         self.calls.insert(call, pending);
 
         Ok(())
-    }
-}
-
-/// Where `entry` moved the head `branch` to: unset when it moved it nowhere, or to what is no commit, which
-/// `BranchView` passes over too.
-fn moved_to(entry: &Entry, branch: Symbol) -> Result<Tip, Failure> {
-    let schemas = BTreeMap::new();
-    let outcome = entry
-        .dispatch(&schemas)
-        .on(|moved: HeadMoved| {
-            let commit: Option<Ref<Commit>> = moved.to.typed::<Commit>().filter(|_| moved.symbol == branch);
-            commit.map_or(Tip::Unset, Tip::At)
-        })
-        .finish();
-
-    match outcome {
-        DispatchOutcome::Handled(tip) => Ok(tip),
-        DispatchOutcome::Unmatched => Ok(Tip::Unset),
-        DispatchOutcome::NeedsSchema(_) | DispatchOutcome::Fault(_) => Err(Failure::Failed),
     }
 }
 
