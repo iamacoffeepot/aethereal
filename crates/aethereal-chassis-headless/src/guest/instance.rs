@@ -8,7 +8,7 @@ use super::{Code, NO_HANDLE};
 
 use crate::wasm::{Cancelled, EpochCanceller, arm_epoch, ride_epochs};
 use aethereal_actor::records::{
-    self, Gone, Handed, HolderRecord, ItemHead, Kept, OutHead, PinRecord, Reread, Span, StoodRecord, TakenOver, Waited,
+    self, Gone, Handed, HolderRecord, ItemHead, OutHead, PinRecord, Reread, Span, TakenOver, Waited,
 };
 use aethereal_actor::{
     Asked, Asking, Batch, BlobId, Broke, Bytes, Cancels, Fault, Hosted, How, Item, Keeping, Loadable,
@@ -91,6 +91,18 @@ impl Holdings {
     /// none of taken from `offered`: false when one names a blob the instance held no reference to and none was
     /// offered, or drops more than it holds, as its code then came by an id it was not given (ADR-0014).
     pub(super) fn change(&mut self, changes: impl IntoIterator<Item = PinRecord>, offered: &[Bytes]) -> bool {
+        self.change_releasing(changes, offered, |_| {})
+    }
+
+    /// As [`Self::change`], passing each pin the instance let go of altogether to `on_release` so the call's records
+    /// may still pin outbound mail, ask contexts, jobs, and taken-out children that moved the instance's last
+    /// reference out during that call (ADR-0014).
+    pub(super) fn change_releasing(
+        &mut self,
+        changes: impl IntoIterator<Item = PinRecord>,
+        offered: &[Bytes],
+        mut on_release: impl FnMut(Bytes),
+    ) -> bool {
         for PinRecord { blob, by } in changes {
             let had = self.blobs.get(&blob).map_or(0, |holding| holding.count);
             let Some(count) = had.checked_add_signed(by) else {
@@ -98,7 +110,9 @@ impl Holdings {
             };
             match (had, count) {
                 (_, 0) => {
-                    self.blobs.remove(&blob);
+                    if let Some(holding) = self.blobs.remove(&blob) {
+                        on_release(holding.pin);
+                    }
                 }
                 (0, _) => {
                     let Some(pin) = offered.iter().find(|offered| offered.id() == blob) else {
@@ -473,13 +487,15 @@ impl Instance {
     }
 
     /// Takes into `holdings` what the call that wrote `wrote` changed of the instance's references to blobs, a
-    /// reference to a blob it held none of allowed when `given` offered it.
+    /// reference to a blob it held none of allowed when `given` offered it. Each pin the instance let go of altogether
+    /// stays offered in `given` until the call's turns finish replaying, so sends, ask contexts, jobs, and taken-out
+    /// children that moved the instance's last reference out during that call still find it (ADR-0014).
     ///
     /// # Errors
     ///
     /// [`Broke::Forged`] when the guest named a blob it was not given, and [`Broke::Garbled`] when the records do not
     /// read back.
-    pub(super) fn take_pins(&self, wrote: &OutHead, holdings: &mut Holdings, given: &Given) -> Result<(), Broke> {
+    pub(super) fn take_pins(&self, wrote: &OutHead, holdings: &mut Holdings, given: &mut Given) -> Result<(), Broke> {
         // Most calls change no reference to a blob.
         if wrote.pins == 0 {
             return Ok(());
@@ -487,10 +503,12 @@ impl Instance {
         let data = self.memory.data(&self.store);
         let pins = (0..wrote.pins).map(|index| PinRecord::read(record(data, wrote.pins_at, index, PinRecord::BYTES)?));
         let pins: Vec<PinRecord> = pins.collect::<Option<_>>().ok_or(Broke::Garbled)?;
-        let is_honest = holdings.change(pins, &given.offered);
+        let mut released = Vec::new();
+        let is_honest = holdings.change_releasing(pins, &given.offered, |pin| released.push(pin));
         if !is_honest {
             return Err(Broke::Forged);
         }
+        given.offered.extend(released);
 
         Ok(())
     }
@@ -547,32 +565,6 @@ impl Instance {
                 holders::change(owed, by);
             }
         }
-    }
-
-    /// Offers to the batch's turns a pin on each blob each child the call that wrote `wrote` took out of the instance
-    /// refers to, from `holdings`, the instance's as the call began, or `given`'s offers.
-    ///
-    /// # Errors
-    ///
-    /// [`Broke::Forged`] when the instance held no reference to one, and [`Broke::Garbled`] when the records do not
-    /// read back.
-    pub(super) fn offer_taken_out(&self, wrote: &OutHead, holdings: &Holdings, given: &mut Given) -> Result<(), Broke> {
-        // Most calls stand up no child.
-        let stood = (wrote.watches_at.saturating_sub(wrote.stood_at)) as usize / StoodRecord::BYTES;
-        if stood == 0 {
-            return Ok(());
-        }
-        let data = self.memory.data(&self.store);
-        for index in 0..count(stood) {
-            let stood = record(data, wrote.stood_at, index, StoodRecord::BYTES).and_then(StoodRecord::read);
-            let Kept::Out { state } = stood.ok_or(Broke::Garbled)?.held else {
-                continue;
-            };
-            let carried = carried_pins(lying(data, state).ok_or(Broke::Garbled)?, holdings, &given.offered)?;
-            given.offered.extend(carried);
-        }
-
-        Ok(())
     }
 
     /// Writes the items of `batch` straight into the guest's inbox, each an [`ItemHead`] and then its bytes, adds to

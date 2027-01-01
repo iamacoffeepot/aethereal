@@ -1064,6 +1064,147 @@ impl Spendthrift {
     }
 }
 
+/// The order to a handover actor to move out the book it kept from an earlier turn, send it back, and drop its own
+/// copy in the same turn.
+#[derive(Plain)]
+#[kind(name = "aether.guest.release_held")]
+pub struct ReleaseHeld;
+
+/// The request to a handover actor to move out the book it kept from an earlier turn and answer with it, dropping its
+/// own copy in the same turn.
+#[derive(Plain)]
+#[kind(name = "aether.guest.take_book")]
+pub struct TakeBook;
+
+/// The order to a handover actor to forge and send the raw id of the book it already released in an earlier turn.
+#[derive(Plain)]
+#[kind(name = "aether.guest.replay_released")]
+pub struct ReplayReleased;
+
+/// The order to a handover actor to move out the book it kept from an earlier turn into a `Measure` job and drop its
+/// own copy in the same turn.
+#[derive(Plain)]
+#[kind(name = "aether.guest.measure_held")]
+pub struct MeasureHeld;
+
+/// What a handover actor keeps of a blob across turns.
+#[derive(Bound)]
+#[kind(name = "aether.guest.handover_holding")]
+enum HandoverHolding {
+    Empty,
+    Held(Bytes),
+    Released { engine: u32, bits: u64 },
+}
+
+/// An actor that receives a book in one turn, stores it across turns, and in a later turn moves its last local
+/// reference out into an outbound send, reply, or job (dropping its own copy in the same turn), and on a subsequent
+/// turn can attempt to resend that released id as a forged reference.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.handover")]
+pub struct Handover {
+    holding: HandoverHolding,
+}
+
+#[actor]
+impl Handover {
+    fn begin(_: EchoConfig) -> Result<Self, Fault> {
+        Ok(Self { holding: HandoverHolding::Empty })
+    }
+
+    #[tell]
+    fn book(&mut self, book: Book) -> Result<(), Fault> {
+        self.holding = HandoverHolding::Held(book.blob);
+
+        Ok(())
+    }
+
+    #[tell]
+    fn release(&mut self, _: ReleaseHeld, turn: &mut Turn<'_, Self, Speaks<(Book,)>>) -> Result<(), Fault> {
+        let holding = mem::replace(&mut self.holding, HandoverHolding::Empty);
+        if let HandoverHolding::Held(blob) = holding {
+            self.holding = HandoverHolding::Released { engine: blob.id().engine(), bits: blob.id().bits() };
+            turn.to(*turn.from()).send(&Book { blob })?;
+        }
+
+        Ok(())
+    }
+
+    #[request]
+    fn take_book(&mut self, _: TakeBook) -> Result<Book, Fault> {
+        let holding = mem::replace(&mut self.holding, HandoverHolding::Empty);
+        let HandoverHolding::Held(blob) = holding else {
+            return Err(Fault::new(&Untold)?);
+        };
+        self.holding = HandoverHolding::Released { engine: blob.id().engine(), bits: blob.id().bits() };
+
+        Ok(Book { blob })
+    }
+
+    #[tell]
+    fn replay_released(&mut self, _: ReplayReleased, turn: &mut Turn<'_, Self, Speaks<(Book,)>>) -> Result<(), Fault> {
+        if let HandoverHolding::Released { engine, bits } = self.holding {
+            turn.to(*turn.from()).send(&Book { blob: forged(BlobId::new(engine, bits)) })?;
+        }
+
+        Ok(())
+    }
+
+    #[tell]
+    fn measure_held(&mut self, _: MeasureHeld, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let holding = mem::replace(&mut self.holding, HandoverHolding::Empty);
+        if let HandoverHolding::Held(blob) = holding {
+            self.holding = HandoverHolding::Released { engine: blob.id().engine(), bits: blob.id().bits() };
+            turn.run(&Measure { blob }, &Shift { at: 1 })?;
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn measured(&mut self, (done, shift): (Answered<Pong>, Shift), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let said = match done {
+            Answered::Yes(pong) => format!("{} measured {}", shift.at, pong.n),
+            Answered::No(why) => format!("{} unmeasured: {why:?}", shift.at),
+        };
+        turn.log(Level::Info, &said);
+
+        Ok(())
+    }
+}
+
+/// An actor that stores a book from its config and sends it to `tell` inside its closing turn `end(self, turn)`,
+/// dropping its last local copy with `self` in the same call.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.bequeather")]
+pub struct Bequeather {
+    book: Bytes,
+    tell: ProtocolRef<(Book,)>,
+}
+
+#[actor]
+impl Bequeather {
+    fn begin(shelf: Shelf, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let Some(tell) = turn.resolve(&shelf.tell).and_then(|found| turn.cast(found)) else {
+            return Err(Fault::new(&Untold)?);
+        };
+
+        Ok(Self { book: shelf.book, tell })
+    }
+
+    fn end(self, turn: &mut Ending<'_, Self>) -> Result<(), Fault> {
+        turn.to(self.tell).send(&Book { blob: self.book })?;
+
+        Ok(())
+    }
+
+    #[tell]
+    fn shut(&mut self, _: Shut, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+
+        Ok(())
+    }
+}
+
 /// What a parting actor is made from: the path of the actor it tells as it ends.
 #[derive(Bound)]
 #[kind(name = "aether.guest.farewell")]
@@ -2465,6 +2606,8 @@ moves_when_asked!(
     NamedSub,
     WrongLeaf,
     RestrictedLeaf,
+    Handover,
+    Bequeather,
 );
 
 // Every build but the peer's makes the echo's guests; the peer's makes the peer alone.
@@ -2549,7 +2692,9 @@ aethereal_actor::guest!(
     NamedLeaf,
     NamedSub,
     WrongLeaf,
-    RestrictedLeaf
+    RestrictedLeaf,
+    Handover,
+    Bequeather
 );
 
 #[cfg(echo_peer)]
