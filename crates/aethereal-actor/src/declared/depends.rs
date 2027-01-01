@@ -59,6 +59,7 @@ impl<L: ChildOf + PathTo> Last<L> {
             name: L::NAME,
             key: L::KEY,
             keyed: <L::Key as ActorKey>::KEYED,
+            replaceable: L::REPLACEABLE,
             beneath: base.beneath.copy_static(),
             relying: RelyingSlice::Static(L::RELYING),
         }
@@ -78,6 +79,7 @@ impl<L: ChildOf + PathTo, P: Listed> LastProtocol<L, P> {
             name: L::NAME,
             key: L::KEY,
             keyed: <L::Key as ActorKey>::KEYED,
+            replaceable: L::REPLACEABLE,
             beneath: base.beneath.copy_static(),
             relying: RelyingSlice::Static(P::RELYING),
         }

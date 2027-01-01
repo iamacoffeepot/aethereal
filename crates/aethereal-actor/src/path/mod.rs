@@ -10,7 +10,7 @@ pub use relative::{Child, Parent, child, parent};
 pub use roots::{HasRoot, Here, MadeAfter, NeedsIn, Ordered, Placed, There};
 pub use walk::{Fits, Follow, HoldsRoot, Skip, Walked};
 
-use crate::{ChildOf, Conforms, Listed, Relying, Top};
+use crate::{ChildOf, Conforms, Listed, Permanent, Relying, Top};
 use aethereal_data::{ActorKey, ActorPath, Keyed, KindKey, KindName, PathSegment, Then};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -201,9 +201,134 @@ impl PathTo for Top {
     fn segments((): (), _: &mut Vec<PathSegment>) {}
 }
 
+/// A place a typed path may traverse through as an ancestor of a deeper type: [`Top`], or any permanent
+/// (`Life = Permanent`) actor type that itself has a typed path (ADR-0022, ADR-0076).
+///
+/// A `replaceable` actor type implements [`PathTo`] itself so callers can address it via `path::<T>(key)` and
+/// `#[actor(depends(T))]`, but does not implement `PathParent`; children of a replaceable actor are reached in O(1)
+/// via `turn.child(actor_ref, &key)`.
+///
+/// A replaceable actor cannot stand at `Top`:
+///
+/// ```compile_fail
+/// use aethereal_actor::{Fault, Top, actor};
+/// use aethereal_data::Plain;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.replaceable_root")]
+/// struct RootDaemon;
+///
+/// #[actor(parent = Top, replaceable)]
+/// impl RootDaemon {
+///     fn begin(config: Self) -> Result<Self, Fault> {
+///         Ok(config)
+///     }
+/// }
+/// ```
+///
+/// Nor can a replaceable actor omit `parent` (which defaults to `Top`):
+///
+/// ```compile_fail
+/// use aethereal_actor::{Fault, actor};
+/// use aethereal_data::Plain;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.replaceable_default_root")]
+/// struct DefaultRootDaemon;
+///
+/// #[actor(replaceable)]
+/// impl DefaultRootDaemon {
+///     fn begin(config: Self) -> Result<Self, Fault> {
+///         Ok(config)
+///     }
+/// }
+/// ```
+///
+/// A typed path addresses a replaceable actor directly, but cannot traverse through it to its children:
+///
+/// ```
+/// use aethereal_actor::{Fault, Top, actor, path};
+/// use aethereal_data::Plain;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.replaceable.sup")]
+/// struct Supervisor;
+///
+/// #[actor(parent = Top)]
+/// impl Supervisor {
+///     fn begin(config: Self) -> Result<Self, Fault> {
+///         Ok(config)
+///     }
+/// }
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.replaceable.baker")]
+/// struct Baker;
+///
+/// #[actor(parent = Supervisor, replaceable)]
+/// impl Baker {
+///     fn begin(config: Self) -> Result<Self, Fault> {
+///         Ok(config)
+///     }
+/// }
+///
+/// let _ = path::<Baker>(());
+/// ```
+///
+/// ```compile_fail
+/// use aethereal_actor::{Fault, Top, actor, path};
+/// use aethereal_data::Plain;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.replaceable.sup2")]
+/// struct Supervisor;
+///
+/// #[actor(parent = Top)]
+/// impl Supervisor {
+///     fn begin(config: Self) -> Result<Self, Fault> {
+///         Ok(config)
+///     }
+/// }
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.replaceable.baker2")]
+/// struct Baker;
+///
+/// #[actor(parent = Supervisor, replaceable)]
+/// impl Baker {
+///     fn begin(config: Self) -> Result<Self, Fault> {
+///         Ok(config)
+///     }
+/// }
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.replaceable.cache2")]
+/// struct Cache;
+///
+/// #[actor(parent = Baker)]
+/// impl Cache {
+///     fn begin(config: Self) -> Result<Self, Fault> {
+///         Ok(config)
+///     }
+/// }
+///
+/// let _ = path::<Cache>(());
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be traversed by a typed path",
+    label = "a typed path cannot traverse through `{Self}`",
+    note = "a typed path follows permanent `Parent` segments up to a root; reach children of a replaceable actor \
+            via `turn.child(actor_ref, &key)`"
+)]
+pub trait PathParent: PathTo {}
+
+impl PathParent for Top {}
+
+impl<T: ChildOf<Life = Permanent>> PathParent for T where T: PathTo {}
+
 impl<T: ChildOf> PathTo for T
 where
-    T::Parent: PathTo,
+    T::Parent: PathParent,
     <T::Parent as PathTo>::Keys: Then<T::Key>,
 {
     type Keys = <<T::Parent as PathTo>::Keys as Then<T::Key>>::Keys;
@@ -226,7 +351,7 @@ pub trait Rooted: PathTo {
 
 impl<T: ChildOf> Rooted for T
 where
-    T::Parent: PathTo + RootAbove<T>,
+    T::Parent: PathParent + RootAbove<T>,
     <T::Parent as PathTo>::Keys: Then<T::Key>,
 {
     type Root = <T::Parent as RootAbove<T>>::Root;
@@ -340,6 +465,8 @@ pub struct TypeSegment {
     /// The type's key: name-based for named non-generic actors, id-based for generic actors (ADR-0006).
     pub key: KindKey,
     pub keyed: Keyed,
+    /// Whether this segment addresses a replaceable actor via a parent-owned logical binding (ADR-0076).
+    pub replaceable: bool,
     pub beneath: Beneath,
     /// Protocol reliances frozen for the actor at this segment: populated on a dependency's leaf segment, empty on
     /// ancestor segments above it.
@@ -413,12 +540,13 @@ struct Segment<T>(PhantomData<T>);
 
 impl<T: ChildOf> Segment<T>
 where
-    T::Parent: PathTo,
+    T::Parent: PathParent,
 {
     const OF: TypeSegment = TypeSegment {
         name: T::NAME,
         key: T::KEY,
         keyed: <T::Key as ActorKey>::KEYED,
+        replaceable: T::REPLACEABLE,
         beneath: <T::Parent as PathTo>::BENEATH,
         relying: RelyingSlice::Static(&[]),
     };

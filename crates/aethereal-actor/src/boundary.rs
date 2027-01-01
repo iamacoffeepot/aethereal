@@ -70,6 +70,56 @@ pub trait Table {
     /// there, as a resolve sees it (ADR-0006, ADR-0022). What `turn.child` reads, in one call out from a guest.
     fn reach_child(&self, parent: ActorId, segment: &PathSegment, key: KindKey) -> Option<Seated>;
 
+    /// The concrete live actor bound to the logical slot `path`, and its seat, via a single-hop binding lookup
+    /// (ADR-0076).
+    fn resolve_binding(&self, _path: &ActorPath) -> Option<Seated> {
+        None
+    }
+
+    /// The concrete live actor bound to the logical slot `path`, and its seat, when one of key `key` is bound there;
+    /// otherwise the logical slot's place in [`SeatNumber::NOWHERE`] (ADR-0076).
+    fn reach_binding(&self, _path: &ActorPath, _key: KindKey) -> Seated {
+        Seated { id: ActorId::new(0), seat: SeatNumber::NOWHERE }
+    }
+
+    /// The concrete live actor bound to the logical slot `path`, and its seat, when one of key `key` is bound there
+    /// (ADR-0076).
+    fn found_binding(&self, path: &ActorPath, key: KindKey) -> Option<Seated> {
+        let reached = self.reach_binding(path, key);
+
+        (reached.seat != SeatNumber::NOWHERE).then_some(reached)
+    }
+
+    /// Whether a live actor of key `key` is bound at logical slot `path` whose declaration keeps every reliance in
+    /// `relying`, or why not (ADR-0022, ADR-0054, ADR-0076).
+    fn holds_protocol_binding(&self, path: &ActorPath, key: KindKey, relying: &[Relying]) -> Result<(), Unreached> {
+        let Some(seated) = self.found_binding(path, key) else {
+            return Err(Unreached::Missing);
+        };
+        if relying.is_empty() || self.keeps(seated.id, relying) {
+            Ok(())
+        } else {
+            Err(Unreached::Incompatible)
+        }
+    }
+
+    /// The concrete live actor bound to the logical child `segment` beneath `parent`, and its seat, when one of key
+    /// `key` is bound there (ADR-0076).
+    fn reach_child_binding(&self, _parent: ActorId, _segment: &PathSegment, _key: KindKey) -> Option<Seated> {
+        None
+    }
+
+    /// The concrete target id currently bound to logical slot `slot` (either in the table as the step began or bound
+    /// earlier in the current step), or `None` when unbound (ADR-0076).
+    fn child_binding(&self, _slot: ActorId) -> Option<ActorId> {
+        None
+    }
+
+    /// The next monotonic generation number to allocate for a replaceable child at logical slot `slot` (ADR-0076).
+    fn next_generation(&self, _slot: ActorId) -> u64 {
+        0
+    }
+
     /// The id of the child `segment` names beneath the actor `parent` stands for. Only the engine computes an id.
     fn child(&self, parent: ActorId, segment: &PathSegment) -> ActorId;
 

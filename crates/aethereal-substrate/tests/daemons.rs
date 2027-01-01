@@ -802,6 +802,7 @@ fn section_declared<A: aethereal_actor::Actor>() -> DeclaredRef {
             aethereal_data::Keyed::Singleton => section::Key::Singleton,
             aethereal_data::Keyed::Instanced => section::Key::Instanced,
         },
+        replaceable: declared.is_replaceable(),
         spawner: match declared.spawner() {
             aethereal_actor::Spawner::Nobody => section::Spawned::Nobody,
             aethereal_actor::Spawner::Anyone => section::Spawned::Anyone,

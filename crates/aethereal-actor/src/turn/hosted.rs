@@ -1,5 +1,6 @@
 //! A turn a host runs for an actor whose code runs where the engine cannot see it: a guest (ADR-0015).
 
+use super::asked::SlotState;
 use super::{Closing, Interrupt, Owing, Replying, Seat, Stood, Turning, Why};
 use crate::records::Staging;
 use crate::resource::{Reach, Resources};
@@ -9,7 +10,7 @@ use crate::{
     ProtocolId, Puts, Reliant, Relying, Runs, SeatNumber, Seated, Seats, SentAs, Spares, Submitted, Table, Tie,
     Unreadable, What, Written, carry, take_claimed,
 };
-use aethereal_data::{ActorId, ActorPath, KeyName, Keyed, KindId, PathSegment, Plain};
+use aethereal_data::{ActorId, ActorPath, KeyName, Keyed, KindId, PathSegment, Plain, split_generation_key_name};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::convert::Infallible;
@@ -691,10 +692,38 @@ impl<'a> Hosted<'a> {
         if !is_admitted {
             return Err(Unspawned::Unadmitted);
         }
-        let segment = match (&key, declared.keyed()) {
-            (None, Keyed::Singleton) => PathSegment::new(declared.name().clone(), &()),
-            (Some(key), Keyed::Instanced) => PathSegment::instanced(declared.name().clone(), key.clone()),
-            _ => return Err(Unspawned::Garbled),
+        let (segment, bind_slot) = if declared.is_replaceable() {
+            let Some(concrete_key) = key.as_ref() else {
+                return Err(Unspawned::Garbled);
+            };
+            let is_singleton = declared.keyed() == Keyed::Singleton;
+            let Some((logical_key, generation)) = split_generation_key_name(concrete_key, is_singleton) else {
+                return Err(Unspawned::Garbled);
+            };
+            let logical_segment = match logical_key {
+                None => PathSegment::new(declared.name().clone(), &()),
+                Some(logical) => PathSegment::instanced(declared.name().clone(), logical),
+            };
+            let slot_id = self.seat.table.child(by.id, &logical_segment);
+            let is_bound = match self.seat.asked.bound_slot(slot_id) {
+                SlotState::Bound(_) => true,
+                SlotState::Unbound => false,
+                SlotState::Unchanged => self.seat.table.child_binding(slot_id).is_some(),
+            };
+            if is_bound {
+                return Err(Unspawned::Garbled);
+            }
+            let concrete_segment = PathSegment::instanced(declared.name().clone(), concrete_key.clone());
+
+            (concrete_segment, Some((logical_segment, slot_id, generation)))
+        } else {
+            let segment = match (&key, declared.keyed()) {
+                (None, Keyed::Singleton) => PathSegment::new(declared.name().clone(), &()),
+                (Some(key), Keyed::Instanced) => PathSegment::instanced(declared.name().clone(), key.clone()),
+                _ => return Err(Unspawned::Garbled),
+            };
+
+            (segment, None)
         };
         let path = by_path.child(&segment).map_err(|_| Unspawned::Garbled)?;
         let id = self.seat.table.child(by.id, &segment);
@@ -711,6 +740,10 @@ impl<'a> Hosted<'a> {
             Some(key) => What::SpawnInstanced { from, key, seat },
         };
         self.seat.asked.buffers.effects.push(Effect::new(by, what));
+        if let Some((slot, slot_id, generation)) = bind_slot {
+            self.seat.asked.buffers.effects.push(Effect::new(by, What::Bind { slot: Box::new(slot), target: id }));
+            self.seat.asked.record_bind(slot_id, id, generation + 1);
+        }
         let me = Seated { id, seat };
         self.spawned.push(Spawned { me, path, declared, by, sent: 0 });
 

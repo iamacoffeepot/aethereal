@@ -20,12 +20,55 @@ use core::mem;
 ///
 /// The engine makes one for a turn and takes it back when the turn returns.
 /// Nothing in it has happened yet: the engine alone applies what is asked.
+/// Same-turn binding override for a logical child slot (ADR-0076).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SlotBinding {
+    /// Bound in this turn to the given concrete target actor.
+    Bound(ActorId),
+    /// Explicitly unbound in this turn.
+    Unbound,
+}
+
+/// Outcome of looking up a logical child slot in the current turn's overlay (ADR-0076).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SlotState {
+    /// Untouched in this turn; fall back to the table.
+    Unchanged,
+    /// Bound in this turn to the given concrete target actor.
+    Bound(ActorId),
+    /// Explicitly unbound in this turn.
+    Unbound,
+}
+
+/// Rare same-turn scratch state for replaceable child spawns and logical bindings, boxed out of line so ordinary
+/// turns pay only a null-pointer check (ADR-0076).
+#[derive(Default)]
+pub(super) struct SlotScratch {
+    pub(super) bound_slots: BTreeMap<u64, SlotBinding>,
+    pub(super) next_generations: BTreeMap<u64, u64>,
+}
+
+impl SlotScratch {
+    /// Empties both maps, keeping their storage for reuse across turns on the same worker.
+    fn clear(&mut self) {
+        if !self.bound_slots.is_empty() {
+            self.bound_slots.clear();
+        }
+        if !self.next_generations.is_empty() {
+            self.next_generations.clear();
+        }
+    }
+}
+
 pub struct Asked {
     pub(super) buffers: Buffers,
     pub(super) stood: Vec<Stood>,
     /// The seats of the children in `stood`, and what their types declare, under the bits of their ids, to find
     /// whether one stands at a key, where it sits, and what it is in a lookup.
     pub(crate) stood_seats: BTreeMap<u64, (SeatNumber, DeclaredRef)>,
+    /// Rare same-turn logical slot bindings and generation counters, allocated only when a turn spawns or unbinds a
+    /// replaceable child (ADR-0076).
+    pub(super) slots: Option<Box<SlotScratch>>,
     /// Where the bytes of the mail the turn sends, and the text of the lines it logs, are written.
     pub(super) arena: Arena,
     /// The seats the children the turn spawns are given.
@@ -136,13 +179,13 @@ impl Asked {
 
         let (carrying, claims, asks, owes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (stood, stood_seats, noted) = (Vec::new(), BTreeMap::new(), Vec::new());
-
         let published = 0;
 
         Self {
             buffers,
             stood,
             stood_seats,
+            slots: None,
             arena,
             seats,
             puts,
@@ -161,12 +204,16 @@ impl Asked {
     ///
     /// The engine keeps one of these for a worker's whole share of a step, and not one for each turn, so a turn
     /// moves nothing in or out, and every buffer holds only what the turn running asked for.
+    #[inline]
     pub fn next_turn(&mut self) {
         debug_assert!(self.buffers.is_empty(), "a turn begins with its buffers emptied");
         debug_assert!(self.asks.is_empty(), "a turn begins with every request asked before it filed or dropped");
         // Most turns stand up no child, and clearing even an empty map walks it.
         if !self.stood_seats.is_empty() {
             self.stood_seats.clear();
+        }
+        if let Some(slots) = &mut self.slots {
+            slots.clear();
         }
     }
 
@@ -183,6 +230,9 @@ impl Asked {
         self.claims.clear();
         self.stood.clear();
         self.stood_seats.clear();
+        if let Some(slots) = &mut self.slots {
+            slots.clear();
+        }
         self.asks.clear();
         self.owes.clear();
         self.arena.clear(0);
@@ -365,7 +415,7 @@ impl Asked {
     #[cfg(feature = "std")]
     pub fn take_in(&mut self, other: Self) {
         self.take_lines(&other);
-        let Self { buffers, stood, stood_seats, arena, asks, .. } = other;
+        let Self { buffers, stood, stood_seats, slots, arena, asks, .. } = other;
         for mailed in buffers.mailed {
             self.copy_mail(&arena, &mailed);
         }
@@ -376,6 +426,11 @@ impl Asked {
         self.buffers.cancelled.extend(buffers.cancelled);
         self.stood.extend(stood);
         self.stood_seats.extend(stood_seats);
+        if let Some(other_slots) = slots {
+            let mine = self.slots.get_or_insert_with(|| Box::new(SlotScratch::default()));
+            mine.bound_slots.extend(other_slots.bound_slots);
+            mine.next_generations.extend(other_slots.next_generations);
+        }
     }
 
     /// Copies the lines `other` logged into this arena, after this turn's own: what a child's `begin` its host ran
@@ -477,6 +532,78 @@ impl Asked {
     /// What the type of the child stood up in this turn under the id `id` declares, when there is one.
     pub(crate) fn stood_declared(&self, id: ActorId) -> Option<DeclaredRef> {
         StoodUp::of(&self.stood_seats).declared(id)
+    }
+
+    /// Whether this turn recorded any logical slot binding or generation changes (ADR-0076).
+    #[inline]
+    #[must_use]
+    pub fn has_binding_changes(&self) -> bool {
+        self.slots.as_ref().is_some_and(|slots| !slots.bound_slots.is_empty() || !slots.next_generations.is_empty())
+    }
+
+    /// Empties same-turn slot scratch (for example when a turn fails and its spawns are discarded) (ADR-0076).
+    #[inline]
+    pub fn clear_slots(&mut self) {
+        if let Some(slots) = &mut self.slots {
+            slots.clear();
+        }
+    }
+
+    /// `(logical_slot_id, next_generation)` entries advanced by replaceable child spawns in this turn (ADR-0076).
+    pub fn advanced_generations(&self) -> impl Iterator<Item = (ActorId, u64)> + '_ {
+        self.slots
+            .iter()
+            .flat_map(|slots| slots.next_generations.iter().map(|(&bits, &next_gen)| (ActorId::new(bits), next_gen)))
+    }
+
+    /// Same-turn binding state for logical slot `slot` (ADR-0076).
+    pub(super) fn bound_slot(&self, slot: ActorId) -> SlotState {
+        let Some(slots) = self.slots.as_deref() else {
+            return SlotState::Unchanged;
+        };
+        match slots.bound_slots.get(&slot.bits()).copied() {
+            Some(SlotBinding::Bound(target)) => SlotState::Bound(target),
+            Some(SlotBinding::Unbound) => SlotState::Unbound,
+            None => SlotState::Unchanged,
+        }
+    }
+
+    /// Same-turn generation override for logical slot `slot`, when advanced earlier in this turn (ADR-0076).
+    pub(super) fn next_generation(&self, slot: ActorId) -> Option<u64> {
+        self.slots.as_deref()?.next_generations.get(&slot.bits()).copied()
+    }
+
+    /// Records a same-turn binding of `slot` to `target` and advances the slot's next generation to `next_gen`.
+    pub(super) fn record_bind(&mut self, slot: ActorId, target: ActorId, next_gen: u64) {
+        let slots = self.slots.get_or_insert_with(|| Box::new(SlotScratch::default()));
+        slots.bound_slots.insert(slot.bits(), SlotBinding::Bound(target));
+        slots.next_generations.insert(slot.bits(), next_gen);
+    }
+
+    /// Restores a logical slot's same-turn binding and generation override after a failed child `begin`.
+    pub(super) fn restore_slot(&mut self, slot: ActorId, prev_bound: SlotState, prev_gen: Option<u64>) {
+        let Some(slots) = self.slots.as_deref_mut() else {
+            return;
+        };
+        match prev_bound {
+            SlotState::Bound(target) => {
+                slots.bound_slots.insert(slot.bits(), SlotBinding::Bound(target));
+            }
+            SlotState::Unbound => {
+                slots.bound_slots.insert(slot.bits(), SlotBinding::Unbound);
+            }
+            SlotState::Unchanged => {
+                slots.bound_slots.remove(&slot.bits());
+            }
+        }
+        match prev_gen {
+            Some(gen_num) => {
+                slots.next_generations.insert(slot.bits(), gen_num);
+            }
+            None => {
+                slots.next_generations.remove(&slot.bits());
+            }
+        }
     }
 }
 

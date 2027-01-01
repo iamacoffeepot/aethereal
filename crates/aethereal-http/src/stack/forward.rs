@@ -30,6 +30,7 @@ macro_rules! stack {
         impl $crate::stack::__actor::ChildOf for $stack {
             type Key = ();
             type Parent = $crate::stack::__actor::Top;
+            type Life = $crate::stack::__actor::Permanent;
         }
 
         impl $crate::stack::__actor::Actor for $stack {

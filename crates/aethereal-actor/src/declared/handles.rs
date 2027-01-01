@@ -265,6 +265,7 @@ pub trait Takes<K: Kind>: ChildOf + Carries<K> {
 /// # impl ChildOf for Board {
 /// #     type Key = ();
 /// #     type Parent = Top;
+/// #     type Life = aethereal_actor::Permanent;
 /// # }
 /// #
 /// # impl Actor for Board {

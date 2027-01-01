@@ -225,6 +225,8 @@ pub struct Engine {
     bell: wake::Bell,
     /// Parent-requested forced child terminations gathered from the step's turns, applied after views fold (ADR-0075).
     terminations: Vec<terminate::Termination>,
+    /// Logical binding updates gathered from the step's turns, applied after concrete actor views fold (ADR-0076).
+    bindings: Vec<crate::table::BindingChange>,
     /// The requests filed with a deadline, by when each is due (ADR-0041).
     deadlines: Deadlines,
     /// The wake the engine has asked of its host for the earliest of them (ADR-0041).
@@ -513,6 +515,7 @@ impl Engine {
             ),
             bell,
             terminations: Vec::new(),
+            bindings: Vec::new(),
             deadlines: Deadlines::default(),
             alarm: Alarm::Unset,
             number,

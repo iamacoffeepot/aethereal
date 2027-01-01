@@ -2,6 +2,7 @@
 
 mod actor;
 mod cut;
+mod generation;
 mod id;
 mod key;
 #[cfg(test)]
@@ -10,6 +11,7 @@ mod segment;
 mod typed;
 
 pub use actor::{ActorPath, PathTooDeep};
+pub use generation::{Generation, generation_key_name, split_generation_key_name};
 pub use id::ActorId;
 pub use key::KeyName;
 pub use segment::PathSegment;

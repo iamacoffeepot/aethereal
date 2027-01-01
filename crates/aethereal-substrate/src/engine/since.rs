@@ -1,7 +1,7 @@
 //! The table as one actor's turn reads it: the step's start, the children stood up in its part since, and what its
 //! run has done (ADR-0009, ADR-0013).
 
-use super::fuse::Run;
+use super::fuse::{BindingChange, Fusing, Run};
 use super::lifecycle::runs;
 use crate::flight::FlightRecorder;
 use crate::heads::{HEADS, Head, Heads};
@@ -9,7 +9,7 @@ use crate::id::path_id;
 use crate::log::{find, recent};
 use crate::stats::Stats;
 use crate::table::reach;
-use crate::{ActorTable, Blobs, ByActor, Folded, Log};
+use crate::{ActorTable, Blobs, Folded, Log};
 use aethereal_actor::{
     ActorName, BlobId, Bytes, Cycling, DeclaredRef, EngineStats, LiveGuest, Logged, Moves, Recent, RecentStalls,
     Relying, SeatNumber, Seated, Stored, Table, Time, WallTime,
@@ -28,11 +28,11 @@ use std::sync::Arc;
 /// as ended.
 pub(super) struct Since<'a> {
     pub(super) table: &'a ActorTable,
-    /// The paths and seats of the children stood up in the part in earlier turns of the step, and what their types
-    /// declare, under their ids.
-    pub(crate) stood: &'a ByActor<(ActorPath, SeatNumber, DeclaredRef)>,
+    /// What the part has stood up, bound, and fused so far in this step, when running inside a part (ADR-0013,
+    /// ADR-0076).
+    pub(super) fusing: Option<&'a Fusing>,
     /// What else the turn sees.
-    pub(super) sees: Sees<'a>,
+    pub(super) sees: Sees,
     /// The blobs the store held as the step began (ADR-0014).
     pub(super) blobs: &'a Blobs,
     /// The time the step carries (ADR-0018).
@@ -53,36 +53,80 @@ pub(super) struct Since<'a> {
 
 /// What a turn sees over the table as the step began and the children stood up since (ADR-0013).
 #[derive(Clone, Copy)]
-pub(super) enum Sees<'a> {
+pub(super) enum Sees {
     /// Nothing more: the turn is not in a run.
     Step,
-    /// The spawns and endings of the run the turn is in.
-    Run(&'a Run),
+    /// The index of the run in `fusing` that the turn is in.
+    Run(usize),
 }
 
 impl Since<'_> {
     /// The run the turn is in, when it is in one.
-    const fn run(&self) -> Option<&Run> {
+    fn run(&self) -> Option<&Run> {
         match self.sees {
             Sees::Step => None,
-            Sees::Run(run) => Some(run),
+            Sees::Run(index) => Some(self.fusing?.run(index)),
+        }
+    }
+
+    /// The run the turn is in and its index, when it is in one.
+    fn run_indexed(&self) -> Option<(usize, &Run)> {
+        match self.sees {
+            Sees::Step => None,
+            Sees::Run(index) => Some((index, self.fusing?.run(index))),
         }
     }
 }
 
-impl Table for Since<'_> {
-    fn resolve(&self, path: &ActorPath) -> Option<Seated> {
+impl Since<'_> {
+    /// Resolves `path` strictly against concrete actors in the run or table (never reading logical bindings).
+    fn resolve_concrete(&self, path: &ActorPath) -> Option<Seated> {
         let Some(run) = self.run() else {
-            return Table::resolve(self.table, path);
+            return self.table.resolve_concrete(path);
         };
-        let resolved = run.resolve(path).or_else(|| Table::resolve(self.table, path))?;
+        let resolved = run.resolve(path).or_else(|| self.table.resolve_concrete(path))?;
         let has_ended = run.has_ended(resolved.id);
 
         (!has_ended).then_some(resolved)
     }
 
+    /// Resolves a logical slot id via run bindings (if in a run) or the table's bindings.
+    fn resolve_slot(&self, slot_id: ActorId) -> Option<Seated> {
+        let Some((run_index, run)) = self.run_indexed() else {
+            let target = self.table.child_binding(slot_id)?;
+            return Some(Seated { id: target, seat: self.table.seat(target)? });
+        };
+        let run_binding = self.fusing.and_then(|fusing| fusing.run_binding(run_index, slot_id));
+        let target = match run_binding {
+            Some(BindingChange::Bound(target)) => target,
+            Some(BindingChange::Unbound) => return None,
+            None => self.table.child_binding(slot_id)?,
+        };
+        if run.has_ended(target) {
+            return None;
+        }
+        let seat = run.stood(target).or_else(|| self.table.seat(target))?;
+
+        Some(Seated { id: target, seat })
+    }
+}
+
+impl Table for Since<'_> {
+    fn resolve(&self, path: &ActorPath) -> Option<Seated> {
+        let concrete = self.resolve_concrete(path);
+        if concrete.is_some() {
+            return concrete;
+        }
+        let has_any = self.table.has_bindings() || self.fusing.is_some_and(Fusing::has_bindings);
+        if !has_any {
+            return None;
+        }
+
+        Table::resolve_binding(self, path)
+    }
+
     fn reach(&self, path: &ActorPath, key: KindKey) -> Seated {
-        reach(self, path, key)
+        reach(self, self.resolve_concrete(path), path, key)
     }
 
     fn reach_child(&self, parent: ActorId, segment: &PathSegment, key: KindKey) -> Option<Seated> {
@@ -99,6 +143,40 @@ impl Table for Since<'_> {
         let is_key = Table::declared(self, id).is_some_and(|declared| declared.key() == key);
 
         is_key.then_some(Seated { id, seat })
+    }
+
+    fn resolve_binding(&self, path: &ActorPath) -> Option<Seated> {
+        self.resolve_slot(path_id(path))
+    }
+
+    fn reach_binding(&self, path: &ActorPath, key: KindKey) -> Seated {
+        reach(self, Table::resolve_binding(self, path), path, key)
+    }
+
+    fn reach_child_binding(&self, parent: ActorId, segment: &PathSegment, key: KindKey) -> Option<Seated> {
+        let slot_id = self.table.child(parent, segment);
+        let seated = self.resolve_slot(slot_id)?;
+        let is_key = Table::declared(self, seated.id).is_some_and(|declared| declared.key() == key);
+
+        is_key.then_some(seated)
+    }
+
+    fn child_binding(&self, slot: ActorId) -> Option<ActorId> {
+        if let Some(change) = self.fusing.and_then(|fusing| fusing.bound(slot)) {
+            return match change {
+                BindingChange::Bound(target) => Some(target),
+                BindingChange::Unbound => None,
+            };
+        }
+
+        self.table.child_binding(slot)
+    }
+
+    fn next_generation(&self, slot: ActorId) -> u64 {
+        let persisted = self.table.next_generation(slot);
+        let in_step = self.fusing.and_then(|fusing| fusing.generation(slot)).unwrap_or(0);
+
+        persisted.max(in_step)
     }
 
     fn child(&self, parent: ActorId, segment: &PathSegment) -> ActorId {
@@ -118,19 +196,20 @@ impl Table for Since<'_> {
     }
 
     fn held(&self, id: ActorId) -> bool {
-        let is_stood = self.stood.contains_key(&id.bits());
+        let is_stood = self.fusing.is_some_and(|fusing| fusing.stood.contains_key(&id.bits()));
 
         is_stood || self.table.is_live(id)
     }
 
     fn child_seat(&self, id: ActorId) -> Option<SeatNumber> {
-        let stood = self.stood.get(&id.bits()).map(|(_, seat, _)| *seat);
+        let stood = self.fusing.and_then(|fusing| fusing.stood.get(&id.bits())).map(|(_, seat, _)| *seat);
 
         stood.or_else(|| self.table.seat(id))
     }
 
     fn declared(&self, id: ActorId) -> Option<DeclaredRef> {
-        let stood = self.stood.get(&id.bits()).map(|(_, _, declared)| declared.clone());
+        let stood =
+            self.fusing.and_then(|fusing| fusing.stood.get(&id.bits())).map(|(_, _, declared)| declared.clone());
 
         stood.or_else(|| Table::declared(self.table, id))
     }
@@ -140,7 +219,7 @@ impl Table for Since<'_> {
     }
 
     fn parent_of(&self, id: ActorId) -> Option<ActorId> {
-        if let Some((path, _, _)) = self.stood.get(&id.bits()) {
+        if let Some((path, _, _)) = self.fusing.and_then(|fusing| fusing.stood.get(&id.bits())) {
             return path.parent().as_ref().map(path_id);
         }
 

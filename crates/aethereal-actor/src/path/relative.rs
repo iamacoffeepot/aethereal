@@ -2,7 +2,9 @@
 //! (ADR-0016, ADR-0022).
 
 use crate::Vantage;
-use crate::{Admits, Anywhere, ChildOf, Handled, Listed, Lists, PlacesBeneath, Reachable, Reaches, Seated, Takes};
+use crate::{
+    Admits, Anywhere, ChildOf, Handled, Listed, Lists, Permanent, PlacesBeneath, Reachable, Reaches, Seated, Takes,
+};
 use aethereal_data::{Kind, PathSegment, Then};
 use alloc::vec::Vec;
 use core::marker::PhantomData;
@@ -134,7 +136,7 @@ macro_rules! descent {
         impl<$($each),+> Descent for ($($each),+)
         where
             $above: Descent<Last = $before>,
-            $before: ChildOf,
+            $before: ChildOf<Life = Permanent>,
             $last: ChildOf,
             $last::Parent: PlacesBeneath<$before, $last>,
             <$above as Descent>::Keys: Then<$last::Key>,
@@ -276,9 +278,10 @@ where
     /// A child of the sender's own is found among those it made; a place beneath one, as a typed path is found.
     fn at(self, from: &Vantage<'_, '_>) -> Seated {
         let key = <D::Last as Kind>::KEY;
+        let replaceable = <D::Last as ChildOf>::REPLACEABLE;
         match self.above.as_slice() {
-            [] => from.child(&self.last, key),
-            above => from.beneath(above, &self.last, key),
+            [] => from.child(&self.last, key, replaceable),
+            above => from.beneath(above, &self.last, key, replaceable),
         }
     }
 }

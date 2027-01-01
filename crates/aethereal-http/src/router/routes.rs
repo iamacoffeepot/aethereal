@@ -32,6 +32,7 @@ use core::marker::PhantomData;
 /// #         impl ChildOf for $handler {
 /// #             type Key = ();
 /// #             type Parent = Top;
+/// #             type Life = aethereal_actor::Permanent;
 /// #         }
 /// #
 /// #         impl Actor for $handler {
@@ -110,6 +111,7 @@ use core::marker::PhantomData;
 /// #         impl ChildOf for $handler {
 /// #             type Key = ();
 /// #             type Parent = Top;
+/// #             type Life = aethereal_actor::Permanent;
 /// #         }
 /// #
 /// #         impl Actor for $handler {

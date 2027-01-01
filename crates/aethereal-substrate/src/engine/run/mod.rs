@@ -13,24 +13,20 @@ use super::plan::Share;
 use super::route::Lists;
 use super::since::{Sees, Since};
 use super::{Done, Reading, Room, SLICE_EVERY, Seating, Work};
-use crate::{ByActor, Clock, Context, Envelope, Tying, lives};
+use crate::{Clock, Context, Envelope, Tying, lives};
 use aethereal_actor::{
-    Asked, Buffers, Carried, DeclaredRef, Effect, Fault, Gift, Giver, How, Mailed, SeatNumber, Seated, Seats, Tie,
-    Tied, What, Why, holders, pins,
+    Asked, Buffers, Carried, Effect, Fault, Gift, Giver, How, Mailed, SeatNumber, Seated, Seats, Tie, Tied, What, Why,
+    holders, pins,
 };
-use aethereal_data::{ActorId, ActorPath};
+use aethereal_data::ActorId;
 use std::mem;
 
 impl Reading<'_> {
     /// What actors read from the engine while running a turn or hop, with the step's stood actors and `sees`.
-    pub(super) fn since<'b>(
-        &'b self,
-        stood: &'b ByActor<(ActorPath, SeatNumber, DeclaredRef)>,
-        sees: Sees<'b>,
-    ) -> Since<'b> {
+    pub(super) fn since<'b>(&'b self, fusing: &'b Fusing, sees: Sees) -> Since<'b> {
         Since {
             table: self.table,
-            stood,
+            fusing: Some(fusing),
             sees,
             blobs: self.blobs,
             now: self.now,

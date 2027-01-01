@@ -31,6 +31,7 @@ pub struct Made {
     /// The kind an actor of it is configured by (ADR-0059).
     pub config: KindId,
     pub keyed: Key,
+    pub replaceable: bool,
     pub spawner: Spawned,
     /// The typed path to each type it depends on (ADR-0059).
     pub depends: Vec<Depended>,
@@ -87,6 +88,7 @@ pub struct Segment {
     pub name: KindName,
     pub key: KindKey,
     pub keyed: Key,
+    pub replaceable: bool,
 }
 
 /// One protocol reliance frozen onto a dependency in a guest section: a message kind and its optional answer kind.
@@ -225,6 +227,12 @@ const fn declared_type_header(out: &mut [u8], at: usize, declared: &Declared) ->
         Keyed::Singleton => count(out, at, 0),
         Keyed::Instanced => count(out, at, 1),
     };
+    let replaceable = if declared.is_replaceable() {
+        1
+    } else {
+        0
+    };
+    at = put(out, at, &[replaceable]);
     match declared.spawner() {
         Spawner::Nobody => count(out, at, 0),
         Spawner::Anyone => count(out, at, 1),
@@ -411,8 +419,15 @@ const fn segment(out: &mut [u8], at: usize, segment: &TypeSegment) -> usize {
         Keyed::Singleton => 0,
         Keyed::Instanced => 1,
     };
+    let at = count(out, at, keyed);
 
-    count(out, at, keyed)
+    let replaceable = if segment.replaceable {
+        1
+    } else {
+        0
+    };
+
+    put(out, at, &[replaceable])
 }
 
 const fn handlers(out: &mut [u8], at: usize, handlers: &[Handler]) -> usize {
@@ -529,7 +544,8 @@ impl Made {
             spawns,
             handlers,
         )
-        .running(blocking, deadline_nanos);
+        .running(blocking, deadline_nanos)
+        .replaceable(self.replaceable);
 
         DeclaredRef::shared(declared)
     }
@@ -559,5 +575,12 @@ fn build_segment(segment: &Segment, beneath: Beneath, relying: RelyingSlice) -> 
         Key::Instanced => Keyed::Instanced,
     };
 
-    TypeSegment { name: segment.name.clone(), key: segment.key, keyed, beneath, relying }
+    TypeSegment {
+        name: segment.name.clone(),
+        key: segment.key,
+        keyed,
+        replaceable: segment.replaceable,
+        beneath,
+        relying,
+    }
 }

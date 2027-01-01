@@ -14,7 +14,7 @@ use quote::quote;
 pub fn emit(block: &Block, options: &Options) -> TokenStream {
     let Block { attrs, generics, self_ty, begin, end, handlers, .. } = block;
     let (impl_generics, _, where_clause) = generics.split_for_impl();
-    let Options { key, parent, depends, spawns, libraries, run, color } = options;
+    let Options { key, parent, depends, spawns, libraries, run, color, replaceable } = options;
     let gate = run.gate();
 
     let listed: Vec<TokenStream> = handlers.iter().map(Handler::listed).collect();
@@ -74,12 +74,25 @@ pub fn emit(block: &Block, options: &Options) -> TokenStream {
         },
     };
 
+    let (life, replaceable_const) = if *replaceable {
+        (
+            quote!(::aethereal_actor::Replaceable),
+            quote!(
+                const REPLACEABLE: bool = true;
+            ),
+        )
+    } else {
+        (quote!(::aethereal_actor::Permanent), TokenStream::new())
+    };
+
     quote! {
         #(#attrs)*
         impl #impl_generics ::aethereal_actor::ChildOf for #self_ty #where_clause {
             type Key = #key;
             type Parent = #parent;
+            type Life = #life;
 
+            #replaceable_const
             const RELYING: &'static [::aethereal_actor::Relying] = &[#(#relying),*];
         }
 

@@ -72,6 +72,7 @@ fn section_of_a_point(state: SchemaNodes) -> Vec<u8> {
         key: Point::KEY,
         config: KindId::of::<Point>(),
         keyed: Key::Singleton,
+        replaceable: false,
         spawner: Spawned::Anyone,
         depends: vec![],
         spawns: vec![],
@@ -219,6 +220,7 @@ fn a_section_with_a_forged_key_is_refused() {
         key: KindKey::name(&KindName::new("aether.test.other")),
         config: KindId::of::<Point>(),
         keyed: Key::Singleton,
+        replaceable: false,
         spawner: Spawned::Anyone,
         depends: vec![],
         spawns: vec![],
@@ -366,4 +368,57 @@ fn config_schema_round_trips_through_the_declared_section() {
     };
     assert!(config_nodes.validate_bytes(&valid, &mut Budget::new(1024)).is_ok());
     assert!(config_nodes.validate_bytes(&[0xff, 0xff], &mut Budget::new(1024)).is_err());
+}
+
+#[test]
+fn replaceable_flag_round_trips_through_declared_section_and_depends() {
+    // Catches `replaceable` being dropped on either the actor's own declaration or a dependency's leaf segment.
+    #[derive(Plain)]
+    #[kind(name = "aether.test.section.sup")]
+    struct Sup;
+
+    #[actor(parent = crate::Top)]
+    impl Sup {
+        fn begin(config: Self) -> Result<Self, Fault> {
+            Ok(config)
+        }
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.section.rep")]
+    struct Rep;
+
+    #[actor(parent = Sup, replaceable)]
+    impl Rep {
+        fn begin(config: Self) -> Result<Self, Fault> {
+            Ok(config)
+        }
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.section.user")]
+    struct User;
+
+    #[actor(parent = crate::Top, depends(Rep))]
+    impl User {
+        fn begin(config: Self) -> Result<Self, Fault> {
+            Ok(config)
+        }
+    }
+
+    const TYPES: &[&Declared] = &[Declared::of::<Rep>(), Declared::of::<User>()];
+    const ROOM: usize = room(TYPES);
+    const LEN: usize = len::<ROOM>(TYPES);
+    const WRITTEN: [u8; LEN] = bytes::<LEN, ROOM>(TYPES);
+
+    let read = read(&WRITTEN, &mut Budget::new(1 << 16)).expect("section decodes");
+    assert_eq!(read.len(), 2);
+    assert!(read[0].replaceable);
+    assert!(read[0].to_declared().is_replaceable());
+    assert!(!read[1].replaceable);
+    assert!(!read[1].to_declared().is_replaceable());
+    let dep = read[1].to_declared().depends().next().expect("user depends on rep").clone();
+    assert!(dep.replaceable);
+    assert_eq!(*read[0].to_declared(), *Declared::of::<Rep>());
+    assert_eq!(*read[1].to_declared(), *Declared::of::<User>());
 }

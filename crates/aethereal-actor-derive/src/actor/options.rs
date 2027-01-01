@@ -2,11 +2,12 @@
 //! handlers it takes in, and the feature it runs with (ADR-0059).
 
 use core::mem;
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::meta::{self, ParseNestedMeta};
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
 use syn::token::Paren;
 use syn::{LitInt, LitStr, Path, Token, Type, parenthesized, parse_quote};
 
@@ -48,6 +49,8 @@ pub struct Options {
     pub run: Run,
     /// Where its turns run: inside the steps, or apart from them (ADR-0072).
     pub color: Color,
+    /// Whether each life of this actor stands at a generation path behind a parent-owned logical binding (ADR-0076).
+    pub replaceable: bool,
 }
 
 /// Where an actor's turns run (ADR-0072).
@@ -106,6 +109,7 @@ enum Written {
     Run(LitStr),
     Blocking,
     Deadline(LitInt),
+    Replaceable(Span),
 }
 
 impl Written {
@@ -135,10 +139,13 @@ impl Written {
         if meta.path.is_ident("deadline_millis") {
             return Ok(Self::Deadline(meta.value()?.parse()?));
         }
+        if meta.path.is_ident("replaceable") {
+            return Ok(Self::Replaceable(meta.path.span()));
+        }
 
         Err(meta.error(
             "`#[actor]` takes `key = K`, `parent = P`, `depends(…)`, `spawns(…)`, `with(…)`, `run(with = \"…\")`, \
-             `blocking`, and `deadline_millis = N`",
+             `blocking`, `deadline_millis = N`, and `replaceable`",
         ))
     }
 
@@ -171,14 +178,20 @@ impl Options {
             libraries: Vec::new(),
             run: Run::Always,
             color: Color::Sync,
+            replaceable: false,
         };
         let mut is_blocking = false;
         let mut deadline = None;
         let mut spawns = None;
+        let mut has_parent = false;
+        let mut replaceable_span = None;
         for option in written {
             match option {
                 Written::Key(key) => options.key = key,
-                Written::Parent(parent) => options.parent = parent,
+                Written::Parent(parent) => {
+                    has_parent = true;
+                    options.parent = parent;
+                }
                 Written::Depends(depends) => options.depends = depends,
                 Written::Spawns(listed) => {
                     spawns = listed.first().cloned();
@@ -188,6 +201,17 @@ impl Options {
                 Written::Run(feature) => options.run = Run::With(feature),
                 Written::Blocking => is_blocking = true,
                 Written::Deadline(millis) => deadline = Some(millis),
+                Written::Replaceable(span) => {
+                    options.replaceable = true;
+                    replaceable_span = Some(span);
+                }
+            }
+        }
+        if let Some(span) = replaceable_span {
+            let is_top = !has_parent || is_top_type(&options.parent);
+            if is_top {
+                let message = "`replaceable` requires a non-`Top` parent (`#[actor(parent = P, replaceable)]`): a root                                has no parent actor to own its binding (ADR-0076)";
+                return Err(syn::Error::new(span, message));
             }
         }
         options.color = color(is_blocking, deadline.as_ref(), spawns.as_ref())?;
@@ -286,4 +310,13 @@ fn feature(meta: &ParseNestedMeta<'_>) -> syn::Result<LitStr> {
     })?;
 
     found.ok_or_else(|| meta.error(message))
+}
+
+/// Whether `ty` is syntactically `Top` (bare or path-qualified).
+fn is_top_type(ty: &Type) -> bool {
+    let Type::Path(path) = ty else {
+        return false;
+    };
+
+    path.qself.is_none() && path.path.segments.last().is_some_and(|segment| segment.ident == "Top")
 }

@@ -696,7 +696,7 @@ impl HolderSet {
         &mut self,
         by: Seated,
         declared: &Declared,
-        mut resolve: impl FnMut(&ActorPath, KindKey) -> Option<(ActorId, DeclaredRef)>,
+        mut resolve: impl FnMut(&ActorPath, KindKey, bool) -> Option<(ActorId, DeclaredRef)>,
         has_ended: &dyn Fn(ActorId) -> bool,
         effects: &mut Vec<Effect>,
     ) {
@@ -708,7 +708,7 @@ impl HolderSet {
             let Some(path) = segment.singletons() else {
                 continue;
             };
-            let Some((on, target)) = resolve(&path, segment.key) else {
+            let Some((on, target)) = resolve(&path, segment.key, segment.replaceable) else {
                 continue;
             };
             if !target.moves() {
@@ -726,7 +726,7 @@ impl HolderSet {
     pub fn hold_depends(
         &mut self,
         declared: &Declared,
-        mut resolve: impl FnMut(&ActorPath, KindKey) -> Option<(ActorId, DeclaredRef)>,
+        mut resolve: impl FnMut(&ActorPath, KindKey, bool) -> Option<(ActorId, DeclaredRef)>,
     ) {
         for segment in declared.depends() {
             let relying = segment.relying();
@@ -736,7 +736,7 @@ impl HolderSet {
             let Some(path) = segment.singletons() else {
                 continue;
             };
-            let Some((on, target)) = resolve(&path, segment.key) else {
+            let Some((on, target)) = resolve(&path, segment.key, segment.replaceable) else {
                 continue;
             };
             if !target.moves() {

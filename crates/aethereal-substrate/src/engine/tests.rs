@@ -5,8 +5,8 @@ use super::outside::{Handed, Turned};
 use super::since::{Sees, Since};
 use super::*;
 use crate::watch::Notice;
-use crate::{ByActor, child_id, path_id};
 use crate::{Clock, Context};
+use crate::{child_id, path_id};
 use aethereal_actor::Actor;
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Ended, Ending, Fault, How, Level, Recursive, Spawn, Table, Turn, Unanswered, Why,
@@ -1387,11 +1387,11 @@ fn run_sees_its_own_spawns_and_endings_and_no_other_turn_does() {
         panic!("a child of the root fits");
     };
     let child = Seated { id: child_id(root, &segment), seat: SeatNumber::new(9) };
-    let mut run = fuse::Run::default();
-    run.stand([(child, child_path.clone())]);
-    run.end(root);
-    let mut stood = ByActor::default();
-    stood.insert(
+    let mut fusing = fuse::Fusing::default();
+    let run_idx = fusing.begin_run();
+    fusing.run_mut(run_idx).stand([(child, child_path.clone())]);
+    fusing.run_mut(run_idx).end(root);
+    fusing.stood.insert(
         child.id.bits(),
         (child_path.clone(), child.seat, aethereal_actor::DeclaredRef::from_static(Declared::of::<Node>())),
     );
@@ -1400,8 +1400,8 @@ fn run_sees_its_own_spawns_and_endings_and_no_other_turn_does() {
 
     let in_run = Since {
         table: engine.table(),
-        stood: &stood,
-        sees: Sees::Run(&run),
+        fusing: Some(&fusing),
+        sees: Sees::Run(run_idx),
         blobs: &engine.blobs,
         now: Time::ZERO,
         wall_time: WallTime::ZERO,
@@ -1423,7 +1423,7 @@ fn run_sees_its_own_spawns_and_endings_and_no_other_turn_does() {
 
     let outside = Since {
         table: engine.table(),
-        stood: &stood,
+        fusing: Some(&fusing),
         sees: Sees::Step,
         blobs: &engine.blobs,
         now: Time::ZERO,
@@ -1450,13 +1450,13 @@ fn a_child_that_ended_in_a_run_is_not_found_by_its_later_turns() {
     step(&mut engine);
     let segment = PathSegment::new(Node::NAME, &2u64);
     let child = seated(&engine, child_id(root, &segment));
-    let mut run = fuse::Run::default();
-    run.end(child.id);
-    let stood = ByActor::default();
+    let mut fusing = fuse::Fusing::default();
+    let run_idx = fusing.begin_run();
+    fusing.run_mut(run_idx).end(child.id);
     let node = Node::KEY;
     let since = |sees| Since {
         table: engine.table(),
-        stood: &stood,
+        fusing: Some(&fusing),
         sees,
         blobs: &engine.blobs,
         now: Time::ZERO,
@@ -1468,7 +1468,7 @@ fn a_child_that_ended_in_a_run_is_not_found_by_its_later_turns() {
         heads: &engine.heads,
     };
 
-    assert_eq!(Table::reach_child(&since(Sees::Run(&run)), root, &segment, node), None);
+    assert_eq!(Table::reach_child(&since(Sees::Run(run_idx)), root, &segment, node), None);
     assert_eq!(Table::reach_child(&since(Sees::Step), root, &segment, node), Some(child));
 }
 

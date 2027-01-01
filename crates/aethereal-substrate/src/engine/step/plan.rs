@@ -175,7 +175,8 @@ impl Engine {
         }
         // What is left in its place allocates nothing, and the lists come back to the same place, so each stays with
         // the worker that fills it.
-        let lists = mem::take(&mut self.lists[slot]);
+        let mut lists = mem::take(&mut self.lists[slot]);
+        lists.table_has_bindings = self.table.has_bindings();
 
         (arena, lists, puts)
     }
@@ -209,6 +210,9 @@ impl Engine {
         }
         if !lists.terminations.is_empty() {
             self.terminations.append(&mut lists.terminations);
+        }
+        if !lists.bindings.is_empty() {
+            self.bindings.append(&mut lists.bindings);
         }
         self.deadlines.keep(&mut lists.expiring);
         self.lists[slot] = lists;

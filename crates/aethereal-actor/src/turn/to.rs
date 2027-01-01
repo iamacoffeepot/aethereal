@@ -164,33 +164,40 @@ impl<'s, 'a> Vantage<'s, 'a> {
 
     /// The live actor `path` names, when its type has key `key` and keeps every reliance in `relying`.
     #[must_use]
-    pub fn found(&self, path: &ActorPath, key: KindKey, relying: &[Relying]) -> Option<Seated> {
-        self.seat.found(path, key, relying)
+    pub fn found(&self, path: &ActorPath, key: KindKey, relying: &[Relying], replaceable: bool) -> Option<Seated> {
+        self.seat.found(path, key, relying, replaceable)
     }
 
     /// The place `above` then `last` name beneath the sender, from a child of its own down, when one of key `key` is
     /// live there, as a typed path is found: otherwise its place in [`SeatNumber::NOWHERE`], and the place in no seat
     /// at all when it would be deeper than any path.
-    pub(crate) fn beneath(&self, above: &[PathSegment], last: &PathSegment, key: KindKey) -> Seated {
+    pub(crate) fn beneath(&self, above: &[PathSegment], last: &PathSegment, key: KindKey, replaceable: bool) -> Seated {
         let path = above.iter().chain([last]).try_fold(self.seat.path.clone(), |path, segment| path.child(segment));
         let Ok(path) = path else {
             return Seated { id: ActorId::new(0), seat: SeatNumber::NOWHERE };
         };
 
-        self.seat.table.reach(&path, key)
+        if replaceable {
+            self.seat.table.reach_binding(&path, key)
+        } else {
+            self.seat.table.reach(&path, key)
+        }
     }
 
     /// The child `segment` names beneath the sender, when the sender made it, in this step or before, live or not,
     /// and it is of key `key`: otherwise its place in [`SeatNumber::NOWHERE`]. A guest, which holds no other code's
     /// types, has its host find one it cannot check, live.
-    pub(crate) fn child(&self, segment: &PathSegment, key: KindKey) -> Seated {
+    pub(crate) fn child(&self, segment: &PathSegment, key: KindKey, replaceable: bool) -> Seated {
         let me = self.seat.me.id;
         let nowhere = Seated { id: self.seat.table.child(me, segment), seat: SeatNumber::NOWHERE };
+        if replaceable {
+            return self.seat.found_child(me, segment, key, true).unwrap_or(nowhere);
+        }
         let Some(made) = self.seat.child(segment) else {
             return nowhere;
         };
         let Some(declared) = self.seat.declared_at(made.id) else {
-            return self.seat.found_child(me, segment, key).unwrap_or(nowhere);
+            return self.seat.found_child(me, segment, key, false).unwrap_or(nowhere);
         };
         let is_key = declared.key() == key;
 

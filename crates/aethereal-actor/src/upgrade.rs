@@ -196,8 +196,12 @@ impl<'a> Check<'a> {
     /// The live actor `path` names, with what its type declares once the group has moved, when one of key `key` stands
     /// there (ADR-0022, ADR-0054, ADR-0075).
     #[must_use]
-    pub fn found(&self, path: &ActorPath, key: KindKey) -> Option<(ActorId, DeclaredRef)> {
-        let seated = self.table.found(path, key)?;
+    pub fn found(&self, path: &ActorPath, key: KindKey, replaceable: bool) -> Option<(ActorId, DeclaredRef)> {
+        let seated = if replaceable {
+            self.table.found_binding(path, key)?
+        } else {
+            self.table.found(path, key)?
+        };
         let declared = self.declared(seated.id)?;
 
         Some((seated.id, declared))

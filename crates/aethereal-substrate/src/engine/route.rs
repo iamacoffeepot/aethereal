@@ -14,9 +14,10 @@ use super::terminate::Termination;
 use super::{Held, Parcel, Room};
 use crate::flight::TurnRecord;
 use crate::heads::Heads;
+use crate::id::child_id;
 use crate::stages::Stages;
 use crate::stream::{self, Handed, Pieces, Streams};
-use crate::table::Actors;
+use crate::table::{Actors, BindingChange};
 use crate::unsent::Unsent;
 use crate::watch::Watches;
 use crate::{BySeat, Context, Lives, Log, Routed, log};
@@ -52,6 +53,10 @@ pub struct Lists {
     pub(super) cancelled: Vec<JobId>,
     /// Parent-requested forced child terminations collected from this worker's turns (ADR-0075).
     pub(super) terminations: Vec<Termination>,
+    /// Logical binding updates collected from this worker's turns (ADR-0076).
+    pub(super) bindings: Vec<BindingChange>,
+    /// Whether the actor table held any live logical bindings at the start of this step (ADR-0076).
+    pub(super) table_has_bindings: bool,
     /// The changes to blobs' pins its turns made, noted on the worker's thread as they ran (ADR-0014).
     pub(super) pins: Vec<Change>,
     /// The changes to how many values hold each debt the part running's turns made, noted on the worker's thread as
@@ -126,12 +131,21 @@ impl Lists {
             let (key, record) = log::line(line);
             routes.log.put(key, record);
         }
-        for effect in buffers.effects.drain(..) {
-            seen.see(&effect, me);
-            if let What::Terminate { child } = effect.what() {
-                self.terminations.push(Termination { by: effect.seated(), child: *child, context });
+        if !buffers.effects.is_empty() {
+            for effect in buffers.effects.drain(..) {
+                seen.see(&effect, me);
+                match effect.what() {
+                    What::Terminate { child } => {
+                        self.terminations.push(Termination { by: effect.seated(), child: *child, context });
+                    }
+                    What::Bind { .. } | What::Unbind { .. } => route_binding_effect(&mut self.bindings, &effect),
+                    What::Close | What::Failed(_) if self.table_has_bindings || !self.bindings.is_empty() => {
+                        route_binding_ended(&mut self.bindings, effect.by());
+                    }
+                    _ => {}
+                }
+                routes.route(&effect, &context);
             }
-            routes.route(&effect, &context);
         }
         for mailed in buffers.mailed.drain(..) {
             seen.sent(&mailed, me);
@@ -163,6 +177,9 @@ impl Lists {
 
         // Most turns stand up no child.
         if !stood.is_empty() {
+            if asked.has_binding_changes() {
+                self.route_generations(asked);
+            }
             self.routes.births.stand(birth::waiting(stood, asked, &mut self.expiring));
         }
         seen
@@ -170,6 +187,15 @@ impl Lists {
 }
 
 impl Lists {
+    /// Records monotonic generation increments from replaceable spawns out of line (ADR-0076).
+    #[cold]
+    #[inline(never)]
+    fn route_generations(&mut self, asked: &Asked) {
+        for (slot_id, next_generation) in asked.advanced_generations() {
+            self.bindings.push(BindingChange::AdvanceGeneration { slot_id, next_generation });
+        }
+    }
+
     /// Drops what came for the actor `me`, which keeps `keeping`, with `handed` and its turn did not take, or with an
     /// answer it passed over, which runs no turn, as the actor's log records (ADR-0010).
     #[inline]
@@ -298,6 +324,7 @@ impl Ran {
         let mut stood = asked.take_stood();
         if let Err(fault) = outcome {
             keep_lines(asked.buffers_mut(), me);
+            asked.clear_slots();
             asked.buffers_mut().effects.push(Effect::new(me, What::Failed(fault)));
             for child in mem::take(&mut stood) {
                 asked.seats_mut().give_back(child.seated().seat);
@@ -377,4 +404,27 @@ impl Seen {
             self.sent = Some(self.sent.map_or(last, |sent| sent.max(last)));
         }
     }
+}
+
+/// Records a rare `What::Bind` or `What::Unbind` effect out of line to keep `Lists::route` compact (ADR-0076).
+#[cold]
+#[inline(never)]
+fn route_binding_effect(bindings: &mut Vec<BindingChange>, effect: &Effect) {
+    let by = effect.by();
+    match effect.what() {
+        What::Bind { slot, target } => {
+            bindings.push(BindingChange::Bind { slot_id: child_id(by, slot), owner: by, target: *target });
+        }
+        What::Unbind { slot } => {
+            bindings.push(BindingChange::Unbind { slot_id: child_id(by, slot), owner: by });
+        }
+        _ => {}
+    }
+}
+
+/// Records a binding auto-clear when an actor ends while bindings are active (ADR-0076).
+#[cold]
+#[inline(never)]
+fn route_binding_ended(bindings: &mut Vec<BindingChange>, by: ActorId) {
+    bindings.push(BindingChange::Ended(by));
 }

@@ -75,7 +75,8 @@ pub use json::{
 pub use key::Key;
 pub use kind::{IntoKinds, Kind, KindId, KindKey, KindName};
 pub use path::{
-    ActorId, ActorKey, ActorPath, Instanced, KeyName, Keyed, PathSegment, PathTooDeep, Singleton, Then, TypedKey,
+    ActorId, ActorKey, ActorPath, Generation, Instanced, KeyName, Keyed, PathSegment, PathTooDeep, Singleton, Then,
+    TypedKey, generation_key_name, split_generation_key_name,
 };
 pub use plain::{Plain, from_bytes, read_text, to_bytes};
 pub use rope::{Chunks as RopeChunks, Rope, Strs as RopeStrs};

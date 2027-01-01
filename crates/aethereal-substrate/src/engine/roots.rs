@@ -10,7 +10,7 @@ use super::since::{Sees, Since};
 use super::{Engine, Publishing, ROOTS, SecondPublisher, parity};
 use crate::heads::{HEADS, Head};
 use crate::id::root_id;
-use crate::{ByActor, Context, lives, log, stream};
+use crate::{Context, lives, log, stream};
 use aethereal_actor::Actor;
 use aethereal_actor::{
     Above, ActorName, ActorRef, ActorsWriter, Asked, Beginning, Birth, Buffers, Bytes, Carried, Code, Declared, Effect,
@@ -222,8 +222,13 @@ impl Engine {
             return Err(Refused::KeyTaken);
         }
         self.staged(from.declared())?;
-        let check =
-            |path: &ActorPath, key, relying: &[aethereal_actor::Relying]| self.table.holds_protocol(path, key, relying);
+        let check = |path: &ActorPath, key, relying: &[aethereal_actor::Relying], replaceable: bool| {
+            if replaceable {
+                self.table.holds_protocol_binding(path, key, relying)
+            } else {
+                self.table.holds_protocol(path, key, relying)
+            }
+        };
         if let Some((segment, why)) = from.declared().missing(check) {
             return Err(match why {
                 aethereal_actor::Unreached::Missing => Refused::Missing(segment.name.clone()),
@@ -242,10 +247,9 @@ impl Engine {
         let mut asked =
             Asked::writing(self.arena(parity, ROOTS, 0), seats, self.puts(ROOTS, blob_room), self.most_kept_bytes);
         asked.buffers_mut().gifts = gifts;
-        let stood_before = ByActor::default();
         let table = Since {
             table: &self.table,
-            stood: &stood_before,
+            fusing: None,
             sees: Sees::Step,
             blobs: &self.blobs,
             now: self.now,
@@ -263,6 +267,7 @@ impl Engine {
         let mut expiring = Vec::new();
         let stood = birth::waiting(asked.take_stood(), &mut asked, &mut expiring);
         let waiting = Waiting::of_begin(me, asked.take_asks_by(me), &mut expiring);
+        let advanced_generations: Vec<_> = asked.advanced_generations().collect();
         let (mut buffers, _, arena, mut seats, mut puts) = asked.into_parts();
         self.arenas[parity][ROOTS] = arena;
         // A root is made between steps, when nothing reads the store, so what its `begin` put is taken in at once.
@@ -297,14 +302,21 @@ impl Engine {
         };
         buffers.effects.insert(0, Effect::new(me, made));
         let ended = |actor: ActorId| !self.table.is_live(actor);
-        let resolve = |target_path: &ActorPath, key| {
-            let seated = Table::found(&self.table, target_path, key)?;
+        let resolve = |target_path: &ActorPath, key, replaceable: bool| {
+            let seated = if replaceable {
+                Table::found_binding(&self.table, target_path, key)?
+            } else {
+                Table::found(&self.table, target_path, key)?
+            };
             let target_declared = Table::declared(&self.table, seated.id)?;
 
             Some((seated.id, target_declared))
         };
         keeping.held_mut().rely_depends(me, &root_declared, resolve, &ended, &mut buffers.effects);
 
+        for (slot_id, next_gen) in advanced_generations {
+            self.table.advance_generation(slot_id, next_gen);
+        }
         self.table.made_root(id);
         self.seat(me, path, Above::Chassis, root, keeping, waiting);
         self.fold_began(buffers, stood, context, parity, me);

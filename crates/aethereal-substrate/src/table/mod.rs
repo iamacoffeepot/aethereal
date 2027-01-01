@@ -1,6 +1,7 @@
 //! The engine's one table of actors (ADR-0008).
 
 mod actors;
+mod bindings;
 #[cfg(test)]
 mod tests;
 
@@ -14,15 +15,17 @@ use aethereal_actor::{
 };
 use aethereal_data::Digest;
 use aethereal_data::{ActorId, ActorPath, KindId, KindKey, KindName, PathSegment};
+pub use bindings::BindingChange;
+use bindings::Bindings;
 use std::collections::HashSet;
 use std::hash::BuildHasherDefault;
 use std::num::NonZeroUsize;
 
 /// The actor `path` names in `table`, and its seat, when one of key `key` is live there; otherwise the place, the id
 /// the engine computes for it, in no seat (ADR-0006, ADR-0022).
-pub fn reach(table: &impl Table, path: &ActorPath, key: KindKey) -> Seated {
+pub fn reach(table: &impl Table, resolved: Option<Seated>, path: &ActorPath, key: KindKey) -> Seated {
     let is_key = |seated: &Seated| table.declared(seated.id).is_some_and(|declared| declared.key() == key);
-    let reached = table.resolve(path).filter(is_key);
+    let reached = resolved.filter(is_key);
 
     reached.unwrap_or_else(|| Seated { id: path_id(path), seat: SeatNumber::NOWHERE })
 }
@@ -30,13 +33,16 @@ pub fn reach(table: &impl Table, path: &ActorPath, key: KindKey) -> Seated {
 /// The table as a turn reads it. The id of a child is computed here, by the engine, and nowhere else.
 impl Table for ActorTable {
     fn resolve(&self, path: &ActorPath) -> Option<Seated> {
-        let id = Self::resolve(self, path)?;
+        let concrete = self.resolve_concrete(path);
+        if concrete.is_some() || self.bindings.is_empty() {
+            return concrete;
+        }
 
-        Some(Seated { id, seat: Self::seat(self, id)? })
+        Table::resolve_binding(self, path)
     }
 
     fn reach(&self, path: &ActorPath, key: KindKey) -> Seated {
-        reach(self, path, key)
+        reach(self, self.resolve_concrete(path), path, key)
     }
 
     fn reach_child(&self, parent: ActorId, segment: &PathSegment, key: KindKey) -> Option<Seated> {
@@ -47,6 +53,46 @@ impl Table for ActorTable {
         }
 
         Some(Seated { id, seat: Self::seat(self, id)? })
+    }
+
+    fn resolve_binding(&self, path: &ActorPath) -> Option<Seated> {
+        if self.bindings.is_empty() {
+            return None;
+        }
+        let slot_id = path_id(path);
+        let target = self.bindings.target(slot_id)?;
+
+        Some(Seated { id: target, seat: Self::seat(self, target)? })
+    }
+
+    fn reach_binding(&self, path: &ActorPath, key: KindKey) -> Seated {
+        reach(self, Table::resolve_binding(self, path), path, key)
+    }
+
+    fn reach_child_binding(&self, parent: ActorId, segment: &PathSegment, key: KindKey) -> Option<Seated> {
+        if self.bindings.is_empty() {
+            return None;
+        }
+        let slot_id = child_id(parent, segment);
+        let target = self.bindings.target(slot_id)?;
+        let is_key = self.entry(target).is_some_and(|entry| entry.declared().key() == key);
+        if !is_key {
+            return None;
+        }
+
+        Some(Seated { id: target, seat: Self::seat(self, target)? })
+    }
+
+    fn child_binding(&self, slot: ActorId) -> Option<ActorId> {
+        if self.bindings.is_empty() {
+            return None;
+        }
+
+        self.bindings.target(slot).filter(|&target| Self::is_live(self, target))
+    }
+
+    fn next_generation(&self, slot: ActorId) -> u64 {
+        self.bindings.next_generation(slot)
     }
 
     fn child(&self, parent: ActorId, segment: &PathSegment) -> ActorId {
@@ -136,6 +182,8 @@ impl Table for ActorTable {
 /// made, for the engine's life.
 pub struct ActorTable {
     actors: Folded<Actors>,
+    /// Parent-owned O(1) logical slot bindings stored separately from concrete actors (ADR-0076).
+    bindings: Bindings,
     /// The ids of the roots made, live or ended.
     roots: HashSet<u64, BuildHasherDefault<IdBits>>,
 }
@@ -144,7 +192,7 @@ impl ActorTable {
     /// The empty table, its actors spread over `parts` parts.
     #[must_use]
     pub fn new(parts: NonZeroUsize) -> Self {
-        Self { actors: Folded::new(parts), roots: HashSet::default() }
+        Self { actors: Folded::new(parts), bindings: Bindings::default(), roots: HashSet::default() }
     }
 
     /// Folds in the effects of one turn, emitted in `context`, in the order given.
@@ -155,6 +203,61 @@ impl ActorTable {
     pub fn fold(&mut self, effects: &[Effect], context: &Context) {
         // The table keeps nothing a record names in an arena.
         self.actors.fold(effects, context, &[]);
+        for effect in effects {
+            if let Some(change) = BindingChange::from_effect(effect) {
+                self.apply_binding(change);
+            }
+        }
+    }
+
+    /// Whether any logical bindings are currently active in the table (ADR-0076).
+    #[must_use]
+    pub fn has_bindings(&self) -> bool {
+        !self.bindings.is_empty()
+    }
+
+    /// Advances the monotonic generation counter for logical slot `slot_id` (ADR-0076).
+    pub fn advance_generation(&mut self, slot_id: ActorId, next_generation: u64) {
+        self.bindings.advance_generation(slot_id, next_generation);
+    }
+
+    /// Applies queued logical binding updates after all concrete actor shards have folded for the step (ADR-0076).
+    pub fn apply_bindings(&mut self, changes: &mut Vec<BindingChange>) {
+        if changes.is_empty() {
+            return;
+        }
+        for change in changes.drain(..) {
+            self.apply_binding(change);
+        }
+    }
+
+    /// Applies one logical binding update against the already-folded concrete actor table (ADR-0076).
+    fn apply_binding(&mut self, change: BindingChange) {
+        match change {
+            BindingChange::Bind { slot_id, owner, target } => {
+                // Strictly 1-hop: bind only when both owner and concrete target are live in `self.actors`.
+                let both_live = Self::is_live(self, owner) && Self::is_live(self, target);
+                if both_live {
+                    self.bindings.bind(slot_id, owner, target);
+                }
+            }
+            BindingChange::Unbind { slot_id, owner } => {
+                self.bindings.unbind(slot_id, owner);
+            }
+            BindingChange::AdvanceGeneration { slot_id, next_generation } => {
+                self.bindings.advance_generation(slot_id, next_generation);
+            }
+            BindingChange::Ended(actor) => {
+                self.bindings.clear_ended(actor);
+            }
+        }
+    }
+
+    /// Resolves `path` strictly against concrete live entries in `self.actors` (never checking logical bindings).
+    pub fn resolve_concrete(&self, path: &ActorPath) -> Option<Seated> {
+        let id = Self::resolve(self, path)?;
+
+        Some(Seated { id, seat: Self::seat(self, id)? })
     }
 
     /// Notes that the chassis has made the root `id`, whose key is then never used again.

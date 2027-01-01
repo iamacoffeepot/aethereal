@@ -468,7 +468,9 @@ impl Moving for Guest {
 
         match checked {
             Ok(Ok((handle, tickets))) => {
-                checking.relies.hold_depends(&declared, |path, key| checking.check.found(path, key));
+                checking
+                    .relies
+                    .hold_depends(&declared, |path, key, replaceable| checking.check.found(path, key, replaceable));
                 let running = Running { code, pin: head.clone() };
                 let onto = Onto { running, handle, instance };
                 let holds = (checking.relies, tickets);

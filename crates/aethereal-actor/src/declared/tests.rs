@@ -349,10 +349,10 @@ fn the_spawn_check_finds_a_dependency_of_singletons_not_live_and_passes_a_keyed_
         &[],
         &[],
     );
-    let nothing_live = |_: &ActorPath, _: KindKey, _: &[Relying]| Err(Unreached::Missing);
+    let nothing_live = |_: &ActorPath, _: KindKey, _: &[Relying], _: bool| Err(Unreached::Missing);
 
     assert_eq!(Declared::of::<Keeper>().missing(nothing_live), Some((Last::<Shelf>::SEGMENT, Unreached::Missing)));
-    assert_eq!(Declared::of::<Keeper>().missing(|_, _, _| Ok(())), None);
+    assert_eq!(Declared::of::<Keeper>().missing(|_, _, _, _| Ok(())), None);
     assert_eq!(slotted.missing(nothing_live), None);
 }
 
