@@ -7,8 +7,9 @@ publish.workspace = true
 description = "The headless chassis: the native host with nothing but the engine, its workers, and its clock"
 
 [features]
-# The harness steps this host (ADR-0036).
-harness = ["aethereal-substrate/harness"]
+# The harness steps this host (ADR-0036), beside what a test on it is given: a directory of its own, a wait on the
+# host's threads, and a TLS server whose certificate authority is made for the run (ADR-0066).
+harness = ["aethereal-substrate/harness", "dep:rcgen"]
 
 [build-dependencies]
 aethereal-guest-build = { path = "../aethereal-guest-build" }
@@ -61,6 +62,9 @@ rustls-platform-verifier = "0.7.1"
 # features it takes, so no other C is compiled.
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 
+# The harness's TLS server: its certificate authority and its certificate, made fresh for each run.
+rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "pem"], optional = true }
+
 # Cores and the poller on Linux (epoll); the poller on macOS (kqueue); process groups and their signals on both.
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))'.dependencies]
 libc = "0.2.190"
@@ -79,9 +83,6 @@ aethereal-store = { path = "../aethereal-store", features = ["tools"] }
 aethereal-tools = { path = "../aethereal-tools" }
 # The WASI executor's tests write their modules as text (ADR-0071).
 wat = "1"
-# The TLS tests' certificate authorities and servers' certificates, made fresh for each run.
-rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "pem"] }
-
 
 [lints]
 workspace = true
