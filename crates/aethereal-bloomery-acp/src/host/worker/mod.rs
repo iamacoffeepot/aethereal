@@ -119,6 +119,9 @@ enum Link {
     Registering { bearer: Str },
     /// The session's tools are offered to `Mcp` in its scope, to be told the agent at `url` with `bearer` once held.
     Offering { url: Str, bearer: Str },
+    /// Initial secondary tool offers (`StageSync`, `ColonySync`, `LocalAgentSync`) are settling in `Mcp` before the
+    /// ACP connection opens with `url` and `bearer`.
+    SyncingInitialTools { url: Str, bearer: Str },
     /// The ACP capability starts the agent, to be told of `servers`: the session's tools, or none when it offers none.
     Opening { servers: Vec<McpServer> },
     /// The agent initializes.
@@ -161,9 +164,12 @@ impl Link {
             | Self::Joining { connection, .. }
             | Self::Configuring { connection, .. }
             | Self::Ready { connection, .. } => Some(*connection),
-            Self::Closed | Self::Drawing | Self::Registering { .. } | Self::Offering { .. } | Self::Opening { .. } => {
-                None
-            }
+            Self::Closed
+            | Self::Drawing
+            | Self::Registering { .. }
+            | Self::Offering { .. }
+            | Self::SyncingInitialTools { .. }
+            | Self::Opening { .. } => None,
         }
     }
 }

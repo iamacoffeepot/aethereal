@@ -2,7 +2,7 @@
 //! drawn and registered with the root, the tools offered to `Mcp` in the session's scope, and the agent started,
 //! initialized, and its session opened (ADR-0070).
 
-use super::colony::{ColonySyncState, ColonyToolsState};
+use super::colony::{ColonySyncState, ColonyToolsState, LocalAgentSyncState};
 use super::stage_tools::{BridgeToolsState, StageSyncState};
 use super::{
     AcpSession, Commit, Describing, DesiredMode, DesiredModel, JoinAttempt, Link, Linking, Minting, Offering,
@@ -159,13 +159,8 @@ impl AcpSession {
             }
         };
         if self.tools_offered {
-            let server = McpServer::Http {
-                name: text!("{SERVER_NAME}"),
-                url,
-                headers: vec![McpHeader { name: text!("Authorization"), value: text!("Bearer {bearer}") }],
-                loading: ToolLoading::Upfront,
-            };
-            return self.open(vec![server], turn);
+            self.link = Link::SyncingInitialTools { url, bearer };
+            return self.maybe_open_after_initial_sync(turn);
         }
         let Toolbox::Ready { manifests, declarations } = &self.toolbox else {
             return Ok(());
@@ -231,7 +226,7 @@ impl AcpSession {
                 if self.colony_sync == ColonySyncState::Dirty {
                     self.sync_colony_tools_to_mcp(turn)?;
                 }
-                if self.colony_scope.is_bound() || self.local_agent_sync == super::colony::LocalAgentSyncState::Dirty {
+                if self.colony_scope.is_bound() || self.local_agent_sync == LocalAgentSyncState::Dirty {
                     self.sync_local_agent_tools_to_mcp(turn)?;
                 }
             }
@@ -242,14 +237,52 @@ impl AcpSession {
                 return self.fault(text!("the MCP root did not answer the session's tools: {unanswered:?}"), turn);
             }
         }
+        self.link = Link::SyncingInitialTools { url, bearer };
+
+        self.maybe_open_after_initial_sync(turn)
+    }
+
+    /// Opens the ACP connection once every initial secondary `OfferScoped` (`StageSync`, `ColonySync`, and
+    /// `LocalAgentSync`) has settled in `Mcp`, guaranteeing `tools/list` observes the complete toolset on Turn 1.
+    pub(super) fn maybe_open_after_initial_sync(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Link::SyncingInitialTools { url, bearer } = &self.link else {
+            return Ok(());
+        };
+        let stage_busy = matches!(self.stage_sync, StageSyncState::InFlight | StageSyncState::InFlightDirty);
+        let colony_busy = matches!(self.colony_sync, ColonySyncState::InFlight | ColonySyncState::InFlightDirty);
+        let local_busy =
+            matches!(self.local_agent_sync, LocalAgentSyncState::InFlight | LocalAgentSyncState::InFlightDirty);
+        if stage_busy || colony_busy || local_busy {
+            return Ok(());
+        }
         let server = McpServer::Http {
             name: text!("{SERVER_NAME}"),
-            url,
+            url: url.clone(),
             headers: vec![McpHeader { name: text!("Authorization"), value: text!("Bearer {bearer}") }],
             loading: ToolLoading::Upfront,
         };
 
         self.open(vec![server], turn)
+    }
+
+    /// Closes an idle ACP connection when the session's `Mcp` toolset changed after the connection opened so the next
+    /// prompt reconnects with a fresh `tools/list` snapshot.
+    pub(super) fn recycle_idle_link_for_tool_change(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.turning != Turning::Idle {
+            return Ok(());
+        }
+        if matches!(
+            self.link,
+            Link::Opening { .. }
+                | Link::Initializing { .. }
+                | Link::Joining { .. }
+                | Link::Configuring { .. }
+                | Link::Ready { .. }
+        ) {
+            self.close_link(turn)?;
+        }
+
+        Ok(())
     }
 
     /// Starts the agent by its remote endpoint (if bound) or local profile, to be told of `servers`.
@@ -286,6 +319,9 @@ impl AcpSession {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Link::Opening { servers } = &self.link else {
+            if let Answered::Yes(Opened::Connected(connection)) = answered {
+                turn.to(connection).send(&aethereal_acp::Close)?;
+            }
             return Ok(());
         };
         let servers = servers.clone();

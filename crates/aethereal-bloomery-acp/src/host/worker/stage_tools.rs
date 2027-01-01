@@ -178,7 +178,7 @@ impl AcpSession {
         if rerun {
             return self.sync_stage_tools_to_mcp(turn);
         }
-        Ok(())
+        self.maybe_open_after_initial_sync(turn)
     }
 
     /// Dispatches `list_stage_tools`, `call_stage_tool`, or a direct stage tool call. Returns `Ok(None)` when `call`

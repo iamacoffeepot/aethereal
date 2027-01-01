@@ -88,7 +88,14 @@ impl AcpSession {
         }
 
         self.sync_colony_tools_to_mcp(turn)?;
-        self.sync_local_agent_tools_to_mcp(turn)
+        self.sync_local_agent_tools_to_mcp(turn)?;
+        if !self.tools_offered && self.colony_scope.is_bound() && self.turning == Turning::Idle {
+            self.recycle_idle_link_for_tool_change(turn)?;
+            if self.settings.prewarm && self.link == Link::Closed {
+                self.start_prewarm(turn)?;
+            }
+        }
+        Ok(())
     }
 
     /// Updates this worker's in-memory colony snapshot and resyncs THIS agent's session-local session-local
@@ -178,6 +185,7 @@ impl AcpSession {
             return Ok(());
         }
 
+        let withdrew_existing = !self.offered_local_agent_tools.is_empty();
         self.withdraw_local_agent_tools_from_mcp(turn)?;
 
         if let AgentToolsWorker::Active(worker) = desired_worker
@@ -189,6 +197,8 @@ impl AcpSession {
             self.local_agent_sync = LocalAgentSyncState::InFlight;
             let offer = OfferScoped { scope: self.scope, tools: desired_tools, worker };
             turn.to(path::<Mcp>(())).ask(&offer, &Offering::LocalAgentSync { names })?;
+        } else if withdrew_existing {
+            self.recycle_idle_link_for_tool_change(turn)?;
         }
 
         Ok(())
@@ -253,6 +263,12 @@ impl AcpSession {
         if rerun {
             return self.sync_local_agent_tools_to_mcp(turn);
         }
+        if matches!(self.link, Link::SyncingInitialTools { .. }) {
+            return self.maybe_open_after_initial_sync(turn);
+        }
+        if matches!(answered, Answered::Yes(Offered::Yes)) {
+            self.recycle_idle_link_for_tool_change(turn)?;
+        }
         Ok(())
     }
 
@@ -279,7 +295,7 @@ impl AcpSession {
                 turn.to(path::<Mcp>(())).send(&withdraw)?;
             }
             self.colony_tools = ColonyToolsState::Unoffered;
-            return Ok(());
+            return self.recycle_idle_link_for_tool_change(turn);
         }
 
         if !has_colony && want_colony {
@@ -323,6 +339,12 @@ impl AcpSession {
 
         if rerun {
             return self.sync_colony_tools_to_mcp(turn);
+        }
+        if matches!(self.link, Link::SyncingInitialTools { .. }) {
+            return self.maybe_open_after_initial_sync(turn);
+        }
+        if matches!(answered, Answered::Yes(Offered::Yes)) {
+            self.recycle_idle_link_for_tool_change(turn)?;
         }
 
         Ok(())

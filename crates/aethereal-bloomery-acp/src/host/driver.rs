@@ -732,4 +732,10 @@ impl AcpSessions {
     pub fn session_worker(&self, session: &SessionId) -> Option<ActorRef<AcpSession>> {
         self.workers.values().find(|worker| worker.session == *session).map(|worker| worker.actor)
     }
+
+    /// The durable [`SessionColony`] binding currently registered for `session`.
+    #[must_use]
+    pub fn session_colony(&self, session: &SessionId) -> SessionColony {
+        self.session_colonies.get(session).copied().map_or(SessionColony::Unbound, SessionColony::Agent)
+    }
 }

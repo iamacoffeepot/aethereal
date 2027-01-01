@@ -281,6 +281,19 @@ impl RootAgentSpec {
     }
 }
 
+/// Durable Desk agent registration parameters folded from [`AgentCreated`](aethereal_bloomery_views::AgentCreated).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.desk_agent_spec")]
+pub struct DeskAgentSpec {
+    pub agent_id: AgentId,
+    pub label: Str,
+    pub provider: AgentProfileName,
+    pub model: ModelSelection,
+    pub effort: EffortSelection,
+    pub app_branch: HeadRef,
+    pub session: SessionId,
+}
+
 /// Thin durable UI/session metadata record for one Desk-managed colony agent.
 ///
 /// Supervision hierarchy (`parent`, `depth`, `descendants`) is derived purely from [`Self::actor_path`] rather than
@@ -585,6 +598,111 @@ impl AgentRoster {
         };
         self.agents.insert(agent_id, record);
         Ok(agent_id)
+    }
+
+    /// Registers or refreshes a durable Desk agent preserving its exact [`AgentId`], branch, config, and active
+    /// [`SessionId`], advancing `next_id` past `spec.agent_id` so locally allocated IDs never collide.
+    pub fn sync_desk_agent(&mut self, spec: DeskAgentSpec) {
+        self.next_id = self.next_id.max(spec.agent_id.raw().saturating_add(1));
+        let label = if spec.label.as_str().trim().is_empty() {
+            if spec.agent_id == AgentId::MAIN {
+                Str::from_static("Main")
+            } else {
+                text!("Agent {}", spec.agent_id.raw())
+            }
+        } else {
+            spec.label
+        };
+
+        for record in self.agents.values_mut() {
+            if record.agent_id != spec.agent_id && record.session.matches(&spec.session) {
+                record.session = CortexSession::Unbound;
+            }
+        }
+
+        if let Some(existing) = self.agents.get_mut(&spec.agent_id) {
+            existing.label = label;
+            existing.provider = spec.provider;
+            existing.model = spec.model;
+            existing.effort = spec.effort;
+            existing.app_branch = spec.app_branch;
+            existing.session = CortexSession::Bound(spec.session);
+            return;
+        }
+
+        let archetype = DefaultAgent::NAME;
+        let actor_path = colony_agent_path(&self.supervisor, archetype.clone(), u64::from(spec.agent_id.raw()));
+        let record = AgentRecord {
+            agent_id: spec.agent_id,
+            actor_path,
+            archetype,
+            label,
+            lifetime: AgentLifetime::Persistent,
+            status: AgentStatus::Resting,
+            status_detail: Str::empty(),
+            archive_state: ArchiveState::Active,
+            provider: spec.provider,
+            model: spec.model,
+            effort: spec.effort,
+            app_branch: spec.app_branch,
+            code_source: CodeSource::Inherit,
+            last_known_good_wasm: KnownGoodWasm::None,
+            ephemeral_timer: EphemeralTimerState::Inactive,
+            session: CortexSession::Bound(spec.session),
+        };
+        self.agents.insert(spec.agent_id, record);
+    }
+
+    /// Rotates a durable Desk agent onto a new generation [`SessionId`], branch, and provider/model/effort config.
+    pub fn sync_desk_generation(
+        &mut self,
+        agent_id: AgentId,
+        session: SessionId,
+        app_branch: HeadRef,
+        provider: AgentProfileName,
+        model: ModelSelection,
+        effort: EffortSelection,
+    ) {
+        self.next_id = self.next_id.max(agent_id.raw().saturating_add(1));
+        for record in self.agents.values_mut() {
+            if record.agent_id != agent_id && record.session.matches(&session) {
+                record.session = CortexSession::Unbound;
+            }
+        }
+        if let Some(existing) = self.agents.get_mut(&agent_id) {
+            existing.app_branch = app_branch;
+            existing.provider = provider;
+            existing.model = model;
+            existing.effort = effort;
+            existing.session = CortexSession::Bound(session);
+            return;
+        }
+        self.sync_desk_agent(DeskAgentSpec {
+            agent_id,
+            label: Str::empty(),
+            provider,
+            model,
+            effort,
+            app_branch,
+            session,
+        });
+    }
+
+    /// Updates a durable Desk agent's provider, model, and effort metadata in place.
+    pub fn sync_desk_config(
+        &mut self,
+        agent_id: AgentId,
+        provider: AgentProfileName,
+        model: ModelSelection,
+        effort: EffortSelection,
+    ) -> bool {
+        let Some(existing) = self.agents.get_mut(&agent_id) else {
+            return false;
+        };
+        existing.provider = provider;
+        existing.model = model;
+        existing.effort = effort;
+        true
     }
 
     /// Allocates and registers a child agent under `parent`, inheriting `parent`'s locked provider, model, and effort.
