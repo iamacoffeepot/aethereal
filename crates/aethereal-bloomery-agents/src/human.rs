@@ -7,9 +7,10 @@
 
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Reply, Turn, Upgrades, actor, protocol};
 use aethereal_bloomery_agent::{
-    AgentControl, AgentIdentity, AgentMail, AgentStatus, DataLink, DataLinkPatch, HeadRef, HumanInbox, InboxEntry,
-    InboxEntryId, InboxEntryKind, MailPayload, Patch, PatchProposal, PatchTestSummary, PatchVerificationOutcome,
-    PatchVerified, TurnDone, agent, colony_human_path, colony_supervisor, format_relative_path, is_human_actor_path,
+    AgentControl, AgentIdentity, AgentMail, AgentStateRestore, AgentStatus, DataLink, DataLinkPatch, HeadRef,
+    HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, MailPayload, Patch, PatchProposal, PatchTestSummary,
+    PatchVerificationOutcome, PatchVerified, TurnDone, agent, colony_human_path, colony_supervisor,
+    format_relative_path, is_human_actor_path,
 };
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_data::{ActorPath, Plain, Str, text};
@@ -155,6 +156,7 @@ pub struct ReadHumanActorInbox;
     AgentControl,
     AgentIdentity,
     PatchVerified,
+    AgentStateRestore,
     ReadHumanActorInbox(answers = HumanInbox),
     MarkHumanInboxRead,
     ResolveHumanInboxEntry,

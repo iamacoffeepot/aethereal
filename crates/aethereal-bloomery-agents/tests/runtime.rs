@@ -6,11 +6,11 @@
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Held, Reply, Turn, actor, path};
 use aethereal_bloomery_agent::{
     AgentBus, AgentBusConfig, AgentBusEvent, AgentControl, AgentEvent, AgentId, AgentIdentity, AgentMail,
-    AgentSessionId, AgentStatus, AgentToolsSnapshot, BroadcastEvent, CodeSource, CompactionPolicy, DataLink,
-    DataLinkPatch, DeliverIdentity, DeliverMail, DeliverPatchVerified, DeliverTimer, DeliverTurnDone, HeadRef,
-    HumanInbox, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm, PatchProposal, PatchReviewCard,
-    PatchTestSummary, PatchVerificationOutcome, PatchVerified, ReadAgentTools, SessionScope, SubscribeColonyBridge,
-    SupervisionScope, TimerToken, ToolsEndpoint, TurnDone, is_human_actor_path,
+    AgentSessionId, AgentStateRestore, AgentStatus, AgentToolsSnapshot, BroadcastEvent, CodeSource, CompactionPolicy,
+    DataLink, DataLinkPatch, DeliverIdentity, DeliverMail, DeliverPatchVerified, DeliverStateRestore, DeliverTimer,
+    DeliverTurnDone, HeadRef, HumanInbox, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm,
+    PatchProposal, PatchReviewCard, PatchTestSummary, PatchVerificationOutcome, PatchVerified, ReadAgentTools,
+    SessionScope, SubscribeColonyBridge, SupervisionScope, TimerToken, ToolsEndpoint, TurnDone, is_human_actor_path,
 };
 use aethereal_bloomery_agents::{
     AutoReplyUpdate, AutoTriagePolicy, BuildMedic, BuildMedicConfig, ChildSpawnConfig, DefaultAgent,
@@ -245,6 +245,7 @@ struct AgentsProbe {
     compact_actors: Vec<ActorPath>,
     hibernate_actors: Vec<ActorPath>,
     scheduled_timers: Vec<(ActorPath, u64, TimerToken)>,
+    saved_states: Vec<(ActorPath, aethereal_actor::Bytes)>,
     scopes: TestScopes,
     pending_tool: PendingTool,
     humans: Vec<ActorRef<HumanActor>>,
@@ -270,6 +271,7 @@ impl AgentsProbe {
             compact_actors: Vec::new(),
             hibernate_actors: Vec::new(),
             scheduled_timers: Vec::new(),
+            saved_states: Vec::new(),
             scopes: TestScopes {
                 own: ToolScope::beginning(turn, fixed!("own")),
                 parent: ToolScope::beginning(turn, fixed!("parent")),
@@ -323,6 +325,9 @@ impl AgentsProbe {
             }
             AgentBusEvent::TimerScheduled { actor, delay_millis, token } => {
                 self.scheduled_timers.push((actor, delay_millis, token));
+            }
+            AgentBusEvent::StateSaved { actor, state_envelope } => {
+                self.saved_states.push((actor, state_envelope));
             }
             _ => {}
         }
@@ -2006,5 +2011,113 @@ fn default_agent_owns_compaction_and_idle_hibernation_triggers() -> Result<(), U
     assert_eq!(state.compaction_count, 1);
     assert_eq!(state.hibernation_count, 1);
     assert_eq!(state.policy, custom_policy);
+    Ok(())
+}
+
+#[test]
+fn default_agent_relative_send_mail_ping_and_state_restore_roundtrip() -> Result<(), Unheard> {
+    // Catches silent drops when DefaultAgent sends mail using colony-relative paths (`"default_agent:1"`, `"human"`),
+    // missing `mail_count` / `reflex_count` accounting on `"ping"` -> `"pong"`, or broken `SaveAgentState` /
+    // `DeliverStateRestore` round-tripping across fresh instances.
+    let mut harness = build_harness()?;
+    let bus = harness.root::<AgentBus>();
+    let probe = harness.root::<AgentsProbe>();
+
+    harness.tell(probe, &SpawnHuman { agent_id: AgentId::new(100), auto_triage: AutoTriagePolicy::Manual })?;
+    harness.tell(
+        probe,
+        &SpawnDefault { agent_id: AgentId::new(1), key: 1, note: Str::empty(), auto_reply_enabled: false },
+    )?;
+    harness.settle();
+
+    let default_path = probe_logical(DefaultAgent::NAME, Some(1));
+    let human_path = probe_logical(HumanActor::NAME, None);
+
+    let note_out = invoke(
+        &mut harness,
+        probe,
+        default_path.clone(),
+        AgentToolCall::SetSelfNote(SetSelfNoteIn {
+            note: Str::from_static("remember across reboot"),
+            auto_reply: AutoReplyUpdate::Enabled,
+        }),
+    )?;
+    assert!(matches!(note_out, AgentToolResult::SetSelfNote(_)));
+
+    // Send `"ping"` to self using concise colony-relative path `"default_agent:1"` and mail `"human"` relatively!
+    let ping_self = invoke(
+        &mut harness,
+        probe,
+        default_path.clone(),
+        AgentToolCall::SendMail(SendMailIn {
+            to: ActorPath::new("default_agent:1"),
+            body: Str::from_static("ping"),
+            attachments: Vec::new(),
+        }),
+    )?;
+    assert!(matches!(ping_self, AgentToolResult::SendMail(_)));
+
+    let mail_human = invoke(
+        &mut harness,
+        probe,
+        default_path.clone(),
+        AgentToolCall::SendMail(SendMailIn {
+            to: ActorPath::new("human"),
+            body: Str::from_static("relative human hello"),
+            attachments: Vec::new(),
+        }),
+    )?;
+    assert!(matches!(mail_human, AgentToolResult::SendMail(_)));
+
+    let state = invoke(&mut harness, probe, default_path.clone(), AgentToolCall::ReadSelfState(ReadSelfStateIn {}))?;
+    let AgentToolResult::ReadSelfState(state) = state else {
+        panic!("expected ReadSelfState output");
+    };
+    assert_eq!(state.last_note.as_str(), "remember across reboot");
+    assert!(state.auto_reply_enabled);
+    assert_eq!(state.mail_count, 2, "must receive both ping and non-looping pong reply");
+    assert_eq!(state.reflex_count, 4, "set_self_note + 2 send_mail + ping reflex");
+
+    let inbox =
+        invoke(&mut harness, probe, human_path, AgentToolCall::ListInbox(ListInboxIn { include_resolved: true }))?;
+    let AgentToolResult::ListInbox(inbox) = inbox else {
+        panic!("expected ListInbox output");
+    };
+    assert_eq!(inbox.entries.len(), 1);
+    assert_eq!(inbox.entries[0].body.as_str(), "relative human hello");
+
+    // Verify latest saved state checkpoint restores cleanly into a brand-new DefaultAgent instance.
+    let saved_envelope = harness
+        .state(probe)?
+        .saved_states
+        .iter()
+        .rev()
+        .find(|(actor, _)| *actor == default_path)
+        .map(|(_, bytes)| bytes.clone())
+        .expect("DefaultAgent must emit SaveAgentState checkpoint");
+
+    harness.tell(
+        probe,
+        &SpawnDefault { agent_id: AgentId::new(2), key: 2, note: Str::empty(), auto_reply_enabled: false },
+    )?;
+    harness.settle();
+    let fresh_path = probe_logical(DefaultAgent::NAME, Some(2));
+    harness.tell(
+        bus,
+        &DeliverStateRestore {
+            target: ActorPath::new("default_agent:2"),
+            restore: AgentStateRestore { state_envelope: saved_envelope },
+        },
+    )?;
+    harness.settle();
+
+    let restored = invoke(&mut harness, probe, fresh_path, AgentToolCall::ReadSelfState(ReadSelfStateIn {}))?;
+    let AgentToolResult::ReadSelfState(restored) = restored else {
+        panic!("expected ReadSelfState output on restored agent");
+    };
+    assert_eq!(restored.last_note, state.last_note);
+    assert_eq!(restored.auto_reply_enabled, state.auto_reply_enabled);
+    assert_eq!(restored.mail_count, state.mail_count);
+    assert_eq!(restored.reflex_count, state.reflex_count);
     Ok(())
 }

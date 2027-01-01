@@ -22,8 +22,8 @@ use super::roster::{
 };
 use crate::runtime::queue::artifacts::BuildAnalyseStep;
 use aethereal_actor::{
-    Answered, Anywhere, Beginning, Ended, Fault, Held, Level, NoContext, ProtocolRef, Reply, Sleep, Slept, Turn, actor,
-    path,
+    Answered, Anywhere, Beginning, Bytes, Ended, Fault, Held, Level, NoContext, ProtocolRef, Reply, Sleep, Slept, Turn,
+    actor, path,
 };
 use aethereal_bloomery_acp::{
     AcpSessions, AcpTurnTelemetry, AgentToolsWorker, BindSessionColony, ColonyAgentEntry, ColonyAgentId,
@@ -32,10 +32,10 @@ use aethereal_bloomery_acp::{
 };
 use aethereal_bloomery_agent::{
     ACTIVE_AGENTS, AgentActor, AgentBus, AgentBusEvent, AgentControl, AgentEvent, AgentLifetime, AgentMail, AgentSet,
-    AgentStatus, AutoTriagePolicy, BroadcastEvent, CodeSource, DataLinkPatch, DeliverControl, DeliverIdentity,
-    DeliverMail, DeliverTimer, DeliverTurnDone, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, InitialPrompt,
-    MAX_AGENT_TOOLS_PER_AGENT, Patch, PatchId, PatchPreviewWasm, PatchReviewCard, PromptRequest, SessionScope,
-    SpawnAgentSpec, SubscribeColonyBridge, TimerToken, TurnDone, TurnOutcome, colony_human_path,
+    AgentStateSaved, AgentStatus, AutoTriagePolicy, BroadcastEvent, CodeSource, DataLinkPatch, DeliverControl,
+    DeliverIdentity, DeliverMail, DeliverTimer, DeliverTurnDone, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind,
+    InitialPrompt, MAX_AGENT_TOOLS_PER_AGENT, Patch, PatchId, PatchPreviewWasm, PatchReviewCard, PromptRequest,
+    SessionScope, SpawnAgentSpec, SubscribeColonyBridge, TimerToken, TurnDone, TurnOutcome, colony_human_path,
     declared_offers_tooling, is_human_actor_path, logical_actor_path, read_agent_manifest,
 };
 use aethereal_bloomery_agents::{
@@ -44,8 +44,9 @@ use aethereal_bloomery_agents::{
 };
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted};
 use aethereal_bloomery_journal::{
-    Advanced, AgentId, ArtifactRead, Batch, Blob, DispatchOutcome, EntriesRead, Entry, Followed, Follower, GetHead,
-    HeadIs, HeadMoved, HeadRef, Journal, Listen, ReadArtifact, Ref, SchemaRead, Seq, Symbol, Unfollowed,
+    Advanced, AgentId, Append, Appended, ArtifactRead, Batch, Blob, Cause, DispatchOutcome, EntriesRead, Entry,
+    Followed, Follower, GetHead, HeadIs, HeadMoved, HeadRef, Journal, Listen, ReadArtifact, Ref, SchemaRead, Seq,
+    Symbol, Unfollowed,
 };
 use aethereal_bloomery_llm::{AgentProfileName, ModelId, SessionId, TurnCompleted, TurnStopReason};
 use aethereal_bloomery_stage::{
@@ -60,7 +61,7 @@ use aethereal_bloomery_views::{
 };
 use aethereal_data::{
     ActorId, ActorPath, Bound, Budget, FixedStr, Kind, KindId, KindKey, KindName, Plain, SchemaNodes, Str, from_bytes,
-    text, to_json,
+    text, to_bytes, to_json,
 };
 use aethereal_library::{BytesPublished, BytesStaged, Defaulted, Defaults, Library, MadeModule, PublishBytes};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
@@ -113,6 +114,24 @@ struct JournalSyncPending {
     reconcile: bool,
     snapshot: bool,
     identities: bool,
+}
+
+/// Ask context tracking one serialized `Journal::Append` committing coalesced [`AgentStateSaved`] checkpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.appending_agent_state")]
+pub struct AppendingAgentState {
+    append_id: u64,
+}
+
+/// Single-in-flight append state machine for persisting live `#[agent]` state checkpoints to `Journal`.
+#[derive(Debug, Clone, Default, Bound)]
+#[kind(name = "bloomery.agent_bridge.state_save_append_phase")]
+enum StateSaveAppendPhase {
+    /// No `AgentStateSaved` journal append is currently in flight.
+    #[default]
+    Idle,
+    /// One coalesced batch is being appended (retrying automatically on `Appended::HeadMoved`).
+    InFlight { append_id: u64, batch: Bytes },
 }
 
 /// Ask context while reading [`AgentSet`], its `.wasm` bundles, branch [`Commit`]s, or candidate `.wasm` builds from
@@ -581,9 +600,25 @@ pub struct AgentBridge {
     awaiting_begin_rollback: Vec<(ActorId, AwaitingBeginRollback)>,
     failed_swaps: BTreeMap<SwapSlot, FailedSwapTarget>,
     next_hot_swap_id: u64,
+    pub(super) saved_actor_states: BTreeMap<ActorPath, Vec<u8>>,
+    dirty_state_saves: BTreeSet<ActorPath>,
+    state_save_append: StateSaveAppendPhase,
+    next_state_save_append_id: u64,
 }
 
 impl AgentBridge {
+    /// Returns `true` while any `AgentStateSaved` checkpoint is queued or awaiting `Journal::Append` commit.
+    #[must_use]
+    pub fn has_pending_state_saves(&self) -> bool {
+        !self.dirty_state_saves.is_empty() || matches!(self.state_save_append, StateSaveAppendPhase::InFlight { .. })
+    }
+
+    /// Looks up the active [`ActiveActorTarget`] (`Head` or `Locked`) for a live root agent actor.
+    #[must_use]
+    pub fn live_actor_target(&self, agent_id: AgentId) -> Option<&ActiveActorTarget> {
+        self.live_actors.get(&agent_id).map(|live| &live.target)
+    }
+
     pub(super) fn now_millis(turn: &Turn<'_, Self>) -> u64 {
         turn.now().nanos() / 1_000_000
     }
@@ -1185,6 +1220,14 @@ impl AgentBridge {
                     self.latest_turn_tokens.insert(telemetry.session, context_tokens);
                 }
             })
+            .on(|saved: AgentStateSaved| {
+                if !is_live
+                    || (matches!(self.state_save_append, StateSaveAppendPhase::Idle)
+                        && !self.dirty_state_saves.contains(&saved.actor))
+                {
+                    self.saved_actor_states.insert(saved.actor, saved.state_envelope);
+                }
+            })
             .finish()
     }
 
@@ -1382,6 +1425,41 @@ impl AgentBridge {
         Ok(())
     }
 
+    fn flush_dirty_state_saves(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if matches!(self.state_save_append, StateSaveAppendPhase::InFlight { .. }) || self.dirty_state_saves.is_empty()
+        {
+            return Ok(());
+        }
+        let dirty = core::mem::take(&mut self.dirty_state_saves);
+        let mut batch = Batch::new();
+        let mut count = 0_usize;
+        for actor in dirty {
+            let Some(state_envelope) = self.saved_actor_states.get(&actor).cloned() else {
+                continue;
+            };
+            if let Err(error) = batch.event(&AgentStateSaved { actor: actor.clone(), state_envelope }, Cause::Seed) {
+                turn.log(Level::Warn, format_args!("failed to stage AgentStateSaved for `{actor}`: {error}"));
+                continue;
+            }
+            count += 1;
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let raw_batch = to_bytes(&batch)?;
+        let Ok(batch_blob) = turn.put(raw_batch) else {
+            turn.log(Level::Warn, format_args!("failed to stage AgentStateSaved journal batch blob"));
+            return Ok(());
+        };
+        let append_id = self.next_state_save_append_id;
+        self.next_state_save_append_id = self.next_state_save_append_id.saturating_add(1);
+        let expect_head = self.follower.cursor();
+        turn.to(path::<Journal>(()))
+            .ask(&Append { expect_head, batch: batch_blob.clone() }, &AppendingAgentState { append_id })?;
+        self.state_save_append = StateSaveAppendPhase::InFlight { append_id, batch: batch_blob };
+        Ok(())
+    }
+
     fn validate_offered_tools_with_table(
         session_tools: &[ToolSheet],
         colony_tools: &[ToolSheet],
@@ -1570,6 +1648,10 @@ impl AgentBridge {
             awaiting_begin_rollback: Vec::new(),
             failed_swaps: BTreeMap::new(),
             next_hot_swap_id: 1,
+            saved_actor_states: BTreeMap::new(),
+            dirty_state_saves: BTreeSet::new(),
+            state_save_append: StateSaveAppendPhase::Idle,
+            next_state_save_append_id: 1,
         })
     }
 
@@ -2366,6 +2448,15 @@ impl AgentBridge {
             AgentBusEvent::VerifyPatchRequested { actor, request_id, sender, proposal } => {
                 self.start_patch_verification(actor, request_id, sender, *proposal, turn)
             }
+            AgentBusEvent::StateSaved { actor, state_envelope } => {
+                let raw = turn.read(&state_envelope).to_vec();
+                if self.saved_actor_states.get(&actor) == Some(&raw) {
+                    return Ok(());
+                }
+                self.saved_actor_states.insert(actor.clone(), raw);
+                self.dirty_state_saves.insert(actor);
+                self.flush_dirty_state_saves(turn)
+            }
             AgentBusEvent::ToolsRefused { actor, reason } => {
                 turn.log(Level::Warn, format_args!("agent `{actor}` tool offer refused by AgentBus: {reason}"));
                 Ok(())
@@ -2798,6 +2889,31 @@ impl AgentBridge {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.on_verify_patch_job_done(verify_id, answered, turn)
+    }
+
+    #[answer]
+    fn on_agent_state_appended(
+        &mut self,
+        (answered, AppendingAgentState { append_id }): (Answered<Appended>, AppendingAgentState),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let StateSaveAppendPhase::InFlight { append_id: active_id, batch } = &self.state_save_append else {
+            return Ok(());
+        };
+        if *active_id != append_id {
+            return Ok(());
+        }
+        if let Answered::Yes(Appended::HeadMoved { actual }) = answered {
+            let retry_batch = batch.clone();
+            turn.to(path::<Journal>(()))
+                .ask(&Append { expect_head: actual, batch: retry_batch }, &AppendingAgentState { append_id })?;
+            return Ok(());
+        }
+        if !matches!(answered, Answered::Yes(Appended::Committed { .. })) {
+            turn.log(Level::Warn, format_args!("AgentStateSaved journal append did not commit: {answered:?}"));
+        }
+        self.state_save_append = StateSaveAppendPhase::Idle;
+        self.flush_dirty_state_saves(turn)
     }
 }
 

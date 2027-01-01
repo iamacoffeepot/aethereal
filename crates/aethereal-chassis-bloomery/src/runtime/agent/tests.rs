@@ -2,9 +2,9 @@
 //! on `AcpSessions` / `Mcp` (Bloomery ADR-0005 §2.2–2.7, ADR-0006).
 
 use super::bus::{
-    AgentBridge, AgentBridgeConfig, AgentBridgeSettings, BindAgentActorPath, BindAgentSession, CodeBuildResult,
-    CodeInheritance, ColonyStateSnapshot, ControlAgent, ControlAgentResult, CortexRequest, CreateRootAgent,
-    CreateRootResult, HumanActorSnapshot, OpenCodeBranch, OpenCodeBranchResult, PromoteCodeBranch,
+    ActiveActorTarget, AgentBridge, AgentBridgeConfig, AgentBridgeSettings, BindAgentActorPath, BindAgentSession,
+    CodeBuildResult, CodeInheritance, ColonyStateSnapshot, ControlAgent, ControlAgentResult, CortexRequest,
+    CreateRootAgent, CreateRootResult, HumanActorSnapshot, OpenCodeBranch, OpenCodeBranchResult, PromoteCodeBranch,
     PromoteCodeBranchResult, PromotionPatchRef, QueryCodeInheritance, QueryColonyState, ReadColonyInbox,
     RecordCodeBuild, RecordCodeBuildResult, RestoreAgent, RestoreAgentResult, SendHumanMail, SetHumanAutoTriage,
     SetHumanCodeSource, SpawnChildAgent, SpawnChildResult,
@@ -424,16 +424,32 @@ fn build_colony_harness(label: &str, settings: AgentBridgeSettings) -> Result<(H
     Ok((harness, dir))
 }
 
-fn append_events(harness: &mut Harness<Headless>, expect_head: Seq, batch: &Batch) -> Result<Seq, Unheard> {
+fn current_journal_head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
+    let journal = harness.root::<Journal>();
+    let asked = harness.ask(journal, &aethereal_bloomery_journal::GetHead)?;
+    harness.settle();
+    match harness.answer(asked)? {
+        Answered::Yes(aethereal_bloomery_journal::HeadIs { head }) => Ok(head),
+        Answered::No(why) => Err(Unheard::Program(format!("GetHead failed: {why:?}"))),
+    }
+}
+
+fn append_events(harness: &mut Harness<Headless>, mut expect_head: Seq, batch: &Batch) -> Result<Seq, Unheard> {
     let bytes = to_bytes(batch).map_err(|why| Unheard::Program(format!("encode batch: {why}")))?;
     let blob = harness.put(bytes)?;
     let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &Append { expect_head, batch: blob })?;
-    harness.settle();
-    match harness.answer(asked)? {
-        Answered::Yes(Appended::Committed { head, .. }) => Ok(head),
-        other => Err(Unheard::Program(format!("append failed: {other:?}"))),
+    for _ in 0..8 {
+        let asked = harness.ask(journal, &Append { expect_head, batch: blob.clone() })?;
+        harness.settle();
+        match harness.answer(asked)? {
+            Answered::Yes(Appended::Committed { head, .. }) => return Ok(head),
+            Answered::Yes(Appended::HeadMoved { actual }) => {
+                expect_head = actual;
+            }
+            other => return Err(Unheard::Program(format!("append failed: {other:?}"))),
+        }
     }
+    Err(Unheard::Program(format!("append failed after retries (last expect_head={expect_head:?})")))
 }
 
 fn wait_until_mcp_has_tool(
@@ -1746,7 +1762,7 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
             Cause::Seed,
         )
         .expect("stage SessionOpened for session_b");
-    head = append_events(&mut harness, head, &open_b)?;
+    let _ = append_events(&mut harness, head, &open_b)?;
     wait_until_mcp_has_tool(&mut harness, &session_b, "set_code_source", true);
 
     // 5. Verify session-local isolation: peer `session_b` CANNOT see `agent_a`'s `set_code_source` in `describe_agent`
@@ -1859,6 +1875,12 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
     let graph_ref = build1_batch
         .stage(&BuildGraph { target: Str::from_static("aethereal-bloomery-agents"), crates: Vec::new() })
         .expect("stage graph");
+    // Flush any pending `AgentStateSaved` append so `req_1_seq` matches the real committed `BuildRequested` seq.
+    waiting::until(BUDGET, || {
+        harness.settle();
+        harness.state(bridge).is_ok_and(|s| !s.has_pending_state_saves())
+    });
+    head = current_journal_head(&mut harness)?;
     let req_1_seq = Seq::new(head.value() + 2);
     build1_batch
         .event(
@@ -1891,12 +1913,19 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
             Cause::Seed,
         )
         .expect("stage BuildCompleted 1");
-    head = append_events(&mut harness, head, &build1_batch)?;
+    let _ = append_events(&mut harness, head, &build1_batch)?;
 
-    // Wait until reactive swap completes (`last_known_good_wasm == Some(wasm_1_ref)` and fresh actor note is empty).
+    // Wait until reactive swap completes (`last_known_good_wasm == Verified(wasm_1_ref)` AND live actor target is
+    // `Locked` on `wasm_1_ref`), verifying durable `DefaultAgent` state (`"before-swap"`) survives the swap cleanly!
     let mut swapped_to_v1 = false;
     waiting::until(BUDGET, || {
         harness.settle();
+        let on_locked = harness.state(bridge).is_ok_and(|s| {
+            matches!(s.live_actor_target(agent_a), Some(ActiveActorTarget::Locked { wasm, .. }) if *wasm == wasm_1_ref)
+        });
+        if !on_locked {
+            return false;
+        }
         let Ok(q) = harness.ask(bridge, &QueryCodeInheritance { agent_id: agent_a }) else {
             return false;
         };
@@ -1912,7 +1941,7 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
                 ) && let Called::Output(_) = res
                 {
                     let state: ReadSelfStateOut = output_of(&mut harness, &res);
-                    if state.last_note.is_empty() {
+                    if state.last_note.as_str() == "before-swap" {
                         swapped_to_v1 = true;
                         return true;
                     }
@@ -1921,7 +1950,7 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
         }
         false
     });
-    assert!(swapped_to_v1, "reactive hot-reload did not swap agent_a onto locked build for (tree_1, agents)");
+    assert!(swapped_to_v1, "reactive hot-reload did not swap agent_a onto locked build while preserving durable state");
 
     // Mark the locked v1 actor so we can verify invalid-WASM preserves it and `Inherit` swaps off it!
     let noted_v1 = call_agent_worker_directly(
@@ -1952,6 +1981,11 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
         })
         .expect("stage commit_2");
     let bad_wasm_ref = bad_batch.stage(&Blob(b"not-a-valid-wasm".to_vec())).expect("stage bad wasm");
+    waiting::until(BUDGET, || {
+        harness.settle();
+        harness.state(bridge).is_ok_and(|s| !s.has_pending_state_saves())
+    });
+    head = current_journal_head(&mut harness)?;
     let req_2_seq = Seq::new(head.value() + 2);
     bad_batch
         .event(
@@ -2024,6 +2058,11 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
     let mut swapped_to_inherit = false;
     waiting::until(BUDGET, || {
         harness.settle();
+        let on_head =
+            harness.state(bridge).is_ok_and(|s| matches!(s.live_actor_target(agent_a), Some(ActiveActorTarget::Head)));
+        if !on_head {
+            return false;
+        }
         let Ok(q) = harness.ask(bridge, &QueryCodeInheritance { agent_id: agent_a }) else {
             return false;
         };
@@ -2039,7 +2078,7 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
                 ) && let Called::Output(_) = res
                 {
                     let state: ReadSelfStateOut = output_of(&mut harness, &res);
-                    if state.last_note.is_empty() {
+                    if state.last_note.as_str() == "locked-v1" {
                         swapped_to_inherit = true;
                         return true;
                     }
@@ -4347,6 +4386,210 @@ fn live_patch_verification_runs_wasm_unit_tests_caches_builds_bounces_failures_a
         "missing wasm32 test harness must degrade cleanly to Skipped instead of bouncing: {:?}",
         query_colony_state(&mut harness, bridge)?.inbox
     );
+
+    Ok(())
+}
+
+#[test]
+fn live_wasm_default_agent_resolves_relative_mail_and_persists_state_across_restart() -> Result<(), Unheard> {
+    // Catches silent drops on colony-relative `send_mail` (`"default_agent:<N>"`, `"human"`) and lost durable
+    // `DefaultAgent` state (`last_note`, `auto_reply_enabled`, counters) when Bloomery restarts against the same
+    // persisted `Journal`.
+    use aethereal_bloomery_agents::{AutoReplyUpdate, ReadSelfStateIn, ReadSelfStateOut, SendMailIn, SetSelfNoteIn};
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentModelChoice, AgentRole, AgentScope, AgentThoughtLevel, agent_wire_session_id,
+    };
+
+    let dir = Scratch::new("default_agent_relative_mail_and_restart_state");
+    let journal_root = dir.named("journal");
+    let agent_id = AgentId::new(32);
+    let session = agent_wire_session_id(agent_id.session(1)).expect("agent session");
+
+    let build_harness = |root: String| -> Result<Harness<Headless>, Unheard> {
+        let journal = JournalSettings { root, ..JournalSettings::default() };
+        let acp_sessions = AcpSessionsSettings { prewarm: true, ..AcpSessionsSettings::default() };
+        let mut harness = Harness::of(
+            Headless::program()
+                .with_guests(std::sync::Arc::new(aethereal_chassis_headless::guest::Runtime::default()))
+                .with_engine(EngineSettings { read_limit: 16 << 20, ..EngineSettings::default() })
+                .root::<Files>()
+                .root::<Library>()
+                .root::<aethereal_tools::Tools>()
+                .root::<Tcp>()
+                .root_by::<NativeJournal>(journal)
+                .root_by_default::<NativeDriver>()
+                .root::<Processes>()
+                .root_with::<Acp>(AcpSettings::default())
+                .root::<Mcp>()
+                .root_by::<NativeAcpSessions>(acp_sessions)
+                .root_with::<AcpStack>(acp_stack_defaults()),
+        )?;
+        harness.add_root::<aethereal_bloomery_stage::StageBus>(&(), aethereal_bloomery_stage::StageBusConfig)?;
+        harness.add_root::<AgentBus>(&(), AgentBusConfig)?;
+        harness.add_root::<AgentBridge>(&(), AgentBridgeConfig::default())?;
+        harness.add_root::<DirectWorkerCaller>(&(), DirectCallerCfg)?;
+        harness.settle();
+        Ok(harness)
+    };
+
+    let pre_restart_state: ReadSelfStateOut;
+    {
+        let mut harness = build_harness(journal_root.clone())?;
+        let bridge = harness.root::<AgentBridge>();
+
+        let mut batch = Batch::new();
+        let starter_ref = batch.stage(&Blob(aethereal_bloomery_agents::wasm().to_vec())).expect("stage starter");
+        let mut bundles = BTreeMap::new();
+        bundles.insert(FixedStr::<64>::try_from_str("starter_agents").expect("key"), starter_ref);
+        let set_ref = batch.stage(&AgentSet { bundles }).expect("stage AgentSet");
+        batch
+            .event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set_ref.erase() }, Cause::Seed)
+            .expect("stage ACTIVE_AGENTS");
+        batch
+            .event(
+                &AgentCreated {
+                    agent_id,
+                    session: session.clone(),
+                    generation: 1,
+                    branch: HeadRef::DeskAgent(agent_id),
+                    role: AgentRole::Main,
+                    scope: AgentScope::General,
+                    title: Str::from_static("Persistent"),
+                    config: AgentConfig {
+                        profile: profile("claude"),
+                        model: AgentModelChoice::ProviderDefault,
+                        thought_level: AgentThoughtLevel::ProviderDefault,
+                    },
+                    initial_prompt: None,
+                    initial_media: Vec::new(),
+                    system_prompt: Str::empty(),
+                },
+                Cause::Seed,
+            )
+            .expect("stage AgentCreated");
+        let _head = append_events(&mut harness, Seq::ZERO, &batch)?;
+
+        let mut ready = false;
+        waiting::until(BUDGET, || {
+            harness.settle();
+            let live = matches!(
+                call_agent_worker_directly(
+                    &mut harness,
+                    agent_id,
+                    "read_self_state",
+                    &ReadSelfStateIn {},
+                    Caller::Owner,
+                ),
+                Ok(Called::Output(_))
+            );
+            let human_ready = read_colony_inbox(&mut harness, bridge).is_ok();
+            ready = live && human_ready;
+            ready
+        });
+        assert!(ready, "live DefaultAgent and HumanActor did not boot");
+
+        // 1. Set durable note + enable 0-token ping reflex.
+        let note_res = call_agent_worker_directly(
+            &mut harness,
+            agent_id,
+            "set_self_note",
+            &SetSelfNoteIn { note: Str::from_static("survives full restart"), auto_reply: AutoReplyUpdate::Enabled },
+            Caller::Owner,
+        )?;
+        assert!(matches!(note_res, Called::Output(_)), "set_self_note failed: {note_res:?}");
+
+        // 2. Send `"ping"` to self using colony-relative path `"default_agent:32"` and send mail to `"human"`.
+        let ping_res = call_agent_worker_directly(
+            &mut harness,
+            agent_id,
+            "send_mail",
+            &SendMailIn {
+                to: ActorPath::new("default_agent:32"),
+                body: Str::from_static("ping"),
+                attachments: Vec::new(),
+            },
+            Caller::Owner,
+        )?;
+        assert!(matches!(ping_res, Called::Output(_)), "send_mail ping failed: {ping_res:?}");
+
+        let human_res = call_agent_worker_directly(
+            &mut harness,
+            agent_id,
+            "send_mail",
+            &SendMailIn {
+                to: ActorPath::new("human"),
+                body: Str::from_static("hello human from relative path"),
+                attachments: Vec::new(),
+            },
+            Caller::Owner,
+        )?;
+        assert!(matches!(human_res, Called::Output(_)), "send_mail human failed: {human_res:?}");
+
+        // 3. Wait for ping/pong mail reflex, HumanInbox refresh, AND Journal `AgentStateSaved` commit.
+        let mut observed = None;
+        waiting::until(BUDGET, || {
+            harness.settle();
+            let Ok(res) = call_agent_worker_directly(
+                &mut harness,
+                agent_id,
+                "read_self_state",
+                &ReadSelfStateIn {},
+                Caller::Owner,
+            ) else {
+                return false;
+            };
+            if !matches!(res, Called::Output(_)) {
+                return false;
+            }
+            let state: ReadSelfStateOut = output_of(&mut harness, &res);
+            let Ok(inbox) = read_colony_inbox(&mut harness, bridge) else {
+                return false;
+            };
+            let human_saw_mail =
+                inbox.entries.iter().any(|entry| entry.body.as_str() == "hello human from relative path");
+            let flushed = harness.state(bridge).is_ok_and(|s| !s.has_pending_state_saves());
+            if state.mail_count >= 2 && state.reflex_count >= 4 && human_saw_mail && flushed {
+                observed = Some(state);
+                return true;
+            }
+            false
+        });
+        pre_restart_state = observed.expect("DefaultAgent ping reflex, HumanInbox mail, and state flush must settle");
+        assert_eq!(pre_restart_state.last_note.as_str(), "survives full restart");
+        assert!(pre_restart_state.auto_reply_enabled);
+    }
+
+    // 4. Boot a brand-new harness against the SAME persisted Journal and assert durable DefaultAgent state restored!
+    {
+        let mut restarted = build_harness(journal_root)?;
+        let mut restored_state = None;
+        waiting::until(BUDGET, || {
+            restarted.settle();
+            let Ok(res) = call_agent_worker_directly(
+                &mut restarted,
+                agent_id,
+                "read_self_state",
+                &ReadSelfStateIn {},
+                Caller::Owner,
+            ) else {
+                return false;
+            };
+            if !matches!(res, Called::Output(_)) {
+                return false;
+            }
+            let state: ReadSelfStateOut = output_of(&mut restarted, &res);
+            if state.last_note == pre_restart_state.last_note {
+                restored_state = Some(state);
+                return true;
+            }
+            false
+        });
+        let restored = restored_state.expect("DefaultAgent must restore durable state after full app restart");
+        assert_eq!(restored.last_note.as_str(), "survives full restart");
+        assert!(restored.auto_reply_enabled);
+        assert_eq!(restored.mail_count, pre_restart_state.mail_count);
+        assert_eq!(restored.reflex_count, pre_restart_state.reflex_count);
+    }
 
     Ok(())
 }
