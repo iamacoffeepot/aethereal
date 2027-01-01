@@ -25,7 +25,7 @@ pub enum ViewOpened {
 pub enum ViewFoldStep {
     /// It waits for these artifacts, read in one round, answered by [`ViewFoldResume::Artifacts`] in the same order.
     Read(Vec<ErasedRef>),
-    /// It waits for the stored schema of `KindId` so a prior-layout entry can evolve, answered by [`ViewFoldResume::Schema`].
+    /// It waits for the stored schema of `KindId` so a prior-layout entry can migrate, answered by [`ViewFoldResume::Schema`].
     ReadSchema(KindId),
     /// It folded every entry it was handed.
     Done,
@@ -115,7 +115,7 @@ pub enum ReactorStep {
     Read(Vec<ErasedRef>),
     /// It waits for these queries, asked in one round, answered by [`ReactorResume::Answers`] in the same order.
     Query(Vec<ViewQueryCall>),
-    /// It waits for the stored schema of `KindId` so a prior-layout entry can evolve, answered by [`ReactorResume::Schema`].
+    /// It waits for the stored schema of `KindId` so a prior-layout entry can migrate, answered by [`ReactorResume::Schema`].
     ReadSchema(KindId),
     /// It finished: every artifact it staged and every event it emitted, each caused by the entry it reacted to.
     Done {

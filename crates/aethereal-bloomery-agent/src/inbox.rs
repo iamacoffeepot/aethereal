@@ -5,11 +5,11 @@
 
 use crate::{DataLink, Recipient};
 use aethereal_bloomery_journal::{AgentId, Blob, ErasedRef, HeadRef, Ref, Seq};
-use aethereal_data::{Evolve, Key, KindKey, Plain, Str};
+use aethereal_data::{Key, KindKey, Migrate, Plain, Str};
 use core::fmt;
 
 /// Stable numeric identifier for one reviewable [`Patch`] artifact.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.patch_id")]
 pub struct PatchId(pub u64);
 
@@ -47,7 +47,7 @@ impl fmt::Display for PatchId {
 /// Optional `DomainReviewCard` (`bloomery.review.domain_card`) and Sabi cost/attention evidence travel as
 /// content-addressed [`ErasedRef`] journal links so `aethereal-bloomery-agent` stays free of circular stage-crate
 /// dependencies while preserving full ADR-0063 kind verification.
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.patch")]
 pub struct Patch {
     /// Stable numeric identifier for this patch.
@@ -73,7 +73,7 @@ pub struct Patch {
 }
 
 /// Stable numeric identifier for one entry in [`HumanInbox`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.inbox_entry_id")]
 pub struct InboxEntryId(pub u64);
 
@@ -106,7 +106,7 @@ impl fmt::Display for InboxEntryId {
 }
 
 /// Classification of one [`InboxEntry`] delivered to [`Recipient::Human`] (Bloomery ADR-0006 §2.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.inbox_entry_kind")]
 pub enum InboxEntryKind {
     /// Reviewable typed [`Patch`] artifact targeting a branch.
@@ -122,7 +122,7 @@ pub enum InboxEntryKind {
 }
 
 /// One typed entry stored in [`HumanInbox`] (Bloomery ADR-0006 §2.2).
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.inbox_entry")]
 pub struct InboxEntry {
     /// Stable numeric identifier for this inbox item.
@@ -148,7 +148,7 @@ pub struct InboxEntry {
 /// Durable mailbox state for the first-class `Human` actor (Bloomery ADR-0006 §2.1, §2.4).
 ///
 /// Also serves as `Stage::Input = HumanInbox` so clicking `Open Stage` in Desk opens the full Inbox Stage.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.human_inbox")]
 pub struct HumanInbox {
     /// Pending and resolved inbox entries in delivery order.

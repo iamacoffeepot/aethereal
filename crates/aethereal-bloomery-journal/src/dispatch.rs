@@ -2,13 +2,13 @@
 //!
 //! Mirroring `#[view]` / `#[reactor]` `#[on]` handlers in `aethereal-bloomery-reactor`, host-side journal readers use
 //! [`Entry::dispatch`] instead of matching `entry.kind_key` manually. Every `.on(|ev: E| ...)` handler requires
-//! `E: Evolve<Journaled>`: exact [`KindId`] matches take the direct decode fast path, while prior layouts under the
-//! same [`KindKey`](aethereal_data::KindKey) evolve via [`NamedSchema`] + `schemas` (or report
+//! `E: Migrate<Journaled>`: exact [`KindId`] matches take the direct decode fast path, while prior layouts under the
+//! same [`KindKey`](aethereal_data::KindKey) migrate via [`NamedSchema`] + `schemas` (or report
 //! [`DispatchOutcome::NeedsSchema`] so the caller can fetch and cache the schema via `Journal::ReadSchema`).
 
 use crate::{Entry, Journaled};
 use aethereal_data::{
-    Budget, Decode, DecodeError, Evolve, EvolveError, Kind, KindId, NamedSchema, Reader, SchemaNodes,
+    Budget, Decode, DecodeError, Kind, KindId, Migrate, MigrateError, NamedSchema, Reader, SchemaNodes,
 };
 use alloc::collections::BTreeMap;
 
@@ -17,12 +17,12 @@ use alloc::collections::BTreeMap;
 pub enum DispatchOutcome<R> {
     /// No registered handler matched `entry.kind_key`.
     Unmatched,
-    /// A handler matched, decoded (or evolved) the event, and produced `R`.
+    /// A handler matched, decoded (or migrated) the event, and produced `R`.
     Handled(R),
     /// A handler matched `entry.kind_key` with a prior `KindId` whose schema is not yet cached.
     NeedsSchema(KindId),
-    /// A handler matched `entry.kind_key`, but decoding or evolving the payload failed.
-    Fault(EvolveError),
+    /// A handler matched `entry.kind_key`, but decoding or migrating the payload failed.
+    Fault(MigrateError),
 }
 
 impl<R> DispatchOutcome<R> {
@@ -51,11 +51,11 @@ impl<'a, R> EntryDispatch<'a, R> {
     }
 
     /// Dispatches `entry` to `handler` when `entry.kind_key == E::KEY`, decoding directly on an exact `KindId` match
-    /// or evolving from `schemas` on a prior layout.
+    /// or migrating from `schemas` on a prior layout.
     #[must_use]
     pub fn on<E, F>(mut self, handler: F) -> Self
     where
-        E: Kind + Decode<Journaled> + Evolve<Journaled>,
+        E: Kind + Decode<Journaled> + Migrate<Journaled>,
         F: FnOnce(E) -> R,
     {
         if !matches!(self.outcome, DispatchOutcome::Unmatched) {
@@ -64,7 +64,7 @@ impl<'a, R> EntryDispatch<'a, R> {
         if self.entry.kind_key != E::KEY {
             return self;
         }
-        self.outcome = match decode_or_evolve::<E>(self.entry, self.schemas) {
+        self.outcome = match decode_or_migrate::<E>(self.entry, self.schemas) {
             Decoded::Value(value) => DispatchOutcome::Handled(handler(value)),
             Decoded::NeedsSchema(kind_id) => DispatchOutcome::NeedsSchema(kind_id),
             Decoded::Fault(error) => DispatchOutcome::Fault(error),
@@ -90,10 +90,10 @@ impl Entry {
 enum Decoded<E> {
     Value(E),
     NeedsSchema(KindId),
-    Fault(EvolveError),
+    Fault(MigrateError),
 }
 
-fn decode_or_evolve<E: Kind + Decode<Journaled> + Evolve<Journaled>>(
+fn decode_or_migrate<E: Kind + Decode<Journaled> + Migrate<Journaled>>(
     entry: &Entry,
     schemas: &BTreeMap<KindId, SchemaNodes>,
 ) -> Decoded<E> {
@@ -102,15 +102,15 @@ fn decode_or_evolve<E: Kind + Decode<Journaled> + Evolve<Journaled>>(
         let mut reader = Reader::<Journaled>::new(&entry.payload, &mut budget, ());
         return match E::decode(&mut reader) {
             Ok(value) if reader.input().is_empty() => Decoded::Value(value),
-            Ok(_) => Decoded::Fault(EvolveError::Decode(DecodeError::TrailingBytes { count: reader.input().len() })),
-            Err(error) => Decoded::Fault(EvolveError::Decode(error)),
+            Ok(_) => Decoded::Fault(MigrateError::Decode(DecodeError::TrailingBytes { count: reader.input().len() })),
+            Err(error) => Decoded::Fault(MigrateError::Decode(error)),
         };
     }
     let Some(schema) = schemas.get(&entry.kind_id) else {
         return Decoded::NeedsSchema(entry.kind_id);
     };
     let named = NamedSchema::of(schema);
-    match E::evolve(&named, &entry.payload, &mut budget) {
+    match E::migrate(&named, &entry.payload, &mut budget) {
         Ok(value) => Decoded::Value(value),
         Err(error) => Decoded::Fault(error),
     }
@@ -129,17 +129,17 @@ mod tests {
         count: u32,
     }
 
-    #[derive(Debug, PartialEq, Eq, Plain, Evolve)]
+    #[derive(Debug, PartialEq, Eq, Plain, Migrate)]
     #[kind(name = "journal.dispatch.test_event")]
     struct EventV2 {
         count: u32,
-        #[evolve(default = 7)]
+        #[migrate(default = 7)]
         weight: u32,
     }
 
     #[test]
-    fn entry_dispatch_reports_missing_schema_then_evolves_when_cached() {
-        // Catches host-side journal readers failing to request or apply prior schemas for evolved events.
+    fn entry_dispatch_reports_missing_schema_then_migrates_when_cached() {
+        // Catches host-side journal readers failing to request or apply prior schemas for prior-layout events.
         let v1_entry = Entry {
             seq: Seq::new(1),
             kind_key: EventV1::KEY,

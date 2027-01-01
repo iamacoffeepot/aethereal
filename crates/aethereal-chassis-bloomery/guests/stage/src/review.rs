@@ -6,7 +6,7 @@
 //! currently open in Desk's Review surface.
 
 use aethereal_bloomery_journal::{Blob, ErasedRef, Ref};
-use aethereal_data::{Digest, Evolve, Kind, KindId, Plain, Str, text};
+use aethereal_data::{Digest, Kind, KindId, Migrate, Plain, Str, text};
 use aethereal_tools::ToolSpec;
 
 /// Relative regression percentage threshold above which a metric degrades from `Warn` to `Regressed`.
@@ -16,7 +16,7 @@ const METRIC_WARN_REGRESSION_PERCENT: f64 = 5.0;
 const METRIC_CHANGE_EPSILON: f64 = 1e-9;
 
 /// Primary craft domain of a [`DomainReviewCard`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.review.domain")]
 pub enum ReviewDomain {
     Visual,
@@ -40,7 +40,7 @@ impl ReviewDomain {
 }
 
 /// Before/after or standalone visual frame referenced by content-addressed `Journal` PNG/JPEG [`Blob`]s.
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.review.visual_comparison")]
 pub struct VisualComparison {
     pub label: Str,
@@ -64,7 +64,7 @@ impl VisualComparison {
 }
 
 /// Deterministic pass/warn/regression status computed for one [`ReviewMetric`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Plain, Migrate)]
 #[kind(name = "bloomery.review.metric_status")]
 pub enum MetricStatus {
     Pass,
@@ -99,7 +99,7 @@ impl MetricStatus {
 }
 
 /// One quantitative before/after or standalone metric checked against an optional budget bound.
-#[derive(Debug, Clone, PartialEq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Plain, Migrate)]
 #[kind(name = "bloomery.review.metric")]
 pub struct ReviewMetric {
     pub name: Str,
@@ -217,7 +217,7 @@ impl ReviewMetric {
 }
 
 /// Summary verdict emitted by a critic or blind panelist group.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Plain, Migrate)]
 #[kind(name = "bloomery.review.critique_verdict")]
 pub enum CritiqueVerdict {
     Approve,
@@ -252,7 +252,7 @@ impl CritiqueVerdict {
 }
 
 /// Structured critic entry rendered inside a [`DomainReviewCard`], constructible directly from [`CritiqueCard`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.review.critique")]
 pub struct ReviewCritique {
     pub card_id: Str,
@@ -264,7 +264,7 @@ pub struct ReviewCritique {
 }
 
 /// Optional A/B audio comparison referenced by content-addressed `Journal` [`Blob`]s.
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.review.audio_comparison")]
 pub struct AudioComparison {
     pub label: Str,
@@ -290,7 +290,7 @@ impl AudioComparison {
 }
 
 /// Structured visual, metric, critique, and audio review card attachable to any queued patch.
-#[derive(Debug, Clone, PartialEq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Plain, Migrate)]
 #[kind(name = "bloomery.review.domain_card")]
 pub struct DomainReviewCard {
     pub title: Str,
@@ -390,7 +390,7 @@ impl DomainReviewCard {
 }
 
 /// Durable journal event recording a [`DomainReviewCard`] attached to a queued patch or branch.
-#[derive(Debug, Clone, PartialEq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Plain, Migrate)]
 #[kind(name = "bloomery.review.domain_card_attached")]
 pub struct DomainReviewAttached {
     pub patch_id: Option<u64>,

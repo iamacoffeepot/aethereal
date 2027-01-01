@@ -24,7 +24,6 @@ mod digest;
 mod envelope;
 mod ephemeral;
 mod error;
-mod evolve;
 mod field;
 mod file_path;
 mod fixed_str;
@@ -35,6 +34,7 @@ mod json;
 mod key;
 mod kind;
 mod literal;
+mod migrate;
 mod path;
 mod plain;
 mod rope;
@@ -53,7 +53,6 @@ pub use envelope::{
 };
 pub use ephemeral::Ephemeral;
 pub use error::{DecodeError, EncodeError};
-pub use evolve::{Evolve, EvolveError, evolve_field, evolve_nested};
 pub use file_path::FilePath;
 pub use fixed_str::{FixedStr, TooLong};
 pub use fnv::Fnv;
@@ -74,6 +73,7 @@ pub use json::{
 };
 pub use key::Key;
 pub use kind::{IntoKinds, Kind, KindId, KindKey, KindName};
+pub use migrate::{Migrate, MigrateError, migrate_field, migrate_nested};
 pub use path::{
     ActorId, ActorKey, ActorPath, Generation, Instanced, KeyName, Keyed, PathSegment, PathTooDeep, Singleton, Then,
     TypedKey, generation_key_name, split_generation_key_name,
@@ -285,9 +285,9 @@ pub use aethereal_data_derive::Bound;
 /// ```
 pub use aethereal_data_derive::Key;
 
-/// Derives [`Evolve`] for a struct or enum so values written under another layout of its kind project field-by-field
+/// Derives [`Migrate`] for a struct or enum so values written under another layout of its kind project field-by-field
 /// by name through [`NamedSchema`] and [`NamedFields`] (ADR-0054, ADR-0063).
-pub use aethereal_data_derive::Evolve;
+pub use aethereal_data_derive::Migrate;
 
 /// Names a type as a kind, written above its derive, `#[kind(name = "…")]`, and writes it erased in the builds without
 /// a feature, `erase(without = "…")`, whose resources and actors those builds lack (ADR-0006).

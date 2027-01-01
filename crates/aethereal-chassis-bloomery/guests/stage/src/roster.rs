@@ -2,7 +2,7 @@
 //! neither restores nor rebuilds a project its owner put away.
 
 use aethereal_bloomery_journal::ProjectId;
-use aethereal_data::{Evolve, Plain};
+use aethereal_data::{Migrate, Plain};
 
 /// Where one project stands in the Projects sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -17,7 +17,7 @@ pub enum ProjectRosterState {
 }
 
 /// Durable journal event moving a project between `Active`, `Archived`, and `Deleted`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.stage.project_roster_changed")]
 pub struct ProjectRosterChanged {
     pub project: ProjectId,

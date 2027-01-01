@@ -5,11 +5,11 @@
 
 use crate::Patch;
 use aethereal_bloomery_journal::{AgentId, AgentSessionId, Blob, ErasedRef, Ref};
-use aethereal_data::{Evolve, Key, Kind, KindKey, KindName, Plain, Str};
+use aethereal_data::{Key, Kind, KindKey, KindName, Migrate, Plain, Str};
 use core::fmt;
 
 /// Typed addressee or sender inside a Bloomery agent colony (Bloomery ADR-0005, ADR-0006).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.agent.recipient")]
 pub enum Recipient {
     /// A specific durable agent actor addressed by its typed [`AgentId`].
@@ -31,7 +31,7 @@ impl fmt::Display for Recipient {
 
 /// Lifecycle policy controlling whether an agent persists in the colony tree or auto-archives after completion
 /// (Bloomery ADR-0005 §2.5).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.agent.lifetime")]
 pub enum AgentLifetime {
     /// Stays in the colony tree, remains subscribed to events, and restores cleanly on boot.
@@ -43,7 +43,7 @@ pub enum AgentLifetime {
 }
 
 /// Live execution status reported by or tracked for an agent actor (Bloomery ADR-0005).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.agent.status")]
 pub enum AgentStatus {
     /// Resident at zero LLM tokens, listening for subscribed events, mail, or timers.
@@ -85,7 +85,7 @@ impl AgentStatus {
 /// Carrying `kind_key` beside the content-addressed `blob` lets Desk and Stages open any attachment directly in
 /// whatever `Stage` declares `type Input = T`. When the attachment refers to a reviewable [`Patch`], `patch` carries
 /// its typed [`Ref<Patch>`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.agent.data_link")]
 pub struct DataLink {
     /// ADR-0063 kind key identifying the referenced payload for `Stage::Input` dispatch.
@@ -134,7 +134,7 @@ impl DataLink {
 pub type MailAttachment = DataLink;
 
 /// Asynchronous mail delivered to an agent or to [`Recipient::Human`] (Bloomery ADR-0005, ADR-0006).
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.agent.mail")]
 pub struct AgentMail {
     /// Colony identity that sent this message.
@@ -170,7 +170,7 @@ impl AgentMail {
 }
 
 /// Notification delivered to an agent actor when its own LLM cortex turn completes (Bloomery ADR-0005 §2.2).
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.agent.turn_done")]
 pub struct TurnDone {
     /// Durable ACP session generation whose turn finished.
@@ -184,7 +184,7 @@ pub struct TurnDone {
 }
 
 /// Caller-chosen opaque correlation token returned when a scheduled [`AgentTimer`] fires (Bloomery ADR-0005 §2.2).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.agent.timer_token")]
 pub struct TimerToken(pub u64);
 
@@ -205,7 +205,7 @@ impl TimerToken {
 impl Key for TimerToken {}
 
 /// Delayed non-blocking self-wakeup delivered to an agent actor after `schedule_after` elapses (Bloomery ADR-0005).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.agent.timer")]
 pub struct AgentTimer {
     /// Correlation token supplied to `agent::schedule_after`.
@@ -213,7 +213,7 @@ pub struct AgentTimer {
 }
 
 /// Host-to-agent lifecycle control command (Bloomery ADR-0005 §2.7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.agent.control")]
 pub enum AgentControl {
     /// Pause autonomous reflexes and active LLM turns (cascades to children).
@@ -229,7 +229,7 @@ pub enum AgentControl {
 }
 
 /// Specification for spawning a child agent under the calling agent (Bloomery ADR-0005 §2.2, §2.5).
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.agent.spawn_spec")]
 pub struct SpawnAgentSpec {
     /// Qualified Aethereal actor kind name of the `#[agent]` archetype to spawn.
@@ -264,7 +264,7 @@ impl SpawnAgentSpec {
 }
 
 /// Prompt payload appended as `UserPrompted` to an agent's own ACP session (Bloomery ADR-0005 §2.2).
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.agent.prompt_request")]
 pub struct PromptRequest {
     /// Prompt text delivered to the LLM cortex.

@@ -11,7 +11,7 @@ use aethereal_bloomery_journal::{Blob, Entry, Head, HeadMoved, ProjectId, Ref, S
 use aethereal_bloomery_program::FaultError;
 use aethereal_bloomery_reactor::view;
 use aethereal_bloomery_tree::{Commit, Tree};
-use aethereal_data::{Evolve, KindName, Plain, Str, text};
+use aethereal_data::{KindName, Migrate, Plain, Str, text};
 use alloc::vec::Vec;
 
 /// The head pointing at the [`SabiToolchain`] a build requested without naming one is built with.
@@ -56,7 +56,7 @@ impl BuildEntry {
 
 /// A deploy's record: the commit whose code went live, and the builds whose modules the library published for it as
 /// one group, appended with `engine/deployed`'s move to the commit only once the library published them all (ADR-0071).
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.build_deployed")]
 pub struct BuildDeployed {
     /// The commit deployed, which `engine/deployed` moved to.
@@ -86,7 +86,7 @@ pub enum StagePinLayer {
 
 /// Durable record of a user stage pinned onto `CorkBoard` after merge/deploy so cold restarts re-publish its
 /// deployed module `.wasm` blobs into `Library` and re-pin it on `CorkBoard`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.stage_pinned")]
 pub struct StagePinned {
     /// Stable isolated project stage identifier pinned onto `CorkBoard`.

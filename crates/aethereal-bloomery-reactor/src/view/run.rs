@@ -24,7 +24,7 @@ use core::task::{Context, Poll, Waker};
 /// One view's state, and the fold that may be suspended in it (ADR-0065).
 ///
 /// ```rust
-/// use aethereal_data::{Evolve, Plain, to_bytes};
+/// use aethereal_data::{Migrate, Plain, to_bytes};
 /// use aethereal_bloomery_journal::{Cause, Entry, Seq};
 /// use aethereal_bloomery_program::FaultError;
 /// use aethereal_bloomery_reactor::{Event, View, ViewEnv, ViewFoldStep, ViewName, ViewQueryReply, ViewRun};
@@ -373,7 +373,7 @@ mod tests {
             weight: u32,
         }
 
-        #[derive(Debug, Clone, PartialEq, Eq, Plain, aethereal_data::Evolve)]
+        #[derive(Debug, Clone, PartialEq, Eq, Plain, aethereal_data::Migrate)]
         #[kind(name = "test.view.mixed_posted")]
         struct MixedPosted {
             tag: Ref<Tag>,
@@ -445,31 +445,31 @@ mod tests {
     }
 
     #[test]
-    fn view_macro_evolves_prior_layout_entry_through_read_schema_and_caches_schema() {
+    fn view_macro_migrates_prior_layout_entry_through_read_schema_and_caches_schema() {
         // Catches a `#[view]` `#[on]` handler faulting on a prior-layout entry instead of evolving via `ReadSchema`,
         // or re-requesting the same `KindId` schema on subsequent entries of the same layout.
-        use aethereal_data::{Evolve, Plain, Schema, SchemaNodes};
+        use aethereal_data::{Migrate, Plain, Schema, SchemaNodes};
 
         #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-        #[kind(name = "test.evolve.view_event")]
+        #[kind(name = "test.migrate.view_event")]
         struct EventV1 {
             count: u64,
         }
 
-        #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
-        #[kind(name = "test.evolve.view_event")]
+        #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
+        #[kind(name = "test.migrate.view_event")]
         struct EventV2 {
-            #[evolve(default = 10)]
+            #[migrate(default = 10)]
             bonus: u64,
             count: u64,
         }
 
         #[derive(Plain)]
-        #[kind(name = "test.evolve.view_query")]
+        #[kind(name = "test.migrate.view_query")]
         struct AskSum;
 
         #[derive(Debug, PartialEq, Eq, Plain)]
-        #[kind(name = "test.evolve.view_answer")]
+        #[kind(name = "test.migrate.view_answer")]
         struct SumAnswer(u64);
 
         #[derive(Default)]
@@ -506,28 +506,28 @@ mod tests {
 
     #[test]
     fn missing_required_field_in_prior_layout_faults_view_naming_field() {
-        // Catches silent zero-defaulting when a prior-layout entry lacks a required field without `#[evolve(default)]`.
-        use aethereal_data::{Evolve, Plain, Schema, SchemaNodes};
+        // Catches silent zero-defaulting when a prior-layout entry lacks a required field without `#[migrate(default)]`.
+        use aethereal_data::{Migrate, Plain, Schema, SchemaNodes};
 
         #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-        #[kind(name = "test.evolve.strict_event")]
+        #[kind(name = "test.migrate.strict_event")]
         struct StrictV1 {
             id: u32,
         }
 
-        #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
-        #[kind(name = "test.evolve.strict_event")]
+        #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
+        #[kind(name = "test.migrate.strict_event")]
         struct StrictV2 {
             id: u32,
             required_tag: u32,
         }
 
         #[derive(Plain)]
-        #[kind(name = "test.evolve.strict_query")]
+        #[kind(name = "test.migrate.strict_query")]
         struct Ask;
 
         #[derive(Plain)]
-        #[kind(name = "test.evolve.strict_answer")]
+        #[kind(name = "test.migrate.strict_answer")]
         struct Ans(u32);
 
         #[derive(Default)]

@@ -4,8 +4,8 @@
 //! history of its shipped layouts `(kind_id_hex, schema_base64, sample_payload_base64)`:
 //! - Changing a field on any enrolled event changes its `KindId` and fails this test with the exact JSON layout record
 //!   to append to `schemas/journal-kinds.json` (never removing any prior layout).
-//! - Every historical layout recorded in the ledger is decoded through `<CurrentType as Evolve<Journaled>>::evolve`
-//!   so forgetting `#[evolve(default)]` or breaking compatibility with a previously shipped journal layout fails CI.
+//! - Every historical layout recorded in the ledger is decoded through `<CurrentType as Migrate<Journaled>>::migrate`
+//!   so forgetting `#[migrate(default)]` or breaking compatibility with a previously shipped journal layout fails CI.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -42,7 +42,7 @@ use aethereal_bloomery_views::{
 };
 use aethereal_data::base64;
 use aethereal_data::{
-    Budget, Decode, Digest, Evolve, Kind, KindId, KindName, NamedSchema, Plain, Schema, SchemaNodes, Str, from_bytes,
+    Budget, Decode, Digest, Kind, KindId, KindName, Migrate, NamedSchema, Plain, Schema, SchemaNodes, Str, from_bytes,
     from_json, text, to_bytes, to_json,
 };
 use aethereal_math::Vec2;
@@ -121,9 +121,9 @@ fn dummy_ref<K: Kind>() -> Ref<K> {
         .expect("typed ref")
 }
 
-fn verify_and_evolve_kind<K>(ledger: &SchemaLedger, sample: &K, extra_historical: &[LayoutRecord])
+fn verify_and_migrate_kind<K>(ledger: &SchemaLedger, sample: &K, extra_historical: &[LayoutRecord])
 where
-    K: Kind + Plain + Decode<Journaled> + Evolve<Journaled>,
+    K: Kind + Plain + Decode<Journaled> + Migrate<Journaled>,
 {
     let name = Str::copy_str(K::NAME.as_str());
     let current = make_layout(sample, "current");
@@ -158,7 +158,7 @@ where
         );
     }
 
-    // Prove EVERY historical and current layout recorded under `name` evolves cleanly into `K`.
+    // Prove EVERY historical and current layout recorded under `name` migrates cleanly into `K`.
     for layout in &record.layouts {
         let schema_bytes =
             base64::decode(layout.schema_base64.as_str()).expect("valid base64 schema in journal-kinds.json");
@@ -168,9 +168,9 @@ where
             .expect("decode SchemaNodes from journal-kinds.json");
         let named = NamedSchema::of(&schema);
         let mut budget = Budget::new(payload_bytes.len().saturating_mul(8).max(65_536));
-        K::evolve(&named, &payload_bytes, &mut budget).unwrap_or_else(|error| {
+        K::migrate(&named, &payload_bytes, &mut budget).unwrap_or_else(|error| {
             panic!(
-                "journal kind `{name}` failed to evolve from recorded layout {} ({}): {error}",
+                "journal kind `{name}` failed to migrate from recorded layout {} ({}): {error}",
                 layout.kind_id_hex, layout.note
             )
         });
@@ -181,9 +181,9 @@ fn verify_core_and_build_kinds(ledger: &SchemaLedger) {
     let prog_ref = ProgramRef { bundle: dummy_ref::<Blob>(), name: ProgramName::new("sample") };
     let erased_blob = dummy_ref::<Blob>().erase();
 
-    verify_and_evolve_kind(ledger, &HeadMoved { symbol: Symbol::new("engine/main"), to: erased_blob }, &[]);
-    verify_and_evolve_kind(ledger, &Booted { started_millis: 1 }, &[]);
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(ledger, &HeadMoved { symbol: Symbol::new("engine/main"), to: erased_blob }, &[]);
+    verify_and_migrate_kind(ledger, &Booted { started_millis: 1 }, &[]);
+    verify_and_migrate_kind(
         ledger,
         &ReactorFault {
             reactor: ReactorName::new("bloomery.desk"),
@@ -193,7 +193,7 @@ fn verify_core_and_build_kinds(ledger: &SchemaLedger) {
         },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &ViewFault {
             view: ViewName::new("bloomery.llm.session"),
@@ -203,19 +203,19 @@ fn verify_core_and_build_kinds(ledger: &SchemaLedger) {
         },
         &[],
     );
-    verify_and_evolve_kind(ledger, &Requested { program: prog_ref, input: erased_blob }, &[]);
-    verify_and_evolve_kind(ledger, &Transition { program: prog_ref, input: erased_blob, result: erased_blob }, &[]);
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(ledger, &Requested { program: prog_ref, input: erased_blob }, &[]);
+    verify_and_migrate_kind(ledger, &Transition { program: prog_ref, input: erased_blob, result: erased_blob }, &[]);
+    verify_and_migrate_kind(
         ledger,
         &Memoized { program: prog_ref, input: erased_blob, result: erased_blob, of: Seq::new(1) },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &Fault { program: prog_ref, input: erased_blob, reason: FaultReason::Failed, detail: text!("err") },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &BuildRequested {
             target: text!("pong"),
@@ -226,7 +226,7 @@ fn verify_core_and_build_kinds(ledger: &SchemaLedger) {
         },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &StepCompleted {
             build: Seq::new(1),
@@ -240,7 +240,7 @@ fn verify_core_and_build_kinds(ledger: &SchemaLedger) {
         },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &StepFailed {
             build: Seq::new(1),
@@ -253,7 +253,7 @@ fn verify_core_and_build_kinds(ledger: &SchemaLedger) {
         },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &BuildCompleted {
             build: Seq::new(1),
@@ -265,7 +265,7 @@ fn verify_core_and_build_kinds(ledger: &SchemaLedger) {
         },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &BuildFailed {
             build: Seq::new(1),
@@ -279,7 +279,7 @@ fn verify_core_and_build_kinds(ledger: &SchemaLedger) {
 }
 
 fn verify_llm_lifecycle_kinds(ledger: &SchemaLedger, session: &SessionId, profile: &AgentProfileName) {
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &SessionOpened {
             session: session.clone(),
@@ -296,7 +296,7 @@ fn verify_llm_lifecycle_kinds(ledger: &SchemaLedger, session: &SessionId, profil
         },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &AcpSessionBound {
             session: session.clone(),
@@ -304,14 +304,14 @@ fn verify_llm_lifecycle_kinds(ledger: &SchemaLedger, session: &SessionId, profil
         },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &UserPrompted { session: session.clone(), content: text!("hi"), attachments: Vec::new() },
         &[],
     );
-    verify_and_evolve_kind(ledger, &SessionRetryRequested { session: session.clone() }, &[]);
-    verify_and_evolve_kind(ledger, &SessionCancelled { session: session.clone(), reason: text!("stopped") }, &[]);
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(ledger, &SessionRetryRequested { session: session.clone() }, &[]);
+    verify_and_migrate_kind(ledger, &SessionCancelled { session: session.clone(), reason: text!("stopped") }, &[]);
+    verify_and_migrate_kind(
         ledger,
         &SessionCompacted { session: session.clone(), summary_messages: Vec::new(), through_seq: Seq::new(1) },
         &[],
@@ -333,12 +333,12 @@ fn verify_llm_turn_kinds(ledger: &SchemaLedger, session: &SessionId) {
         "pre-input ToolCallSettled layout before PR #1064",
     );
 
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &LlmTurnDispatched { session: session.clone(), turn_index: 0, input: dummy_ref::<LlmTurnInput>() },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &LlmTurnReceived {
             session: session.clone(),
@@ -350,7 +350,7 @@ fn verify_llm_turn_kinds(ledger: &SchemaLedger, session: &SessionId) {
         },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &SessionPaused {
             session: session.clone(),
@@ -358,8 +358,8 @@ fn verify_llm_turn_kinds(ledger: &SchemaLedger, session: &SessionId) {
         },
         &[],
     );
-    verify_and_evolve_kind(ledger, &SessionFaulted { session: session.clone(), detail: text!("fault") }, &[]);
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(ledger, &SessionFaulted { session: session.clone(), detail: text!("fault") }, &[]);
+    verify_and_migrate_kind(
         ledger,
         &ToolWaveDispatched {
             session: session.clone(),
@@ -370,7 +370,7 @@ fn verify_llm_turn_kinds(ledger: &SchemaLedger, session: &SessionId) {
         },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &ToolCallSettled {
             session: session.clone(),
@@ -384,7 +384,7 @@ fn verify_llm_turn_kinds(ledger: &SchemaLedger, session: &SessionId) {
         },
         &[tool_settled_v0],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &TurnCompleted {
             session: session.clone(),
@@ -403,7 +403,7 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
         thought_level: AgentThoughtLevel::Medium,
     };
 
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &DeskRequested {
             session: DeskSession::first(DeskId(text!("desk"))),
@@ -417,9 +417,9 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
         },
         &[],
     );
-    verify_and_evolve_kind(ledger, &DeskPrewarm { session: DeskSession::first(DeskId(text!("desk"))) }, &[]);
-    verify_and_evolve_kind(ledger, &ProgramBundleUpgraded { from: dummy_ref::<Blob>(), to: dummy_ref::<Blob>() }, &[]);
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(ledger, &DeskPrewarm { session: DeskSession::first(DeskId(text!("desk"))) }, &[]);
+    verify_and_migrate_kind(ledger, &ProgramBundleUpgraded { from: dummy_ref::<Blob>(), to: dummy_ref::<Blob>() }, &[]);
+    verify_and_migrate_kind(
         ledger,
         &BuildDeployed {
             commit: dummy_ref::<Commit>(),
@@ -432,7 +432,7 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
         },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &StagePinned {
             stage: aethereal_bloomery_journal::ProjectId::new(1),
@@ -443,7 +443,7 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
         },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &AgentCreated {
             agent_id: AgentId::new(1),
@@ -459,12 +459,12 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
         },
         &[],
     );
-    verify_and_evolve_kind(ledger, &AgentRenamed { agent_id: AgentId(1), title: text!("Renamed") }, &[]);
-    verify_and_evolve_kind(ledger, &AgentRescoped { agent_id: AgentId(1), scope: AgentScope::General }, &[]);
-    verify_and_evolve_kind(ledger, &AgentPinned { agent_id: AgentId(1), pinned: true }, &[]);
-    verify_and_evolve_kind(ledger, &AgentConfigChanged { agent_id: AgentId(1), config: agent_config.clone() }, &[]);
-    verify_and_evolve_kind(ledger, &AgentRosterChanged { agent_id: AgentId(1), state: AgentRosterState::Active }, &[]);
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(ledger, &AgentRenamed { agent_id: AgentId(1), title: text!("Renamed") }, &[]);
+    verify_and_migrate_kind(ledger, &AgentRescoped { agent_id: AgentId(1), scope: AgentScope::General }, &[]);
+    verify_and_migrate_kind(ledger, &AgentPinned { agent_id: AgentId(1), pinned: true }, &[]);
+    verify_and_migrate_kind(ledger, &AgentConfigChanged { agent_id: AgentId(1), config: agent_config.clone() }, &[]);
+    verify_and_migrate_kind(ledger, &AgentRosterChanged { agent_id: AgentId(1), state: AgentRosterState::Active }, &[]);
+    verify_and_migrate_kind(
         ledger,
         &AgentGenerationOpened {
             agent_id: AgentId::new(1),
@@ -476,12 +476,12 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
         },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &AgentPrompted { agent_id: AgentId(1), content: text!("go"), media: Vec::new(), sources: Vec::new() },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &AgentPatchLinked {
             agent_id: AgentId::new(1),
@@ -491,12 +491,12 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
         },
         &[],
     );
-    verify_and_evolve_kind(ledger, &AgentPatchClosed { agent_id: AgentId(1), patch_id: 1 }, &[]);
+    verify_and_migrate_kind(ledger, &AgentPatchClosed { agent_id: AgentId(1), patch_id: 1 }, &[]);
 }
 
 #[test]
-fn all_journal_event_kinds_match_ledger_and_evolve_from_every_historical_layout() {
-    // Catches any unrecorded journal event layout change or missing `#[evolve(default)]` that would fault views on
+fn all_journal_event_kinds_match_ledger_and_migrate_from_every_historical_layout() {
+    // Catches any unrecorded journal event layout change or missing `#[migrate(default)]` that would fault views on
     // existing journals (ADR-0063, ADR-0065).
     let ledger_schema = SchemaNodes::of(&SchemaLedger::SHAPE);
     let ledger_bytes = from_json(&ledger_schema, LEDGER_JSON, &mut Budget::new(1 << 22))
@@ -583,11 +583,14 @@ fn session_view_folds_historical_pre_input_tool_call_settled_without_faulting() 
     let SessionAnswer::Session(state) = answer else {
         panic!("expected SessionAnswer::Session");
     };
-    assert!(!state.messages().is_empty(), "evolved historical ToolCallSettledV0 must fold into SessionView transcript");
+    assert!(
+        !state.messages().is_empty(),
+        "migrated historical ToolCallSettledV0 must fold into SessionView transcript"
+    );
 }
 
 fn verify_git_and_project_roster_kinds(ledger: &SchemaLedger) {
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &GitRemoteConfigured {
             config: GitRemoteConfig {
@@ -602,7 +605,7 @@ fn verify_git_and_project_roster_kinds(ledger: &SchemaLedger) {
         },
         &[],
     );
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(
         ledger,
         &ProjectRosterChanged {
             project: aethereal_bloomery_journal::ProjectId::new(1),
@@ -610,8 +613,8 @@ fn verify_git_and_project_roster_kinds(ledger: &SchemaLedger) {
         },
         &[],
     );
-    verify_and_evolve_kind(ledger, &GitRemoteRemoved { head: Symbol::new("project/ichor") }, &[]);
-    verify_and_evolve_kind(
+    verify_and_migrate_kind(ledger, &GitRemoteRemoved { head: Symbol::new("project/ichor") }, &[]);
+    verify_and_migrate_kind(
         ledger,
         &GitSynced {
             direction: GitSyncDirection::Push,

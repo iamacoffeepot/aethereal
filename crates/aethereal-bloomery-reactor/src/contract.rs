@@ -14,7 +14,9 @@ use crate::{Reactor, ReactorEnv, View, ViewEnv, ViewName};
 use aethereal_bloomery_journal::{Entry, ErasedRef, Journaled, KindSchema, Ref};
 use aethereal_bloomery_program::{FaultError, Memoized, Program, ProgramName, Transition, decode};
 use aethereal_data::constant::same_text;
-use aethereal_data::{Budget, Decode, Evolve, IntoKinds, Kind, KindId, KindKey, NamedSchema, Plain, SchemaNodes, text};
+use aethereal_data::{
+    Budget, Decode, IntoKinds, Kind, KindId, KindKey, Migrate, NamedSchema, Plain, SchemaNodes, text,
+};
 use core::fmt;
 use core::future::Future;
 use core::marker::PhantomData;
@@ -261,7 +263,7 @@ impl<A: Kind + 'static> SubscriptionItem for Artifact<A> {
     const SUBSCRIPTION: Subscription = Subscription::Artifact(A::KEY);
 }
 
-/// Fetches a historical `KindId`'s recorded [`SchemaNodes`] so a prior-layout journal entry can evolve onto the
+/// Fetches a historical `KindId`'s recorded [`SchemaNodes`] so a prior-layout journal entry can migrate onto the
 /// current Rust type (ADR-0063, ADR-0065).
 pub trait SchemaLookup {
     /// Returns the stored schema for `kind_id`, or `None` if unavailable.
@@ -269,21 +271,21 @@ pub trait SchemaLookup {
 }
 
 /// A [`SubscriptionItem`] that hands its handler what a matching entry carries, typed: the event `E` for an
-/// [`Event<E>`] (evolving prior layouts via [`SchemaLookup`] + [`Evolve`]), or the [`Ref<A>`] to the produced artifact
+/// [`Event<E>`] (migrating prior layouts via [`SchemaLookup`] + [`Migrate`]), or the [`Ref<A>`] to the produced artifact
 /// for an [`Artifact<A>`], from a [`Transition`] and a [`Memoized`] alike (ADR-0063, ADR-0065).
 pub trait Deliverable: SubscriptionItem {
     /// What a matching entry delivers.
     type Delivered;
 
     /// What `entry` delivers to this item: none when it does not match, and a fault when it matches by kind key but
-    /// does not decode or cannot evolve from its stored schema.
+    /// does not decode or cannot migrate from its stored schema.
     fn deliver<L: SchemaLookup>(
         entry: &Entry,
         schemas: &mut L,
     ) -> impl Future<Output = Option<Result<Self::Delivered, FaultError>>>;
 }
 
-impl<E: Kind + Decode<Journaled> + Evolve<Journaled> + 'static> Deliverable for Event<E> {
+impl<E: Kind + Decode<Journaled> + Migrate<Journaled> + 'static> Deliverable for Event<E> {
     type Delivered = E;
 
     async fn deliver<L: SchemaLookup>(entry: &Entry, schemas: &mut L) -> Option<Result<E, FaultError>> {
@@ -306,8 +308,8 @@ impl<E: Kind + Decode<Journaled> + Evolve<Journaled> + 'static> Deliverable for 
         let named = NamedSchema::of(&recorded);
         let mut budget = Budget::new(entry.payload.len().saturating_mul(8).max(65_536));
         Some(
-            E::evolve(&named, &entry.payload, &mut budget)
-                .map_err(|error| FaultError::new(text!("an entry of {} could not evolve: {error}", E::NAME))),
+            E::migrate(&named, &entry.payload, &mut budget)
+                .map_err(|error| FaultError::new(text!("an entry of {} could not migrate: {error}", E::NAME))),
         )
     }
 }
@@ -472,16 +474,16 @@ impl<T: IntoKinds<Kinds: ConfigForm> + 'static> ConfigSpec for T {}
 /// A reactor implements it once for every item it subscribes to, and its [`react`](Reactor::react) dispatches:
 ///
 /// ```rust
-/// use aethereal_data::{Evolve, Plain};
+/// use aethereal_data::{Migrate, Plain};
 /// use aethereal_bloomery_journal::Entry;
 /// use aethereal_bloomery_program::FaultError;
 /// use aethereal_bloomery_reactor::{Event, OnReaction, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 ///
-/// #[derive(Plain, Evolve)]
+/// #[derive(Plain, Migrate)]
 /// #[kind(name = "example.on_reaction.ping")]
 /// struct Ping(u32);
 ///
-/// #[derive(Plain, Evolve)]
+/// #[derive(Plain, Migrate)]
 /// #[kind(name = "example.on_reaction.reset")]
 /// struct Reset;
 ///
@@ -531,16 +533,16 @@ impl<T: IntoKinds<Kinds: ConfigForm> + 'static> ConfigSpec for T {}
 /// A reactor that subscribes to an item it has no handler for does not build.
 ///
 /// ```compile_fail,E0277
-/// use aethereal_data::{Evolve, Plain};
+/// use aethereal_data::{Migrate, Plain};
 /// use aethereal_bloomery_journal::Entry;
 /// use aethereal_bloomery_program::FaultError;
 /// use aethereal_bloomery_reactor::{Event, OnReaction, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 ///
-/// #[derive(Plain, Evolve)]
+/// #[derive(Plain, Migrate)]
 /// #[kind(name = "example.on_reaction.ping")]
 /// struct Ping(u32);
 ///
-/// #[derive(Plain, Evolve)]
+/// #[derive(Plain, Migrate)]
 /// #[kind(name = "example.on_reaction.reset")]
 /// struct Reset;
 ///
@@ -596,16 +598,16 @@ pub trait OnReaction<Item: Deliverable>: Reactor {
 /// A view implements it once for every item it subscribes to, and its [`fold`](View::fold) dispatches:
 ///
 /// ```rust
-/// use aethereal_data::{Evolve, Plain};
+/// use aethereal_data::{Migrate, Plain};
 /// use aethereal_bloomery_journal::Entry;
 /// use aethereal_bloomery_program::FaultError;
 /// use aethereal_bloomery_reactor::{Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
 ///
-/// #[derive(Plain, Evolve)]
+/// #[derive(Plain, Migrate)]
 /// #[kind(name = "example.on_fold.bump")]
 /// struct Bump(u64);
 ///
-/// #[derive(Plain, Evolve)]
+/// #[derive(Plain, Migrate)]
 /// #[kind(name = "example.on_fold.reset")]
 /// struct Reset;
 ///
@@ -650,16 +652,16 @@ pub trait OnReaction<Item: Deliverable>: Reactor {
 /// A view that subscribes to an item it has no handler for does not build.
 ///
 /// ```compile_fail,E0277
-/// use aethereal_data::{Evolve, Plain};
+/// use aethereal_data::{Migrate, Plain};
 /// use aethereal_bloomery_journal::Entry;
 /// use aethereal_bloomery_program::FaultError;
 /// use aethereal_bloomery_reactor::{Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
 ///
-/// #[derive(Plain, Evolve)]
+/// #[derive(Plain, Migrate)]
 /// #[kind(name = "example.on_fold.bump")]
 /// struct Bump(u64);
 ///
-/// #[derive(Plain, Evolve)]
+/// #[derive(Plain, Migrate)]
 /// #[kind(name = "example.on_fold.reset")]
 /// struct Reset;
 ///
