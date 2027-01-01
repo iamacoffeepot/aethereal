@@ -4,7 +4,7 @@ use crate::{
     Actors, Beginning, Cancels, Chain, ChildOf, Children, Closing, Declared, DeclaredRef, Depends, Due, Ending, Fault,
     HandledList, Holds, Instances, Item, Puts, Seated, Seats, Spawns, Table, Tie, TurnMode, Turning, Within,
 };
-use aethereal_data::{Decode, Encode, Kind};
+use aethereal_data::{Decode, Encode, Kind, Plain};
 use alloc::boxed::Box;
 use core::any::Any;
 
@@ -20,7 +20,7 @@ use core::any::Any;
 ///
 /// An actor is `Send`: a native host may run it on any of its workers, one turn at a time (ADR-0011).
 pub trait Actor: ChildOf + Encode<Within> + Decode<Within> + Send + Sized + 'static {
-    /// What the actor is made from. It crosses from the actor that spawns this one.
+    /// What the actor is made from, [`NoConfig`] for nothing. It crosses from the actor that spawns this one.
     type Config: Kind + Encode<Actors> + Decode<Actors>;
     /// What the actor handles: kinds of mail, [`Ended`](crate::Ended) when it watches, and
     /// [`Others`](crate::Others) when it falls back. Items from one source come in the order that source caused
@@ -50,6 +50,15 @@ pub trait Actor: ChildOf + Encode<Within> + Decode<Within> + Send + Sized + 'sta
     /// The actor's closing turn. It runs once, and the actor ends whatever it returns.
     fn end(self, turn: &mut Ending<'_, Self>) -> Result<(), Fault>;
 }
+
+/// The config of an actor made from nothing (ADR-0059).
+///
+/// `#[actor]` writes it as the [`Actor::Config`] of a `begin` that takes none. Whoever spawns such an actor hands it
+/// this, and a root made from it has a section of settings with no fields (ADR-0028).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.no_config")]
+#[settings]
+pub struct NoConfig;
 
 /// An actor the engine runs without naming its type: its items prepared in batches, then taken a turn at a time
 /// (ADR-0009, ADR-0015).

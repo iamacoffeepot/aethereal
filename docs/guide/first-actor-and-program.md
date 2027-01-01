@@ -7,14 +7,15 @@ mail: no shared mutable state, no blocking calls, and no ad-hoc threads.
 ## Core traits and attributes
 
 - **`Plain` or `Bound` + `#[kind(name = "...")]`** (`aethereal_data`): every mail type, actor config type, and actor
-  state type is a named `Kind` with a schema and binary encoding. Bare `()` is not a `Kind`: an actor with no config
-  fields defines a small unit struct (such as `struct CounterConfig;`) or takes `Self` directly when its state is
-  `Plain`. Use `#[derive(Plain)]` for pure data, and `#[derive(Bound)]` when a type carries actor references
-  (`ActorRef<T>`, `ProtocolRef<P>`), blobs (`Bytes`), or held reply tickets (`Held<T>`).
+  state type is a named `Kind` with a schema and binary encoding. An actor made from nothing writes `begin()` and
+  declares no config type; one whose state is `Plain` may take `Self` as its config. Use `#[derive(Plain)]` for pure
+  data, and `#[derive(Bound)]` when a type carries actor references (`ActorRef<T>`, `ProtocolRef<P>`), blobs (`Bytes`),
+  or held reply tickets (`Held<T>`).
 - **`#[actor]`** (`aethereal_actor`): placed on an `impl MyActor` block. It generates `Actor`, `Handles`, `Root`,
   `Depends`, and `Spawns` from the methods you write:
-  - `fn begin(config: Config) -> Result<Self, Fault>` (optionally taking `&mut Beginning<'_, Self>`) constructs the
-    actor.
+  - `fn begin(config: Config) -> Result<Self, Fault>` constructs the actor. It may also take a
+    `&mut Beginning<'_, Self>`, leave out the config (the actor's `Config` is then `NoConfig`), and return `Self` when
+    it cannot fail.
   - `#[tell]` marks a one-way message handler.
   - `#[request]` marks a request/reply handler whose return type `Result<Reply, Fault>` (or `Result<Later<Reply>,
     Fault>`) declares the answer kind.
@@ -27,8 +28,8 @@ mail: no shared mutable state, no blocking calls, and no ad-hoc threads.
 - **`Bootstrap<H>`** (`aethereal_substrate`): explains how a root starts up on a chassis `H` — which configuration
   section it reads (`SECTION` / `Settings`), what values it takes from roots bootstrapped earlier (`Needs`), what it
   provides to roots bootstrapped later (`Provides`), and how it calls `cx.begin(&key, config)` (ADR-0029).
-  - For a singleton root whose `Config` is its settings (`Default + Plain` with `#[settings]`) and that needs and
-    provides nothing, derive it with `#[derive(aethereal_substrate::Bootstrap)]`.
+  - For a singleton root whose `Config` is its settings (`Default + Plain` with `#[settings]`) or `NoConfig`, and that
+    needs and provides nothing, derive it with `#[derive(aethereal_substrate::Bootstrap)]`.
   - Implement `Bootstrap<H>` manually when a root validates settings, registers chassis resources, uses a non-unit key,
     or consumes values provided by an earlier root.
 - **`Program<H, Roots>`** (`aethereal_substrate`): built from `Headless::program()` (or `Desktop::program()`) by
@@ -69,11 +70,6 @@ struct Greet {
 #[kind(name = "aether.guide.first.greeting")]
 struct Greeting(Str);
 
-#[derive(Debug, Default, Plain)]
-#[kind(name = "aether.guide.first.counter_config")]
-#[settings]
-struct CounterConfig;
-
 #[derive(Debug, Default, Plain, Bootstrap)]
 #[kind(name = "aether.guide.first.counter")]
 struct Counter {
@@ -82,8 +78,8 @@ struct Counter {
 
 #[actor]
 impl Counter {
-    fn begin(_: CounterConfig) -> Result<Self, Fault> {
-        Ok(Self { seen: 0 })
+    fn begin() -> Self {
+        Self { seen: 0 }
     }
 
     #[request]
@@ -101,19 +97,14 @@ struct PendingGreet {
     who: Str,
 }
 
-#[derive(Debug, Default, Plain)]
-#[kind(name = "aether.guide.first.greeter_config")]
-#[settings]
-struct GreeterConfig;
-
 #[derive(Debug, Default, Plain, Bootstrap)]
 #[kind(name = "aether.guide.first.greeter")]
 struct Greeter;
 
 #[actor(depends(Counter))]
 impl Greeter {
-    fn begin(_: GreeterConfig) -> Result<Self, Fault> {
-        Ok(Self)
+    fn begin() -> Self {
+        Self
     }
 
     #[request]

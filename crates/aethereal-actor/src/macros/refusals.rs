@@ -30,7 +30,7 @@
 //! }
 //! ```
 //!
-//! A block with no `begin`, at the actor's type: "an actor block has a `begin`, which makes the actor from its config".
+//! A block with no `begin`, at the actor's type: "an actor block has a `begin`, which makes the actor".
 //!
 //! ```compile_fail
 //! # use aethereal_actor::{Fault, actor};
