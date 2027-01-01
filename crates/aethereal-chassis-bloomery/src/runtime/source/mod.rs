@@ -26,13 +26,16 @@
 //!    promotion drops none of it. A deploy naming no build is a rollback to the release: the commit must hold the tree
 //!    of the source the [`Release`] shipped, as `engine/upstream` does, and the modules are the release's own screens,
 //!    read from the journal as they were laid down at genesis, so nothing is built.
-//! 2. **Swap.** Every build's module is read from the journal and the library asked to publish them all as one group
-//!    ([`PublishBytes`]), which it takes whole or refuses whole: a refusal ends the deploy with no head moved.
-//! 3. **Record.** Only once the library answered `Published` is one batch appended: [`BuildDeployed`], the move of
-//!    `engine/deployed` to the commit, and with `promote` the move of `engine/main` to it. The heads it moves on from
-//!    are read at the entry it is appended at, and again when another writer's batch lands first: the set of stages it
-//!    adds its own to, and `engine/main`, which is left where it is, the promotion refused, when it moved since the
-//!    commit's history was read against it.
+//! 2. **Swap.** Every build's module is read from the journal and inspected for `aethereal.declared` and Bloomery
+//!    custom sections (`bloomery.stages`, `bloomery.agents`, `bloomery.views`, `bloomery.reactors`, and
+//!    `bloomery.programs`). Any malformed section refuses the deploy before mutating the library or journal. Actor
+//!    modules (and modules with no recognized Bloomery section) are submitted to the library as one [`PublishBytes`]
+//!    group, which it takes whole or refuses whole; pure view, reactor, and program bundles skip `Library` cleanly.
+//! 3. **Record.** Only once the library answered `Published` (or skipped for pure non-actor bundles) is one atomic
+//!    batch appended: [`BuildDeployed`], `engine/deployed`, optional `engine/main` when `promote` holds, and any
+//!    affected section heads (`ACTIVE_STAGES`, `ACTIVE_AGENTS`, `ACTIVE_REACTORS`, `RELEASE_HEAD`, and
+//!    `ProgramBundleUpgraded`). The heads it moves on from are read at the entry it is appended at, and again when
+//!    another writer's batch lands first.
 //!
 //! The order is the safe one: the library is the step that refuses for what the code is (a module it does not run,
 //! a migration live actors refuse), so it goes first, and the journal's append, which refuses only when the journal
@@ -64,7 +67,10 @@ pub use cache::Cache;
 
 use super::asked::Asked;
 use super::placing::{Place, Placing, Reached};
+use super::reactors::{CurrentRelease, ReactorDeployUpdates, append_reactor_deploy_updates};
+use crate::runtime::release::{ACTIVE_REACTORS, RELEASE_HEAD};
 use aethereal_actor::{Answered, Anywhere, Bytes, Fault, Held, Level, Reply, Turn, actor, path};
+use aethereal_bloomery_agent::{ACTIVE_AGENTS, AgentSet};
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Head, Heads, Journal, ReadArtifact, Ref, Seq,
     Symbol,
@@ -74,15 +80,16 @@ use aethereal_bloomery_programs::{
     MergeBranch, MergeHow, NativeSearchTree, PublishBuild, WorkspaceCommitted,
 };
 use aethereal_bloomery_reactor::{
-    InspectReactors, QueryView, Reactors, ReactorsSnapshot, View, ViewName, ViewQueried, to_bare,
+    InspectReactors, QueryView, ReactorSet, Reactors, ReactorsSnapshot, View, ViewName, ViewQueried, to_bare,
 };
-use aethereal_bloomery_stage::{ACTIVE_STAGES, DiffBranch, StageManifestError, StageSet, read_stage_manifest};
+use aethereal_bloomery_stage::{ACTIVE_STAGES, DiffBranch, StageSet};
 use aethereal_bloomery_tree::{Commit, MergeStep, Tree, TreeMerge, is_ancestor, merge_base, merge_trees};
 use aethereal_bloomery_views::{
     BRANCH_PREFIX, BranchHead, BranchQuery, BranchSnapshot, BranchView, BuildDeployed, BuildQuery, BuildView,
     DEPLOYED_SOURCE, GenesisQuery, GenesisView, LinkBranch, ListLinks, MAIN_SOURCE, OwnedBranch, PROJECT_PREFIX,
     Release, SyncLink, UPSTREAM_SOURCE, UnlinkBranch,
 };
+use aethereal_data::Digest;
 use aethereal_data::{Bare, Bound, Encode, FixedStr, KindName, Plain, Str, text, to_bytes};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
 use aethereal_tools::{Called, tools};
@@ -156,8 +163,63 @@ enum Wanted {
     Module(u32),
     /// The release a rollback deploys the screens of.
     Release(Ref<Release>),
-    /// The active [`StageSet`] artifact read before merging deployed stage bundles.
+    /// An active-head artifact (`StageSet`, `AgentSet`, `ReactorSet`, or `Release`) read before recording a deploy.
+    HeadArtifact(DeployArtifactRef),
+}
+
+/// One active-head artifact read from `Journal` before recording a deploy batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum DeployArtifactRef {
     StageSet(Ref<StageSet>),
+    AgentSet(Ref<AgentSet>),
+    ReactorSet(Ref<ReactorSet>),
+    Release(Ref<Release>),
+}
+
+impl DeployArtifactRef {
+    const fn digest(self) -> Digest {
+        match self {
+            Self::StageSet(reference) => reference.digest(),
+            Self::AgentSet(reference) => reference.digest(),
+            Self::ReactorSet(reference) => reference.digest(),
+            Self::Release(reference) => reference.digest(),
+        }
+    }
+}
+
+/// Whether the live [`ReactorSet`] artifact has been loaded from `Journal`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+enum LoadedReactorSet {
+    #[default]
+    Unloaded,
+    Loaded(ReactorSet),
+}
+
+impl LoadedReactorSet {
+    fn into_set(self) -> ReactorSet {
+        match self {
+            Self::Unloaded => ReactorSet::default(),
+            Self::Loaded(set) => set,
+        }
+    }
+}
+
+/// Active-head artifacts loaded from `Journal` before constructing the atomic deploy batch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+struct DeployArtifacts {
+    stage_set: StageSet,
+    agent_set: AgentSet,
+    reactor_set: LoadedReactorSet,
+    release: CurrentRelease,
+}
+
+/// One fetched module awaiting completion of the whole deploy group.
+#[derive(Bound)]
+enum FetchedModule {
+    /// Module submitted to `Library::PublishBytes`.
+    Library(Bytes),
+    /// Non-actor Bloomery bundle (`views`, `reactors`, or `programs`) routed solely through journal heads.
+    BundleOnly,
 }
 
 /// What the tools keep for a deploy's publish: which call it answers.
@@ -203,7 +265,7 @@ impl Pending {
     /// Its append came to nothing, as `why` says.
     fn unappended(self, why: Str, turn: &mut Turn<'_, SourceTools>) -> Result<(), Fault> {
         let why = match self.moving.change {
-            Change::Deploy { .. } => unrecorded(why),
+            Change::Deploy { ref live, .. } => record_failed(live.publish, why),
             Change::Branch { .. } | Change::Unmade => why,
         };
 
@@ -223,7 +285,7 @@ enum Work {
     /// `merge_branch`.
     Merging { from: Symbol, into: Symbol, stage: Box<MergeStage> },
     /// `publish_build`.
-    Deploying { request: PublishBuild, stage: DeployStage },
+    Deploying { request: PublishBuild, stage: Box<DeployStage> },
     /// `link_branch`.
     Linking {
         branch: Symbol,
@@ -258,9 +320,10 @@ impl Work {
             Self::ListingLinks { stage, .. } => stage.cache_mut(),
             Self::SyncingLinks { stage, .. } => stage.cache_mut(),
             Self::Diffing { stage, .. } => stage.cache_mut(),
-            Self::Deploying {
-                stage: DeployStage::Tracing { cache, .. } | DeployStage::Sourcing { cache, .. }, ..
-            } => Some(cache),
+            Self::Deploying { stage, .. } => match &mut **stage {
+                DeployStage::Tracing { cache, .. } | DeployStage::Sourcing { cache, .. } => Some(cache),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -271,7 +334,7 @@ impl Work {
         match self {
             Self::Listing | Self::Creating { .. } | Self::Committing { .. } => {}
             Self::Merging { stage, .. } => **stage = MergeStage::Heads,
-            Self::Deploying { stage, .. } => *stage = DeployStage::Heads,
+            Self::Deploying { stage, .. } => **stage = DeployStage::Heads,
             Self::Linking { stage, .. } => **stage = LinkStage::Heads,
             Self::Unlinking { stage, .. } => **stage = UnlinkStage::Heads,
             Self::ListingLinks { stage, .. } => **stage = ListLinksStage::Heads,
@@ -319,13 +382,13 @@ enum DeployStage {
     /// last.
     Tracing { plan: Plan, cache: Cache, walk: Vec<Ref<Commit>> },
     /// Reading each build's module.
-    Fetching { plan: Plan, fetched: BTreeMap<u32, Bytes> },
+    Fetching { plan: Plan, fetched: BTreeMap<u32, FetchedModule> },
     /// Asking the library to publish the modules as one group.
     Publishing { plan: Plan },
     /// Its modules are live: reading the log on, for where the heads it moves point as it is recorded.
     Recording { live: Live, place: Place },
-    /// Reading the [`StageSet`] its stage bundles are added to.
-    ReadingStageSet { live: Live, place: Place, reference: Ref<StageSet> },
+    /// Reading the active-head artifacts (`StageSet`, `AgentSet`, `ReactorSet`, `Release`) this deploy updates.
+    ReadingHeads { live: Live, place: Place, remaining: Vec<DeployArtifactRef>, artifacts: Box<DeployArtifacts> },
 }
 
 /// A deploy whose modules the library published, to be recorded.
@@ -359,9 +422,23 @@ struct Plan {
     /// Validated `(bundle_key, wasm_blob)` entries discovered while fetching `modules` whose `.wasm` carries a
     /// non-empty `bloomery.stages` custom section.
     stage_bundles: Vec<(FixedStr<64>, Ref<Blob>)>,
+    /// Validated `(bundle_key, wasm_blob)` entries discovered while fetching `modules` whose `.wasm` carries a
+    /// non-empty `bloomery.agents` custom section.
+    agent_bundles: Vec<(FixedStr<64>, Ref<Blob>)>,
+    /// Validated `bloomery.views`, `bloomery.reactors`, and `bloomery.programs` bundles discovered while fetching
+    /// `modules`.
+    reactor_updates: ReactorDeployUpdates,
     promote: bool,
     /// The commit `engine/main` pointed at as the deploy began.
     main: Option<Ref<Commit>>,
+}
+
+impl Plan {
+    /// Whether recording this deploy needs non-branch journal heads (`ACTIVE_STAGES`, `ACTIVE_AGENTS`,
+    /// `ACTIVE_REACTORS`, `RELEASE_HEAD`) read from the log.
+    const fn needs_full_log_heads(&self) -> bool {
+        !self.stage_bundles.is_empty() || !self.agent_bundles.is_empty() || !self.reactor_updates.is_empty()
+    }
 }
 
 /// What a call does next, once a step of its work is done.
@@ -387,8 +464,8 @@ pub struct SourceTools {
     calls: BTreeMap<u64, Pending>,
     /// The number of the next call.
     next: u64,
-    /// Every head the log moved, as far as a deploy of stage bundles has read it: where the next reads
-    /// [`ACTIVE_STAGES`] on from, as no view tells it.
+    /// Every head the log moved, as far as a section-aware deploy has read it: where the next reads non-branch heads
+    /// (`ACTIVE_STAGES`, `ACTIVE_AGENTS`, `ACTIVE_REACTORS`, `RELEASE_HEAD`) on from.
     log: Heads,
 }
 
@@ -511,7 +588,7 @@ impl SourceTools {
             Wanted::Commit(_) | Wanted::Tree(_) | Wanted::Blob(_) => self.kept(call, wanted, answered, turn),
             Wanted::Module(index) => self.fetched(call, index, answered, turn),
             Wanted::Release(release) => self.shipped(call, release, answered, turn),
-            Wanted::StageSet(reference) => self.stage_set_read(call, reference, answered, turn),
+            Wanted::HeadArtifact(target) => self.head_artifact_read(call, target, answered, turn),
         }
     }
 
@@ -523,17 +600,22 @@ impl SourceTools {
         (answered, Publishing { call }): (Answered<BytesPublished>, Publishing),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let (held, moving, request, plan) = match self.calls.remove(&call) {
-            Some(Pending {
-                held,
-                moving,
-                work: Work::Deploying { request, stage: DeployStage::Publishing { plan } },
-            }) => (held, moving, request, plan),
-            Some(other) => {
+        let Some(pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        let (held, moving, request, plan) = match pending {
+            Pending { held, moving, work: Work::Deploying { request, stage } } => match *stage {
+                DeployStage::Publishing { plan } => (held, moving, request, plan),
+                stage => {
+                    let work = Work::Deploying { request, stage: Box::new(stage) };
+                    self.calls.insert(call, Pending { held, moving, work });
+                    return Ok(());
+                }
+            },
+            other => {
                 self.calls.insert(call, other);
                 return Ok(());
             }
-            None => return Ok(()),
         };
         let (publish, kinds) = match deploy::published(answered, turn) {
             Ok(published) => published,
@@ -542,24 +624,7 @@ impl SourceTools {
                 return refuse(held, &deploy_refused(why), turn);
             }
         };
-        turn.log(
-            Level::Info,
-            format_args!(
-                "deploy published commit={} publish={publish} promoted={}",
-                plan.commit.digest(),
-                plan.promote
-            ),
-        );
-
-        // No view tells where the head of the stages points, so a deploy that moves it goes on from every head the log
-        // moved, and any other from where its own were placed.
-        let place = match &moving.placing {
-            Placing::Placed { place, .. } if plan.stage_bundles.is_empty() => place.clone(),
-            _ => Place::from(self.log.clone()),
-        };
-        let stage = DeployStage::Recording { live: Live { plan, publish, kinds }, place };
-
-        self.advance(call, Pending { held, moving, work: Work::Deploying { request, stage } }, turn)
+        self.begin_recording(call, held, moving, request, Live { plan, publish, kinds }, turn)
     }
 
     /// What became of an append: answered once committed, judged again when another writer's landed first, and refused
@@ -634,7 +699,7 @@ impl SourceTools {
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
     fn publish_build(&mut self, request: PublishBuild, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        self.start(Ok(Work::Deploying { request, stage: DeployStage::Heads }), turn)
+        self.start(Ok(Work::Deploying { request, stage: Box::new(DeployStage::Heads) }), turn)
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
@@ -823,7 +888,7 @@ impl SourceTools {
             self.calls.insert(call, pending);
             return Ok(());
         };
-        match *stage {
+        match **stage {
             DeployStage::Builds { commit, main } => {
                 let builds = deploy::distinct(&request.builds);
                 let plan = turn
@@ -836,12 +901,14 @@ impl SourceTools {
                         modules,
                         targets,
                         stage_bundles: Vec::new(),
+                        agent_bundles: Vec::new(),
+                        reactor_updates: ReactorDeployUpdates::default(),
                         promote: request.promote,
                         main,
                     });
                 match plan {
                     Ok(plan) => {
-                        *stage = DeployStage::Tracing { plan, cache: Cache::default(), walk: vec![commit] };
+                        **stage = DeployStage::Tracing { plan, cache: Cache::default(), walk: vec![commit] };
                     }
                     Err(why) => return refuse(pending.held, &deploy_refused(why), turn),
                 }
@@ -856,7 +923,7 @@ impl SourceTools {
                 };
                 let reading = Reading { call, wanted: Wanted::Release(release) };
                 turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: release.digest() }, &reading)?;
-                *stage = DeployStage::Shipped { commit, main };
+                **stage = DeployStage::Shipped { commit, main };
                 self.calls.insert(call, pending);
                 return Ok(());
             }
@@ -895,7 +962,7 @@ impl SourceTools {
             Wanted::Blob(blob) => {
                 turn.artifact::<Blob>(blob.digest(), answered).map(|read| cache.keep_blob(blob, read))
             }
-            Wanted::Tip(_) | Wanted::Module(_) | Wanted::Release(_) | Wanted::StageSet(_) => Ok(()),
+            Wanted::Tip(_) | Wanted::Module(_) | Wanted::Release(_) | Wanted::HeadArtifact(_) => Ok(()),
         };
         if let Err(why) = kept {
             return refuse(pending.held, &why, turn);
@@ -918,17 +985,22 @@ impl SourceTools {
         answered: Answered<ArtifactRead>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let (held, moving, request, commit, main) = match self.calls.remove(&call) {
-            Some(Pending {
-                held,
-                moving,
-                work: Work::Deploying { request, stage: DeployStage::Shipped { commit, main } },
-            }) => (held, moving, request, commit, main),
-            Some(other) => {
+        let Some(pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        let (held, moving, request, commit, main) = match pending {
+            Pending { held, moving, work: Work::Deploying { request, stage } } => match *stage {
+                DeployStage::Shipped { commit, main } => (held, moving, request, commit, main),
+                stage => {
+                    let work = Work::Deploying { request, stage: Box::new(stage) };
+                    self.calls.insert(call, Pending { held, moving, work });
+                    return Ok(());
+                }
+            },
+            other => {
                 self.calls.insert(call, other);
                 return Ok(());
             }
-            None => return Ok(()),
         };
         let release = match turn.artifact::<Release>(reference.digest(), answered) {
             Ok(release) => release,
@@ -936,7 +1008,7 @@ impl SourceTools {
         };
         let stage = DeployStage::Sourcing { release, commit, main, cache: Cache::default() };
 
-        self.advance(call, Pending { held, moving, work: Work::Deploying { request, stage } }, turn)
+        self.advance(call, Pending { held, moving, work: Work::Deploying { request, stage: Box::new(stage) } }, turn)
     }
 
     /// The journal read one of a deploy's modules: once all are read, they are asked of the library as one group.
@@ -947,17 +1019,22 @@ impl SourceTools {
         answered: Answered<ArtifactRead>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let (held, moving, request, mut plan, mut fetched) = match self.calls.remove(&call) {
-            Some(Pending {
-                held,
-                moving,
-                work: Work::Deploying { request, stage: DeployStage::Fetching { plan, fetched } },
-            }) => (held, moving, request, plan, fetched),
-            Some(other) => {
+        let Some(pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        let (held, moving, request, mut plan, mut fetched) = match pending {
+            Pending { held, moving, work: Work::Deploying { request, stage } } => match *stage {
+                DeployStage::Fetching { plan, fetched } => (held, moving, request, plan, fetched),
+                stage => {
+                    let work = Work::Deploying { request, stage: Box::new(stage) };
+                    self.calls.insert(call, Pending { held, moving, work });
+                    return Ok(());
+                }
+            },
+            other => {
                 self.calls.insert(call, other);
                 return Ok(());
             }
-            None => return Ok(()),
         };
         let Ok(slot) = usize::try_from(index) else {
             return Ok(());
@@ -969,40 +1046,79 @@ impl SourceTools {
             Ok(Blob(module)) => module,
             Err(why) => return refuse(held, &deploy_refused(text!("a build's module: {why}")), turn),
         };
-        match read_stage_manifest(&module) {
-            Ok(manifest) if !manifest.stages.is_empty() => {
-                if let Some(&target) = plan.targets.get(slot) {
-                    if !target.as_str().is_empty() {
-                        plan.stage_bundles.push((target, wasm));
-                    }
-                }
+        let target = plan.targets.get(slot).copied().unwrap_or_default();
+        let submission = match deploy::inspect_module_sections(&module, wasm, target, &mut plan) {
+            Ok(submission) => submission,
+            Err(why) => return refuse(held, &deploy_refused(why), turn),
+        };
+        let entry = match submission {
+            deploy::LibrarySubmission::Submit => {
+                let Ok(module) = turn.put(module) else {
+                    return refuse(held, &deploy_refused(text!("the engine had no room to hold a module")), turn);
+                };
+                FetchedModule::Library(module)
             }
-            Ok(_) | Err(StageManifestError::MissingSection) => {}
-            Err(why) => {
-                return refuse(
+            deploy::LibrarySubmission::Skip => FetchedModule::BundleOnly,
+        };
+        fetched.insert(index, entry);
+
+        // Actor modules go to the library together as one group; pure view/reactor/program bundles skip `Library`.
+        if fetched.len() == plan.modules.len() {
+            let modules: Vec<Bytes> = fetched
+                .into_values()
+                .filter_map(|item| match item {
+                    FetchedModule::Library(bytes) => Some(bytes),
+                    FetchedModule::BundleOnly => None,
+                })
+                .collect();
+            if modules.is_empty() {
+                return self.begin_recording(
+                    call,
                     held,
-                    &deploy_refused(text!("a module's `bloomery.stages` section is invalid: {why}")),
+                    moving,
+                    request,
+                    Live { plan, publish: 0, kinds: Vec::new() },
                     turn,
                 );
             }
-        }
-        let Ok(module) = turn.put(module) else {
-            return refuse(held, &deploy_refused(text!("the engine had no room to hold a module")), turn);
-        };
-        fetched.insert(index, module);
-
-        // The modules go to the library together, as one group, so it takes them all or none.
-        if fetched.len() == plan.modules.len() {
-            let modules = fetched.into_values().collect();
             turn.to(path::<Library>(())).ask(&PublishBytes { modules }, &Publishing { call })?;
-            let stage = DeployStage::Publishing { plan };
+            let stage = Box::new(DeployStage::Publishing { plan });
             self.calls.insert(call, Pending { held, moving, work: Work::Deploying { request, stage } });
         } else {
-            let stage = DeployStage::Fetching { plan, fetched };
+            let stage = Box::new(DeployStage::Fetching { plan, fetched });
             self.calls.insert(call, Pending { held, moving, work: Work::Deploying { request, stage } });
         }
 
         Ok(())
+    }
+
+    /// Transitions a deploy whose modules are ready into `Recording`, reading the log on for every head it updates.
+    fn begin_recording(
+        &mut self,
+        call: u64,
+        held: Held<Called>,
+        moving: Moving,
+        request: PublishBuild,
+        live: Live,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.log(
+            Level::Info,
+            format_args!(
+                "deploy published commit={} publish={} promoted={}",
+                live.plan.commit.digest(),
+                live.publish,
+                live.plan.promote
+            ),
+        );
+
+        let place = match &moving.placing {
+            Placing::Placed { place, .. } if !live.plan.needs_full_log_heads() => place.clone(),
+            _ => Place::from(self.log.clone()),
+        };
+        let stage = DeployStage::Recording { live, place };
+
+        self.advance(call, Pending { held, moving, work: Work::Deploying { request, stage: Box::new(stage) } }, turn)
     }
 
     /// The moves a published deploy is recorded after: once none is left, where the heads it moves point is known at
@@ -1013,88 +1129,160 @@ impl SourceTools {
         answered: &Answered<EntriesRead>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let (held, moving, request, live, mut place) = match self.calls.remove(&call) {
-            Some(Pending {
-                held,
-                moving,
-                work: Work::Deploying { request, stage: DeployStage::Recording { live, place } },
-            }) => (held, moving, request, live, place),
-            Some(other) => {
+        let Some(pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        let (held, moving, request, live, mut place) = match pending {
+            Pending { held, moving, work: Work::Deploying { request, stage } } => match *stage {
+                DeployStage::Recording { live, place } => (held, moving, request, live, place),
+                stage => {
+                    let work = Work::Deploying { request, stage: Box::new(stage) };
+                    self.calls.insert(call, Pending { held, moving, work });
+                    return Ok(());
+                }
+            },
+            other => {
                 self.calls.insert(call, other);
                 return Ok(());
             }
-            None => return Ok(()),
         };
         let reached = match place.read(answered, turn) {
             Ok(reached) => reached,
-            Err(why) => return refuse(held, &unrecorded(why), turn),
+            Err(why) => return refuse(held, &record_failed(live.publish, why), turn),
         };
         if reached == Reached::Short {
             let stage = DeployStage::Recording { live, place };
-            return self.advance(call, Pending { held, moving, work: Work::Deploying { request, stage } }, turn);
+            return self.advance(
+                call,
+                Pending { held, moving, work: Work::Deploying { request, stage: Box::new(stage) } },
+                turn,
+            );
         }
 
-        let adds_stages = !live.plan.stage_bundles.is_empty();
-        if adds_stages && place.position() > self.log.cursor() {
+        if live.plan.needs_full_log_heads() && place.position() > self.log.cursor() {
             self.log = place.heads().clone();
         }
-        let active = place.get(&ACTIVE_STAGES).filter(|_| adds_stages);
-        let Some(reference) = active else {
-            let work = Work::Deploying { request, stage: DeployStage::Heads };
-            return self.record(call, Pending { held, moving, work }, live, place, StageSet::default(), turn);
-        };
-        let stage = DeployStage::ReadingStageSet { live, place, reference };
+        let mut remaining = Vec::new();
+        if !live.plan.stage_bundles.is_empty() {
+            if let Some(reference) = place.get(&ACTIVE_STAGES) {
+                remaining.push(DeployArtifactRef::StageSet(reference));
+            }
+        }
+        if !live.plan.agent_bundles.is_empty() {
+            if let Some(reference) = place.get(&ACTIVE_AGENTS) {
+                remaining.push(DeployArtifactRef::AgentSet(reference));
+            }
+        }
+        if live.plan.reactor_updates.updates_reactor_set() {
+            if let Some(reference) = place.get(&ACTIVE_REACTORS) {
+                remaining.push(DeployArtifactRef::ReactorSet(reference));
+            }
+        }
+        if !live.plan.reactor_updates.is_empty() {
+            if let Some(reference) = place.get(&RELEASE_HEAD) {
+                remaining.push(DeployArtifactRef::Release(reference));
+            }
+        }
+        if remaining.is_empty() {
+            let work = Work::Deploying { request, stage: Box::new(DeployStage::Heads) };
+            return self.record(call, Pending { held, moving, work }, live, place, DeployArtifacts::default(), turn);
+        }
+        let stage = DeployStage::ReadingHeads { live, place, remaining, artifacts: Box::default() };
 
-        self.advance(call, Pending { held, moving, work: Work::Deploying { request, stage } }, turn)
+        self.advance(call, Pending { held, moving, work: Work::Deploying { request, stage: Box::new(stage) } }, turn)
     }
 
-    /// The journal read the [`StageSet`] at [`ACTIVE_STAGES`], which a deploy adds its stage bundles to.
-    fn stage_set_read(
+    /// The journal read one of the active-head artifacts (`StageSet`, `AgentSet`, `ReactorSet`, or `Release`) this
+    /// deploy updates.
+    fn head_artifact_read(
         &mut self,
         call: u64,
-        reference: Ref<StageSet>,
+        target: DeployArtifactRef,
         answered: Answered<ArtifactRead>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let (held, moving, request, live, place) = match self.calls.remove(&call) {
-            Some(Pending {
-                held,
-                moving,
-                work:
-                    Work::Deploying { request, stage: DeployStage::ReadingStageSet { live, place, reference: expected } },
-            }) if expected == reference => (held, moving, request, live, place),
-            Some(other) => {
+        let Some(pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        let (held, moving, request, live, place, mut remaining, mut artifacts) = match pending {
+            Pending { held, moving, work: Work::Deploying { request, stage } } => match *stage {
+                DeployStage::ReadingHeads { live, place, remaining, artifacts }
+                    if remaining.first().copied() == Some(target) =>
+                {
+                    (held, moving, request, live, place, remaining, artifacts)
+                }
+                stage => {
+                    let work = Work::Deploying { request, stage: Box::new(stage) };
+                    self.calls.insert(call, Pending { held, moving, work });
+                    return Ok(());
+                }
+            },
+            other => {
                 self.calls.insert(call, other);
                 return Ok(());
             }
-            None => return Ok(()),
         };
-        let stage_set = match turn.artifact::<StageSet>(reference.digest(), answered) {
-            Ok(stage_set) => stage_set,
-            Err(why) => return refuse(held, &unrecorded(text!("`stages/active` could not be read: {why}")), turn),
-        };
-        let work = Work::Deploying { request, stage: DeployStage::Heads };
+        remaining.remove(0);
 
-        self.record(call, Pending { held, moving, work }, live, place, stage_set, turn)
+        let decoded = match target {
+            DeployArtifactRef::StageSet(reference) => turn
+                .artifact::<StageSet>(reference.digest(), answered)
+                .map(|stage_set| artifacts.stage_set = stage_set)
+                .map_err(|why| text!("`stages/active` could not be read: {why}")),
+            DeployArtifactRef::AgentSet(reference) => turn
+                .artifact::<AgentSet>(reference.digest(), answered)
+                .map(|agent_set| artifacts.agent_set = agent_set)
+                .map_err(|why| text!("`agents/active` could not be read: {why}")),
+            DeployArtifactRef::ReactorSet(reference) => turn
+                .artifact::<ReactorSet>(reference.digest(), answered)
+                .map(|reactor_set| artifacts.reactor_set = LoadedReactorSet::Loaded(reactor_set))
+                .map_err(|why| text!("`reactors/active` could not be read: {why}")),
+            DeployArtifactRef::Release(reference) => turn
+                .artifact::<Release>(reference.digest(), answered)
+                .map(|release| {
+                    if live.plan.reactor_updates.updates_reactor_set()
+                        && matches!(artifacts.reactor_set, LoadedReactorSet::Unloaded)
+                    {
+                        remaining.push(DeployArtifactRef::ReactorSet(release.reactors));
+                    }
+                    artifacts.release = CurrentRelease::Present(release);
+                })
+                .map_err(|why| text!("`bloomery/release` could not be read: {why}")),
+        };
+        if let Err(why) = decoded {
+            return refuse(held, &record_failed(live.publish, why), turn);
+        }
+
+        if remaining.is_empty() {
+            let work = Work::Deploying { request, stage: Box::new(DeployStage::Heads) };
+            return self.record(call, Pending { held, moving, work }, live, place, *artifacts, turn);
+        }
+        let stage = DeployStage::ReadingHeads { live, place, remaining, artifacts };
+
+        self.advance(call, Pending { held, moving, work: Work::Deploying { request, stage: Box::new(stage) } }, turn)
     }
 
-    /// Appends the record of `live`, its stage bundles added to `stage_set`, with the heads it moves on from as `place`
-    /// has them.
+    /// Appends the record of `live`, merging its section updates into `artifacts`, with the heads it moves on from as
+    /// `place` has them.
     fn record(
         &mut self,
         call: u64,
         mut pending: Pending,
         live: Live,
         place: Place,
-        stage_set: StageSet,
+        artifacts: DeployArtifacts,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let (batch, told) = match deployed(&live, &place, stage_set) {
+        let (batch, told) = match deployed(&live, &place, artifacts) {
             Ok(recorded) => recorded,
-            Err(why) => return refuse(pending.held, &unrecorded(why), turn),
+            Err(why) => return refuse(pending.held, &record_failed(live.publish, why), turn),
         };
         let Ok(batch) = turn.put(batch) else {
-            return refuse(pending.held, &unrecorded("the engine had no room to hold the batch"), turn);
+            return refuse(
+                pending.held,
+                &record_failed(live.publish, "the engine had no room to hold the batch"),
+                turn,
+            );
         };
         let append = Append { expect_head: place.position(), batch };
         turn.to(path::<Journal>(())).ask(&append, &Appending { call })?;
@@ -1164,10 +1352,10 @@ impl SourceTools {
         match mem::replace(&mut pending.moving.change, Change::Unmade) {
             Change::Deploy { live, mut place, .. } => {
                 if let Err(why) = place.overtaken() {
-                    return refuse(pending.held, &unrecorded(why), turn);
+                    return refuse(pending.held, &record_failed(live.publish, why), turn);
                 }
                 if let Work::Deploying { stage, .. } = &mut pending.work {
-                    *stage = DeployStage::Recording { live, place };
+                    **stage = DeployStage::Recording { live, place };
                 }
                 self.advance(call, pending, turn)
             }
@@ -1245,7 +1433,7 @@ fn headed(work: Work, heads: &BranchSnapshot, call: u64, turn: &mut Turn<'_, Sou
             let stage = MergeStage::History { from, into, cache: Cache::default(), walk };
             Ok(Headed::Work(Box::new(Work::Merging { from: from.head, into: into.head, stage: Box::new(stage) })))
         }
-        Work::Deploying { request, stage: DeployStage::Heads } => {
+        Work::Deploying { request, stage } if matches!(*stage, DeployStage::Heads) => {
             let commit = match &request.target {
                 DeployTarget::Head(name) => head(heads, symbol(name)?)?.commit,
                 DeployTarget::Commit(commit) => *commit,
@@ -1257,12 +1445,15 @@ fn headed(work: Work, heads: &BranchSnapshot, call: u64, turn: &mut Turn<'_, Sou
                 ask_view(call, GenesisView::NAME, &GenesisQuery::Current, turn).map_err(deploy_refused)?;
                 return Ok(Headed::Work(Box::new(Work::Deploying {
                     request,
-                    stage: DeployStage::Release { commit, main },
+                    stage: Box::new(DeployStage::Release { commit, main }),
                 })));
             }
             let builds = deploy::distinct(&request.builds);
             ask_view(call, BuildView::NAME, &BuildQuery::Builds(builds), turn).map_err(deploy_refused)?;
-            Ok(Headed::Work(Box::new(Work::Deploying { request, stage: DeployStage::Builds { commit, main } })))
+            Ok(Headed::Work(Box::new(Work::Deploying {
+                request,
+                stage: Box::new(DeployStage::Builds { commit, main }),
+            })))
         }
         Work::Linking { branch, local_path, upstream, source_path, follow, stage }
             if matches!(*stage, LinkStage::Heads) =>
@@ -1443,10 +1634,12 @@ fn step_deploy(
         turn.to(path::<Journal>(())).ask(&place.next_read(), &Following::Record { call })?;
         return Ok(Next::Wait);
     }
-    if let DeployStage::ReadingStageSet { reference, .. } = stage {
-        let reading = Reading { call, wanted: Wanted::StageSet(*reference) };
-        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: reference.digest() }, &reading)?;
-        return Ok(Next::Wait);
+    if let DeployStage::ReadingHeads { remaining, .. } = stage {
+        if let Some(&target) = remaining.first() {
+            let reading = Reading { call, wanted: Wanted::HeadArtifact(target) };
+            turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: target.digest() }, &reading)?;
+            return Ok(Next::Wait);
+        }
     }
     let DeployStage::Tracing { plan, cache, walk } = stage else {
         return Ok(Next::Wait);
@@ -1504,12 +1697,13 @@ fn step_deploy(
 }
 
 /// The batch a published deploy appends, and what its caller is told: [`BuildDeployed`], `engine/deployed`'s move to the
-/// commit, with `promote` `engine/main`'s, and when any deployed module carries `bloomery.stages`, `stage_set` with them
-/// added and [`ACTIVE_STAGES`]'s move to it. `place` has the heads as of the entry it is appended at.
+/// commit, with `promote` `engine/main`'s, plus any affected section heads (`ACTIVE_STAGES`, `ACTIVE_AGENTS`,
+/// `ACTIVE_REACTORS`, `RELEASE_HEAD`, and `ProgramBundleUpgraded`). `place` has the heads as of the entry it is
+/// appended at.
 ///
 /// `engine/main` is moved only from where it pointed as the commit's history was read against it. The modules are live by
 /// now, so a promotion it has left behind is recorded as a deploy alone, and its caller told.
-fn deployed(live: &Live, place: &Place, mut stage_set: StageSet) -> Result<(Vec<u8>, Told), Str> {
+fn deployed(live: &Live, place: &Place, mut artifacts: DeployArtifacts) -> Result<(Vec<u8>, Told), Str> {
     let Live { plan, publish, kinds } = live;
     let main = place.get(&MAIN_SOURCE);
     let is_main_moved = main != plan.main && main != Some(plan.commit);
@@ -1531,9 +1725,22 @@ fn deployed(live: &Live, place: &Place, mut stage_set: StageSet) -> Result<(Vec<
         batch.event(&MAIN_SOURCE.move_to(plan.commit).into_event(), Cause::Seed).map_err(unstaged)?;
     }
     if !plan.stage_bundles.is_empty() {
-        stage_set.bundles.extend(plan.stage_bundles.iter().copied());
-        let stages_ref = batch.stage(&stage_set).map_err(unstaged)?;
+        artifacts.stage_set.bundles.extend(plan.stage_bundles.iter().copied());
+        let stages_ref = batch.stage(&artifacts.stage_set).map_err(unstaged)?;
         batch.event(&ACTIVE_STAGES.move_to(stages_ref).into_event(), Cause::Seed).map_err(unstaged)?;
+    }
+    if !plan.agent_bundles.is_empty() {
+        artifacts.agent_set.bundles.extend(plan.agent_bundles.iter().copied());
+        let agents_ref = batch.stage(&artifacts.agent_set).map_err(unstaged)?;
+        batch.event(&ACTIVE_AGENTS.move_to(agents_ref).into_event(), Cause::Seed).map_err(unstaged)?;
+    }
+    if !plan.reactor_updates.is_empty() {
+        append_reactor_deploy_updates(
+            &mut batch,
+            &plan.reactor_updates,
+            artifacts.reactor_set.into_set(),
+            &artifacts.release,
+        )?;
     }
 
     let batch = encoded(&batch)?;
@@ -1702,6 +1909,15 @@ fn deploy_refused(why: impl Display) -> Str {
 /// Why a deploy whose modules are live is not recorded.
 fn unrecorded(why: impl Display) -> Str {
     text!("the modules are live, but the deploy could not be recorded: {why}")
+}
+
+/// Refusal message when recording fails: notes live modules only when `Library` actually published them.
+fn record_failed(publish: u64, why: impl Display) -> Str {
+    if publish == 0 {
+        deploy_refused(why)
+    } else {
+        unrecorded(why)
+    }
 }
 
 /// Why a batch or an answer did not stage, as text.
