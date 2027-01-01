@@ -4,17 +4,24 @@
 //! complete buildable source tree as a `bloomery.commit`, its shipped standalone `.wasm` program modules, its shipped
 //! UI screen `.wasm` modules, and its default [`ReactorSet`].
 
+mod kept;
+
+pub use self::kept::{
+    BUNDLED_GUESTS, BuiltModule, BundledGuests, Bundles, Facts, GuestFacts, GuestSets, KeptGuests, LinkedModule,
+    LiveGuests, Meanwhile, StaleGuest, undecided,
+};
 pub use aethereal_bloomery_views::{
     ACTIVE_REACTORS, AgentView, BACKDROP_SCREEN, BASE_LAYER, BranchView, BuildEntry, BuildQuery, BuildSnapshot,
     BuildView, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, GenesisQuery, GenesisSnapshot, GenesisView, MAIN_SOURCE,
     ProofView, RELEASE_HEAD, Release, ReleaseVersion, SABI_TOOLCHAIN, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
 
+use self::kept::{NextGuests, ShippedGuests, settle};
 use super::boot::DeploysKept;
 use aethereal_actor::{Anywhere, BlockingTurn, Bytes, Fault, actor};
 use aethereal_bloomery_agent::{ACTIVE_AGENTS, AgentSet, read_agent_manifest};
 use aethereal_bloomery_effects::lifecycle::Booted;
-use aethereal_bloomery_journal::{Batch, Blob, Cause, Ref};
+use aethereal_bloomery_journal::{Batch, Blob, Cause, Ref, Seq};
 use aethereal_bloomery_llm::{ProgramBundleUpgraded, SessionReactor, SessionView};
 use aethereal_bloomery_reactor::{Reactor, ReactorRef, ReactorSet, View, ViewRef};
 use aethereal_bloomery_reactors::DeskReactor;
@@ -26,10 +33,10 @@ use aethereal_bloomery_tree::archive::{
 use aethereal_bloomery_tree::{
     BlobWrite, Commit, CommitWrite, LandedBlob, LandedHistory, MemoryStore, land_tree_and_commits,
 };
-use aethereal_data::{Bound, Digest, FixedStr, Plain, Str, text, to_bytes};
+use aethereal_data::{Bound, FixedStr, Plain, Str, text, to_bytes};
 use core::error::Error;
 use core::fmt;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -259,24 +266,19 @@ pub enum GenesisPrepared {
     Failed { detail: Str },
 }
 
-/// Request to check whether the running binary's bundled views, reactors, programs, or screens differ from the
-/// journal's current [`Release`] and [`ACTIVE_REACTORS`] heads, and if so build one atomic refresh + [`Booted`] batch
-/// off the step thread.
+/// Request to install what the running binary bundles wherever the journal's live guests are not the user's
+/// (Bloomery ADR-0003), and if that changes any build one atomic refresh + [`Booted`] batch off the step thread.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.prepare_bundled_refresh")]
 pub struct PrepareBundledRefresh {
     /// Active [`Release`] artifact currently referenced by [`RELEASE_HEAD`], when readable.
     pub current_release: Option<Release>,
-    /// Current `ACTIVE_REACTORS` target digest in the journal, when set.
-    pub current_active: Option<Digest>,
-    /// Current [`StageSet`] artifact referenced by [`ACTIVE_STAGES`], when readable.
-    pub current_stages: Option<StageSet>,
-    /// Current [`ACTIVE_STAGES`] target digest in the journal, when set.
-    pub current_active_stages: Option<Digest>,
-    /// Current [`AgentSet`] artifact referenced by [`ACTIVE_AGENTS`], when readable.
-    pub current_agents: Option<AgentSet>,
-    /// Current [`ACTIVE_AGENTS`] target digest in the journal, when set.
-    pub current_active_agents: Option<Digest>,
+    /// The guests standing live in the journal.
+    pub live: LiveGuests,
+    /// What a binary last installed of those it bundled.
+    pub installed: BundledGuests,
+    /// What each module [`undecided`] named says of itself.
+    pub facts: Facts,
     /// Whether a launch has journaled [`DeploysKept`], which this one does otherwise.
     pub keeps_deploys: bool,
     /// Semantic version of the running native Bloomery binary.
@@ -289,8 +291,8 @@ pub struct PrepareBundledRefresh {
 #[derive(Debug, Bound)]
 #[kind(name = "bloomery.boot.bundled_refresh_prepared")]
 pub enum BundledRefreshPrepared {
-    /// The journal's [`RELEASE_HEAD`], [`ACTIVE_REACTORS`], and [`ACTIVE_STAGES`] already match this binary's bundled guests.
-    UpToDate,
+    /// Nothing is to be installed: what stands live is this binary's, or `kept` as the user's.
+    UpToDate { kept: KeptGuests },
     /// Ready to stage `blobs` and atomically update stale heads + emit [`ProgramBundleUpgraded`] + [`Booted`].
     Refresh {
         blobs: Vec<Bytes>,
@@ -300,6 +302,7 @@ pub enum BundledRefreshPrepared {
         refreshed_stages: bool,
         refreshed_agents: bool,
         upgraded_programs: u32,
+        kept: KeptGuests,
     },
     /// Preparing the refresh batch failed.
     Failed { detail: Str },
@@ -333,60 +336,66 @@ fn build_bundled_reactors(
 }
 
 /// Builds the bundled [`StageSet`] and staged `.wasm` blobs from `stages_wasm`, validating every module's
-/// `bloomery.stages` and `aethereal.declared` custom sections (Bloomery ADR-0003) while preserving any non-bundled
-/// entries already present in `existing`.
+/// `bloomery.stages` and `aethereal.declared` custom sections (Bloomery ADR-0003).
 fn build_bundled_stages(
     store: &mut MemoryStore,
     blobs: &mut Vec<LandedBlob>,
     stages_wasm: &BTreeMap<FixedStr<64>, Vec<u8>>,
-    existing: Option<&StageSet>,
 ) -> Result<StageSet, GenesisError> {
-    let mut stages = existing.cloned().unwrap_or_default();
+    let mut stages = StageSet::default();
     for (name, bytes) in stages_wasm {
         let _ = read_stage_manifest(bytes).map_err(|error| {
             GenesisError::new(text!("bundled stage `{}` failed manifest validation: {error}", name.as_str()))
         })?;
         let reference = store.write_blob(&Blob(bytes.clone())).map_err(|error| GenesisError::new(text!("{error}")))?;
-        if stages.bundles.get(name).copied() != Some(reference) {
-            blobs.push(LandedBlob { reference, bytes: bytes.clone() });
-            stages.bundles.insert(*name, reference);
-        }
+        blobs.push(LandedBlob { reference, bytes: bytes.clone() });
+        stages.bundles.insert(*name, reference);
     }
     Ok(stages)
 }
 
 /// Builds the bundled [`AgentSet`] and staged `.wasm` blobs from `agents_wasm`, validating every module's
-/// `bloomery.agents` and `aethereal.declared` custom sections (Bloomery ADR-0005) while preserving any non-bundled
-/// entries already present in `existing`.
+/// `bloomery.agents` and `aethereal.declared` custom sections (Bloomery ADR-0005).
 fn build_bundled_agents(
     store: &mut MemoryStore,
     blobs: &mut Vec<LandedBlob>,
     agents_wasm: &BTreeMap<FixedStr<64>, Vec<u8>>,
-    existing: Option<&AgentSet>,
 ) -> Result<AgentSet, GenesisError> {
-    let mut agents = existing.cloned().unwrap_or_default();
+    let mut agents = AgentSet::default();
     for (name, bytes) in agents_wasm {
         let _ = read_agent_manifest(bytes).map_err(|error| {
             GenesisError::new(text!("bundled agent `{}` failed manifest validation: {error}", name.as_str()))
         })?;
         let reference = store.write_blob(&Blob(bytes.clone())).map_err(|error| GenesisError::new(text!("{error}")))?;
-        if agents.bundles.get(name).copied() != Some(reference) {
-            blobs.push(LandedBlob { reference, bytes: bytes.clone() });
-            agents.bundles.insert(*name, reference);
-        }
+        blobs.push(LandedBlob { reference, bytes: bytes.clone() });
+        agents.bundles.insert(*name, reference);
     }
     Ok(agents)
 }
 
-/// Inputs describing the current journal heads and the running binary's bundled guest `.wasm` artifacts.
+/// Lands each bundle of `wasm` in `store` and `blobs`, answering them by key.
+fn land_bundles(
+    store: &mut MemoryStore,
+    blobs: &mut Vec<LandedBlob>,
+    wasm: &BTreeMap<FixedStr<64>, Vec<u8>>,
+) -> Result<Bundles, GenesisError> {
+    let mut bundles = Bundles::new();
+    for (name, bytes) in wasm {
+        let reference = store.write_blob(&Blob(bytes.clone())).map_err(|error| GenesisError::new(text!("{error}")))?;
+        blobs.push(LandedBlob { reference, bytes: bytes.clone() });
+        bundles.insert(*name, reference);
+    }
+
+    Ok(bundles)
+}
+
+/// Inputs describing the guests the journal holds and the running binary's bundled guest `.wasm` artifacts.
 #[derive(Debug)]
 pub struct BundledRefreshInput<'a> {
     pub current_release: Option<&'a Release>,
-    pub current_active_reactors: Option<Digest>,
-    pub current_stages: Option<&'a StageSet>,
-    pub current_active_stages: Option<Digest>,
-    pub current_agents: Option<&'a AgentSet>,
-    pub current_active_agents: Option<Digest>,
+    pub live: &'a LiveGuests,
+    pub installed: &'a BundledGuests,
+    pub facts: &'a Facts,
     pub keeps_deploys: bool,
     pub version: ReleaseVersion,
     pub programs_wasm: &'a BTreeMap<FixedStr<64>, Vec<u8>>,
@@ -398,198 +407,154 @@ pub struct BundledRefreshInput<'a> {
     pub started_millis: u64,
 }
 
+/// What is to be done with the bundled guests as a launch starts.
+#[derive(Debug)]
+pub struct BundledRefresh {
+    /// What became of the guests the user deployed over bundled ones.
+    pub kept: KeptGuests,
+    /// The batch that installs the others, unless they all stand already.
+    pub prepared: Option<PreparedBundledRefresh>,
+}
+
 /// Prepared atomic bundled-guest refresh batch and its staged `.wasm` blobs.
 #[derive(Debug)]
 pub struct PreparedBundledRefresh {
     pub blobs: Vec<LandedBlob>,
     pub batch: Batch,
-    pub reactors: Option<Ref<ReactorSet>>,
-    pub stages: Option<Ref<StageSet>>,
-    pub agents: Option<Ref<AgentSet>>,
+    pub guests: NextGuests,
     pub release: Option<Ref<Release>>,
-    pub refreshed_release: bool,
     pub refreshed_reactors: bool,
     pub refreshed_stages: bool,
     pub refreshed_agents: bool,
     pub upgraded_programs: u32,
 }
 
-/// Prepares an atomic refresh batch whenever any bundled guest `.wasm` set (views, reactors, programs, or screens) or
-/// [`Release::version`] differs from the journal's current [`RELEASE_HEAD`] / [`ACTIVE_REACTORS`], preserving
-/// [`Release::source`] and any non-bundled entries intact. Returns `Ok(None)` when already up to date.
+/// The guests `input`'s binary ships, landed in `blobs`: no programs or screens when the release does not read, as it
+/// is what would hold them.
+fn shipped_guests(input: &BundledRefreshInput<'_>, blobs: &mut Vec<LandedBlob>) -> Result<ShippedGuests, GenesisError> {
+    let mut store = MemoryStore::new();
+    let mut guests = GuestSets {
+        reactors: build_bundled_reactors(&mut store, blobs, input.views_wasm, input.reactors_wasm)?,
+        stages: build_bundled_stages(&mut store, blobs, input.stages_wasm)?.bundles,
+        agents: build_bundled_agents(&mut store, blobs, input.agents_wasm)?.bundles,
+        ..GuestSets::default()
+    };
+    if input.current_release.is_some() {
+        guests.programs = land_bundles(&mut store, blobs, input.programs_wasm)?;
+        guests.screens = land_bundles(&mut store, blobs, input.screens_wasm)?;
+    }
+    let facts = blobs.iter().map(|blob| (blob.reference, GuestFacts::of(&blob.bytes))).collect();
+
+    Ok(ShippedGuests { guests, facts })
+}
+
+/// Prepares one atomic batch that installs each guest this binary bundles wherever the one standing there is not the
+/// user's, records what was installed at [`BUNDLED_GUESTS`], and moves [`Release::version`] on, with
+/// [`Release::source`] as it was. It prepares none when that all stands already.
 ///
 /// # Errors
 ///
 /// [`GenesisError`] if hashing or encoding the refreshed artifacts fails.
-pub fn prepare_bundled_refresh(
-    input: &BundledRefreshInput<'_>,
-) -> Result<Option<PreparedBundledRefresh>, GenesisError> {
-    let mut store = MemoryStore::new();
-    let mut reactor_blobs = Vec::new();
-    let reactors = build_bundled_reactors(&mut store, &mut reactor_blobs, input.views_wasm, input.reactors_wasm)?;
-    let has_reactors = !reactors.views.is_empty() || !reactors.reactors.is_empty();
-
-    let mut probe = Batch::new();
-    let reactors_ref = if has_reactors {
-        Some(probe.stage(&reactors).map_err(|error| GenesisError::new(text!("{error}")))?)
-    } else {
-        None
-    };
-    let refreshed_reactors =
-        reactors_ref.is_some_and(|reference| input.current_active_reactors != Some(reference.digest()));
-
-    let mut stage_blobs = Vec::new();
-    let stages = build_bundled_stages(&mut store, &mut stage_blobs, input.stages_wasm, input.current_stages)?;
-    let has_stages = !stages.bundles.is_empty();
-    let stages_ref = if has_stages {
-        Some(probe.stage(&stages).map_err(|error| GenesisError::new(text!("{error}")))?)
-    } else {
-        None
-    };
-    let refreshed_stages = stages_ref.is_some_and(|reference| input.current_active_stages != Some(reference.digest()));
-
-    let mut agent_blobs = Vec::new();
-    let agents = build_bundled_agents(&mut store, &mut agent_blobs, input.agents_wasm, input.current_agents)?;
-    let has_agents = !agents.bundles.is_empty();
-    let agents_ref = if has_agents {
-        Some(probe.stage(&agents).map_err(|error| GenesisError::new(text!("{error}")))?)
-    } else {
-        None
-    };
-    let refreshed_agents = agents_ref.is_some_and(|reference| input.current_active_agents != Some(reference.digest()));
-
-    let mut blobs_to_stage = Vec::new();
-    let mut upgraded_program_bundles: Vec<(Ref<Blob>, Ref<Blob>)> = Vec::new();
-    let mut updated_release: Option<Release> = None;
-
-    if let Some(current) = input.current_release {
-        let mut next = current.clone();
-        next.version = input.version;
-        if let Some(reference) = reactors_ref {
-            next.reactors = reference;
-        }
-        for (name, bytes) in input.programs_wasm {
-            let new_ref =
-                store.write_blob(&Blob(bytes.clone())).map_err(|error| GenesisError::new(text!("{error}")))?;
-            let old_ref = current.programs.get(name).copied();
-            if old_ref != Some(new_ref) {
-                blobs_to_stage.push(LandedBlob { reference: new_ref, bytes: bytes.clone() });
-                next.programs.insert(*name, new_ref);
-                if let Some(old) = old_ref {
-                    upgraded_program_bundles.push((old, new_ref));
-                }
-            }
-        }
-        for (name, bytes) in input.screens_wasm {
-            let new_ref =
-                store.write_blob(&Blob(bytes.clone())).map_err(|error| GenesisError::new(text!("{error}")))?;
-            if current.screens.get(name).copied() != Some(new_ref) {
-                blobs_to_stage.push(LandedBlob { reference: new_ref, bytes: bytes.clone() });
-                next.screens.insert(*name, new_ref);
-            }
-        }
-        if next != *current {
-            updated_release = Some(next);
-        }
-    }
-
-    let refreshed_release = updated_release.is_some();
-    if !refreshed_reactors && !refreshed_release && !refreshed_stages && !refreshed_agents {
-        return Ok(None);
-    }
-
-    let release_reactors_changed = match (input.current_release, &updated_release) {
-        (Some(current), Some(next)) => next.reactors != current.reactors,
-        _ => false,
-    };
-    if refreshed_reactors || release_reactors_changed {
-        for blob in reactor_blobs {
-            if !blobs_to_stage.iter().any(|existing| existing.reference == blob.reference) {
-                blobs_to_stage.push(blob);
-            }
-        }
-    }
-    if refreshed_stages {
-        for blob in stage_blobs {
-            if !blobs_to_stage.iter().any(|existing| existing.reference == blob.reference) {
-                blobs_to_stage.push(blob);
-            }
-        }
-    }
-    if refreshed_agents {
-        for blob in agent_blobs {
-            if !blobs_to_stage.iter().any(|existing| existing.reference == blob.reference) {
-                blobs_to_stage.push(blob);
-            }
-        }
-    }
+pub fn prepare_bundled_refresh(input: &BundledRefreshInput<'_>) -> Result<BundledRefresh, GenesisError> {
+    let failed = |error: &dyn fmt::Display| GenesisError::new(text!("{error}"));
+    let mut blobs = Vec::new();
+    let shipped = shipped_guests(input, &mut blobs)?;
+    let (live, next) = (&input.live.sets, settle(input.live, input.installed, &shipped, input.facts));
+    let kept = next.kept.clone();
 
     let mut batch = Batch::new();
-    let staged_reactors = if has_reactors && (refreshed_reactors || release_reactors_changed) {
-        Some(batch.stage(&reactors).map_err(|error| GenesisError::new(text!("{error}")))?)
-    } else {
-        reactors_ref
-    };
+    let refreshed_reactors = next.sets.reactors != live.reactors;
+    let mut next_release = input.current_release.cloned();
     if refreshed_reactors {
-        if let Some(reference) = staged_reactors {
-            batch
-                .event(&ACTIVE_REACTORS.move_to(reference).into_event(), Cause::Seed)
-                .map_err(|error| GenesisError::new(text!("{error}")))?;
+        let reactors = batch.stage(&next.sets.reactors).map_err(|error| failed(&error))?;
+        batch.event(&ACTIVE_REACTORS.move_to(reactors).into_event(), Cause::Seed).map_err(|error| failed(&error))?;
+        if let Some(release) = &mut next_release {
+            release.reactors = reactors;
         }
     }
-    let staged_stages = if has_stages && refreshed_stages {
-        let reference = batch.stage(&stages).map_err(|error| GenesisError::new(text!("{error}")))?;
-        batch
-            .event(&ACTIVE_STAGES.move_to(reference).into_event(), Cause::Seed)
-            .map_err(|error| GenesisError::new(text!("{error}")))?;
-        Some(reference)
-    } else {
-        stages_ref
+
+    let refreshed_stages = next.sets.stages != live.stages;
+    if refreshed_stages {
+        let bundles = next.sets.stages.clone();
+        let stages = batch.stage(&StageSet { bundles }).map_err(|error| failed(&error))?;
+        batch.event(&ACTIVE_STAGES.move_to(stages).into_event(), Cause::Seed).map_err(|error| failed(&error))?;
+    }
+
+    let refreshed_agents = next.sets.agents != live.agents;
+    if refreshed_agents {
+        let bundles = next.sets.agents.clone();
+        let agents = batch.stage(&AgentSet { bundles }).map_err(|error| failed(&error))?;
+        batch.event(&ACTIVE_AGENTS.move_to(agents).into_event(), Cause::Seed).map_err(|error| failed(&error))?;
+    }
+
+    if next.installed != *input.installed {
+        let installed = batch.stage(&next.installed).map_err(|error| failed(&error))?;
+        batch.event(&BUNDLED_GUESTS.move_to(installed).into_event(), Cause::Seed).map_err(|error| failed(&error))?;
+    }
+
+    if let Some(release) = &mut next_release {
+        release.version = input.version;
+        release.programs.clone_from(&next.sets.programs);
+        release.screens.extend(&shipped.guests.screens);
+    }
+    let refreshed_release = next_release.filter(|next| input.current_release != Some(next));
+    let release = match &refreshed_release {
+        Some(next) => Some(batch.stage(next).map_err(|error| failed(&error))?),
+        None => None,
     };
-    let staged_agents = if has_agents && refreshed_agents {
-        let reference = batch.stage(&agents).map_err(|error| GenesisError::new(text!("{error}")))?;
-        batch
-            .event(&ACTIVE_AGENTS.move_to(reference).into_event(), Cause::Seed)
-            .map_err(|error| GenesisError::new(text!("{error}")))?;
-        Some(reference)
-    } else {
-        agents_ref
-    };
-    let staged_release = if let Some(next_release) = updated_release {
-        let reference = batch.stage(&next_release).map_err(|error| GenesisError::new(text!("{error}")))?;
-        batch
-            .event(&RELEASE_HEAD.move_to(reference).into_event(), Cause::Seed)
-            .map_err(|error| GenesisError::new(text!("{error}")))?;
-        Some(reference)
-    } else {
-        None
-    };
-    for (from, to) in &upgraded_program_bundles {
-        batch
-            .event(&ProgramBundleUpgraded { from: *from, to: *to }, Cause::Seed)
-            .map_err(|error| GenesisError::new(text!("{error}")))?;
+    if let Some(release) = release {
+        batch.event(&RELEASE_HEAD.move_to(release).into_event(), Cause::Seed).map_err(|error| failed(&error))?;
+    }
+
+    let mut upgraded_programs = 0;
+    for (name, &to) in &next.sets.programs {
+        if let Some(&from) = live.programs.get(name).filter(|from| **from != to) {
+            let upgraded = ProgramBundleUpgraded { from, to };
+            batch.event(&upgraded, Cause::Seed).map_err(|error| failed(&error))?;
+            upgraded_programs += 1;
+        }
+    }
+
+    let is_current = batch.events().is_empty();
+    if is_current {
+        return Ok(BundledRefresh { kept, prepared: None });
     }
     if !input.keeps_deploys {
-        batch.event(&DeploysKept, Cause::Seed).map_err(|error| GenesisError::new(text!("{error}")))?;
+        batch.event(&DeploysKept, Cause::Seed).map_err(|error| failed(&error))?;
     }
-    batch
-        .event(&Booted { started_millis: input.started_millis }, Cause::Seed)
-        .map_err(|error| GenesisError::new(text!("{error}")))?;
+    batch.event(&Booted { started_millis: input.started_millis }, Cause::Seed).map_err(|error| failed(&error))?;
 
-    let upgraded_programs = u32::try_from(upgraded_program_bundles.len()).unwrap_or(u32::MAX);
-    Ok(Some(PreparedBundledRefresh {
-        blobs: blobs_to_stage,
+    // The record names each shipped module, one the user's stays in the place of too.
+    let standing = [modules_of(live), modules_of(&input.installed.guests)].concat();
+    let wanted = [modules_of(&next.sets), modules_of(&next.installed.guests)].concat();
+    let mut landed = BTreeSet::new();
+    blobs.retain(|blob| {
+        let reference = blob.reference;
+        let is_new = wanted.contains(&reference) && !standing.contains(&reference);
+        is_new && landed.insert(reference)
+    });
+
+    let prepared = PreparedBundledRefresh {
+        blobs,
         batch,
-        reactors: staged_reactors,
-        stages: staged_stages,
-        agents: staged_agents,
-        release: staged_release,
-        refreshed_release,
+        guests: next,
+        release,
         refreshed_reactors,
         refreshed_stages,
         refreshed_agents,
         upgraded_programs,
-    }))
+    };
+    Ok(BundledRefresh { kept, prepared: Some(prepared) })
+}
+
+/// Every module `guests` names.
+fn modules_of(guests: &GuestSets) -> Vec<Ref<Blob>> {
+    let GuestSets { programs, screens, stages, agents, reactors: ReactorSet { views, reactors, .. } } = guests;
+    let bundles = [programs, screens, stages, agents].into_iter().flat_map(Bundles::values);
+    let views = views.values().map(|view| &view.bundle);
+    let reactors = reactors.values().map(|reactor| &reactor.bundle);
+
+    bundles.chain(views).chain(reactors).copied().collect()
 }
 
 /// Prepared genesis payload before placing bytes into the engine's blob store.
@@ -658,23 +623,26 @@ pub fn prepare_genesis_from_archive(
     let LandedHistory { mut blobs, .. } =
         land_tree_and_commits(&store, commit, &mut batch).map_err(|error| GenesisError::new(text!("{error}")))?;
 
-    let mut programs = BTreeMap::new();
-    for (name, bytes) in programs_wasm {
-        let reference = store.write_blob(&Blob(bytes.clone())).map_err(|error| GenesisError::new(text!("{error}")))?;
-        blobs.push(LandedBlob { reference, bytes: bytes.clone() });
-        programs.insert(*name, reference);
-    }
-
-    let mut screens = BTreeMap::new();
-    for (name, bytes) in screens_wasm {
-        let reference = store.write_blob(&Blob(bytes.clone())).map_err(|error| GenesisError::new(text!("{error}")))?;
-        blobs.push(LandedBlob { reference, bytes: bytes.clone() });
-        screens.insert(*name, reference);
-    }
-
+    let programs = land_bundles(&mut store, &mut blobs, programs_wasm)?;
+    let screens = land_bundles(&mut store, &mut blobs, screens_wasm)?;
     let reactors = build_bundled_reactors(&mut store, &mut blobs, views_wasm, reactors_wasm)?;
-    let stages = build_bundled_stages(&mut store, &mut blobs, stages_wasm, None)?;
-    let agents = build_bundled_agents(&mut store, &mut blobs, agents_wasm, None)?;
+    let stages = build_bundled_stages(&mut store, &mut blobs, stages_wasm)?;
+    let agents = build_bundled_agents(&mut store, &mut blobs, agents_wasm)?;
+
+    let guests = GuestSets {
+        programs: programs.clone(),
+        screens: screens.clone(),
+        stages: stages.bundles.clone(),
+        agents: agents.bundles.clone(),
+        reactors: reactors.clone(),
+    };
+    if guests != GuestSets::default() {
+        let installed = BundledGuests { guests, since: Seq::ZERO };
+        let installed = batch.stage(&installed).map_err(|error| GenesisError::new(text!("{error}")))?;
+        batch
+            .event(&BUNDLED_GUESTS.move_to(installed).into_event(), Cause::Seed)
+            .map_err(|error| GenesisError::new(text!("{error}")))?;
+    }
 
     let reactors_ref = batch.stage(&reactors).map_err(|error| GenesisError::new(text!("{error}")))?;
     let release_value = Release { version, source: commit, programs, screens, reactors: reactors_ref };
@@ -832,11 +800,9 @@ impl GenesisPreparer {
 
         let input = BundledRefreshInput {
             current_release: req.current_release.as_ref(),
-            current_active_reactors: req.current_active,
-            current_stages: req.current_stages.as_ref(),
-            current_active_stages: req.current_active_stages,
-            current_agents: req.current_agents.as_ref(),
-            current_active_agents: req.current_active_agents,
+            live: &req.live,
+            installed: &req.installed,
+            facts: &req.facts,
             keeps_deploys: req.keeps_deploys,
             version: req.version,
             programs_wasm: &programs,
@@ -847,21 +813,21 @@ impl GenesisPreparer {
             reactors_wasm: bundled_reactors_wasm(),
             started_millis: req.started_millis,
         };
-        let prepared = match prepare_bundled_refresh(&input) {
-            Ok(Some(prepared)) => prepared,
-            Ok(None) => {
-                turn.close();
-                return Ok(BundledRefreshPrepared::UpToDate);
-            }
+        let BundledRefresh { kept, prepared } = match prepare_bundled_refresh(&input) {
+            Ok(refresh) => refresh,
             Err(error) => {
                 turn.close();
                 return Ok(BundledRefreshPrepared::Failed { detail: error.detail });
             }
         };
+        let Some(prepared) = prepared else {
+            turn.close();
+            return Ok(BundledRefreshPrepared::UpToDate { kept });
+        };
         let PreparedBundledRefresh {
             blobs: landed_blobs,
             batch: batch_val,
-            refreshed_release,
+            release,
             refreshed_reactors,
             refreshed_stages,
             refreshed_agents,
@@ -896,11 +862,12 @@ impl GenesisPreparer {
         Ok(BundledRefreshPrepared::Refresh {
             blobs,
             batch,
-            refreshed_release,
+            refreshed_release: release.is_some(),
             refreshed_reactors,
             refreshed_stages,
             refreshed_agents,
             upgraded_programs,
+            kept,
         })
     }
 }
@@ -929,11 +896,13 @@ fn insert_bundled(target: &mut BTreeMap<FixedStr<64>, Vec<u8>>, key: &str, wasm:
 #[cfg(test)]
 mod tests {
     use super::{
-        BundledRefreshInput, PreparedBundledRefresh, Release, ReleaseVersion, TREE_PROGRAMS_KEY, VersionError,
-        prepare_bundled_refresh, prepare_genesis_from_archive,
+        BundledGuests, BundledRefreshInput, Facts, LiveGuests, PreparedBundledRefresh, PreparedGenesis, Release,
+        ReleaseVersion, TREE_PROGRAMS_KEY, VersionError, prepare_bundled_refresh, prepare_genesis_from_archive,
     };
+    use aethereal_bloomery_journal::Batch;
+    use aethereal_bloomery_program::unpack;
     use aethereal_bloomery_tree::archive::TreeArchive;
-    use aethereal_data::FixedStr;
+    use aethereal_data::{FixedStr, Kind, Plain};
     use std::collections::BTreeMap;
 
     #[test]
@@ -959,6 +928,21 @@ mod tests {
         assert_eq!(ReleaseVersion::parse("0.1.0-bad space"), Err(VersionError::PreRelease));
         let too_long = format!("0.1.0-{}", "a".repeat(33));
         assert_eq!(ReleaseVersion::parse(&too_long), Err(VersionError::PreRelease));
+    }
+
+    /// The artifact of kind `K` staged in `batch`.
+    fn staged<K: Kind + Plain>(batch: &Batch) -> K {
+        let artifact = batch.artifacts().iter().find(|staged| staged.reference().kind_key() == K::KEY);
+
+        unpack::<K>(artifact.expect("the artifact is staged").payload()).expect("the artifact reads")
+    }
+
+    /// The release a genesis laid down, the guests standing live with it, and what it recorded as installed.
+    fn laid_down(genesis: &PreparedGenesis) -> (Release, LiveGuests, BundledGuests) {
+        let (release, installed) = (staged::<Release>(&genesis.batch), staged::<BundledGuests>(&genesis.batch));
+        let live = LiveGuests { sets: installed.guests.clone(), ..LiveGuests::default() };
+
+        (release, live, installed)
     }
 
     #[test]
@@ -987,21 +971,13 @@ mod tests {
             100,
         )
         .expect("genesis prepares");
-        let current_release: Release = genesis
-            .batch
-            .artifacts()
-            .iter()
-            .find(|staged| staged.reference().digest() == genesis.release.digest())
-            .map(|staged| aethereal_bloomery_program::unpack::<Release>(staged.payload()).expect("release decodes"))
-            .expect("release staged in genesis batch");
+        let (current_release, live, installed) = laid_down(&genesis);
 
         let matching = prepare_bundled_refresh(&BundledRefreshInput {
             current_release: Some(&current_release),
-            current_active_reactors: Some(current_release.reactors.digest()),
-            current_stages: None,
-            current_active_stages: None,
-            current_agents: None,
-            current_active_agents: None,
+            live: &live,
+            installed: &installed,
+            facts: &Facts::new(),
             keeps_deploys: true,
             version,
             programs_wasm: &old_programs,
@@ -1013,23 +989,19 @@ mod tests {
             started_millis: 200,
         })
         .expect("matching check succeeds");
-        assert!(matching.is_none(), "matching release and reactors produce no redundant refresh");
+        assert!(matching.prepared.is_none(), "matching release and reactors produce no redundant refresh");
 
         let PreparedBundledRefresh {
             blobs: prog_blobs,
-            refreshed_release,
             refreshed_reactors,
-            refreshed_stages: _,
             upgraded_programs,
             release: new_release_ref,
             ..
         } = prepare_bundled_refresh(&BundledRefreshInput {
             current_release: Some(&current_release),
-            current_active_reactors: Some(current_release.reactors.digest()),
-            current_stages: None,
-            current_active_stages: None,
-            current_agents: None,
-            current_active_agents: None,
+            live: &live,
+            installed: &installed,
+            facts: &Facts::new(),
             keeps_deploys: true,
             version,
             programs_wasm: &new_programs,
@@ -1041,26 +1013,24 @@ mod tests {
             started_millis: 300,
         })
         .expect("program upgrade check succeeds")
+        .prepared
         .expect("stale programs wasm triggers release refresh");
-        assert!(refreshed_release);
         assert!(!refreshed_reactors);
         assert_eq!(upgraded_programs, 1);
         assert_eq!(prog_blobs.len(), 1);
-        assert_ne!(new_release_ref, Some(genesis.release));
+        assert!(new_release_ref.is_some_and(|release| release != genesis.release));
 
         let PreparedBundledRefresh {
             blobs: both_blobs,
-            refreshed_release: both_release,
+            guests: both_guests,
+            release: both_release,
             refreshed_reactors: both_reactors,
-            reactors: upgraded_reactors_ref,
             ..
         } = prepare_bundled_refresh(&BundledRefreshInput {
             current_release: Some(&current_release),
-            current_active_reactors: Some(current_release.reactors.digest()),
-            current_stages: None,
-            current_active_stages: None,
-            current_agents: None,
-            current_active_agents: None,
+            live: &live,
+            installed: &installed,
+            facts: &Facts::new(),
             keeps_deploys: true,
             version,
             programs_wasm: &new_programs,
@@ -1072,11 +1042,13 @@ mod tests {
             started_millis: 400,
         })
         .expect("combined upgrade check succeeds")
+        .prepared
         .expect("different programs and views trigger combined refresh");
-        assert!(both_release);
+        assert!(both_release.is_some());
         assert!(both_reactors);
-        assert_eq!(both_blobs.len(), 3);
-        assert_ne!(upgraded_reactors_ref, Some(current_release.reactors));
+        // The programs and the views: the reactors' module is the one the journal holds.
+        assert_eq!(both_blobs.len(), 2);
+        assert_ne!(both_guests.sets.reactors, live.sets.reactors);
     }
 
     #[cfg(feature = "bundled")]
@@ -1110,34 +1082,16 @@ mod tests {
         )
         .expect("genesis with bundled pong stage prepares");
 
-        let seeded_set_entry = genesis
-            .batch
-            .artifacts()
-            .iter()
-            .find_map(|staged| {
-                (staged.reference().kind_key() == <StageSet as aethereal_data::Kind>::KEY)
-                    .then(|| {
-                        aethereal_bloomery_program::unpack::<StageSet>(staged.payload())
-                            .ok()
-                            .map(|set| (staged.reference(), set))
-                    })
-                    .flatten()
-            })
-            .expect("StageSet artifact staged in genesis batch");
-        assert!(seeded_set_entry.1.bundles.contains_key(&pong_key));
-
-        let mut with_custom = seeded_set_entry.1;
-        let custom_blob_ref =
-            aethereal_bloomery_journal::Batch::new().stage(&Blob(b"custom-wasm".to_vec())).expect("stage custom blob");
-        with_custom.bundles.insert(custom_key, custom_blob_ref);
+        let (_, mut live, installed) = laid_down(&genesis);
+        assert!(live.sets.stages.contains_key(&pong_key));
+        let custom_blob_ref = Batch::new().stage(&Blob(b"custom-wasm".to_vec())).expect("stage custom blob");
+        live.sets.stages.insert(custom_key, custom_blob_ref);
 
         let refreshed = prepare_bundled_refresh(&BundledRefreshInput {
             current_release: None,
-            current_active_reactors: None,
-            current_stages: Some(&with_custom),
-            current_active_stages: Some(seeded_set_entry.0.digest()),
-            current_agents: None,
-            current_active_agents: None,
+            live: &live,
+            installed: &installed,
+            facts: &Facts::new(),
             keeps_deploys: true,
             version,
             programs_wasm: &BTreeMap::new(),
@@ -1149,19 +1103,11 @@ mod tests {
             started_millis: 200,
         })
         .expect("stage refresh prepares")
+        .prepared
         .expect("adding bundled sandbox stage triggers ACTIVE_STAGES refresh");
         assert!(refreshed.refreshed_stages);
 
-        let upgraded_set: StageSet = refreshed
-            .batch
-            .artifacts()
-            .iter()
-            .find_map(|staged| {
-                (staged.reference().kind_key() == <StageSet as aethereal_data::Kind>::KEY)
-                    .then(|| aethereal_bloomery_program::unpack::<StageSet>(staged.payload()).ok())
-                    .flatten()
-            })
-            .expect("updated StageSet staged in refresh batch");
+        let upgraded_set = staged::<StageSet>(&refreshed.batch);
         assert!(upgraded_set.bundles.contains_key(&pong_key));
         assert!(upgraded_set.bundles.contains_key(&sandbox_key));
         assert_eq!(
@@ -1176,7 +1122,6 @@ mod tests {
         use super::{PATCH_STAGE_KEY, STARTER_AGENTS_KEY, bundled_agents_wasm, bundled_patch_wasm};
         use aethereal_bloomery_agent::AgentSet;
         use aethereal_bloomery_journal::Blob;
-        use aethereal_bloomery_stage::StageSet;
 
         let patch_key = FixedStr::<64>::try_from(PATCH_STAGE_KEY).expect("patch key");
         let starter_key = FixedStr::<64>::try_from(STARTER_AGENTS_KEY).expect("starter key");
@@ -1198,50 +1143,22 @@ mod tests {
         )
         .expect("genesis with patch stage and starter agents prepares");
 
-        let stage_set: StageSet = genesis
-            .batch
-            .artifacts()
-            .iter()
-            .find_map(|staged| {
-                (staged.reference().kind_key() == <StageSet as aethereal_data::Kind>::KEY)
-                    .then(|| aethereal_bloomery_program::unpack::<StageSet>(staged.payload()).ok())
-                    .flatten()
-            })
-            .expect("StageSet staged in genesis");
-        assert!(stage_set.bundles.contains_key(&patch_key));
+        let (_, mut live, mut installed) = laid_down(&genesis);
+        assert!(live.sets.stages.contains_key(&patch_key));
+        assert!(live.sets.agents.contains_key(&starter_key));
 
-        let (agent_set_ref, mut agent_set) = genesis
-            .batch
-            .artifacts()
-            .iter()
-            .find_map(|staged| {
-                (staged.reference().kind_key() == <AgentSet as aethereal_data::Kind>::KEY)
-                    .then(|| {
-                        aethereal_bloomery_program::unpack::<AgentSet>(staged.payload())
-                            .ok()
-                            .map(|set| (staged.reference(), set))
-                    })
-                    .flatten()
-            })
-            .expect("AgentSet staged in genesis");
-        assert!(agent_set.bundles.contains_key(&starter_key));
-
-        let custom_blob_ref = aethereal_bloomery_journal::Batch::new()
-            .stage(&Blob(b"custom-agent-wasm".to_vec()))
-            .expect("stage custom agent blob");
-        agent_set.bundles.insert(custom_agent_key, custom_blob_ref);
-        let stale_starter_ref = aethereal_bloomery_journal::Batch::new()
-            .stage(&Blob(b"stale-starter-wasm".to_vec()))
-            .expect("stage stale starter blob");
-        agent_set.bundles.insert(starter_key, stale_starter_ref);
+        let custom_blob_ref =
+            Batch::new().stage(&Blob(b"custom-agent-wasm".to_vec())).expect("stage custom agent blob");
+        let stale_starter_ref =
+            Batch::new().stage(&Blob(b"stale-starter-wasm".to_vec())).expect("stage stale starter blob");
+        live.sets.agents.extend([(custom_agent_key, custom_blob_ref), (starter_key, stale_starter_ref)]);
+        installed.guests.agents.insert(starter_key, stale_starter_ref);
 
         let refreshed = prepare_bundled_refresh(&BundledRefreshInput {
             current_release: None,
-            current_active_reactors: None,
-            current_stages: Some(&stage_set),
-            current_active_stages: None,
-            current_agents: Some(&agent_set),
-            current_active_agents: Some(agent_set_ref.digest()),
+            live: &live,
+            installed: &installed,
+            facts: &Facts::new(),
             keeps_deploys: true,
             version,
             programs_wasm: &BTreeMap::new(),
@@ -1253,19 +1170,11 @@ mod tests {
             started_millis: 200,
         })
         .expect("agent refresh prepares")
+        .prepared
         .expect("stale starter agent bundle triggers ACTIVE_AGENTS refresh");
         assert!(refreshed.refreshed_agents);
 
-        let upgraded_agents: AgentSet = refreshed
-            .batch
-            .artifacts()
-            .iter()
-            .find_map(|staged| {
-                (staged.reference().kind_key() == <AgentSet as aethereal_data::Kind>::KEY)
-                    .then(|| aethereal_bloomery_program::unpack::<AgentSet>(staged.payload()).ok())
-                    .flatten()
-            })
-            .expect("updated AgentSet staged in refresh batch");
+        let upgraded_agents = staged::<AgentSet>(&refreshed.batch);
         assert_eq!(upgraded_agents.bundles.get(&custom_agent_key).copied(), Some(custom_blob_ref));
         assert_ne!(upgraded_agents.bundles.get(&starter_key).copied(), Some(stale_starter_ref));
     }
@@ -1297,24 +1206,8 @@ mod tests {
         )
         .expect("legacy genesis without KindViewer prepares");
 
-        let (legacy_set_ref, legacy_set) = genesis
-            .batch
-            .artifacts()
-            .iter()
-            .find_map(|staged| {
-                (staged.reference().kind_key() == <StageSet as aethereal_data::Kind>::KEY)
-                    .then(|| {
-                        aethereal_bloomery_program::unpack::<StageSet>(staged.payload())
-                            .ok()
-                            .map(|set| (staged.reference(), set))
-                    })
-                    .flatten()
-            })
-            .expect("legacy StageSet staged in genesis batch");
-        assert!(
-            !legacy_set.bundles.contains_key(&kind_key),
-            "legacy StageSet fixture must start without KIND_STAGE_KEY"
-        );
+        let (_, live, installed) = laid_down(&genesis);
+        assert!(!live.sets.stages.contains_key(&kind_key), "the journal starts without the kind viewer");
 
         let all_bundled = bundled_stages();
         assert!(
@@ -1322,13 +1215,11 @@ mod tests {
             "bundled_stages() used by prepare_refresh must include KIND_STAGE_KEY"
         );
 
-        let refreshed = prepare_bundled_refresh(&BundledRefreshInput {
+        let refresh = prepare_bundled_refresh(&BundledRefreshInput {
             current_release: None,
-            current_active_reactors: None,
-            current_stages: Some(&legacy_set),
-            current_active_stages: Some(legacy_set_ref.digest()),
-            current_agents: None,
-            current_active_agents: None,
+            live: &live,
+            installed: &installed,
+            facts: &Facts::new(),
             keeps_deploys: true,
             version,
             programs_wasm: &BTreeMap::new(),
@@ -1339,20 +1230,11 @@ mod tests {
             reactors_wasm: None,
             started_millis: 200,
         })
-        .expect("bundled refresh prepares")
-        .expect("missing KIND_STAGE_KEY must trigger a StageSet refresh");
+        .expect("bundled refresh prepares");
+        let refreshed = refresh.prepared.expect("a missing stage is installed");
         assert!(refreshed.refreshed_stages, "refresh must mark refreshed_stages = true");
 
-        let upgraded_set: StageSet = refreshed
-            .batch
-            .artifacts()
-            .iter()
-            .find_map(|staged| {
-                (staged.reference().kind_key() == <StageSet as aethereal_data::Kind>::KEY)
-                    .then(|| aethereal_bloomery_program::unpack::<StageSet>(staged.payload()).ok())
-                    .flatten()
-            })
-            .expect("updated StageSet staged in refresh batch");
+        let upgraded_set: StageSet = staged(&refreshed.batch);
         assert!(
             upgraded_set.bundles.contains_key(&kind_key),
             "prepare_refresh must install KIND_STAGE_KEY into ACTIVE_STAGES"

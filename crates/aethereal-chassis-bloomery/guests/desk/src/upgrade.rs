@@ -44,6 +44,8 @@ pub struct StageUpgradeWorkbench {
     entries: Vec<StageUpgradeEntry>,
     selected: SelectedUpgradeCard,
     porting: Vec<ProjectId>,
+    /// The user's own guests this Bloomery ships other versions of.
+    kept: Vec<Str>,
 }
 
 impl StageUpgradeWorkbench {
@@ -78,6 +80,7 @@ impl StageUpgradeWorkbench {
                 self.clear_porting(stage);
                 self.remove(stage);
             }
+            StageUpgradeState::Kept { guests } => self.kept = guests,
         }
     }
 
@@ -171,6 +174,12 @@ impl StageUpgradeWorkbench {
             .any(|entry| entry.stage == stage && matches!(entry.status, StageUpgradeEntryStatus::Failed { .. }))
     }
 
+    /// The user's own guests this Bloomery ships other versions of.
+    #[must_use]
+    pub fn kept(&self) -> &[Str] {
+        &self.kept
+    }
+
     /// Number of stages currently rebuilding in the background.
     #[must_use]
     pub fn rebuilding_count(&self) -> usize {
@@ -239,8 +248,11 @@ impl Desk {
     /// Applies one incoming [`StageUpgradeNotice`] without stealing focus from Void/Desk or raising a red fault banner.
     /// One about an archived or deleted project is dropped.
     pub fn apply_stage_upgrade_notice(&mut self, notice: StageUpgradeNotice) {
-        let stage = StageId::Project(notice.state.stage());
-        if self.is_stage_archived(stage) || self.is_stage_deleted(stage) {
+        let is_put_away = notice.state.stage().is_some_and(|project| {
+            let stage = StageId::Project(project);
+            self.is_stage_archived(stage) || self.is_stage_deleted(stage)
+        });
+        if is_put_away {
             return;
         }
         self.drawer_cache.stage_upgrades.apply_notice(notice);
@@ -294,17 +306,30 @@ impl Desk {
         self.rebuilding_stages_count() > 0
     }
 
-    /// Quiet non-interactive status label rendered in the titlebar while stages rebuild in the background.
+    /// Whether the titlebar says how the last upgrade stands: what still rebuilds, or what it left as the user's.
     #[must_use]
-    pub fn rebuilding_stages_label(&self) -> Str {
+    pub fn shows_upgrade_status(&self) -> bool {
+        let is_keeping = !self.drawer_cache.stage_upgrades.kept().is_empty();
+
+        self.has_rebuilding_stages() || is_keeping
+    }
+
+    /// Quiet non-interactive status label rendered in the titlebar while stages rebuild in the background, and once
+    /// none does, while the user's own guests stand where this Bloomery ships other versions.
+    #[must_use]
+    pub fn upgrade_status_label(&self) -> Str {
         match self.rebuilding_stages_count() {
-            0 => Str::empty(),
+            0 => match self.drawer_cache.stage_upgrades.kept() {
+                [] => Str::empty(),
+                [only] => text!("Update available: {only}"),
+                kept => text!("{} updates available", kept.len()),
+            },
             1 => Str::from_static("Rebuilding 1 stage…"),
             count => text!("Rebuilding {count} stages…"),
         }
     }
 
-    /// Muted status dot colour paired with [`Desk::rebuilding_stages_label`].
+    /// Muted status dot colour paired with [`Desk::upgrade_status_label`].
     #[must_use]
     pub fn rebuilding_stage_dot_colour(&self) -> Colour {
         Colour { alpha: 0.65, ..styles::chrome(self.theme).ink_muted }

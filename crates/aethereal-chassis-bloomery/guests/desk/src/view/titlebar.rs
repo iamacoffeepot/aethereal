@@ -58,13 +58,13 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                 }
                 Row {
                     name: stage_rebuild_status,
-                    show: self.has_rebuilding_stages(),
+                    show: self.shows_upgrade_status(),
                     style: titlebar_rebuild_status,
                     Column { style: status_dot(self.rebuilding_stage_dot_colour()) }
                     Text {
                         name: stage_rebuild_status_text,
                         style: titlebar_rebuild_status_text(self.theme),
-                        "{self.rebuilding_stages_label()}"
+                        "{self.upgrade_status_label()}"
                     }
                 }
             }

@@ -99,13 +99,16 @@ pub struct Deploy {
     pub modules: Vec<Ref<Blob>>,
     /// Each kind the modules make.
     pub kinds: Vec<KindName>,
+    /// Where its modules were last published: its [`BuildDeployed`], or the last that made it again.
+    pub live_since: Seq,
     /// How each kind's screen has fared.
     fared: BTreeMap<KindName, Fared>,
 }
 
 impl Deploy {
-    /// Its modules were published in this session.
-    fn went_live(&mut self) {
+    /// Its modules were published in this session, at `seq`.
+    fn went_live(&mut self, seq: Seq) {
+        self.live_since = seq;
         self.fared = self.kinds.iter().map(|kind| (kind.clone(), Fared::Deployed)).collect();
     }
 
@@ -199,7 +202,7 @@ impl Deploys {
         if let Some(earlier) = again {
             self.roll_back_past(earlier);
             if let Some(deploy) = self.standing.get_mut(&earlier) {
-                deploy.went_live();
+                deploy.went_live(seq);
             }
             return;
         }
@@ -208,8 +211,8 @@ impl Deploys {
             self.live_kinds.insert(kind.clone(), seq);
         }
         let (commit, builds, modules, kinds) = (*commit, builds.clone(), modules.clone(), kinds.clone());
-        let mut deploy = Deploy { commit, builds, modules, kinds, fared: BTreeMap::new() };
-        deploy.went_live();
+        let mut deploy = Deploy { commit, builds, modules, kinds, live_since: seq, fared: BTreeMap::new() };
+        deploy.went_live(seq);
         self.standing.insert(seq, deploy);
     }
 

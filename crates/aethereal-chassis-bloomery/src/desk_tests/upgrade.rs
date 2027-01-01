@@ -139,7 +139,7 @@ fn stage_upgrade_rebuilding_stays_out_of_lens_strip_shows_quiet_titlebar_status_
     assert!(!rebuilding.show_stage_upgrade_card(), "Rebuilding state must not show the failure card");
     assert!(rebuilding.has_rebuilding_stages());
     assert_eq!(rebuilding.rebuilding_stages_count(), 1);
-    assert_eq!(rebuilding.rebuilding_stages_label().as_str(), "Rebuilding 1 stage…");
+    assert_eq!(rebuilding.upgrade_status_label().as_str(), "Rebuilding 1 stage…");
 
     if !harness.state(desk)?.projects_sidebar_open() {
         click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
@@ -158,7 +158,7 @@ fn stage_upgrade_rebuilding_stays_out_of_lens_strip_shows_quiet_titlebar_status_
     run(&mut harness, 4);
 
     assert_eq!(harness.state(desk)?.rebuilding_stages_count(), 2);
-    assert_eq!(harness.state(desk)?.rebuilding_stages_label().as_str(), "Rebuilding 2 stages…");
+    assert_eq!(harness.state(desk)?.upgrade_status_label().as_str(), "Rebuilding 2 stages…");
     let sumi_two_report = inspect(&mut harness, desk)?;
     assert_clean_audit(&sumi_two_report, "Sumi Titlebar + ProjectsSidebar with 2 rebuilding stages");
     assert_titlebar_rebuild_status_geometry(harness.state(desk)?, &sumi_two_report, "Rebuilding 2 stages…");
@@ -193,7 +193,7 @@ fn stage_upgrade_rebuilding_stays_out_of_lens_strip_shows_quiet_titlebar_status_
     harness.tell(bus, &StageUpgradeNotice { state: StageUpgradeState::Ready { stage: ARCADE_PROJECT } })?;
     run(&mut harness, 4);
     assert_eq!(harness.state(desk)?.rebuilding_stages_count(), 1);
-    assert_eq!(harness.state(desk)?.rebuilding_stages_label().as_str(), "Rebuilding 1 stage…");
+    assert_eq!(harness.state(desk)?.upgrade_status_label().as_str(), "Rebuilding 1 stage…");
 
     harness.tell(bus, &StageUpgradeNotice { state: StageUpgradeState::Ready { stage: RUNNER_PROJECT } })?;
     run(&mut harness, 4);
@@ -201,11 +201,40 @@ fn stage_upgrade_rebuilding_stays_out_of_lens_strip_shows_quiet_titlebar_status_
     let ready = harness.state(desk)?;
     assert!(!ready.has_rebuilding_stages(), "Ready notice must clear titlebar rebuilding status cleanly");
     assert!(!ready.has_stage_upgrades(), "Ready notice must clear tracked upgrades cleanly");
-    assert!(ready.rebuilding_stages_label().is_empty());
+    assert!(ready.upgrade_status_label().is_empty());
     assert!(
         ready.ui.laid(&DeskNode::Titlebar(TitlebarNode::StageRebuildStatus).path()).is_none(),
         "titlebar rebuilding status must disappear once all stages are Ready"
     );
+
+    Ok(())
+}
+
+#[test]
+fn guests_kept_over_an_upgrade_show_in_the_titlebar_of_a_desk_that_comes_after_the_notice() -> Result<(), Unheard> {
+    // Catches the notice lost as `Boot` sends it before Desk subscribes, shown as a fault, or outliving the update.
+    let mut harness = program_with_guests()?;
+    let bus = harness.root::<StageBus>();
+    let kept = |guests: &[&'static str]| StageUpgradeNotice {
+        state: StageUpgradeState::Kept { guests: guests.iter().copied().map(Str::from_static).collect() },
+    };
+    harness.tell(bus, &kept(&["pong"]))?;
+    let desk = desk_of(&mut harness)?;
+    run(&mut harness, 4);
+
+    assert_eq!(harness.state(desk)?.agent_notice, AgentConnectionNotice::Healthy);
+    let report = inspect(&mut harness, desk)?;
+    assert_clean_audit(&report, "Titlebar with one guest kept");
+    assert_titlebar_rebuild_status_geometry(harness.state(desk)?, &report, "Update available: pong");
+
+    harness.tell(bus, &kept(&["pong", "bloomery.sessions", "tree programs"]))?;
+    run(&mut harness, 4);
+    let report = inspect(&mut harness, desk)?;
+    assert_titlebar_rebuild_status_geometry(harness.state(desk)?, &report, "3 updates available");
+
+    harness.tell(bus, &kept(&[]))?;
+    run(&mut harness, 4);
+    assert!(!harness.state(desk)?.shows_upgrade_status(), "nothing is left to take");
 
     Ok(())
 }
