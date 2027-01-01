@@ -1,16 +1,59 @@
 //! Host-side implementation of [`TestControl`] and the internal `Library` module publisher root (ADR-0077).
 
-use super::RawEvidenceItem;
+use super::{RawCapturedFrame, RawEvidenceItem};
+use crate::control::PendingFrameRead;
 use crate::{
-    RecordEvidence, ReportFail, ReportPass, Scenario, ScenarioConfig, StartScenario, TestControl, TestControlConfig,
+    AdvanceFrames, FrameCapture, FramesAdvanced, ReadFrame, RecordEvidence, ReportFail, ReportPass, Scenario,
+    ScenarioConfig, StartScenario, TestControl, TestControlConfig,
 };
 use aethereal_actor::{
-    Answered, Beginning, Bytes, Ended, Fault, Given, Handle, How, Origin, Refused, Resource, Spawn, Turn, actor, path,
+    ActorRef, Answered, Beginning, Bytes, Ended, Fault, Given, Handle, How, Origin, Refused, Reply, Resource, Spawn,
+    Turn, actor, path,
 };
-use aethereal_data::{Bound, Plain, Str, text};
+use aethereal_data::{Bound, Digest, Plain, Str, text};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
+use aethereal_render::Renderer;
+use aethereal_render::capture_image;
+use aethereal_render::draw_list::{Area, DrawList, Entry};
+use aethereal_render::readback::{Pixels, ReadBack, Readable, Region};
+use aethereal_render::texture::TextureFormat;
+use aethereal_window::WindowId;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::vec;
 use std::vec::Vec;
+
+/// Explicit offscreen render attachment recorded inside [`VerdictSink`] (Rule 7: no `Option<WindowId>`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RenderTarget {
+    /// CPU-only child `Engine`; `ReadFrame` and `AdvanceFrames` report unavailable/failed immediately.
+    #[default]
+    Disabled,
+    /// Offscreen GPU child `Engine` rendering onto `window`.
+    Offscreen { window: WindowId, renderer: ActorRef<Renderer> },
+}
+
+/// Host-injected completion notification delivered to [`TestControl`] once an [`AdvanceFrames`] batch settles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.frames_stepped")]
+pub struct FramesStepped {
+    pub seq: u64,
+    pub frames_run: u32,
+}
+
+/// Ask context tracking an in-flight `Renderer::ReadBack` initiated by [`TestControl::read_frame`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.read_back_ctx")]
+pub struct ReadBackCtx {
+    pub seq: u64,
+}
+
+/// Pending `AdvanceFrames` request queued by [`TestControl`] for the stepping loop to pump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AdvanceRequest {
+    pub(crate) seq: u64,
+    pub(crate) count: u32,
+}
 
 /// Terminal verdict state observed by the host stepping loop after each step.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -24,16 +67,21 @@ pub enum VerdictState {
     Failed { reason: Str },
 }
 
-/// Verdict plus accumulated evidence recorded by [`TestControl`].
+/// Verdict, recorded evidence/frames, and pending render-cycle requests shared with the child `Engine` stepping loop.
 #[derive(Debug, Default)]
 pub struct VerdictRecord {
     pub state: VerdictState,
     pub evidence: Vec<RawEvidenceItem>,
+    pub frames: Vec<RawCapturedFrame>,
+    pub render_target: RenderTarget,
+    pub render_cycles_needed: u32,
+    pub pending_advances: VecDeque<AdvanceRequest>,
 }
 
-/// Shared verdict channel handed into [`TestControl`] and inspected between child `Engine` steps.
+/// Shared verdict and render-control channel handed into [`TestControl`] and inspected between child `Engine` steps.
 ///
-/// Its lock is its own, as the runner reads the verdict outside the child `Engine` between steps.
+/// Its lock is its own, as the runner reads verdict and frame-stepping requests outside the child `Engine` between
+/// steps.
 #[derive(Clone, Default)]
 pub struct VerdictSink {
     record: Arc<Mutex<VerdictRecord>>,
@@ -42,10 +90,16 @@ pub struct VerdictSink {
 impl Resource for VerdictSink {}
 
 impl VerdictSink {
-    /// Creates a fresh pending verdict sink.
+    /// Creates a fresh pending verdict sink configured for `render_target`.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(render_target: RenderTarget) -> Self {
+        Self { record: Arc::new(Mutex::new(VerdictRecord { render_target, ..VerdictRecord::default() })) }
+    }
+
+    /// Returns this child `Engine`'s render target mode.
+    #[must_use]
+    pub fn render_target(&self) -> RenderTarget {
+        self.locked().render_target
     }
 
     /// Records a pass verdict if no terminal verdict has been recorded yet.
@@ -69,18 +123,50 @@ impl VerdictSink {
         self.locked().evidence.push(RawEvidenceItem { label, bytes });
     }
 
+    /// Appends one labeled captured offscreen frame.
+    pub fn push_frame(&self, frame: RawCapturedFrame) {
+        self.locked().frames.push(frame);
+    }
+
+    /// Signals that at least one offscreen render cycle is needed to fulfill a queued `ReadFrame`.
+    pub fn request_render_cycle(&self) {
+        let mut record = self.locked();
+        record.render_cycles_needed = record.render_cycles_needed.saturating_add(1);
+    }
+
+    /// Consumes one pending `ReadFrame` render-cycle request if any are queued.
+    pub(crate) fn take_render_cycle_request(&self) -> bool {
+        let mut record = self.locked();
+        if record.render_cycles_needed == 0 {
+            return false;
+        }
+        record.render_cycles_needed -= 1;
+
+        true
+    }
+
+    /// Enqueues an `AdvanceFrames` batch to be pumped once the child `Engine` becomes idle.
+    pub(crate) fn request_advance_frames(&self, seq: u64, count: u32) {
+        self.locked().pending_advances.push_back(AdvanceRequest { seq, count });
+    }
+
+    /// Pops the next queued `AdvanceFrames` batch, if any.
+    pub(crate) fn pop_advance_request(&self) -> Option<AdvanceRequest> {
+        self.locked().pending_advances.pop_front()
+    }
+
     /// Returns whether a terminal verdict (`Passed` or `Failed`) has been recorded.
     #[must_use]
     pub fn is_decided(&self) -> bool {
         !matches!(self.locked().state, VerdictState::Pending)
     }
 
-    /// Clones the current verdict state and evidence snapshot.
+    /// Clones the current verdict state, evidence, and captured frames snapshot.
     #[must_use]
-    pub fn snapshot(&self) -> (VerdictState, Vec<RawEvidenceItem>) {
+    pub fn snapshot(&self) -> (VerdictState, Vec<RawEvidenceItem>, Vec<RawCapturedFrame>) {
         let record = self.locked();
 
-        (record.state.clone(), record.evidence.clone())
+        (record.state.clone(), record.evidence.clone(), record.frames.clone())
     }
 
     /// Locks the verdict record, recovering cleanly if a prior holder panicked.
@@ -90,9 +176,12 @@ impl VerdictSink {
 }
 
 impl TestControl {
-    /// Spawns the target scenario actor beneath `TestControl`, watches it, and sends [`StartScenario`].
+    /// Spawns the target scenario actor beneath `TestControl`, watches it, registers it on `TestControl`'s draw list
+    /// when offscreen GPU rendering is enabled, and sends [`StartScenario`].
     pub(crate) fn handle_begin(config: TestControlConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let mut sink = turn.take(config.sink)?;
+        let frame_events = turn.take(config.frame_events)?;
+        let render_target = turn.open(&mut sink)?.render_target();
         let config_bytes: Vec<u8> = match &config.scenario_config {
             ScenarioConfig::Empty => Vec::new(),
             ScenarioConfig::Bytes(blob) => turn.read(blob).to_vec(),
@@ -106,6 +195,11 @@ impl TestControl {
         match spawned {
             Ok(scenario) => {
                 turn.watch(scenario);
+                if let RenderTarget::Offscreen { renderer, .. } = render_target {
+                    turn.to(renderer).send(&DrawList {
+                        entries: vec![Entry::call_named(&config.scenario_kind, &(), Area::WINDOW)],
+                    })?;
+                }
                 turn.to(scenario).send(&StartScenario)?;
             }
             Err(refused) => {
@@ -114,7 +208,7 @@ impl TestControl {
             }
         }
 
-        Ok(Self { sink })
+        Ok(Self { sink, frame_events, next_seq: 1, pending_reads: BTreeMap::new(), pending_advances: BTreeMap::new() })
     }
 
     /// Records [`ReportPass`].
@@ -143,6 +237,152 @@ impl TestControl {
         Ok(())
     }
 
+    /// Requests an offscreen rendered frame readback from `Renderer` and schedules a render cycle on the stepping loop.
+    pub(crate) fn handle_read_frame(
+        &mut self,
+        request: ReadFrame,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<FrameCapture>, Fault> {
+        let (window, renderer) = match turn.open(&mut self.sink)?.render_target() {
+            RenderTarget::Disabled => {
+                return Ok(Reply::Now(FrameCapture::Failed {
+                    reason: Str::from_static("Render capability was not requested for this environment"),
+                }));
+            }
+            RenderTarget::Offscreen { window, renderer } => (window, renderer),
+        };
+
+        let seq = self.allocate_seq();
+        let (held, later) = turn.hold();
+        self.pending_reads.insert(seq, PendingFrameRead { held, label: request.label });
+        turn.to(renderer).ask(&ReadBack { of: Readable::NextFrame(window) }, &ReadBackCtx { seq })?;
+        turn.open(&mut self.sink)?.request_render_cycle();
+
+        Ok(Reply::Later(later))
+    }
+
+    /// Requests `request.count` deterministic `(Tick, Prepare, Render)` cycles from the host stepping loop.
+    pub(crate) fn handle_advance_frames(
+        &mut self,
+        request: AdvanceFrames,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<FramesAdvanced>, Fault> {
+        if matches!(turn.open(&mut self.sink)?.render_target(), RenderTarget::Disabled) {
+            return Ok(Reply::Now(FramesAdvanced::Unavailable {
+                reason: Str::from_static("Render capability was not requested for this environment"),
+            }));
+        }
+
+        let count = request.count.max(1);
+        let seq = self.allocate_seq();
+        let (held, later) = turn.hold();
+        self.pending_advances.insert(seq, held);
+        turn.open(&mut self.sink)?.request_advance_frames(seq, count);
+
+        Ok(Reply::Later(later))
+    }
+
+    /// Completes a pending [`AdvanceFrames`] ask once the host stepping loop finishes pumping the requested cycles.
+    pub(crate) fn handle_frames_stepped(
+        &mut self,
+        stepped: FramesStepped,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Some(held) = self.pending_advances.remove(&stepped.seq) {
+            turn.answer(held, &FramesAdvanced::Advanced { frames_run: stepped.frames_run })?;
+        }
+
+        Ok(())
+    }
+
+    /// Encodes `Renderer`'s RGBA8 pixel readback into PNG via `aethereal_render::capture_image`, hashes raw RGBA8
+    /// pixels with BLAKE3, records labeled frames on [`VerdictSink`], and answers the caller's [`ReadFrame`].
+    pub(crate) fn handle_pixels(
+        &mut self,
+        answered: Answered<Pixels>,
+        ctx: ReadBackCtx,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(PendingFrameRead { held, label }) = self.pending_reads.remove(&ctx.seq) else {
+            return Ok(());
+        };
+        let (width_pixels, height_pixels, format, pixels) = match answered {
+            Answered::Yes(Pixels::Read { width, height, format, pixels }) => (width, height, format, pixels),
+            Answered::Yes(Pixels::Refused(why)) => {
+                turn.answer(held, &FrameCapture::Failed { reason: text!("renderer refused frame readback: {why:?}") })?;
+                return Ok(());
+            }
+            Answered::No(why) => {
+                turn.answer(
+                    held,
+                    &FrameCapture::Failed { reason: text!("renderer did not answer ReadBack: {why:?}") },
+                )?;
+                return Ok(());
+            }
+        };
+
+        if !matches!(format, TextureFormat::Rgba8 | TextureFormat::Rgba8Srgb) {
+            turn.answer(
+                held,
+                &FrameCapture::Failed {
+                    reason: text!("unsupported offscreen frame format for PNG capture: {format:?}"),
+                },
+            )?;
+            return Ok(());
+        }
+
+        let expected_bytes = usize::try_from(width_pixels)
+            .ok()
+            .and_then(|width| usize::try_from(height_pixels).ok().and_then(|height| width.checked_mul(height)))
+            .and_then(|pixels_count| pixels_count.checked_mul(4));
+        let rgba = turn.read(&pixels);
+        if expected_bytes != Some(rgba.len()) {
+            turn.answer(
+                held,
+                &FrameCapture::Failed {
+                    reason: text!(
+                        "captured pixel buffer length {} did not match {width_pixels}x{height_pixels} RGBA8",
+                        rgba.len()
+                    ),
+                },
+            )?;
+            return Ok(());
+        }
+
+        let rgba_digest = Digest::of(rgba);
+        let region = Region { x: 0, y: 0, width: width_pixels, height: height_pixels };
+        let rgb = capture_image::cut(rgba, width_pixels, region);
+        let png_bytes = match capture_image::png(&rgb, width_pixels, height_pixels, Vec::new()) {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                turn.answer(held, &FrameCapture::Failed { reason: text!("PNG encoding failed: {err}") })?;
+                return Ok(());
+            }
+        };
+
+        if !label.as_str().is_empty() {
+            turn.open(&mut self.sink)?.push_frame(RawCapturedFrame {
+                label,
+                width_pixels,
+                height_pixels,
+                png: png_bytes.clone(),
+                rgba_digest,
+            });
+        }
+
+        let Ok(png_blob) = turn.put(png_bytes) else {
+            turn.answer(
+                held,
+                &FrameCapture::Failed { reason: Str::from_static("child engine had no blob room for captured PNG") },
+            )?;
+            return Ok(());
+        };
+
+        turn.answer(held, &FrameCapture::Captured { width_pixels, height_pixels, png: png_blob, rgba_digest })?;
+
+        Ok(())
+    }
+
     /// Records failure if the watched scenario actor crashed or was terminated before reporting a verdict.
     pub(crate) fn handle_scenario_ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match ended.how() {
@@ -157,6 +397,14 @@ impl TestControl {
         }
 
         Ok(())
+    }
+
+    /// Allocates the next monotonic request sequence number.
+    fn allocate_seq(&mut self) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+
+        seq
     }
 }
 

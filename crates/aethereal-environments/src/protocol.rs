@@ -3,7 +3,7 @@
 
 use crate::{EnvironmentId, EnvironmentOutcome, EnvironmentSpec};
 use aethereal_actor::{Bytes, protocol};
-use aethereal_data::{Bound, Plain, Str};
+use aethereal_data::{Bound, Digest, Plain, Str};
 use alloc::vec::Vec;
 
 /// Sent by [`TestControl`](crate::TestControl) to the spawned guest scenario actor immediately after spawn so the
@@ -42,8 +42,80 @@ pub struct RecordEvidence {
     pub bytes: Bytes,
 }
 
+/// Request sent by a scenario actor to [`TestControl`](crate::TestControl) asking to render an offscreen frame, read
+/// back its RGBA8 pixels from the GPU, encode PNG bytes, and return a deterministic RGBA digest (ADR-0077 Phase B).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.read_frame")]
+pub struct ReadFrame {
+    /// Optional-free label naming this captured screenshot; when non-empty, the captured frame is also recorded onto
+    /// [`EnvironmentOutcome`](crate::EnvironmentOutcome)'s `frames` list.
+    pub label: Str,
+}
+
+impl ReadFrame {
+    /// Creates a labeled [`ReadFrame`] request.
+    #[must_use]
+    pub const fn labeled(label: Str) -> Self {
+        Self { label }
+    }
+}
+
+/// Answer returned by [`TestControl`](crate::TestControl) for [`ReadFrame`] (ADR-0077 Phase B).
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.env.frame_capture")]
+pub enum FrameCapture {
+    /// Offscreen frame rendered, read back, and encoded cleanly.
+    Captured {
+        /// Captured framebuffer width in pixels.
+        width_pixels: u32,
+        /// Captured framebuffer height in pixels.
+        height_pixels: u32,
+        /// Encoded PNG image bytes stored in a zero-copy engine blob (ADR-0042).
+        png: Bytes,
+        /// Deterministic BLAKE3 digest of the raw tightly-packed RGBA8 pixel bytes.
+        rgba_digest: Digest,
+    },
+    /// Frame capture failed (for example, `CapabilitySpec::Render` was not requested or readback was refused).
+    Failed {
+        /// Diagnostic failure reason.
+        reason: Str,
+    },
+}
+
+/// Request sent by a scenario actor to [`TestControl`](crate::TestControl) asking the child `Engine` to step `count`
+/// deterministic `(Tick, Prepare, Render)` cycles (for example, to settle UI layout or GPU pipelines before inspection
+/// or frame capture) (ADR-0077 Phase B).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.advance_frames")]
+pub struct AdvanceFrames {
+    /// Number of 60 Hz frame cycles to step (`0` is treated as `1`).
+    pub count: u32,
+}
+
+/// Answer returned by [`TestControl`](crate::TestControl) for [`AdvanceFrames`] (ADR-0077 Phase B).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.frames_advanced")]
+pub enum FramesAdvanced {
+    /// Completed the requested cycles.
+    Advanced {
+        /// Total cycles executed for this request.
+        frames_run: u32,
+    },
+    /// `CapabilitySpec::Render` was not enabled for this child environment.
+    Unavailable {
+        /// Diagnostic reason.
+        reason: Str,
+    },
+}
+
 /// Protocol spoken to [`TestControl`](crate::TestControl) inside every child environment (ADR-0077).
-#[protocol(ReportPass, ReportFail, RecordEvidence)]
+#[protocol(
+    ReportPass,
+    ReportFail,
+    RecordEvidence,
+    ReadFrame(answers = FrameCapture),
+    AdvanceFrames(answers = FramesAdvanced),
+)]
 pub struct TestControlProtocol;
 
 /// Request sent to [`Environments`](crate::Environments) asking it to execute one sandboxed child environment.

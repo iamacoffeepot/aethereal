@@ -2,7 +2,7 @@
 //! answered as an image.
 
 pub mod encode;
-pub mod image;
+pub use crate::host::image;
 #[cfg(test)]
 mod pacer_tests;
 #[cfg(test)]

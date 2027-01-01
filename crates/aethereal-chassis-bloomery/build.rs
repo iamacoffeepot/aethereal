@@ -203,6 +203,9 @@ fn build_driver_test_guests() {
         "../aethereal-data/src",
         "../aethereal-environments/src",
         "../aethereal-files/src",
+        "../aethereal-render/src",
+        "../aethereal-ui/src",
+        "../aethereal-window/src",
     ];
     if let Some(module) = aethereal_guest_build::build_crate(
         "guests/env-scenario/Cargo.toml",

@@ -573,6 +573,7 @@ dependencies = [
  "flate2",
  "libc",
  "mimalloc",
+ "png",
  "pollster",
  "rcgen",
  "rusqlite",
@@ -725,8 +726,13 @@ dependencies = [
  "aethereal-guest-build",
  "aethereal-guest-environments-sample",
  "aethereal-library",
+ "aethereal-pace",
+ "aethereal-render",
  "aethereal-substrate",
+ "aethereal-window",
+ "png",
  "pollster",
+ "wgpu",
 ]
 
 [[package]]
@@ -784,6 +790,8 @@ dependencies = [
  "aethereal-data",
  "aethereal-environments",
  "aethereal-files",
+ "aethereal-render",
+ "aethereal-ui",
 ]
 
 [[package]]
@@ -795,6 +803,8 @@ dependencies = [
  "aethereal-data",
  "aethereal-environments",
  "aethereal-files",
+ "aethereal-render",
+ "aethereal-window",
 ]
 
 [[package]]
@@ -6299,6 +6309,7 @@ version = "0.1.0"
 dependencies = [
  "aethereal-actor",
  "aethereal-bloomery-build",
+ "aethereal-bloomery-journal",
  "aethereal-bloomery-tree",
  "aethereal-data",
  "aethereal-files",

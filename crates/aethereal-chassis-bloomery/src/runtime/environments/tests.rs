@@ -2,8 +2,8 @@
 //! `BloomeryJournalOverlay` over `OverlayVault`, capability gate, and fair scheduling).
 
 use super::{
-    BLOOMERY_JOURNAL_OVERLAY_KIND, BLOOMERY_TREE_OVERLAY_KIND, JournalOverlayMode, TreeOverlayParams,
-    bloomery_child_journal_settings, bloomery_cpu_environment_host,
+    BLOOMERY_JOURNAL_OVERLAY_KIND, BLOOMERY_SCREENS_KIND, BLOOMERY_TREE_OVERLAY_KIND, JournalOverlayMode,
+    TreeOverlayParams, bloomery_child_journal_settings, bloomery_cpu_environment_host, bloomery_gpu_environment_host,
 };
 use aethereal_actor::{ActorRef, Answered, Fault, Guests, Table, Turn, actor, path};
 use aethereal_bloomery_journal::memory::Memory;
@@ -13,17 +13,20 @@ use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{ActorPath, Bound, FilePath, Kind, KindName, Plain, Str, text, to_bytes};
 use aethereal_environments::{
     CapabilityList, ClockMode, EnvironmentHost, EnvironmentOutcome, EnvironmentResult, EnvironmentSpec, Environments,
-    EnvironmentsConfig, FilesAccess, ListCapabilities, MissingCapabilityPolicy, ModuleSource, OverlayPersistence,
-    RawCapabilitySpec, RawEnvironmentOutcome, RawEnvironmentSpec, RawFilesCapability, RawModuleSource, RawOverlayDiff,
-    RawSeededFile, RunEnvironment, StepBudget, StoppedClock,
+    EnvironmentsConfig, FilesAccess, ListCapabilities, MAX_ENV_DIMENSION_PIXELS, MissingCapabilityPolicy, ModuleSource,
+    OverlayPersistence, RawCapabilitySpec, RawEnvironmentOutcome, RawEnvironmentSpec, RawFilesCapability,
+    RawModuleSource, RawOverlayDiff, RawSeededFile, RenderMode, RunEnvironment, StepBudget, StoppedClock,
 };
 use aethereal_guest_env_scenario::{
     BloomeryTreeAndJournalScenario, ChildNote, IdleScenario, QuickFailScenario, QuickPassScenario,
-    ReadOnlyTreeScenario, SpinScenario,
+    ReadOnlyTreeScenario, SpinScenario, UiVerificationScenario,
 };
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, InlineBlocking, Unbuilt};
 use std::collections::BTreeMap;
+use std::env;
+use std::ffi::OsStr;
+use std::io::Cursor;
 use std::sync::Arc;
 
 /// Compiled Bloomery scenario WASM guest module.
@@ -249,7 +252,7 @@ impl Bootstrap<BloomeryEnvDesk> for Environments {
         let (parent, _) = seed_parent_vault();
         let host = bloomery_host(parent);
         let given = cx.hand(host);
-        cx.begin(&(), EnvironmentsConfig { host: given, max_concurrent_cpu: 2 })?;
+        cx.begin(&(), EnvironmentsConfig { host: given, max_concurrent_cpu: 2, max_concurrent_gpu: 1 })?;
 
         Ok(())
     }
@@ -302,4 +305,151 @@ fn bloomery_environments_root_lists_bloomery_providers_and_serves_concurrent_cal
     assert_eq!(t2, vec![10, 20]);
 
     Ok(())
+}
+
+/// Opens a primary GPU adapter honoring `AETHEREAL_REQUIRE_GPU=1` (matching `aethereal-render::host::test_gpu`).
+fn open_bloomery_test_gpu(purpose: &str) -> Option<(wgpu::Device, wgpu::Queue)> {
+    let required =
+        env::var_os("AETHEREAL_REQUIRE_GPU").as_deref().is_some_and(|raw| !raw.is_empty() && raw != OsStr::new("0"));
+    let mut described = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    described.backends &= wgpu::Backends::PRIMARY;
+    let instance = wgpu::Instance::new(described);
+    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
+        Ok(adapter) => adapter,
+        Err(why) => {
+            assert!(!required, "AETHEREAL_REQUIRE_GPU is set, but no GPU adapter opened ({purpose}): {why}");
+            return None;
+        }
+    };
+    let limits = aethereal_render::Gpu::limits(&adapter.limits());
+    let descriptor = wgpu::DeviceDescriptor { required_limits: limits, ..wgpu::DeviceDescriptor::default() };
+    match pollster::block_on(adapter.request_device(&descriptor)) {
+        Ok(pair) => Some(pair),
+        Err(why) => {
+            assert!(!required, "AETHEREAL_REQUIRE_GPU is set, but device request failed ({purpose}): {why}");
+            None
+        }
+    }
+}
+
+/// Decodes PNG bytes into `(width, height, rgb_bytes)`.
+fn decode_png_rgb(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+    let decoder = png::Decoder::new(Cursor::new(bytes));
+    let mut reader = decoder.read_info().expect("valid PNG header");
+    let mut buf = vec![0u8; reader.output_buffer_size().expect("PNG output size")];
+    let info = reader.next_frame(&mut buf).expect("decode PNG pixels");
+    buf.truncate(info.buffer_size());
+
+    (info.width, info.height, buf)
+}
+
+#[test]
+fn bloomery_cpu_host_and_screens_provider_enforce_render_capability_gates() {
+    // Catches CPU-only Bloomery host accepting `Render(Offscreen)`, broken `Fail`/`Skip` policy for missing GPU, or
+    // `BloomeryScreensProvider` failing silently when `Render` or `Library` was omitted.
+    let (parent, _) = seed_parent_vault();
+    let cpu_host = bloomery_host(Arc::clone(&parent) as Arc<dyn Vault>);
+    assert!(!cpu_host.list_capabilities().contains(&Str::from_static("render")));
+
+    let missing_fail = RawEnvironmentSpec::new(QuickPassScenario::NAME)
+        .with_module(RawModuleSource::Inline(ENV_SCENARIO_WASM.to_vec()))
+        .with_capability(RawCapabilitySpec::Render(RenderMode::Offscreen { width_pixels: 128, height_pixels: 128 }))
+        .with_missing_capability(MissingCapabilityPolicy::Fail);
+    assert!(matches!(cpu_host.run_sync(&missing_fail), RawEnvironmentOutcome::Failed { steps_run: 0, .. }));
+
+    let missing_skip = RawEnvironmentSpec::new(QuickPassScenario::NAME)
+        .with_module(RawModuleSource::Inline(ENV_SCENARIO_WASM.to_vec()))
+        .with_capability(RawCapabilitySpec::Render(RenderMode::Offscreen { width_pixels: 128, height_pixels: 128 }))
+        .with_missing_capability(MissingCapabilityPolicy::Skip);
+    assert!(matches!(cpu_host.run_sync(&missing_skip), RawEnvironmentOutcome::Skipped { .. }));
+
+    let bad_dims = RawEnvironmentSpec::new(QuickPassScenario::NAME)
+        .with_module(RawModuleSource::Inline(ENV_SCENARIO_WASM.to_vec()))
+        .with_capability(RawCapabilitySpec::Render(RenderMode::Offscreen {
+            width_pixels: MAX_ENV_DIMENSION_PIXELS + 1,
+            height_pixels: 64,
+        }));
+    assert!(matches!(cpu_host.run_sync(&bad_dims), RawEnvironmentOutcome::Failed { steps_run: 0, .. }));
+
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let gpu_host = bloomery_gpu_environment_host(
+        shared_guests(),
+        Arc::new(StoppedClock),
+        parent,
+        bloomery_child_journal_settings(),
+        device,
+        queue,
+    );
+    assert!(gpu_host.list_capabilities().contains(&Str::from_static("render")));
+    assert!(gpu_host.list_capabilities().contains(&Str::copy_str(BLOOMERY_SCREENS_KIND.as_str())));
+
+    let screens_without_render = RawEnvironmentSpec::new(QuickPassScenario::NAME)
+        .with_module(RawModuleSource::Inline(ENV_SCENARIO_WASM.to_vec()))
+        .with_capability(RawCapabilitySpec::Library)
+        .with_capability(RawCapabilitySpec::Custom { kind: BLOOMERY_SCREENS_KIND, config: Vec::new() });
+    assert!(matches!(gpu_host.run_sync(&screens_without_render), RawEnvironmentOutcome::Failed { steps_run: 0, .. }));
+
+    let screens_without_library = RawEnvironmentSpec::new(QuickPassScenario::NAME)
+        .with_module(RawModuleSource::Inline(ENV_SCENARIO_WASM.to_vec()))
+        .with_capability(RawCapabilitySpec::Render(RenderMode::Offscreen { width_pixels: 64, height_pixels: 64 }))
+        .with_capability(RawCapabilitySpec::Custom { kind: BLOOMERY_SCREENS_KIND, config: Vec::new() });
+    assert!(matches!(gpu_host.run_sync(&screens_without_library), RawEnvironmentOutcome::Failed { steps_run: 0, .. }));
+}
+
+#[test]
+fn bloomery_gpu_ui_verification_pins_drives_inspects_and_captures_deterministic_pngs() {
+    // Catches broken shared-GPU `Screens` wiring inside a child Engine, missing `Screens` draw-root registration,
+    // broken `InspectBoardScreen` / `DriveBoardScreen` from a compiled WASM scenario, blank offscreen PNGs, or
+    // non-deterministic `rgba_digest` across repeated isolated child Engine runs.
+    let Some((device, queue)) = open_bloomery_test_gpu("bloomery environments UI verification test") else {
+        return;
+    };
+    let (parent, _) = seed_parent_vault();
+    let host = bloomery_gpu_environment_host(
+        shared_guests(),
+        Arc::new(StoppedClock),
+        parent,
+        bloomery_child_journal_settings(),
+        device,
+        queue,
+    );
+
+    let spec = RawEnvironmentSpec::new(UiVerificationScenario::NAME)
+        .with_module(RawModuleSource::Inline(ENV_SCENARIO_WASM.to_vec()))
+        .with_capability(RawCapabilitySpec::Library)
+        .with_capability(RawCapabilitySpec::Render(RenderMode::Offscreen { width_pixels: 320, height_pixels: 200 }))
+        .with_capability(RawCapabilitySpec::Custom { kind: BLOOMERY_SCREENS_KIND, config: Vec::new() });
+
+    let run_once = || match host.run_sync(&spec) {
+        RawEnvironmentOutcome::Passed { summary, frames, .. } => {
+            assert_eq!(summary, text!("ui screen pinned, driven, inspected, and captured"));
+            assert_eq!(frames.len(), 2, "expected before-click and after-click captured PNG frames");
+            assert_eq!(frames[0].label, text!("before-click"));
+            assert_eq!(frames[1].label, text!("after-click"));
+            assert_ne!(
+                frames[0].rgba_digest, frames[1].rgba_digest,
+                "rendered PNG digest must change after clicking Increment"
+            );
+
+            for frame in &frames {
+                assert_eq!((frame.width_pixels, frame.height_pixels), (320, 200));
+                let (w, h, rgb) = decode_png_rgb(&frame.png);
+                assert_eq!((w, h), (320, 200));
+                assert!(rgb.iter().any(|&channel| channel > 0), "captured UI PNG `{}` must not be blank", frame.label);
+                let first_pixel = &rgb[0..3];
+                assert!(
+                    rgb.chunks_exact(3).any(|px| px != first_pixel),
+                    "captured UI PNG `{}` should render distinct background, button, and text pixels",
+                    frame.label
+                );
+            }
+
+            (frames[0].rgba_digest, frames[1].rgba_digest)
+        }
+        other => panic!("expected Passed with captured UI frames, got {other:?}"),
+    };
+
+    let first_pair = run_once();
+    let second_pair = run_once();
+    assert_eq!(first_pair, second_pair, "repeated isolated UI verification runs must produce identical rgba_digests");
 }

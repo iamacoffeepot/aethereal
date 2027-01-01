@@ -8,9 +8,9 @@
 //! or substrate runtime.
 //!
 //! With the `host` feature enabled (default), the [`host`] module supplies [`EnvironmentHost`],
-//! [`EnvironmentHostBuilder`], [`CapabilityProvider`], [`HostMountProvider`], [`OverlayMount`], single-threaded child
-//! `Engine` execution over [`RawEnvironmentSpec`] / [`RawEnvironmentOutcome`], and the fair-scheduled [`Environments`]
-//! root actor.
+//! [`EnvironmentHostBuilder`], [`SharedGpu`], [`CapabilityProvider`], [`HostMountProvider`], [`OverlayMount`],
+//! single-threaded child `Engine` execution (CPU and offscreen GPU) over [`RawEnvironmentSpec`] /
+//! [`RawEnvironmentOutcome`], and the split CPU/GPU fair-scheduled [`Environments`] root actor.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -31,16 +31,18 @@ pub use control::{TestControl, TestControlConfig};
 pub use host::{
     CapabilityProvider, ChildEngineBuilder, EnvironmentHost, EnvironmentHostBuilder, EnvironmentRunnerConfig,
     HostMountProvider, ModuleResolver, OverlayMount, OverlayMountConfig, OverlayTracker, ProviderError,
-    RawCapabilitySpec, RawEnvironmentOutcome, RawEnvironmentSpec, RawEvidenceItem, RawFilesCapability, RawModuleSource,
-    RawOverlayDiff, RawSeededFile, SeededMount, StoppedClock,
+    RawCapabilitySpec, RawCapturedFrame, RawEnvironmentOutcome, RawEnvironmentSpec, RawEvidenceItem,
+    RawFilesCapability, RawModuleSource, RawOverlayDiff, RawSeededFile, SeededMount, SharedGpu, StoppedClock,
 };
 pub use protocol::{
-    CapabilityList, EnvironmentResult, EnvironmentsProtocol, ListCapabilities, RecordEvidence, ReportFail, ReportPass,
-    RunEnvironment, Scenario, StartScenario, TestControlProtocol,
+    AdvanceFrames, CapabilityList, EnvironmentResult, EnvironmentsProtocol, FrameCapture, FramesAdvanced,
+    ListCapabilities, ReadFrame, RecordEvidence, ReportFail, ReportPass, RunEnvironment, Scenario, StartScenario,
+    TestControlProtocol,
 };
-pub use root::{Environments, EnvironmentsConfig};
+pub use root::{Environments, EnvironmentsConfig, RunLane};
 pub use spec::{
-    CapabilitySpec, ClockMode, DEFAULT_MAX_CONCURRENT_CPU, DEFAULT_MAX_STEPS, DEFAULT_TIMEOUT_MILLIS, EnvironmentId,
-    EnvironmentOutcome, EnvironmentSpec, EvidenceItem, FilesAccess, FilesCapability, MissingCapabilityPolicy,
-    ModuleSource, NoConfig, OverlayDiff, OverlayPersistence, ScenarioConfig, SeededFile, StepBudget,
+    CapabilitySpec, CapturedFrame, ClockMode, DEFAULT_MAX_CONCURRENT_CPU, DEFAULT_MAX_CONCURRENT_GPU,
+    DEFAULT_MAX_STEPS, DEFAULT_TIMEOUT_MILLIS, EnvironmentId, EnvironmentOutcome, EnvironmentSpec, EvidenceItem,
+    FilesAccess, FilesCapability, MAX_ENV_DIMENSION_PIXELS, MissingCapabilityPolicy, ModuleSource, NoConfig,
+    OverlayDiff, OverlayPersistence, RenderMode, ScenarioConfig, SeededFile, StepBudget,
 };

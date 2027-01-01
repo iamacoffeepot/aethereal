@@ -1,11 +1,11 @@
 //! `Screens` (ADR-0054, ADR-0056, ADR-0059): a root on the program's first window that pins published guest
-//! screens in layered draw order, and its tools, `pin_screen`, `unpin_screen`, `reorder_screen`, `list_screens`, `inspect_screen`, and `drive_screen`.
+//! screens in layered draw order, and its tools, `pin_screen`, `unpin_screen`, `reorder_screen`, `list_screens`,
+//! `inspect_screen`, and `drive_screen`.
 //!
-//! What it is asked and answers, and each of its tools' spec, is plain data built with no feature; the board and its
-//! tools' worker are the `board` feature's.
+//! What it is asked and answers, its addressable [`Screens`] marker (`run(with = "board")`), and each of its tools'
+//! specs are built without `board`; the live board actor runtime and tools worker are the `board` feature's.
 
 mod kinds;
-#[cfg(feature = "board")]
 mod screens;
 
 pub use kinds::{
@@ -13,7 +13,5 @@ pub use kinds::{
     InspectBoardScreen, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
 };
 #[cfg(feature = "board")]
-pub use screens::{
-    BoardDriving, BoardInspecting, BoardPinFilter, DefaultPins, DefaultSpec, Defaulting, Screens, ScreensConfig,
-    ScreensTools, ScreensToolsConfig, SetActiveBoardPin, SetBoardViewport,
-};
+pub use screens::{BoardDriving, BoardInspecting, Defaulting, ScreensConfig, ScreensTools, ScreensToolsConfig};
+pub use screens::{BoardPinFilter, DefaultPins, DefaultSpec, Screens, SetActiveBoardPin, SetBoardViewport};

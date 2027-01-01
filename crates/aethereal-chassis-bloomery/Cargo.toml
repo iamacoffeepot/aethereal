@@ -86,6 +86,7 @@ aethereal-tools = { path = "../aethereal-tools" }
 aethereal-ui = { path = "../aethereal-ui", features = ["board"] }
 aethereal-wasi = { path = "../aethereal-wasi" }
 pollster = { workspace = true }
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl"] }
 aethereal-window = { path = "../aethereal-window", features = ["tools"] }
 # Sabi's release artifacts are gzipped; a seed unpacks them, bounded, over the pure-Rust backend (ADR-0071).
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
@@ -109,6 +110,7 @@ aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features 
 aethereal-secrets = { path = "../aethereal-secrets", features = ["memory"] }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 aethereal-tls = { path = "../aethereal-tls", features = ["scripted"] }
+png = { version = "=0.18.1" }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "noop"] }
 # The build's tests write their stand-in Sabi programs as text (ADR-0071).
 wat = "1"

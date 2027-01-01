@@ -1,13 +1,24 @@
 //! Real WASM guest scenarios verifying Bloomery's ADR-0077 CPU capability providers (`BloomeryTreeOverlay` +
 //! `BloomeryJournalOverlay` over `OverlayVault`).
 
-use aethereal_actor::{Answered, Fault, Portability, Turn, Upgrade, Upgrades, actor, path};
+use aethereal_actor::{
+    Answered, Anywhere, Beginning, Fault, Portability, Turn, Upgrade, Upgrades, actor, path, path_as,
+};
 use aethereal_bloomery_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, ReadEntries, Seq,
 };
-use aethereal_data::{Budget, FilePath, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_environments::{NoConfig, ReportFail, ReportPass, StartScenario, TestControl};
+use aethereal_data::{Bound, Budget, Digest, FilePath, Kind, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_environments::{
+    AdvanceFrames, FrameCapture, FramesAdvanced, NoConfig, ReadFrame, ReportFail, ReportPass, StartScenario,
+    TestControl,
+};
 use aethereal_files::{FileRead, FileWritten, Files, Mount, ReadFile, WriteFile, Writes};
+use aethereal_render::pass::Interface;
+use aethereal_ui::prelude::*;
+use aethereal_ui::{
+    BoardControl, BoardDriveReply, BoardInspectReply, BoardReply, Controls, DriveBoardScreen, InspectBoardScreen,
+    PinConfig, PinLayer, PinName, PinScreen, SandboxAction, Screen, Screens, Target, Unpin,
+};
 
 /// Test event appended into the child `Journal` (`OverlayVault`) by [`BloomeryTreeAndJournalScenario`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -372,6 +383,284 @@ impl Upgrades for IdleScenario {
     }
 }
 
+/// Real compiled WASM UI widget screen pinned inside an isolated child `Engine` for Phase B verification (ADR-0077).
+#[derive(Bound, Portability)]
+#[kind(name = "bloomery.env.test.counter_screen")]
+pub struct CounterTestScreen {
+    count: u32,
+    ui: Screen,
+}
+
+aethereal_ui::style! {
+    counter_root { padding: 16, gap: 12, background: rgb(24, 32, 48) }
+    counter_btn { padding: 12, background: rgb(46, 134, 222) }
+    counter_label { font_size: 16, colour: "#f0f4ff" }
+}
+
+aethereal_ui::view! { CounterTestScreen, ui,
+    Column { style: counter_root,
+        Text { style: counter_label, "count: {self.count}" }
+        Button { style: counter_btn, click => self.increment(),
+            Text { style: counter_label, "Increment" }
+        }
+    }
+}
+
+impl Controls for CounterTestScreen {}
+
+#[aethereal_ui::events]
+impl CounterTestScreen {
+    fn increment(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.count = self.count.saturating_add(1);
+
+        Ok(())
+    }
+}
+
+#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen))]
+impl CounterTestScreen {
+    fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let target = Target::of::<Interface>(config.frame);
+        let ui = Screen::begin(target, config.viewport, turn)?;
+
+        Ok(Self { count: 0, ui })
+    }
+
+    #[tell]
+    fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+
+        Ok(())
+    }
+}
+
+impl Upgrades for CounterTestScreen {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}
+
+/// Ask context tracking the end-to-end UI verification flow inside [`UiVerificationScenario`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.env.test.ui_verify_ctx")]
+pub enum UiVerifyCtx {
+    Pin,
+    WarmupFrames,
+    InspectBefore,
+    CaptureBefore,
+    DriveClick,
+    RedrawFrames,
+    InspectAfter,
+    CaptureAfter,
+}
+
+/// Captured baseline digest state inside [`UiVerificationScenario`] (Rule 7: explicit enum, no `Option`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.env.test.baseline_digest")]
+pub enum BaselineDigest {
+    #[default]
+    Pending,
+    Captured(Digest),
+}
+
+/// Stored increment button path state inside [`UiVerificationScenario`] (Rule 7: explicit enum, no `Option`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.env.test.target_button")]
+pub enum TargetButton {
+    #[default]
+    Pending,
+    Found(Str),
+}
+
+/// End-to-end WASM UI verification scenario: pins [`CounterTestScreen`] on `Screens`, settles layout frames, inspects
+/// the widget tree, captures a baseline PNG via `ReadFrame`, clicks `"Increment"` via `DriveBoardScreen`, inspects the
+/// updated count, captures a second PNG via `ReadFrame`, and verifies the rendered RGBA digest changed (ADR-0077 Phase B).
+#[derive(Debug, Default, Plain, Portability)]
+#[kind(name = "bloomery.env.test.ui_verification")]
+pub struct UiVerificationScenario {
+    button: TargetButton,
+    before_digest: BaselineDigest,
+}
+
+#[actor(parent = TestControl, depends(Screens as BoardControl))]
+impl UiVerificationScenario {
+    fn begin(_: NoConfig) -> Result<Self, Fault> {
+        Ok(Self::default())
+    }
+
+    #[tell]
+    fn start(&mut self, _: StartScenario, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path_as::<Screens, BoardControl>(())).ask(
+            &PinScreen {
+                name: PinName::new("counter"),
+                kind: CounterTestScreen::NAME,
+                layer: Some(PinLayer::Board),
+                at: None,
+            },
+            &UiVerifyCtx::Pin,
+        )?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_pinned(
+        &mut self,
+        (answered, ctx): (Answered<BoardReply>, UiVerifyCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if ctx != UiVerifyCtx::Pin {
+            return Ok(());
+        }
+        let Answered::Yes(BoardReply::Pinned(_)) = answered else {
+            turn.to(turn.parent()).send(&ReportFail { reason: text!("PinScreen refused: {answered:?}") })?;
+            return Ok(());
+        };
+        turn.to(turn.parent()).ask(&AdvanceFrames { count: 3 }, &UiVerifyCtx::WarmupFrames)?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_advanced(
+        &mut self,
+        (answered, ctx): (Answered<FramesAdvanced>, UiVerifyCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Answered::Yes(FramesAdvanced::Advanced { .. }) = answered else {
+            turn.to(turn.parent()).send(&ReportFail { reason: text!("AdvanceFrames failed: {answered:?}") })?;
+            return Ok(());
+        };
+        let inspect =
+            InspectBoardScreen { name: PinName::new("counter"), focus_path: None, include_non_interactive: Some(true) };
+        match ctx {
+            UiVerifyCtx::WarmupFrames => {
+                turn.to(path_as::<Screens, BoardControl>(())).ask(&inspect, &UiVerifyCtx::InspectBefore)?;
+            }
+            UiVerifyCtx::RedrawFrames => {
+                turn.to(path_as::<Screens, BoardControl>(())).ask(&inspect, &UiVerifyCtx::InspectAfter)?;
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_inspected(
+        &mut self,
+        (answered, ctx): (Answered<BoardInspectReply>, UiVerifyCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Answered::Yes(BoardInspectReply::Inspected(snapshot)) = answered else {
+            turn.to(turn.parent()).send(&ReportFail { reason: text!("InspectBoardScreen failed: {answered:?}") })?;
+            return Ok(());
+        };
+        match ctx {
+            UiVerifyCtx::InspectBefore => {
+                if !snapshot.nodes.iter().any(|node| node.text.as_str() == "count: 0") {
+                    turn.to(turn.parent()).send(&ReportFail { reason: text!("expected `count: 0` before click") })?;
+                    return Ok(());
+                }
+                let Some(btn) =
+                    snapshot.nodes.iter().find(|node| node.interactive && node.text.as_str() == "Increment")
+                else {
+                    turn.to(turn.parent())
+                        .send(&ReportFail { reason: text!("could not find interactive Increment button") })?;
+                    return Ok(());
+                };
+                self.button = TargetButton::Found(btn.path.clone());
+                turn.to(turn.parent()).ask(&ReadFrame::labeled(text!("before-click")), &UiVerifyCtx::CaptureBefore)?;
+            }
+            UiVerifyCtx::InspectAfter => {
+                if !snapshot.nodes.iter().any(|node| node.text.as_str() == "count: 1") {
+                    turn.to(turn.parent()).send(&ReportFail { reason: text!("expected `count: 1` after click") })?;
+                    return Ok(());
+                }
+                turn.to(turn.parent()).ask(&ReadFrame::labeled(text!("after-click")), &UiVerifyCtx::CaptureAfter)?;
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_captured(
+        &mut self,
+        (answered, ctx): (Answered<FrameCapture>, UiVerifyCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Answered::Yes(FrameCapture::Captured { png, rgba_digest, .. }) = answered else {
+            turn.to(turn.parent()).send(&ReportFail { reason: text!("ReadFrame failed: {answered:?}") })?;
+            return Ok(());
+        };
+        if !turn.read(&png).starts_with(b"\x89PNG\r\n\x1a\n") {
+            turn.to(turn.parent()).send(&ReportFail { reason: text!("captured bytes missing PNG header") })?;
+            return Ok(());
+        }
+        match ctx {
+            UiVerifyCtx::CaptureBefore => {
+                self.before_digest = BaselineDigest::Captured(rgba_digest);
+                let TargetButton::Found(path) = self.button.clone() else {
+                    turn.to(turn.parent()).send(&ReportFail { reason: text!("missing Increment button path") })?;
+                    return Ok(());
+                };
+                turn.to(path_as::<Screens, BoardControl>(())).ask(
+                    &DriveBoardScreen { name: PinName::new("counter"), action: SandboxAction::ClickPath { path } },
+                    &UiVerifyCtx::DriveClick,
+                )?;
+            }
+            UiVerifyCtx::CaptureAfter => {
+                let BaselineDigest::Captured(before) = self.before_digest else {
+                    turn.to(turn.parent()).send(&ReportFail { reason: text!("missing baseline digest") })?;
+                    return Ok(());
+                };
+                if before == rgba_digest {
+                    turn.to(turn.parent()).send(&ReportFail {
+                        reason: text!("rendered pixels did not change after clicking Increment"),
+                    })?;
+                    return Ok(());
+                }
+                turn.to(turn.parent())
+                    .send(&ReportPass { summary: text!("ui screen pinned, driven, inspected, and captured") })?;
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_driven(
+        &mut self,
+        (answered, ctx): (Answered<BoardDriveReply>, UiVerifyCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if ctx != UiVerifyCtx::DriveClick {
+            return Ok(());
+        }
+        let Answered::Yes(BoardDriveReply::Applied(applied)) = answered else {
+            turn.to(turn.parent()).send(&ReportFail { reason: text!("DriveBoardScreen failed: {answered:?}") })?;
+            return Ok(());
+        };
+        if !applied.applied || applied.raised_events < 1 {
+            turn.to(turn.parent())
+                .send(&ReportFail { reason: text!("Increment click did not raise an event: {applied:?}") })?;
+            return Ok(());
+        }
+        turn.to(turn.parent()).ask(&AdvanceFrames { count: 2 }, &UiVerifyCtx::RedrawFrames)?;
+
+        Ok(())
+    }
+}
+
+impl Upgrades for UiVerificationScenario {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}
+
 aethereal_actor::guest!(
     BloomeryTreeAndJournalScenario,
     ReadOnlyTreeScenario,
@@ -379,4 +668,6 @@ aethereal_actor::guest!(
     QuickFailScenario,
     SpinScenario,
     IdleScenario,
+    CounterTestScreen,
+    UiVerificationScenario,
 );
