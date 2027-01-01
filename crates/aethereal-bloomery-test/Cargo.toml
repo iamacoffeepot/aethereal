@@ -1,0 +1,35 @@
+[package]
+name = "aethereal-bloomery-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pooled WASM test runner root, per-caller fair scheduling, executor seam, evidence report, and Toolbox tools for Bloomery"
+
+[features]
+default = ["host"]
+# The `TestRunner` root actor, `TestWorker` blocking child, `TestExecutor` / `TestHost`, bootstrap helper, and
+# `TestTools` Toolbox worker. Without it the crate builds `no_std` over `alloc` so WASM programs and guests can import
+# the protocol, report, and tool specs without linking host runtime code (ADR-0001, ADR-0006).
+host = [
+    "aethereal-bloomery-journal/actor",
+    "dep:aethereal-actor",
+    "dep:aethereal-bloomery-test-harness",
+    "dep:aethereal-substrate",
+    "aethereal-tools/host",
+]
+
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor", optional = true }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", default-features = false }
+aethereal-bloomery-test-harness = { path = "../aethereal-bloomery-test-harness", optional = true }
+aethereal-data = { path = "../aethereal-data" }
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
+aethereal-tools = { path = "../aethereal-tools", default-features = false }
+
+[dev-dependencies]
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+
+[lints]
+workspace = true

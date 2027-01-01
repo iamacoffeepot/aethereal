@@ -28,7 +28,11 @@ mod sandbox;
 mod search;
 mod steer;
 mod submit;
+mod test;
 
+pub use aethereal_bloomery_test::{
+    IgnorePolicy, ListTests, RunTests, TestCaseOutcome, TestCaseRecord, TestItemMeta, TestList, TestReport,
+};
 pub use aethereal_bloomery_views::{
     BranchLinks, LinkBranch, LinkRemoved, LinkStatus, LinkUpdated, ListLinks, ListedLink, SyncLink, SyncLinksOutcome,
     SyncedLink, UnlinkBranch,
@@ -73,6 +77,11 @@ pub use submit::{
     SubmitPatch, SubmitPatchOutput, SubmitPatchProgram, TreeEditsApplied,
 };
 
+pub use test::{
+    ProofSeq, RunPolicy, RunTestsInput, RunTestsOutcome, RunTestsOutput, RunTestsProgram, TestBranch,
+    TestFailureDetail, TestFilter, TestSuiteTarget, TestTimeout,
+};
+
 #[cfg(feature = "bundle")]
 aethereal_bloomery_program::bundle!(
     ListTreeProgram,
@@ -82,6 +91,7 @@ aethereal_bloomery_program::bundle!(
     aethereal_bloomery_tree::programs::DiffTrees,
     SearchTreeProgram,
     BuildProgram,
+    RunTestsProgram,
     SubmitPatchProgram,
     InspectScreenProgram,
     TestScreenProgram,

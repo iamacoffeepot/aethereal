@@ -661,7 +661,7 @@ fn classify_phase(bare: &str) -> PhaseKind {
         | "patch_file"
         | "delete_file" => PhaseKind::Edit,
         "request_build" | "wait_for_build" | "publish_build" | "plan_crate_graph" | "deploy_crate" | "build_crate"
-        | "cargo_build" | "cargo_test" => PhaseKind::Build,
+        | "cargo_build" | "cargo_test" | "run_tests" | "list_tests" | "run_test_batch" => PhaseKind::Build,
         "test_screen"
         | "open_ui_sandbox"
         | "open_build_ui_sandbox"
