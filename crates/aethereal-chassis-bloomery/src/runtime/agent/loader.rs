@@ -10,7 +10,7 @@ use aethereal_actor::{Bytes, Level, Turn};
 use aethereal_bloomery_agent::{
     AgentManifest, AgentManifestError, AgentSet, declared_offers_tooling, read_agent_manifest,
 };
-use aethereal_bloomery_journal::{Blob, Ref, Seq};
+use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_data::{Bound, Budget, FixedStr, Kind, KindName, Plain, from_bytes};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -73,8 +73,6 @@ pub enum AgentPublishing {
 #[derive(Bound)]
 #[kind(name = "bloomery.agent_bridge.bundle_loader")]
 pub struct AgentBundleLoader {
-    pub scanned_seq: Seq,
-    pub scanning_heads: bool,
     pub latest_agent_set: AgentSetRef,
     pub loaded_agent_set: AgentSetRef,
     pub agent_set_generation: u64,
@@ -89,8 +87,6 @@ pub struct AgentBundleLoader {
 impl Default for AgentBundleLoader {
     fn default() -> Self {
         Self {
-            scanned_seq: Seq::ZERO,
-            scanning_heads: false,
             latest_agent_set: AgentSetRef::Unseen,
             loaded_agent_set: AgentSetRef::Unseen,
             agent_set_generation: 0,

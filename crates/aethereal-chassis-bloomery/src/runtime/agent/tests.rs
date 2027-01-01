@@ -3032,3 +3032,447 @@ fn live_default_agent_triggers_compaction_and_idle_hibernation_through_agent_bri
     );
     Ok(())
 }
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "end-to-end Desk AgentCreated, AgentGenerationOpened, archive/restore, and restart replay verification"
+)]
+fn desk_agent_created_and_generation_opened_bind_colony_and_local_tools_end_to_end() -> Result<(), Unheard> {
+    // Catches missing Desk `AgentCreated` / `AgentGenerationOpened` / `AgentRosterChanged` folding in `AgentBridge`,
+    // mismatched `AgentId` allocation (such as `AgentId::MAIN` or non-sequential Desk IDs), missing `BindSessionColony`
+    // propagation into `AcpSessions`, missing live `DefaultAgent` session-local tools in `Mcp`, and broken journal
+    // replay across restarts.
+    use aethereal_bloomery_acp::SessionColony;
+    use aethereal_bloomery_agent::CodeSource;
+    use aethereal_bloomery_agents::{SetCodeSourceIn, SetCodeSourceOut};
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentGenerationOpened, AgentModelChoice, AgentRole, AgentRosterChanged,
+        AgentRosterState, AgentScope, AgentThoughtLevel, agent_wire_session_id,
+    };
+
+    let dir = Scratch::new("desk_agent_colony_binding_e2e");
+    let journal_root = dir.named("journal");
+
+    let build_harness = |root: String| -> Result<Harness<Headless>, Unheard> {
+        let journal = JournalSettings { root, ..JournalSettings::default() };
+        let acp_sessions = AcpSessionsSettings { prewarm: true, ..AcpSessionsSettings::default() };
+        let mut harness = Harness::of(
+            Headless::program()
+                .with_guests(std::sync::Arc::new(aethereal_chassis_headless::guest::Runtime::default()))
+                .with_engine(EngineSettings { read_limit: 16 << 20, ..EngineSettings::default() })
+                .root::<Files>()
+                .root::<Library>()
+                .root::<aethereal_tools::Tools>()
+                .root::<Tcp>()
+                .root_by::<NativeJournal>(journal)
+                .root_by_default::<NativeDriver>()
+                .root::<Processes>()
+                .root_with::<Acp>(AcpSettings::default())
+                .root::<Mcp>()
+                .root_by::<NativeAcpSessions>(acp_sessions)
+                .root_with::<AcpStack>(acp_stack_defaults()),
+        )?;
+        harness.add_root::<aethereal_bloomery_stage::StageBus>(&(), aethereal_bloomery_stage::StageBusConfig)?;
+        harness.add_root::<AgentBus>(&(), AgentBusConfig)?;
+        harness.add_root::<AgentBridge>(&(), AgentBridgeConfig::default())?;
+        harness.add_root::<DirectWorkerCaller>(&(), DirectCallerCfg)?;
+        harness.settle();
+        Ok(harness)
+    };
+
+    let main_id = AgentId::MAIN;
+    let desk_id = AgentId::new(7);
+    let main_session = agent_wire_session_id(main_id.session(1)).expect("main gen1 session");
+    let desk_session_g1 = agent_wire_session_id(desk_id.session(1)).expect("desk gen1 session");
+    let desk_session_g2 = agent_wire_session_id(desk_id.session(2)).expect("desk gen2 session");
+
+    let required_local_tools = [
+        "set_code_source",
+        "send_patch",
+        "send_mail",
+        "spawn_child",
+        "terminate_child",
+        "read_self_state",
+        "set_self_note",
+        "set_compaction_policy",
+    ];
+
+    let mut head;
+    {
+        let mut harness = build_harness(journal_root.clone())?;
+        let bridge = harness.root::<AgentBridge>();
+        let sessions = harness.root::<AcpSessions>();
+
+        // 1. Publish bundled `ACTIVE_AGENTS` + real Desk `AgentCreated` events for `AgentId::MAIN` (0) and `AgentId(7)`
+        //    plus their `SessionOpened` entries WITHOUT ever calling `CreateRootAgent` or `BindAgentSession`.
+        let mut batch = Batch::new();
+        let active_wasm_ref =
+            batch.stage(&Blob(aethereal_bloomery_agents::wasm().to_vec())).expect("stage active agents wasm");
+        let mut bundles = BTreeMap::new();
+        bundles.insert(FixedStr::<64>::try_from_str("starter_agents").expect("key"), active_wasm_ref);
+        let set_ref = batch.stage(&AgentSet { bundles }).expect("stage AgentSet");
+        batch
+            .event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set_ref.erase() }, Cause::Seed)
+            .expect("stage ACTIVE_AGENTS");
+
+        for (agent_id, session, role, title) in [
+            (main_id, main_session.clone(), AgentRole::Main, Str::from_static("Main")),
+            (desk_id, desk_session_g1.clone(), AgentRole::Agent, Str::from_static("Stage Builder")),
+        ] {
+            batch
+                .event(
+                    &AgentCreated {
+                        agent_id,
+                        session: session.clone(),
+                        generation: 1,
+                        branch: HeadRef::DeskAgent(agent_id),
+                        role,
+                        scope: AgentScope::General,
+                        title,
+                        config: AgentConfig {
+                            profile: profile("claude"),
+                            model: AgentModelChoice::ProviderDefault,
+                            thought_level: AgentThoughtLevel::ProviderDefault,
+                        },
+                        initial_prompt: None,
+                        system_prompt: Str::empty(),
+                    },
+                    Cause::Seed,
+                )
+                .expect("stage AgentCreated");
+            batch
+                .event(
+                    &SessionOpened {
+                        session,
+                        driver: SessionDriver::Acp(AcpDriver {
+                            agent: profile("claude"),
+                            model: None,
+                            mode: None,
+                            external_session_id: None,
+                        }),
+                        system: Str::from_static("desk agent session"),
+                        tools: Vec::new(),
+                        slots: BTreeMap::new(),
+                        max_tool_result_bytes: 65_536,
+                    },
+                    Cause::Seed,
+                )
+                .expect("stage SessionOpened");
+        }
+        head = append_events(&mut harness, Seq::ZERO, &batch)?;
+
+        // 2. Verify BOTH `AgentId::MAIN` and `AgentId(7)` appear in `Mcp` with all 3 fixed colony tools AND all live
+        //    WASM `DefaultAgent` session-local tools!
+        for session in [&main_session, &desk_session_g1] {
+            for tool_name in FIXED_COLONY_TOOL_NAMES {
+                wait_until_mcp_has_tool(&mut harness, session, tool_name, true);
+            }
+            for local_tool in required_local_tools {
+                wait_until_mcp_has_tool(&mut harness, session, local_tool, true);
+            }
+        }
+
+        // Verify exact durable AgentIds were preserved without inventing mismatched IDs.
+        let snap = query_colony_state(&mut harness, bridge)?;
+        assert!(snap.agents.iter().any(|r| r.agent_id == main_id && r.app_branch == HeadRef::DeskAgent(main_id)));
+        assert!(snap.agents.iter().any(|r| r.agent_id == desk_id && r.app_branch == HeadRef::DeskAgent(desk_id)));
+
+        // Verify `describe_agent` works end-to-end on the Desk-bound Main session.
+        let described_desk =
+            call_fixed_tool(&mut harness, &main_session, &DescribeAgent { path: Some(text!("default_agent:7")) })?;
+        let described_desk: AgentDescribed = output_of(&mut harness, &described_desk);
+        assert_eq!(described_desk.agent.label.as_str(), "Stage Builder");
+
+        // Verify `set_code_source` works end-to-end with `desk_session_g1`'s minted `ToolScope`!
+        let scope_g1 = harness.state(sessions)?.session_scope(&desk_session_g1).expect("desk g1 scope");
+        let switched = call_agent_worker_directly(
+            &mut harness,
+            desk_id,
+            "set_code_source",
+            &SetCodeSourceIn { source: CodeSource::Branch(HeadRef::DeskAgent(desk_id)) },
+            Caller::Scoped { scope: scope_g1 },
+        )?;
+        let switched_out: SetCodeSourceOut = output_of(&mut harness, &switched);
+        assert_eq!(switched_out.source, CodeSource::Branch(HeadRef::DeskAgent(desk_id)));
+        harness.settle();
+
+        let code_ask = harness.ask(bridge, &QueryCodeInheritance { agent_id: desk_id })?;
+        harness.settle();
+        let Answered::Yes(CodeInheritance::Resolved { effective_source, .. }) = harness.answer(code_ask)? else {
+            panic!("expected resolved code inheritance for desk_id");
+        };
+        assert_eq!(
+            effective_source,
+            ResolvedCodeSource::Branch { owner: desk_id, branch: HeadRef::DeskAgent(desk_id) }
+        );
+
+        // 3. Rotate `AgentId(7)` via `AgentGenerationOpened` to generation 2 (`agent-7-g2`) + open its ACP session.
+        let mut gen2_batch = Batch::new();
+        gen2_batch
+            .event(
+                &AgentGenerationOpened {
+                    agent_id: desk_id,
+                    session: desk_session_g2.clone(),
+                    generation: 2,
+                    branch: HeadRef::DeskAgent(desk_id),
+                    config: AgentConfig {
+                        profile: profile("claude"),
+                        model: AgentModelChoice::ProviderDefault,
+                        thought_level: AgentThoughtLevel::High,
+                    },
+                    reason: Str::from_static("Continued session"),
+                },
+                Cause::Seed,
+            )
+            .expect("stage AgentGenerationOpened");
+        gen2_batch
+            .event(
+                &SessionOpened {
+                    session: desk_session_g2.clone(),
+                    driver: SessionDriver::Acp(AcpDriver {
+                        agent: profile("claude"),
+                        model: None,
+                        mode: None,
+                        external_session_id: None,
+                    }),
+                    system: Str::from_static("desk agent gen2 session"),
+                    tools: Vec::new(),
+                    slots: BTreeMap::new(),
+                    max_tool_result_bytes: 65_536,
+                },
+                Cause::Seed,
+            )
+            .expect("stage SessionOpened gen2");
+        head = append_events(&mut harness, head, &gen2_batch)?;
+
+        // Old generation 1 session is unbound; generation 2 receives all 3 fixed colony tools + all local tools!
+        wait_until_mcp_has_tool(&mut harness, &desk_session_g1, "list_agents", false);
+        wait_until_mcp_has_tool(&mut harness, &desk_session_g1, "set_code_source", false);
+        for tool_name in FIXED_COLONY_TOOL_NAMES {
+            wait_until_mcp_has_tool(&mut harness, &desk_session_g2, tool_name, true);
+        }
+        for local_tool in required_local_tools {
+            wait_until_mcp_has_tool(&mut harness, &desk_session_g2, local_tool, true);
+        }
+
+        // Verify `set_code_source(Inherit)` works under generation 2's newly pushed `ToolScope`!
+        let scope_g2 = harness.state(sessions)?.session_scope(&desk_session_g2).expect("desk g2 scope");
+        let reset = call_agent_worker_directly(
+            &mut harness,
+            desk_id,
+            "set_code_source",
+            &SetCodeSourceIn { source: CodeSource::Inherit },
+            Caller::Scoped { scope: scope_g2 },
+        )?;
+        let reset_out: SetCodeSourceOut = output_of(&mut harness, &reset);
+        assert_eq!(reset_out.source, CodeSource::Inherit);
+
+        // 4. Archive and restore via `AgentRosterChanged` -> unbinds & rebinds cleanly without duplicating agents.
+        let mut archive_batch = Batch::new();
+        archive_batch
+            .event(&AgentRosterChanged { agent_id: desk_id, state: AgentRosterState::Archived }, Cause::Seed)
+            .expect("stage archive");
+        head = append_events(&mut harness, head, &archive_batch)?;
+        wait_until_mcp_has_tool(&mut harness, &desk_session_g2, "list_agents", false);
+        wait_until_mcp_has_tool(&mut harness, &desk_session_g2, "set_code_source", false);
+
+        let mut restore_batch = Batch::new();
+        restore_batch
+            .event(&AgentRosterChanged { agent_id: desk_id, state: AgentRosterState::Active }, Cause::Seed)
+            .expect("stage restore");
+        head = append_events(&mut harness, head, &restore_batch)?;
+        for tool_name in FIXED_COLONY_TOOL_NAMES {
+            wait_until_mcp_has_tool(&mut harness, &desk_session_g2, tool_name, true);
+        }
+        for local_tool in required_local_tools {
+            wait_until_mcp_has_tool(&mut harness, &desk_session_g2, local_tool, true);
+        }
+    }
+
+    // 5. Simulate full Bloomery restart against the same persisted journal: `AgentBridge` must replay `AgentCreated` +
+    //    `AgentGenerationOpened` + `ACTIVE_AGENTS` automatically, bind `main_session` and `desk_session_g2` (NOT stale
+    //    `desk_session_g1`) in `AcpSessions`, and boot live `DefaultAgent` actors for both!
+    {
+        let mut restarted = build_harness(journal_root)?;
+        let bridge = restarted.root::<AgentBridge>();
+        let sessions = restarted.root::<AcpSessions>();
+
+        let mut replayed = false;
+        waiting::until(BUDGET, || {
+            restarted.settle();
+            let Ok(state) = restarted.state(sessions) else {
+                return false;
+            };
+            let main_bound = state.session_colony(&main_session) == SessionColony::Agent(main_id);
+            let desk_g2_bound = state.session_colony(&desk_session_g2) == SessionColony::Agent(desk_id);
+            let desk_g1_unbound = state.session_colony(&desk_session_g1) == SessionColony::Unbound;
+            if !(main_bound && desk_g2_bound && desk_g1_unbound) {
+                return false;
+            }
+            let main_live = matches!(
+                call_agent_worker_directly(
+                    &mut restarted,
+                    main_id,
+                    "read_self_state",
+                    &aethereal_bloomery_agents::ReadSelfStateIn {},
+                    Caller::Owner,
+                ),
+                Ok(Called::Output(_))
+            );
+            let desk_live = matches!(
+                call_agent_worker_directly(
+                    &mut restarted,
+                    desk_id,
+                    "read_self_state",
+                    &aethereal_bloomery_agents::ReadSelfStateIn {},
+                    Caller::Owner,
+                ),
+                Ok(Called::Output(_))
+            );
+            replayed = main_live && desk_live;
+            replayed
+        });
+        assert!(replayed, "restarted AgentBridge must replay Desk agents, bind AcpSessions, and boot DefaultAgent");
+
+        // Opening a new generation after restart immediately exposes all 3 fixed colony tools + all local tools in Mcp.
+        let main_session_g2 = agent_wire_session_id(main_id.session(2)).expect("main gen2 session");
+        let mut post_restart = Batch::new();
+        post_restart
+            .event(
+                &AgentGenerationOpened {
+                    agent_id: main_id,
+                    session: main_session_g2.clone(),
+                    generation: 2,
+                    branch: HeadRef::DeskAgent(main_id),
+                    config: AgentConfig {
+                        profile: profile("claude"),
+                        model: AgentModelChoice::ProviderDefault,
+                        thought_level: AgentThoughtLevel::ProviderDefault,
+                    },
+                    reason: Str::from_static("Post-restart continuation"),
+                },
+                Cause::Seed,
+            )
+            .expect("stage post-restart AgentGenerationOpened");
+        post_restart
+            .event(
+                &SessionOpened {
+                    session: main_session_g2.clone(),
+                    driver: SessionDriver::Acp(AcpDriver {
+                        agent: profile("claude"),
+                        model: None,
+                        mode: None,
+                        external_session_id: None,
+                    }),
+                    system: Str::from_static("post-restart main gen2"),
+                    tools: Vec::new(),
+                    slots: BTreeMap::new(),
+                    max_tool_result_bytes: 65_536,
+                },
+                Cause::Seed,
+            )
+            .expect("stage post-restart SessionOpened");
+        let _head = append_events(&mut restarted, head, &post_restart)?;
+
+        for tool_name in FIXED_COLONY_TOOL_NAMES {
+            wait_until_mcp_has_tool(&mut restarted, &main_session_g2, tool_name, true);
+        }
+        for local_tool in required_local_tools {
+            wait_until_mcp_has_tool(&mut restarted, &main_session_g2, local_tool, true);
+        }
+
+        // Next locally allocated root agent ID must stay strictly above Desk's `AgentId(7)` (no collisions!).
+        let created_next = restarted.ask(
+            bridge,
+            &CreateRootAgent {
+                spec: RootAgentSpec::persistent_default(Str::from_static("AfterRestart"), profile("claude")),
+            },
+        )?;
+        restarted.settle();
+        let Answered::Yes(CreateRootResult::Created { agent_id: next_id }) = restarted.answer(created_next)? else {
+            panic!("expected Created after restart");
+        };
+        assert!(next_id.raw() > desk_id.raw(), "allocated id {next_id} must exceed replayed Desk id {desk_id}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn late_agent_created_and_active_agents_bind_already_opened_empty_acp_session() -> Result<(), Unheard> {
+    // Catches startup ordering races where `SessionOpened` (even with empty static tools) lands and prewarms in
+    // `AcpSessions` BEFORE `AgentCreated` or `ACTIVE_AGENTS` finishes booting `DefaultAgent`.
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentModelChoice, AgentRole, AgentScope, AgentThoughtLevel, agent_wire_session_id,
+    };
+
+    let (mut harness, _dir) = build_wasm_colony_harness("late_colony_bind_ordering")?;
+    let agent_id = AgentId::new(3);
+    let session = agent_wire_session_id(agent_id.session(1)).expect("agent 3 gen1 session");
+
+    // 1. Open the ACP session FIRST with zero static tools and zero colony binding.
+    let mut open_batch = Batch::new();
+    open_batch
+        .event(
+            &SessionOpened {
+                session: session.clone(),
+                driver: SessionDriver::Acp(AcpDriver {
+                    agent: profile("claude"),
+                    model: None,
+                    mode: None,
+                    external_session_id: None,
+                }),
+                system: Str::from_static("early opened session"),
+                tools: Vec::new(),
+                slots: BTreeMap::new(),
+                max_tool_result_bytes: 65_536,
+            },
+            Cause::Seed,
+        )
+        .expect("stage SessionOpened");
+    let head = append_events(&mut harness, Seq::ZERO, &open_batch)?;
+    harness.settle();
+
+    // 2. Append `AgentCreated` + `ACTIVE_AGENTS` AFTER the session has already attempted prewarm.
+    let mut late_batch = Batch::new();
+    let wasm_ref = late_batch.stage(&Blob(aethereal_bloomery_agents::wasm().to_vec())).expect("stage wasm");
+    let mut bundles = BTreeMap::new();
+    bundles.insert(FixedStr::<64>::try_from_str("starter_agents").expect("key"), wasm_ref);
+    let set_ref = late_batch.stage(&AgentSet { bundles }).expect("stage AgentSet");
+    late_batch
+        .event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set_ref.erase() }, Cause::Seed)
+        .expect("stage ACTIVE_AGENTS");
+    late_batch
+        .event(
+            &AgentCreated {
+                agent_id,
+                session: session.clone(),
+                generation: 1,
+                branch: HeadRef::DeskAgent(agent_id),
+                role: AgentRole::Agent,
+                scope: AgentScope::General,
+                title: Str::from_static("Late Bound"),
+                config: AgentConfig {
+                    profile: profile("claude"),
+                    model: AgentModelChoice::ProviderDefault,
+                    thought_level: AgentThoughtLevel::ProviderDefault,
+                },
+                initial_prompt: None,
+                system_prompt: Str::empty(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage AgentCreated");
+    let _head = append_events(&mut harness, head, &late_batch)?;
+
+    // 3. `AcpSession` must re-offer into `Mcp` and expose all 3 fixed colony tools + live `DefaultAgent` tools!
+    for tool_name in FIXED_COLONY_TOOL_NAMES {
+        wait_until_mcp_has_tool(&mut harness, &session, tool_name, true);
+    }
+    for local_tool in ["set_code_source", "send_patch", "send_mail", "spawn_child", "terminate_child"] {
+        wait_until_mcp_has_tool(&mut harness, &session, local_tool, true);
+    }
+
+    Ok(())
+}
