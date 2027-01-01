@@ -120,6 +120,7 @@ fn push(base: Option<(Ref<Commit>, GitOid)>, tip: Ref<Commit>, force: bool) -> P
         base: base.map(|(base, _)| base),
         tip,
         git_base_oid: base.map(|(_, oid)| oid),
+        names: Vec::new(),
         recorded_at_millis: RECORDED_AT_MILLIS,
         force,
         link_policy: GitLinkPolicy::Refuse,
@@ -356,7 +357,8 @@ fn a_push_applies_link_policy_and_explicit_identity_override() -> Result<(), Unh
     let asked = rig.harness.ask(rig.remote, &req)?;
     let mut server = advertise(&mut rig, None)?;
     let (_, pack, decoded) = received(&mut server, &mut rig)?;
-    let options = GitExportOptions { link_policy: GitLinkPolicy::Materialize, identity_override: Some(identity) };
+    let (link_policy, identity_override) = (GitLinkPolicy::Materialize, Some(identity));
+    let options = GitExportOptions { link_policy, identity_override, ..GitExportOptions::default() };
     let oracle = export_pack_range_with_options(None, tip, None, RECORDED_AT_MILLIS, &seeder.store, &options)
         .unwrap_or_else(|error| panic!("materialized pack exports: {error}"));
     assert_eq!(pack, oracle.pack);

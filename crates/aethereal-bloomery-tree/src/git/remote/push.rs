@@ -295,7 +295,8 @@ impl PushRun {
             store.write_blob(blob).map_err(convert)?;
         }
         let PushGit { base, tip, git_base_oid, recorded_at_millis, link_policy, .. } = self.push;
-        let options = GitExportOptions { link_policy, identity_override: self.push.identity_override.clone() };
+        let (identity_override, names) = (self.push.identity_override.clone(), self.push.names.clone());
+        let options = GitExportOptions { link_policy, identity_override, names };
         let exported = export_pack_range_with_options(base, tip, git_base_oid, recorded_at_millis, &store, &options)
             .map_err(|error| GitRemoteError::convert(&error))?;
         turn.to(path::<Http>(())).ask(&Connect { peer: self.push.remote.peer.clone() }, &GitDialing)?;

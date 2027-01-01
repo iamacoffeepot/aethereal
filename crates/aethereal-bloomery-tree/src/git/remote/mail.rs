@@ -2,11 +2,12 @@
 
 use super::GitRemoteError;
 use crate::git::pack::GitLinkPolicy;
-use crate::git::{GitIdentity, GitOid};
+use crate::git::{GitIdentity, GitOid, NamedCommit};
 use crate::{Commit, Tree};
 use aethereal_bloomery_journal::{Cause, Ref, Seq, Symbol};
 use aethereal_data::{Plain, Str};
 use aethereal_http::{Peer, SecretAuth};
+use alloc::vec::Vec;
 
 /// A Git repository served over Smart HTTP: the server, the repository's path on it, and the secret a request to it is
 /// sent with.
@@ -75,7 +76,7 @@ pub enum FetchedGit {
 ///
 /// The commits, their trees, and their blobs are read from the journal and written as one pack, as
 /// [`export_pack_range`](crate::git::pack::export_pack_range) writes them: each Git commit names the Git commit of its
-/// Bloomery parent, the base's as `git_base_oid`, and is recorded at `recorded_at_millis`. Unless the push is forced,
+/// Bloomery parent, the base's as `git_base_oid` and one behind the base as `names` has it, and is recorded at `recorded_at_millis`. Unless the push is forced,
 /// the remote's ref must still name `git_base_oid`, or not exist when there is no base, or nothing is sent.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.tree.git.push")]
@@ -90,6 +91,9 @@ pub struct PushGit {
     pub tip: Ref<Commit>,
     /// The name Git gives `base`, given exactly when `base` is.
     pub git_base_oid: Option<GitOid>,
+    /// The names Git gives commits behind `base`, as far as they are known: a commit pushed whose parent is one of them
+    /// names it, as a merge of what forked before the base does.
+    pub names: Vec<NamedCommit>,
     /// When each Git commit written is recorded, in milliseconds since the Unix epoch.
     pub recorded_at_millis: u64,
     /// Move the remote's ref whatever it names now.

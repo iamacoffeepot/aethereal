@@ -6,8 +6,8 @@ use aethereal_bloomery_stage::{
     StageGitRemoteStatus, parse_remote_url, validate_remote_config,
 };
 use aethereal_bloomery_tree::Commit;
-use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::git::remote::RemoteTarget;
+use aethereal_bloomery_tree::git::{GitOid, NamedCommit};
 use aethereal_bloomery_views::{BRANCH_PREFIX, DEPLOYED_SOURCE, MAIN_SOURCE, PROJECT_PREFIX, UPSTREAM_SOURCE};
 use aethereal_data::{KindId, Plain, SchemaNodes, Str, text};
 use aethereal_http::{HostName, Peer, SecretAuth};
@@ -25,6 +25,9 @@ pub struct GitRemoteRecord {
     pub last_bloomery_commit: Option<Ref<Commit>>,
     pub last_updated: bool,
     pub last_error: Str,
+    /// The Git name of each commit synced, in the order they were: a commit pulled is named by the one it was read from,
+    /// and one pushed by the one it was written as. One Git commit may name two, as one pushed is read back as another.
+    pub names: Vec<NamedCommit>,
 }
 
 impl GitRemoteRecord {
@@ -39,6 +42,7 @@ impl GitRemoteRecord {
             last_bloomery_commit: None,
             last_updated: false,
             last_error: Str::empty(),
+            names: Vec::new(),
         }
     }
 
@@ -73,14 +77,34 @@ impl GitRemoteRecord {
             self.last_remote_oid = None;
             self.last_bloomery_commit = None;
             self.last_updated = false;
+            self.names.clear();
         }
     }
 
-    /// Records a completed sync event folded from the Journal.
-    pub fn apply_synced(&mut self, synced: &GitSynced) {
+    /// Each commit `oid` is known to name.
+    pub fn named(&self, oid: GitOid) -> impl Iterator<Item = Ref<Commit>> + '_ {
+        self.names.iter().filter(move |named| named.oid == oid).map(|named| named.commit)
+    }
+
+    /// Records a completed sync event, `fetched` the commit the head that tracks the remote then pointed at.
+    ///
+    /// A pull names what it fetched, and not the commit its event holds: a journal may hold events of pulls that found
+    /// nothing new, or merged, whose commit is the head's own, which the remote never had. A push from such an event
+    /// sent nothing, and its own event says so of a name already known, so that is passed over too.
+    pub fn apply_synced(&mut self, synced: &GitSynced, fetched: Option<Ref<Commit>>) {
+        let oid = synced.remote_oid;
+        let named = match synced.direction {
+            GitSyncDirection::Pull => fetched,
+            GitSyncDirection::Push => self.named(oid).next().is_none().then_some(synced.bloomery_commit),
+        };
+        if let Some(commit) = named.filter(|commit| !self.named(oid).any(|known| known == *commit)) {
+            self.names.push(NamedCommit { commit, oid });
+        }
+
+        let told = self.named(oid).find(|commit| *commit == synced.bloomery_commit);
         self.last_direction = Some(synced.direction);
-        self.last_remote_oid = Some(synced.remote_oid);
-        self.last_bloomery_commit = Some(synced.bloomery_commit);
+        self.last_remote_oid = Some(oid);
+        self.last_bloomery_commit = told.or_else(|| self.named(oid).next());
         self.last_updated = synced.updated;
         self.last_error = Str::empty();
     }
@@ -107,7 +131,8 @@ pub fn apply_entry(
         .on(|removed: GitRemoteRemoved| remotes.remove(&removed.head).is_some())
         .on(|synced: GitSynced| {
             remotes.get_mut(&synced.head).is_some_and(|record| {
-                record.apply_synced(&synced);
+                let fetched = tracking_head_for(synced.head).ok().and_then(|head| heads.get(&head).copied());
+                record.apply_synced(&synced, fetched);
                 true
             })
         })

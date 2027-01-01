@@ -1,7 +1,9 @@
 //! Exporting a Bloomery tree, or a range of commits, from a store as a pack (ADR-0068).
 
 use crate::git::pack::{PackError, PackObject, encode_pack};
-use crate::git::{GitCommit, GitIdentity, GitMode, GitOid, GitTreeEntry, ObjectKind, encode_commit, encode_tree};
+use crate::git::{
+    GitCommit, GitIdentity, GitMode, GitOid, GitTreeEntry, NamedCommit, ObjectKind, encode_commit, encode_tree,
+};
 use crate::{BlobRead, Commit, CommitRead, LinkTarget, Node, Tree, TreeRead, commit_range};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_data::Plain;
@@ -30,6 +32,8 @@ pub struct GitExportOptions {
     pub link_policy: GitLinkPolicy,
     /// Optional explicit Git author and committer identity applied to every exported commit.
     pub identity_override: Option<GitIdentity>,
+    /// The names Git gives commits behind the base, for a commit of the range whose parent is one of them.
+    pub names: Vec<NamedCommit>,
 }
 
 /// A range of Bloomery commits exported as a pack (ADR-0068).
@@ -73,8 +77,8 @@ where
 ///
 /// Git names the base `git_base_oid`, given exactly when `base` is, so a commit whose parent is the base names that in
 /// Git. Commits, trees, and blobs the range shares are written once, and a merge keeps its mainline first. A commit
-/// whose parent is neither the base nor in the range is refused as [`PackError::Unexported`], as Git has no name for
-/// it.
+/// whose parent is neither the base nor in the range is refused as [`PackError::Unexported`], as no name Git has for it
+/// is given: [`export_pack_range_with_options`] takes those known.
 pub fn export_pack_range<S, E>(
     base: Option<Ref<Commit>>,
     tip: Ref<Commit>,
@@ -106,11 +110,12 @@ where
         git_base_oid,
         recorded_at_millis,
         store,
-        &GitExportOptions { link_policy: policy, identity_override: None },
+        &GitExportOptions { link_policy: policy, ..GitExportOptions::default() },
     )
 }
 
-/// Exports a commit range as a Git pack using [`GitExportOptions`] (`link_policy` and optional `identity_override`).
+/// Exports a commit range as a Git pack using [`GitExportOptions`] (`link_policy`, optional `identity_override`, and the
+/// `names` of commits behind the base).
 pub fn export_pack_range_with_options<S, E>(
     base: Option<Ref<Commit>>,
     tip: Ref<Commit>,
@@ -126,7 +131,8 @@ where
         return Err(PackError::BaseMismatch);
     }
 
-    let mut names: BTreeMap<Ref<Commit>, GitOid> = base.zip(git_base_oid).into_iter().collect();
+    let behind = options.names.iter().map(|named| (named.commit, named.oid));
+    let mut names: BTreeMap<Ref<Commit>, GitOid> = behind.chain(base.zip(git_base_oid)).collect();
     let range = commit_range(store, base, tip).map_err(PackError::Store)?;
     let mut exporter = Exporter::new(store, options.link_policy);
     let mut commits = Vec::with_capacity(range.len());
@@ -314,6 +320,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::decode_commit;
     use crate::git::pack::{PackLimits, decode_pack};
     use crate::samples::directory;
     use crate::{BlobWrite, CommitWrite, MemoryError, MemoryStore, SymlinkTarget, TreeWrite};
@@ -411,6 +418,43 @@ mod tests {
             panic!("the tip is exported");
         };
         assert_eq!(one.commits, [(tip, one.tip_oid)]);
+    }
+
+    #[test]
+    fn a_parent_behind_the_base_goes_by_the_name_known_for_it() {
+        // Catches a merge of a branch that forked before the base refused though the fork's Git name is known, its fork
+        // sent again under another name, or its parents out of order.
+        let mut store = MemoryStore::new();
+        let Ok(tree) = store.write_tree(&Tree::empty()) else {
+            panic!("the empty tree is written");
+        };
+        let root = commit(&mut store, tree, &[], "root");
+        let base = commit(&mut store, tree, &[root], "base");
+        let side = commit(&mut store, tree, &[root], "side");
+        let merge = commit(&mut store, tree, &[base, side], "merge");
+        let [root_oid, base_oid] = [&b"root"[..], b"base"].map(|body| GitOid::hash_object(ObjectKind::Commit, body));
+
+        let options = GitExportOptions {
+            names: vec![NamedCommit { commit: root, oid: root_oid }],
+            ..GitExportOptions::default()
+        };
+        let exported = export_pack_range_with_options(Some(base), merge, Some(base_oid), 0, &store, &options);
+        let Ok(exported) = exported else {
+            panic!("the merge is exported");
+        };
+        let Ok(decoded) = decode_pack(&exported.pack, &PackLimits::default()) else {
+            panic!("the pack is read");
+        };
+        let parents = |oid: GitOid| {
+            let object = decoded.get(oid).unwrap_or_else(|| panic!("the pack holds {oid}"));
+            decode_commit(&object.body).unwrap_or_else(|error| panic!("a commit: {error}")).parents
+        };
+        let &[(first, side_oid), (last, merge_oid)] = exported.commits.as_slice() else {
+            panic!("the side and the merge are exported, and no more: {:?}", exported.commits);
+        };
+        assert_eq!((first, last), (side, merge));
+        assert_eq!(parents(side_oid), [root_oid]);
+        assert_eq!(parents(merge_oid), [base_oid, side_oid]);
     }
 
     #[test]
