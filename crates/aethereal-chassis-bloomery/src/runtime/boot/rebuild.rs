@@ -6,7 +6,7 @@ use super::super::build::{SabiSeed, SabiSeedReady, SeedOutcome, WaitSabiSeed};
 use super::super::queue::resolve_stage_pin_layer;
 use super::restore::group_label;
 use super::scan::{RebuildSource, RestoredPin, RestoredStageGroup};
-use super::{Appending, Boot, CallingTool, Listing, PinningStage, PublishingStage, ReadingArtifact, Stage};
+use super::{Appending, Boot, BootTimer, CallingTool, Listing, PinningStage, PublishingStage, ReadingArtifact, Stage};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Sleep, Slept, Turn, path};
 use aethereal_bloomery_build::{BaseLayer, BuildGraph, BuildStatus, SabiToolchain};
 use aethereal_bloomery_journal::{
@@ -17,8 +17,8 @@ use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare
 use aethereal_bloomery_stage::{BindStageActor, StageBus, StageUpgradeNotice, StageUpgradeState};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView, StagePinLayer, StagePinned};
-use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_library::{BytesPublished, Library, PublishBytes};
+use aethereal_data::{Bound, Budget, KindName, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_library::BytesPublished;
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Tools};
 use aethereal_ui::{BoardReply, DefaultPins, PinLayer, PinScreen, Screens};
 use core::mem;
@@ -57,13 +57,6 @@ pub struct CheckingBuildView {
     pub attempt: u32,
 }
 
-/// Timer context used to recheck `BuildView` while `SabiSeed`'s committed heads finish folding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.boot.rebuild_timer")]
-pub struct RebuildTimer {
-    pub attempt: u32,
-}
-
 /// Which `BuildTools` call is in flight during one stage auto-rebuild.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.rebuild_tool_step")]
@@ -82,6 +75,7 @@ pub struct PendingStageRebuild {
     pub crate_dir: Str,
     pub sources: Vec<RebuildSource>,
     pub pins: Vec<RestoredPin>,
+    pub screens: Vec<KindName>,
     pub failure_detail: Str,
 }
 
@@ -201,6 +195,7 @@ impl<D: DefaultPins> Boot<D> {
             crate_dir: group.crate_dir.clone(),
             sources: group.rebuild_sources.clone(),
             pins,
+            screens: group.screens.clone(),
             failure_detail,
         };
         Self::emit_stage_upgrade_rebuilding(&entry, turn);
@@ -465,7 +460,7 @@ impl<D: DefaultPins> Boot<D> {
 
         if fetched.len() == rebuilt_modules.len() {
             let modules: Vec<Bytes> = fetched.into_values().collect();
-            turn.to(path::<Library>(())).ask(&PublishBytes { modules }, &PublishingStage::Rebuild { generation })?;
+            self.publish_on_trial(modules, &rebuild.screens, PublishingStage::Rebuild { generation }, turn)?;
             self.active_rebuild = ActiveRebuild::Publishing { generation, tools_revision, rebuild, rebuilt_modules };
         } else {
             self.active_rebuild =
@@ -733,7 +728,7 @@ impl<D: DefaultPins> Boot<D> {
     ) -> Result<(), Fault> {
         let next_attempt = attempt.saturating_add(1);
         let until = turn.now() + Duration::from_millis(BUILD_VIEW_SETTLE_MILLIS);
-        if turn.run(&Sleep { until }, &RebuildTimer { attempt: next_attempt }).is_err() {
+        if turn.run(&Sleep { until }, &BootTimer::Rebuild { attempt: next_attempt }).is_err() {
             return self.abort_all_rebuilds(&Str::from_static("could not schedule BuildView settle timer"), turn);
         }
         self.active_rebuild =
@@ -1117,6 +1112,13 @@ impl<D: DefaultPins> Boot<D> {
 
     fn emit_stage_upgrade_failed(rebuild: &PendingStageRebuild, diagnostics: &Str, turn: &mut Turn<'_, Self>) {
         let capped = cap_diagnostics(diagnostics);
+        if rebuild.pins.is_empty() {
+            let name = rebuild.sources.iter().find_map(RebuildSource::target).unwrap_or(&rebuild.label);
+            Self::report_restore_warning(
+                text!("your `{name}` does not run on this version of Bloomery, and did not rebuild for it: {capped}"),
+                turn,
+            );
+        }
         for pin in &rebuild.pins {
             Self::send_upgrade_notice(
                 StageUpgradeState::Failed {

@@ -10,6 +10,7 @@ pub use aethereal_bloomery_views::{
     ProofView, RELEASE_HEAD, Release, ReleaseVersion, SABI_TOOLCHAIN, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
 
+use super::boot::DeploysKept;
 use aethereal_actor::{Anywhere, BlockingTurn, Bytes, Fault, actor};
 use aethereal_bloomery_agent::{ACTIVE_AGENTS, AgentSet, read_agent_manifest};
 use aethereal_bloomery_effects::lifecycle::Booted;
@@ -260,6 +261,8 @@ pub struct PrepareBundledRefresh {
     pub current_agents: Option<AgentSet>,
     /// Current [`ACTIVE_AGENTS`] target digest in the journal, when set.
     pub current_active_agents: Option<Digest>,
+    /// Whether a launch has journaled [`DeploysKept`], which this one does otherwise.
+    pub keeps_deploys: bool,
     /// Semantic version of the running native Bloomery binary.
     pub version: ReleaseVersion,
     /// Wall-clock timestamp carried on the [`Booted`] event committed alongside the refresh.
@@ -368,6 +371,7 @@ pub struct BundledRefreshInput<'a> {
     pub current_active_stages: Option<Digest>,
     pub current_agents: Option<&'a AgentSet>,
     pub current_active_agents: Option<Digest>,
+    pub keeps_deploys: bool,
     pub version: ReleaseVersion,
     pub programs_wasm: &'a BTreeMap<FixedStr<64>, Vec<u8>>,
     pub screens_wasm: &'a BTreeMap<FixedStr<64>, Vec<u8>>,
@@ -548,6 +552,9 @@ pub fn prepare_bundled_refresh(
         batch
             .event(&ProgramBundleUpgraded { from: *from, to: *to }, Cause::Seed)
             .map_err(|error| GenesisError::new(text!("{error}")))?;
+    }
+    if !input.keeps_deploys {
+        batch.event(&DeploysKept, Cause::Seed).map_err(|error| GenesisError::new(text!("{error}")))?;
     }
     batch
         .event(&Booted { started_millis: input.started_millis }, Cause::Seed)
@@ -821,6 +828,7 @@ impl GenesisPreparer {
             current_active_stages: req.current_active_stages,
             current_agents: req.current_agents.as_ref(),
             current_active_agents: req.current_active_agents,
+            keeps_deploys: req.keeps_deploys,
             version: req.version,
             programs_wasm: &programs,
             screens_wasm: &screens,
@@ -974,6 +982,7 @@ mod tests {
             current_active_stages: None,
             current_agents: None,
             current_active_agents: None,
+            keeps_deploys: true,
             version,
             programs_wasm: &old_programs,
             screens_wasm: &screens,
@@ -1001,6 +1010,7 @@ mod tests {
             current_active_stages: None,
             current_agents: None,
             current_active_agents: None,
+            keeps_deploys: true,
             version,
             programs_wasm: &new_programs,
             screens_wasm: &screens,
@@ -1031,6 +1041,7 @@ mod tests {
             current_active_stages: None,
             current_agents: None,
             current_active_agents: None,
+            keeps_deploys: true,
             version,
             programs_wasm: &new_programs,
             screens_wasm: &screens,
@@ -1107,6 +1118,7 @@ mod tests {
             current_active_stages: Some(seeded_set_entry.0.digest()),
             current_agents: None,
             current_active_agents: None,
+            keeps_deploys: true,
             version,
             programs_wasm: &BTreeMap::new(),
             screens_wasm: &BTreeMap::new(),
@@ -1210,6 +1222,7 @@ mod tests {
             current_active_stages: None,
             current_agents: Some(&agent_set),
             current_active_agents: Some(agent_set_ref.digest()),
+            keeps_deploys: true,
             version,
             programs_wasm: &BTreeMap::new(),
             screens_wasm: &BTreeMap::new(),

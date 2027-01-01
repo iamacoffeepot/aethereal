@@ -44,6 +44,7 @@ use aethereal_bloomery_views::{
     AgentRosterState, AgentScope, AgentThoughtLevel, BuildDeployed, DeskId, DeskPrewarm, DeskRequested, DeskSession,
     StagePinLayer, StagePinned,
 };
+use aethereal_chassis_bloomery::runtime::{DeployedScreenTried, DeploysKept, TrialOutcome};
 use aethereal_data::base64;
 use aethereal_data::{
     Budget, Decode, Digest, Kind, KindId, KindName, Migrate, NamedSchema, Plain, Schema, SchemaNodes, Str, from_bytes,
@@ -187,6 +188,9 @@ fn verify_core_and_build_kinds(ledger: &SchemaLedger) {
 
     verify_and_migrate_kind(ledger, &HeadMoved { symbol: Symbol::new("engine/main"), to: erased_blob }, &[]);
     verify_and_migrate_kind(ledger, &Booted { started_millis: 1 }, &[]);
+    verify_and_migrate_kind(ledger, &DeploysKept, &[]);
+    let tried = DeployedScreenTried { kind: KindName::new("bloomery.desk"), outcome: TrialOutcome::Begun };
+    verify_and_migrate_kind(ledger, &tried, &[]);
     verify_and_migrate_kind(
         ledger,
         &ReactorFault {

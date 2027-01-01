@@ -1,13 +1,15 @@
 //! Journal scan accumulator and deployed user-stage restoration planner for [`Boot`](super::Boot).
 
 use super::super::queue::resolve_stage_pin_layer;
-use super::super::release::{ACTIVE_REACTORS, DEPLOYED_SOURCE, RELEASE_HEAD, Release};
+use super::super::release::{ACTIVE_REACTORS, RELEASE_HEAD, Release};
+use super::deploys::{DeployedScreenTried, Deploys, DeploysKept};
 use aethereal_bloomery_agent::ACTIVE_AGENTS;
 use aethereal_bloomery_build::{BuildCompleted, BuildGraph, BuildRequested};
+use aethereal_bloomery_effects::lifecycle::Booted;
 use aethereal_bloomery_journal::{Blob, Entry, HeadMoved, HeadRef, ProjectId, Ref, Seq};
 use aethereal_bloomery_llm::{ToolCallInput, ToolCallSettled};
 use aethereal_bloomery_stage::{ACTIVE_STAGES, ProjectRosterChanged, ProjectRosterState};
-use aethereal_bloomery_tree::{Commit, Tree};
+use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{AgentCreated, AgentRescoped, AgentScope, BuildDeployed, StagePinLayer, StagePinned};
 use aethereal_data::{Budget, Digest, JsonTree, JsonValue, KeyName, KindName, Plain, Str, read_json};
 use aethereal_ui::{PinLayer, PinName, PinnedScreen};
@@ -76,15 +78,6 @@ impl ActiveAgentsHead {
     }
 }
 
-/// Latest [`DEPLOYED_SOURCE`] commit observed while scanning the journal.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.boot.deployed_head")]
-pub enum DeployedHead {
-    #[default]
-    Unset,
-    At(Ref<Commit>),
-}
-
 /// Provenance of one Sabi-built `.wasm` module recovered from [`BuildRequested`] + [`BuildCompleted`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.build_source_origin")]
@@ -103,6 +96,17 @@ pub enum RebuildSource {
     Build(BuildSourceOrigin),
     /// Fallback source tree + `crate_dir` recovered from deploy history and `submit_patch` metadata.
     CrateDir { tree: Ref<Tree>, crate_dir: Str },
+}
+
+impl RebuildSource {
+    /// The crate it builds, when the build that linked its module says.
+    #[must_use]
+    pub const fn target(&self) -> Option<&Str> {
+        match self {
+            Self::Build(origin) => Some(&origin.target),
+            Self::CrateDir { .. } => None,
+        }
+    }
 }
 
 /// Legacy pin hint extracted from historical `submit_patch` or `pin_screen` tool calls when a journal predates
@@ -145,6 +149,8 @@ pub struct RestoredPin {
 pub struct RestoredStageGroup {
     pub modules: Vec<Ref<Blob>>,
     pub pins: Vec<RestoredPin>,
+    /// The screens the board pins by default that are to run its code.
+    pub screens: Vec<KindName>,
     /// Source provenance matching `modules` 1:1 when every module in the group can be rebuilt against the current
     /// `BASE_LAYER`; empty when source provenance is unavailable.
     pub rebuild_sources: Vec<RebuildSource>,
@@ -172,8 +178,7 @@ pub struct JournalScanState {
     pub active_reactors: ActiveReactorsHead,
     pub active_stages: ActiveStagesHead,
     pub active_agents: ActiveAgentsHead,
-    pub deployed_head: DeployedHead,
-    pub deploys_by_commit: BTreeMap<Ref<Commit>, BuildDeployed>,
+    pub deploys: Deploys,
     pub stage_pins: BTreeMap<ProjectId, StagePinned>,
     pub project_roster: BTreeMap<ProjectId, ProjectRosterState>,
     pub project_stages: Vec<ProjectId>,
@@ -182,6 +187,8 @@ pub struct JournalScanState {
     pub build_requests: BTreeMap<Seq, BuildSourceOrigin>,
     pub module_origins: BTreeMap<Ref<Blob>, BuildSourceOrigin>,
     pub module_trees: BTreeMap<Ref<Blob>, Ref<Tree>>,
+    /// The module the last build of each crate of each tree linked, by the crate's name.
+    pub last_builds: BTreeMap<Str, BTreeMap<Ref<Tree>, Ref<Blob>>>,
     /// Viewer screen and helper actor kinds that must never be recovered as standalone project stages (ADR-0007).
     pub non_stage_kinds: BTreeSet<KindName>,
 }
@@ -197,12 +204,15 @@ impl JournalScanState {
                 .on(|moved: HeadMoved| self.on_head_moved(moved))
                 .on(|requested: BuildRequested| self.on_build_requested(seq, requested))
                 .on(|completed: BuildCompleted| self.on_build_completed(&completed))
-                .on(|deployed: BuildDeployed| self.on_build_deployed(deployed))
+                .on(|deployed: BuildDeployed| self.on_build_deployed(seq, &deployed))
                 .on(|pinned: StagePinned| self.on_stage_pinned(pinned))
                 .on(|changed: ProjectRosterChanged| self.on_project_roster_changed(changed))
                 .on(|created: AgentCreated| self.record_project_scope(created.scope))
                 .on(|rescoped: AgentRescoped| self.record_project_scope(rescoped.scope))
-                .on(|settled: ToolCallSettled| self.on_tool_settled(&settled));
+                .on(|settled: ToolCallSettled| self.on_tool_settled(&settled))
+                .on(|_: DeploysKept| self.deploys.keep())
+                .on(|tried: DeployedScreenTried| self.deploys.tried(&tried))
+                .on(|_: Booted| self.on_booted(seq));
         }
     }
 
@@ -258,14 +268,19 @@ impl JournalScanState {
         self.stage_pins.values().any(|pinned| pinned.kind != *kind && kinds.contains(&pinned.kind))
     }
 
-    /// Every deployed module group with the pins it supplies, whichever projects are put away.
+    /// Every deployed module group with the pins it supplies, whichever projects are put away, in the order they went
+    /// live: of two that make one kind, the later is published last and is its head.
+    ///
+    /// A pinned kind is published as the last deploy of it left it, whatever module it was pinned at. A deploy that
+    /// pins nothing is published when it is the last one, or when a default screen is still its, and only when it
+    /// [is kept](Deploys::is_kept).
     fn restorable_groups(
         &self,
         default_screens: &[PinnedScreen],
         extra_non_stage_kinds: &BTreeSet<KindName>,
     ) -> Vec<RestoredStageGroup> {
         let mut groups: Vec<RestoredStageGroup> = Vec::new();
-        let mut covered_kinds: BTreeSet<KindName> = BTreeSet::new();
+        let mut deployed_pins: BTreeMap<Seq, Vec<RestoredPin>> = BTreeMap::new();
         let mut used_names: BTreeSet<Str> =
             default_screens.iter().map(|screen| Str::copy_str(screen.name.key().as_str())).collect();
         let mut used_projects: BTreeSet<ProjectId> = BTreeSet::new();
@@ -274,76 +289,92 @@ impl JournalScanState {
             if pinned.modules.is_empty() {
                 continue;
             }
-            let pin_label = pinned.stage.pin_label();
-            let Some(pin_name) = parse_pin_name(pin_label.as_str()) else {
+            let Some(pin) = recorded_pin(pinned) else {
                 continue;
             };
-            let requested_layer = from_stage_pin_layer(pinned.layer);
-            let layer = resolve_stage_pin_layer(&pin_name, Some(requested_layer)).unwrap_or(PinLayer::Board);
-            let already_on_board =
-                default_screens.iter().any(|screen| screen.name == pin_name && screen.kind == pinned.kind);
             used_projects.insert(pinned.stage);
+            let already_on_board =
+                default_screens.iter().any(|screen| screen.name == pin.name && screen.kind == pin.kind);
             let pins = if already_on_board {
                 Vec::new()
             } else {
-                used_names.insert(pin_label);
-                vec![RestoredPin {
-                    stage: pinned.stage,
-                    name: pin_name,
-                    kind: pinned.kind.clone(),
-                    layer,
-                    at: pinned.at,
-                }]
+                used_names.insert(pinned.stage.pin_label());
+                vec![pin]
             };
-            let rebuild_sources = self.resolve_rebuild_sources(&pinned.modules, &pins);
-            let (branch, crate_dir) = self.resolve_stage_source_metadata(&pins, &rebuild_sources);
-            covered_kinds.insert(pinned.kind.clone());
-            groups.push(RestoredStageGroup {
-                modules: pinned.modules.clone(),
-                pins,
-                rebuild_sources,
-                branch,
-                crate_dir,
-            });
+            if let Some(deploy) = self.deploys.that_makes(&pinned.kind) {
+                deployed_pins.entry(deploy).or_default().extend(pins);
+            } else {
+                groups.push(self.restored_group(&pinned.modules, pins, Vec::new()));
+            }
         }
 
-        let DeployedHead::At(deployed_commit) = self.deployed_head else {
-            return groups;
-        };
-        let Some(deployed) = self.deploys_by_commit.get(&deployed_commit) else {
-            return groups;
-        };
-        if deployed.builds.is_empty() || deployed.modules.is_empty() {
-            return groups;
+        for (seq, deploy) in self.deploys.iter() {
+            let is_kept = self.deploys.is_kept(seq);
+            let screens: Vec<KindName> = default_screens
+                .iter()
+                .filter(|screen| self.deploys.that_makes(&screen.kind) == Some(seq))
+                .map(|screen| screen.kind.clone())
+                .collect();
+            let pins = match deployed_pins.remove(&seq) {
+                Some(pins) => pins,
+                None if !is_kept => continue,
+                None if self.deploys.last() == Some(seq) => self.recover_legacy_pins(
+                    &deploy.kinds,
+                    default_screens,
+                    extra_non_stage_kinds,
+                    &mut used_names,
+                    &mut used_projects,
+                ),
+                None if screens.is_empty() => continue,
+                None => Vec::new(),
+            };
+            groups.push(self.restored_group(&deploy.modules, pins, screens));
         }
 
-        // A pinned kind is its bundle's entry screen, so the kinds deployed beside it are its helper actors.
-        if deployed.kinds.iter().any(|kind| covered_kinds.contains(kind)) {
-            return groups;
-        }
+        groups
+    }
 
-        let entry_kinds: Vec<&KindName> = self
-            .legacy_entry_kinds(&deployed.kinds)
+    /// `module`, or what the crate and tree it was built from came to when they were built again, as a stage is for a
+    /// newer base.
+    fn as_rebuilt(&self, module: Ref<Blob>) -> Ref<Blob> {
+        let origin = self.module_origins.get(&module);
+        let rebuilt = origin.and_then(|origin| self.last_builds.get(&origin.target)?.get(&origin.tree));
+
+        rebuilt.copied().unwrap_or(module)
+    }
+
+    /// The group that publishes `modules` as last built, the code of `screens` among them, and then pins `pins`.
+    fn restored_group(
+        &self,
+        modules: &[Ref<Blob>],
+        pins: Vec<RestoredPin>,
+        screens: Vec<KindName>,
+    ) -> RestoredStageGroup {
+        let modules: Vec<Ref<Blob>> = modules.iter().map(|&module| self.as_rebuilt(module)).collect();
+        let rebuild_sources = self.resolve_rebuild_sources(&modules, &pins);
+        let (branch, crate_dir) = self.resolve_stage_source_metadata(&pins, &rebuild_sources);
+
+        RestoredStageGroup { modules, pins, screens, rebuild_sources, branch, crate_dir }
+    }
+
+    /// The pins of the last deploy when no project is recorded as pinned by any of its `kinds`: none for a screen the
+    /// board pins by default, a viewer, or a helper actor.
+    ///
+    /// A pinned kind is its bundle's entry screen, so the kinds deployed beside one are its helper actors.
+    fn recover_legacy_pins(
+        &self,
+        kinds: &[KindName],
+        default_screens: &[PinnedScreen],
+        extra_non_stage_kinds: &BTreeSet<KindName>,
+        used_names: &mut BTreeSet<Str>,
+        used_projects: &mut BTreeSet<ProjectId>,
+    ) -> Vec<RestoredPin> {
+        self.legacy_entry_kinds(kinds)
             .into_iter()
             .filter(|kind| !self.non_stage_kinds.contains(*kind) && !extra_non_stage_kinds.contains(*kind))
-            .collect();
-        if entry_kinds.is_empty() {
-            return groups;
-        }
-
-        let mut pins = Vec::new();
-        for kind in entry_kinds {
-            if default_screens.iter().any(|screen| &screen.kind == kind) {
-                continue;
-            }
-            let pin = self.recover_legacy_pin(kind, deployed.kinds.len() == 1, &mut used_names, &mut used_projects);
-            pins.push(pin);
-        }
-
-        let rebuild_sources = self.resolve_rebuild_sources(&deployed.modules, &pins);
-        let (branch, crate_dir) = self.resolve_stage_source_metadata(&pins, &rebuild_sources);
-        groups.push(RestoredStageGroup { modules: deployed.modules.clone(), pins, rebuild_sources, branch, crate_dir });
-        groups
+            .filter(|kind| !default_screens.iter().any(|screen| screen.kind == **kind))
+            .map(|kind| self.recover_legacy_pin(kind, kinds.len() == 1, used_names, used_projects))
+            .collect()
     }
 
     fn on_head_moved(&mut self, moved: HeadMoved) {
@@ -357,32 +388,39 @@ impl JournalScanState {
             self.active_stages = ActiveStagesHead::At(moved.to.digest());
         } else if moved.symbol == ACTIVE_AGENTS.symbol() {
             self.active_agents = ActiveAgentsHead::At(moved.to.digest());
-        } else if moved.symbol == DEPLOYED_SOURCE.symbol() {
-            if let Some(commit) = moved.to.typed::<Commit>() {
-                self.deployed_head = DeployedHead::At(commit);
-            }
         }
     }
 
     fn on_build_requested(&mut self, seq: Seq, requested: BuildRequested) {
-        self.build_requests
-            .insert(seq, BuildSourceOrigin { target: requested.target, tree: requested.tree, graph: requested.graph });
+        let BuildRequested { target, tree, graph, .. } = requested;
+        self.build_requests.insert(seq, BuildSourceOrigin { target, tree, graph });
     }
 
     fn on_build_completed(&mut self, completed: &BuildCompleted) {
         if let Some(origin) = self.build_requests.get(&completed.build).cloned() {
+            self.last_builds.entry(origin.target.clone()).or_default().insert(origin.tree, completed.wasm);
             self.module_origins.insert(completed.wasm, origin);
         }
     }
 
-    fn on_build_deployed(&mut self, deployed: BuildDeployed) {
-        if deployed.builds.is_empty() {
-            self.stage_pins.clear();
-        }
+    /// A deploy is live. One naming no build rolled back to the release, so nothing pinned before it is.
+    fn on_build_deployed(&mut self, seq: Seq, deployed: &BuildDeployed) {
         for &module in &deployed.modules {
             self.module_trees.insert(module, deployed.tree);
         }
-        self.deploys_by_commit.insert(deployed.commit, deployed);
+        if deployed.builds.is_empty() {
+            self.stage_pins.clear();
+        }
+
+        self.deploys.deployed(seq, deployed);
+    }
+
+    /// A launch began. One of a binary before [`DeploysKept`] restored the last deploy alone, when it told its screens.
+    fn on_booted(&mut self, seq: Seq) {
+        let last = self.deploys.iter().last();
+        let restored = last.filter(|(_, deploy)| !self.legacy_entry_kinds(&deploy.kinds).is_empty());
+        let restored = restored.map(|(seq, _)| seq);
+        self.deploys.booted(seq, restored);
     }
 
     fn on_stage_pinned(&mut self, pinned: StagePinned) {
@@ -567,6 +605,14 @@ impl JournalScanState {
     }
 }
 
+/// How the project `pinned` names is pinned on the board, unless its label names no pin.
+fn recorded_pin(pinned: &StagePinned) -> Option<RestoredPin> {
+    let name = parse_pin_name(pinned.stage.pin_label().as_str())?;
+    let layer = resolve_stage_pin_layer(&name, Some(from_stage_pin_layer(pinned.layer))).unwrap_or(PinLayer::Board);
+
+    Some(RestoredPin { stage: pinned.stage, name, kind: pinned.kind.clone(), layer, at: pinned.at })
+}
+
 fn parse_pin_name(raw: &str) -> Option<PinName> {
     KeyName::parse(raw).map(PinName::of)
 }
@@ -633,36 +679,253 @@ fn parse_head_ref_from_json(raw: &str) -> Option<HeadRef> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::deploys::TrialOutcome;
     use super::*;
     use aethereal_bloomery_journal::ErasedRef;
-    use aethereal_data::{Kind, KindId};
+    use aethereal_bloomery_tree::Commit;
+    use aethereal_data::{ActorPath, Kind, KindId};
+    use core::slice;
 
     fn reference<K: Kind>(tag: &str) -> Ref<K> {
         ErasedRef::from_parts(K::KEY, KindId::of::<K>(), Digest::of(tag.as_bytes())).typed::<K>().expect("typed ref")
     }
 
-    /// The scan of a journal that deployed `kinds` as one module before [`StagePinned`] was recorded.
-    fn legacy_deploy(kinds: &[&'static str]) -> JournalScanState {
-        let commit = reference::<Commit>("commit");
-        let deployed = BuildDeployed {
-            commit,
-            tree: reference::<Tree>("tree"),
+    /// A deploy of a tree named `version`, whose one module, of the same name, makes `kinds`.
+    fn deploy(version: &str, kinds: &[&'static str]) -> BuildDeployed {
+        BuildDeployed {
+            commit: reference::<Commit>(version),
+            tree: reference::<Tree>(version),
             builds: vec![Seq::new(4)],
-            modules: vec![reference::<Blob>("module")],
+            modules: vec![reference::<Blob>(version)],
             publish: 1,
             kinds: kinds.iter().copied().map(KindName::new).collect(),
             promoted: true,
-        };
-
-        JournalScanState {
-            deployed_head: DeployedHead::At(commit),
-            deploys_by_commit: BTreeMap::from([(commit, deployed)]),
-            ..JournalScanState::default()
         }
+    }
+
+    /// The scan of a journal that deployed `kinds` as one module before [`StagePinned`] was recorded.
+    fn legacy_deploy(kinds: &[&'static str]) -> JournalScanState {
+        let mut scan = JournalScanState::default();
+        scan.on_build_deployed(Seq::new(5), &deploy("module", kinds));
+
+        scan
+    }
+
+    /// The desk, as the board pins it by default.
+    fn desk_pin() -> PinnedScreen {
+        PinnedScreen {
+            name: PinName::new("desk"),
+            kind: KindName::new("bloomery.desk"),
+            layer: PinLayer::Top,
+            actor: ActorPath::new("screens/desk"),
+        }
+    }
+
+    /// A pin of `project` by `kind`, at the module named `version`.
+    fn pin(project: u32, kind: &'static str, version: &str) -> StagePinned {
+        StagePinned {
+            stage: ProjectId::new(project),
+            kind: KindName::new(kind),
+            layer: StagePinLayer::Board,
+            at: None,
+            modules: vec![reference::<Blob>(version)],
+        }
+    }
+
+    /// The scan told of the build at `build` of the tree named `version`, which linked the module named `module`.
+    fn built(scan: &mut JournalScanState, build: u64, version: &str, module: &str) {
+        let (build, target) = (Seq::new(build), Str::from_static("screen"));
+        let (toolchain, base, graph) = (reference("toolchain"), reference("base"), reference("graph"));
+        let tree = reference::<Tree>(version);
+        scan.on_build_requested(build, BuildRequested { target: target.clone(), tree, toolchain, base, graph });
+        let (wasm, diagnostics) = (reference::<Blob>(module), Str::empty());
+        scan.on_build_completed(&BuildCompleted { build, target, wasm, diagnostics, cached_steps: 0, ran_steps: 1 });
+    }
+
+    /// The modules of each group `scan` restores, in order, and the projects it pins with them.
+    fn restored(scan: &JournalScanState) -> Vec<(Vec<Ref<Blob>>, Vec<u32>)> {
+        let plan = scan.build_restore_plan(&[]);
+
+        plan.groups
+            .into_iter()
+            .map(|group| (group.modules, group.pins.iter().map(|pin| pin.stage.0).collect()))
+            .collect()
     }
 
     fn pinned_kinds(plan: &RestorePlan) -> Vec<&str> {
         plan.groups.iter().flat_map(|group| &group.pins).map(|pin| pin.kind.as_str()).collect()
+    }
+
+    #[test]
+    fn a_pinned_kind_is_restored_as_its_last_deploy_left_it() {
+        // Catches a restart publishing the module a project was pinned at over one deployed since, of its own kind or
+        // through another project, or the modules of two deploys in the order of the projects they are pinned in.
+        let (left, right, shared) = ("bloomery.left", "bloomery.right", "bloomery.shared");
+        let mut scan = JournalScanState::default();
+        scan.on_build_deployed(Seq::new(10), &deploy("first", &[left]));
+        scan.on_stage_pinned(pin(1, left, "first"));
+        scan.on_build_deployed(Seq::new(20), &deploy("second", &[left]));
+        scan.on_stage_pinned(pin(2, left, "second"));
+        scan.on_build_deployed(Seq::new(30), &deploy("third", &[left, shared]));
+        assert_eq!(restored(&scan), [(vec![reference("third")], vec![1, 2])]);
+
+        scan.on_build_deployed(Seq::new(40), &deploy("fourth", &[right, shared]));
+        scan.on_stage_pinned(pin(3, right, "fourth"));
+        scan.on_build_deployed(Seq::new(50), &deploy("fifth", &[left, shared]));
+        assert_eq!(restored(&scan), [(vec![reference("fourth")], vec![3]), (vec![reference("fifth")], vec![1, 2])]);
+    }
+
+    #[test]
+    fn a_rebuild_stands_for_the_deploy_it_rebuilt_and_for_none_after_it() {
+        // Catches a stage rebuilt for a newer base restored from its stale module again, and rebuilt at every launch, and
+        // the rebuild an earlier launch made of a version since deployed over, and pinned, taken for the live one.
+        let kind = "bloomery.pong";
+        let mut scan = JournalScanState::default();
+        built(&mut scan, 1, "first", "first");
+        scan.on_build_deployed(Seq::new(10), &deploy("first", &[kind]));
+        scan.on_stage_pinned(pin(1, kind, "first"));
+        built(&mut scan, 11, "second", "second");
+        scan.on_build_deployed(Seq::new(20), &deploy("second", &[kind]));
+        built(&mut scan, 21, "first", "first rebuilt");
+        scan.on_stage_pinned(pin(1, kind, "first rebuilt"));
+        assert_eq!(restored(&scan), [(vec![reference("second")], vec![1])]);
+
+        built(&mut scan, 31, "second", "second rebuilt");
+        assert_eq!(restored(&scan), [(vec![reference("second rebuilt")], vec![1])]);
+    }
+
+    #[test]
+    fn a_deploy_that_pins_nothing_is_restored_while_it_is_the_last_or_makes_a_default_screen() {
+        // Catches a deployed edit of the desk, or of any bundle of several kinds, lost at a restart as no project is
+        // pinned by it, and a bundle of the release published again after a rollback to it.
+        let desk = desk_pin();
+        let modules = |scan: &JournalScanState| -> Vec<Vec<Ref<Blob>>> {
+            scan.build_restore_plan(slice::from_ref(&desk)).groups.into_iter().map(|group| group.modules).collect()
+        };
+        let mut scan = JournalScanState::default();
+        scan.on_build_deployed(Seq::new(10), &deploy("desk", &["bloomery.desk", "bloomery.desk.helper"]));
+        scan.on_build_deployed(Seq::new(20), &deploy("agents", &["bloomery.human", "bloomery.medic"]));
+        scan.on_build_deployed(Seq::new(30), &deploy("viewers", &["ichor.viewer", "ichor.baker"]));
+        assert_eq!(modules(&scan), [vec![reference("desk")], vec![reference("viewers")]]);
+
+        scan.on_build_deployed(
+            Seq::new(40),
+            &BuildDeployed { builds: Vec::new(), ..deploy("release", &["bloomery.desk"]) },
+        );
+        assert_eq!(modules(&scan), Vec::<Vec<Ref<Blob>>>::new());
+    }
+
+    #[test]
+    fn a_deploy_an_earlier_launch_put_back_stays_put_back() {
+        // Catches the first launch to keep deploys bringing back a desk from long before, which no launch since had
+        // restored; one that leaves what was live in the last, or was deployed since; and a project's own screen held
+        // to the module its pin names as they are.
+        let desk = desk_pin();
+        let modules = |scan: &JournalScanState| -> Vec<Vec<Ref<Blob>>> {
+            scan.build_restore_plan(slice::from_ref(&desk)).groups.into_iter().map(|group| group.modules).collect()
+        };
+        let pong = "bloomery.pong";
+        let mut scan = JournalScanState::default();
+        scan.on_build_deployed(Seq::new(10), &deploy("pong 1", &[pong]));
+        scan.on_stage_pinned(pin(1, pong, "pong 1"));
+        scan.on_build_deployed(Seq::new(20), &deploy("pong 2", &[pong]));
+        scan.on_build_deployed(Seq::new(30), &deploy("desk 1", &["bloomery.desk"]));
+        scan.on_build_deployed(Seq::new(40), &deploy("viewers", &["ichor.viewer", "ichor.baker"]));
+        scan.on_booted(Seq::new(50));
+        assert_eq!(modules(&scan), [vec![reference("pong 2")]], "that launch restored neither of the others");
+
+        let mut since = scan.clone();
+        since.on_build_deployed(Seq::new(60), &deploy("desk 2", &["bloomery.desk"]));
+        for launch in [70, 80] {
+            assert_eq!(modules(&since), [vec![reference("pong 2")], vec![reference("desk 2")]]);
+            since.deploys.keep();
+            since.on_booted(Seq::new(launch));
+        }
+
+        let mut last = JournalScanState::default();
+        last.on_build_deployed(Seq::new(30), &deploy("desk 1", &["bloomery.desk"]));
+        last.on_booted(Seq::new(50));
+        assert_eq!(modules(&last), [vec![reference("desk 1")]], "that launch had restored the last deploy");
+    }
+
+    #[test]
+    fn a_desk_that_does_not_last_is_left_and_one_cut_short_is_tried_once_more() {
+        // Catches a deployed desk that faults restored at every launch, one good desk lost to a single quit before it
+        // stood or a single fault after it had, two such launches with a good one between them counted as in a row, and
+        // the shipped desk's fault held against a deploy no launch had restored.
+        use TrialOutcome::{Begun, Faulted, Ready, Unpublished};
+        let desk = desk_pin();
+        let restores = |scan: &JournalScanState| !scan.build_restore_plan(slice::from_ref(&desk)).groups.is_empty();
+        let told = |scan: &JournalScanState| !scan.deploys.newly_left().is_empty();
+        let tried = |outcome| DeployedScreenTried { kind: desk.kind.clone(), outcome };
+        // What each session after the deploy tried of it, the one that deployed it first, and whether it is restored
+        // then.
+        let cases: [(&[&[TrialOutcome]], bool); 20] = [
+            (&[&[]], true),
+            (&[&[Ready]], true),
+            (&[&[Faulted]], false),
+            (&[&[Ready, Faulted]], true),
+            (&[&[Ready, Faulted], &[Begun, Ready, Faulted]], false),
+            (&[&[], &[Begun, Ready]], true),
+            (&[&[], &[Begun, Faulted]], false),
+            (&[&[], &[Begun]], true),
+            (&[&[], &[Begun], &[Begun]], false),
+            (&[&[], &[Begun, Ready, Faulted]], true),
+            (&[&[], &[Begun, Ready, Faulted], &[Begun]], false),
+            (&[&[], &[Begun], &[Begun, Ready, Faulted]], false),
+            (&[&[], &[Begun], &[Begun, Faulted]], false),
+            (&[&[], &[Begun], &[Begun, Ready], &[Begun]], true),
+            (&[&[], &[Begun], &[Begun, Ready], &[Begun], &[Begun]], false),
+            // Not run by a launch: one of a module the library refused, and one of the shipped desk.
+            (&[&[], &[Begun, Unpublished], &[Begun]], true),
+            (&[&[], &[Begun], &[Begun, Unpublished], &[Begun]], false),
+            (&[&[], &[Faulted], &[Faulted]], true),
+            (&[&[], &[Begun], &[Faulted], &[Begun]], false),
+            // Published again by one launch, as when it is rebuilt.
+            (&[&[], &[Begun, Begun]], true),
+        ];
+        for (sessions, stands) in cases {
+            let mut scan = JournalScanState::default();
+            scan.deploys.keep();
+            scan.on_build_deployed(Seq::new(10), &deploy("desk 1", &["bloomery.desk"]));
+            for (session, outcomes) in (0_u64..).zip(sessions) {
+                if session > 0 {
+                    assert!(restores(&scan), "{sessions:?} is left before launch {session}");
+                    scan.on_booted(Seq::new(10 + session));
+                }
+                for &outcome in *outcomes {
+                    scan.deploys.tried(&tried(outcome));
+                }
+            }
+            assert_eq!(restores(&scan), stands, "{sessions:?}");
+            assert_eq!(told(&scan), !stands, "{sessions:?}");
+
+            scan.on_booted(Seq::new(30));
+            assert_eq!(restores(&scan), stands, "{sessions:?} holds at the launch after");
+            assert!(!told(&scan), "{sessions:?} is told once");
+
+            let mut again = scan.clone();
+            again.on_build_deployed(Seq::new(40), &deploy("desk 1", &["bloomery.desk"]));
+            assert!(restores(&again), "{sessions:?}: the same build deployed again is given a new trial");
+
+            scan.on_build_deployed(Seq::new(40), &deploy("desk 2", &["bloomery.desk"]));
+            assert!(restores(&scan), "{sessions:?}: a new build is not judged by the one before it");
+        }
+    }
+
+    #[test]
+    fn a_preview_left_is_not_restored() {
+        // Catches a discarded preview live again after a restart, as its deploy is the last to have made its kinds.
+        let (pong, arcade) = ("bloomery.pong", "bloomery.arcade");
+        let mut scan = JournalScanState::default();
+        scan.on_build_deployed(Seq::new(10), &deploy("pong", &[pong]));
+        scan.on_stage_pinned(pin(1, pong, "pong"));
+        scan.on_build_deployed(Seq::new(20), &deploy("arcade", &[arcade]));
+        scan.on_stage_pinned(pin(2, arcade, "arcade"));
+        scan.on_build_deployed(Seq::new(30), &deploy("preview", &[pong]));
+        scan.on_build_deployed(Seq::new(40), &deploy("arcade", &[arcade]));
+
+        assert_eq!(restored(&scan), [(vec![reference("pong")], vec![1]), (vec![reference("arcade")], vec![2])]);
     }
 
     #[test]
@@ -707,7 +970,7 @@ mod tests {
         // sidebar even when present in `deployed.kinds`.
         let mut viewer_only = legacy_deploy(&["ichor.viewer.character"]);
         viewer_only.exclude_non_stage_kinds([KindName::new("ichor.viewer.character")]);
-        assert!(viewer_only.build_restore_plan(&[]).groups.is_empty());
+        assert!(pinned_kinds(&viewer_only.build_restore_plan(&[])).is_empty());
 
         let mut mixed = legacy_deploy(&["bloomery.pong", "ichor.viewer.character", "ichor.render.stage"]);
         for (name, kind) in [("project-1", "bloomery.pong"), ("viewer-0", "ichor.viewer.character")] {
@@ -724,7 +987,6 @@ mod tests {
         assert_eq!(pinned_kinds(&plan), ["bloomery.pong"]);
 
         let extra = BTreeSet::from([KindName::new("bloomery.pong")]);
-        let empty_plan = mixed.build_restore_plan_excluding(&[], &extra);
-        assert!(empty_plan.groups.is_empty());
+        assert!(pinned_kinds(&mixed.build_restore_plan_excluding(&[], &extra)).is_empty());
     }
 }

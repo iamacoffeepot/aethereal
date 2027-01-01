@@ -9,7 +9,7 @@ use aethereal_actor::{Answered, Bytes, Fault, Level, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ProjectId, ReadArtifact};
 use aethereal_bloomery_stage::{BindStageActor, StageBus, StageBusCommand, StageRuntimeFault};
 use aethereal_data::{Bound, Str, text};
-use aethereal_library::{BytesPublished, Library, PublishBytes};
+use aethereal_library::BytesPublished;
 use aethereal_ui::{BoardReply, DefaultPins, PinLayer, PinScreen, Screens};
 use core::mem;
 use std::collections::BTreeMap;
@@ -107,7 +107,7 @@ impl<D: DefaultPins> Boot<D> {
 
         if fetched.len() == group.modules.len() {
             let modules: Vec<Bytes> = fetched.into_values().collect();
-            turn.to(path::<Library>(())).ask(&PublishBytes { modules }, &PublishingStage::Restore { generation })?;
+            self.publish_on_trial(modules, &group.screens, PublishingStage::Restore { generation }, turn)?;
             self.active_restore = ActiveRestore::Publishing { generation, group };
         } else {
             self.active_restore = ActiveRestore::Reading { generation, group, fetched };
