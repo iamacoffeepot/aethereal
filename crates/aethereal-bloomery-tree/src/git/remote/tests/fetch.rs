@@ -5,14 +5,15 @@ use super::{Rig, Server, advertisement, oid, side_band, target};
 use crate::git::pack::fixture::OFS_PACK;
 use crate::git::pack::{PackLimits, decode_pack, import_pack_history};
 use crate::git::remote::root::Running;
-use crate::git::remote::{FetchGit, FetchRun, FetchedGit, GitRemoteConfig, GitRemoteError, RemoteTarget};
+use crate::git::remote::{FetchGit, FetchRun, FetchedGit, GitRemoteConfig, GitRemoteError, Naming, RemoteTarget};
 use crate::git::wire::{
     Service, UploadCapabilities, UploadPackRequest, encode_upload_pack_request, write_flush, write_pkt_line,
 };
+use crate::git::{GitNames, NamedCommit};
 use crate::{BlobRead, Commit, CommitRead, MemoryStore, Tree, TreeRead};
 use aethereal_actor::Answered;
 use aethereal_bloomery_journal::{Appended, Batch, Blob, Cause, Head, HeadBinding, Heads, Ref, Seq, Symbol};
-use aethereal_data::{Str, bounded};
+use aethereal_data::{Str, bounded, to_bytes};
 use aethereal_http::{Failure, Peer};
 use aethereal_substrate::harness::Unheard;
 use std::collections::BTreeMap;
@@ -28,8 +29,18 @@ const CAPABILITIES: &str =
     "multi_ack side-band-64k ofs-delta shallow no-progress symref=HEAD:refs/heads/main agent=git/2";
 
 /// A fetch of the remote's `HEAD` into [`MAIN`].
-fn fetch(reference: &'static str) -> FetchGit {
-    FetchGit { remote: target(), reference: Str::from_static(reference), deepen: None, head: MAIN, cause: Cause::Seed }
+fn fetch(rig: &mut Rig, reference: &'static str) -> Result<FetchGit, Unheard> {
+    let names = rig.harness.put(to_bytes(&GitNames { commits: Vec::new() })?)?;
+
+    Ok(FetchGit {
+        remote: target(),
+        reference: Str::from_static(reference),
+        deepen: None,
+        head: MAIN,
+        cause: Cause::Seed,
+        names,
+        naming: Naming::New,
+    })
 }
 
 /// What the remote advertises of `git-upload-pack`: `HEAD` and `main` at [`SECOND`].
@@ -77,7 +88,8 @@ fn a_fetch_lands_the_remote_history_in_the_journal_and_moves_the_head() -> Resul
     // history the journal holds otherwise than the import writes it: a blob, tree, or parent commit left out, which
     // the append would refuse as dangling, or the head moved to another commit or left where it was.
     let mut rig = Rig::new(GitRemoteConfig::default())?;
-    let asked = rig.harness.ask(rig.remote, &fetch("HEAD"))?;
+    let fetch = fetch(&mut rig, "HEAD")?;
+    let asked = rig.harness.ask(rig.remote, &fetch)?;
     let mut server = advertise(&mut rig)?;
 
     let post = server.request(&mut rig)?;
@@ -91,7 +103,7 @@ fn a_fetch_lands_the_remote_history_in_the_journal_and_moves_the_head() -> Resul
     server.respond(&mut rig, Service::UploadPack.result_content_type(), &upload_result())?;
 
     let (store, tip) = imported();
-    let Answered::Yes(FetchedGit::Ok { git_oid, commit, tree, journal_head }) = rig.harness.answer(asked)? else {
+    let Answered::Yes(FetchedGit::Ok { git_oid, commit, journal_head, names }) = rig.harness.answer(asked)? else {
         panic!("the fetch lands");
     };
     assert_eq!((git_oid, commit), (oid(SECOND), tip));
@@ -112,7 +124,9 @@ fn a_fetch_lands_the_remote_history_in_the_journal_and_moves_the_head() -> Resul
         commits.extend(kept.parents.iter().copied());
         trees.push(kept.tree);
     }
-    assert_eq!(trees.first(), Some(&tree));
+    let GitNames { commits: named } = rig.artifact(names.expect("the commits read are named"))?;
+    assert_eq!(named.len(), trees.len(), "each commit is named");
+    assert!(named.contains(&NamedCommit { commit: tip, oid: oid(SECOND) }));
     while let Some(reference) = trees.pop() {
         let kept: Tree = rig.artifact(reference)?;
         assert_eq!(store.read_tree(reference).as_ref(), Ok(&kept));
@@ -137,7 +151,8 @@ fn a_ref_the_remote_does_not_advertise_fails_before_any_pack_is_asked() -> Resul
     // Catches a fetch that asks for the zero name, or for whatever the remote's `HEAD` names, when the ref asked for is
     // missing, so the head moves to a commit nobody asked for.
     let mut rig = Rig::new(GitRemoteConfig::default())?;
-    let asked = rig.harness.ask(rig.remote, &fetch("refs/heads/gone"))?;
+    let fetch = fetch(&mut rig, "refs/heads/gone")?;
+    let asked = rig.harness.ask(rig.remote, &fetch)?;
     let mut server = advertise(&mut rig)?;
 
     let missing = FetchedGit::Err(GitRemoteError::RefNotFound { reference: Str::from_static("refs/heads/gone") });
@@ -155,7 +170,8 @@ fn a_secret_for_a_remote_not_over_tls_is_refused_before_anything_is_dialed() -> 
     let mut rig = Rig::new(GitRemoteConfig::default())?;
     let remote = RemoteTarget { peer: Peer::Tcp { host: bounded!("example.test"), port: 80 }, ..target() };
 
-    let asked = rig.harness.ask(rig.remote, &FetchGit { remote, ..fetch("HEAD") })?;
+    let fetch = FetchGit { remote, ..fetch(&mut rig, "HEAD")? };
+    let asked = rig.harness.ask(rig.remote, &fetch)?;
 
     assert_eq!(rig.harness.answer(asked)?, Answered::Yes(FetchedGit::Err(GitRemoteError::Http(Failure::Insecure))));
     assert!(rig.harness.state(rig.remote)?.running.is_empty(), "no run was stood up");
@@ -167,7 +183,8 @@ fn a_secret_for_a_remote_not_over_tls_is_refused_before_anything_is_dialed() -> 
 /// Serves a fetch of `HEAD` up to the point its run asks the journal's head, appends a batch of another head's then,
 /// and answers with what the fetch came to and the head the other batch committed at.
 fn raced(rig: &mut Rig) -> Result<(Answered<FetchedGit>, Seq), Unheard> {
-    let asked = rig.harness.ask(rig.remote, &fetch("HEAD"))?;
+    let fetch = fetch(rig, "HEAD")?;
+    let asked = rig.harness.ask(rig.remote, &fetch)?;
     let mut server = advertise(rig)?;
     let _post = server.request(rig)?;
     server.send(rig, &Server::ok(Service::UploadPack.result_content_type(), &upload_result()))?;
@@ -226,7 +243,8 @@ fn an_append_that_lost_a_race_for_the_head_is_retried_after_the_head_that_won() 
 fn a_shallow_fetch_asks_for_its_depth() -> Result<(), Unheard> {
     // Catches a depth dropped from the request, so a shallow fetch of a large history asks for all of it.
     let mut rig = Rig::new(GitRemoteConfig::default())?;
-    let asked = rig.harness.ask(rig.remote, &FetchGit { deepen: Some(1), ..fetch("refs/heads/main") })?;
+    let fetch = FetchGit { deepen: Some(1), ..fetch(&mut rig, "refs/heads/main")? };
+    let asked = rig.harness.ask(rig.remote, &fetch)?;
     let mut server = advertise(&mut rig)?;
 
     let post = server.request(&mut rig)?;
@@ -279,7 +297,8 @@ fn a_large_pack_fetches_on_blocking_run_with_bounded_staging() -> Result<(), Unh
         .unwrap_or_else(|error| panic!("pack exports: {error}"));
 
     let mut rig = Rig::new(GitRemoteConfig::default())?;
-    let asked = rig.harness.ask(rig.remote, &fetch("HEAD"))?;
+    let fetch = fetch(&mut rig, "HEAD")?;
+    let asked = rig.harness.ask(rig.remote, &fetch)?;
     let mut server = rig.accept()?;
     let _ = server.request(&mut rig)?;
     let advertised = advertisement(
@@ -294,11 +313,12 @@ fn a_large_pack_fetches_on_blocking_run_with_bounded_staging() -> Result<(), Unh
     body.extend(side_band(&exported.pack));
     server.respond(&mut rig, Service::UploadPack.result_content_type(), &body)?;
 
-    let Answered::Yes(FetchedGit::Ok { git_oid, tree: landed_tree, .. }) = rig.harness.answer(asked)? else {
+    let Answered::Yes(FetchedGit::Ok { git_oid, commit, .. }) = rig.harness.answer(asked)? else {
         panic!("the 300-blob fetch lands");
     };
     assert_eq!(git_oid, exported.tip_oid);
-    let tree: Tree = rig.artifact(landed_tree)?;
+    let landed = rig.artifact(commit)?;
+    let tree: Tree = rig.artifact(landed.tree)?;
     assert_eq!(tree.entries.len(), 300);
 
     Ok(())

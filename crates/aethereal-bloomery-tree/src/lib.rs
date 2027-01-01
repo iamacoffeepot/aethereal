@@ -15,7 +15,7 @@
 //! mutations inside read-only links, and [`put_link`] / [`remove_link`] manage links explicitly; [`diff`] walks two
 //! trees, skipping equal subtrees without reading them and treating links as atomic leaves; [`merge_trees`] merges two
 //! trees three ways from their base, naming every [`MergeConflict`]; and [`is_ancestor`], [`merge_base`], and
-//! [`commit_range`] walk commit history. [`MemoryStore`] keeps all three in memory.
+//! [`commit_range`], with [`commits_past`], walk commit history. [`MemoryStore`] keeps all three in memory.
 //!
 //! The `git` feature adds the `git` module: Git's object names and formats in pure Rust, the edge where trees and
 //! commits are read from and written to Git, holding every Git type so the core holds none. The `git-http` feature
@@ -60,7 +60,7 @@ pub use commit::Commit;
 pub use diff::{TreeChange, diff};
 pub use edit::{Removed, move_entry, put_link, remove, remove_link, write};
 pub use error::TreeError;
-pub use history::{commit_range, is_ancestor, merge_base};
+pub use history::{commit_range, commits_past, is_ancestor, merge_base};
 pub use landing::{LandedBlob, LandedHistory, Landing, LandingError, land, land_tree_and_commits};
 pub use link::{BranchLink, LinkTarget, LinksFollowed};
 pub use merge::{ConflictKind, MergeConflict, MergeStep, TreeMerge, merge_trees};

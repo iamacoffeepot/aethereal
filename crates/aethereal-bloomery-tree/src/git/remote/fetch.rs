@@ -4,20 +4,20 @@
 use super::root::{FetchFinished, GitRemote, GitRemoteConfig};
 use super::run::{GitAppending, GitDialing, GitHeading, GitRequesting, GitStaging, Halt};
 use super::target::{check_reply, client_of, reply_of};
-use super::{FetchGit, FetchedGit, GitRemoteError};
-use crate::git::GitOid;
+use super::{FetchGit, FetchedGit, GitRemoteError, Naming};
 use crate::git::pack::{decode_pack, import_pack_history};
 use crate::git::wire::{
     RefAdvertisement, Service, UploadCapabilities, UploadPackRequest, encode_upload_pack_request,
     parse_ref_advertisement, parse_upload_pack_response,
 };
+use crate::git::{GitNames, GitOid, NamedCommit};
 use crate::landing::{LandedBlob, Landing, land};
-use crate::{Commit, MemoryStore, Tree};
+use crate::{Commit, MemoryStore};
 use aethereal_actor::{ActorRef, Answered, Beginning, BlockingTurn, Fault, actor, path};
 use aethereal_bloomery_journal::{
-    Append, Appended, Blob, GetHead, HeadIs, Journal, Ref, Seq, Stage, StagePayload, Staged,
+    Append, Appended, BYTES_PER_WRITTEN, Blob, GetHead, HeadIs, Journal, Ref, Seq, Stage, StagePayload, Staged,
 };
-use aethereal_data::{Bound, Plain, Str, text, to_bytes};
+use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_http::{Client, Connect, Connected, Fetched, Http};
 use aethereal_tcp::Shut;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -35,7 +35,7 @@ const HEAD: &str = "HEAD";
 const MOST_CONCURRENT_STAGES: u32 = 64;
 
 /// What a [`FetchRun`] is made from: its key beneath the root, the fetch, and the root's bounds.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.tree.git.fetch_run_config")]
 pub struct FetchRunConfig {
     /// Its key, which it tells the root its outcome under.
@@ -51,7 +51,7 @@ pub struct FetchRunConfig {
 struct Imported {
     git_oid: GitOid,
     commit: Ref<Commit>,
-    tree: Ref<Tree>,
+    names: Option<Ref<GitNames>>,
     /// The batch's plain bytes, put again for each append asked.
     batch: Vec<u8>,
 }
@@ -206,8 +206,8 @@ impl FetchRun {
         };
         match appended {
             Appended::Committed { head, .. } => {
-                let Imported { git_oid, commit, tree, .. } = imported;
-                self.finish(FetchedGit::Ok { git_oid, commit, tree, journal_head: head }, turn)
+                let Imported { git_oid, commit, names, .. } = imported;
+                self.finish(FetchedGit::Ok { git_oid, commit, journal_head: head, names }, turn)
             }
             Appended::HeadMoved { actual } if retries < self.config.max_append_retries => {
                 let stepped = Self::append(imported, actual, retries + 1, turn);
@@ -269,8 +269,12 @@ impl FetchRun {
         Ok(Phase::Uploading { client, want, side_band: capabilities.side_band_64k })
     }
 
-    /// Reads the pack `answered` holds within the root's bounds, imports `want`'s history from it, and stages each
-    /// blob its trees cite with bounded concurrency: the journal's head is asked at once when they cite none.
+    /// Reads the pack `answered` holds within the root's bounds, imports `want`'s history from it as far as the commits
+    /// whose names are known, and stages each blob its trees cite with bounded concurrency: the journal's head is asked at
+    /// once when they cite none.
+    ///
+    /// To name the whole history, what is behind the commits known is imported as if none were. It is staged as well,
+    /// since a commit pushed from here is read back as another, which the journal may not hold, and a name cites it.
     fn import(
         &self,
         want: GitOid,
@@ -284,11 +288,34 @@ impl FetchRun {
             .map_err(|error| GitRemoteError::wire(&error))?;
         let pack = decode_pack(&response.pack, &self.config.limits()).map_err(|error| GitRemoteError::pack(&error))?;
         let mut store = MemoryStore::new();
-        let history = import_pack_history(&pack, want, &BTreeMap::new(), &mut store)
-            .map_err(|error| GitRemoteError::convert(&error))?;
-        let Landing { blobs, batch, tree } = land(&store, history.tip, self.fetch.head, self.fetch.cause)
+        let mut known = BTreeMap::new();
+        for named in read_names(turn.read(&self.fetch.names))?.commits {
+            known.entry(named.oid).or_insert(named.commit);
+        }
+        let history =
+            import_pack_history(&pack, want, &known, &mut store).map_err(|error| GitRemoteError::convert(&error))?;
+        let mut commits = history.commits;
+        let mut behind = Vec::new();
+        if self.fetch.naming == Naming::Whole {
+            let whole = import_pack_history(&pack, want, &BTreeMap::new(), &mut store)
+                .map_err(|error| GitRemoteError::convert(&error))?;
+            for (oid, commit) in whole.commits {
+                let is_named = known.contains_key(&oid) || commits.contains_key(&oid);
+                if !is_named {
+                    commits.insert(oid, commit);
+                    behind.push(commit);
+                }
+            }
+        }
+        let Landing { blobs, mut batch } = land(&store, history.tip, &behind, self.fetch.head, self.fetch.cause)
             .map_err(|error| GitRemoteError::Convert { detail: text!("{error}") })?;
-        let imported = Imported { git_oid: want, commit: history.tip, tree, batch: to_bytes(&batch)? };
+        let names: Vec<NamedCommit> = commits.into_iter().map(|(oid, commit)| NamedCommit { commit, oid }).collect();
+        let names = if names.is_empty() {
+            None
+        } else {
+            Some(batch.stage(&GitNames { commits: names })?)
+        };
+        let imported = Imported { git_oid: want, commit: history.tip, names, batch: to_bytes(&batch)? };
 
         if blobs.is_empty() {
             return Self::head(imported, turn);
@@ -394,4 +421,10 @@ fn resolve(advertisement: &RefAdvertisement, reference: &str) -> Option<GitOid> 
     };
 
     target.or_else(|| advertisement.find(reference))
+}
+
+/// The names `bytes` holds.
+fn read_names(bytes: &[u8]) -> Result<GitNames, GitRemoteError> {
+    from_bytes::<GitNames>(bytes, &mut Budget::new(bytes.len().saturating_mul(BYTES_PER_WRITTEN)))
+        .map_err(|error| GitRemoteError::Convert { detail: text!("the names known do not read: {error}") })
 }

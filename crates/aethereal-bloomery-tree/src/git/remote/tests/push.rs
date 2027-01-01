@@ -8,15 +8,15 @@ use crate::git::pack::{
 };
 use crate::git::remote::{GitRemoteConfig, GitRemoteError, PushGit, PushedGit};
 use crate::git::wire::{Service, write_flush, write_pkt_line};
-use crate::git::{GitIdentity, GitOid, ObjectKind, decode_commit, decode_tree};
+use crate::git::{GitIdentity, GitNames, GitOid, NamedCommit, ObjectKind, decode_commit, decode_tree};
 use crate::samples::name;
 use crate::{
     BlobWrite, BranchLink, Commit, CommitWrite, LinkTarget, MemoryStore, Node, SymlinkTarget, Tree, TreeWrite,
 };
 use aethereal_actor::Answered;
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Head, Ref, Symbol};
-use aethereal_data::Str;
-use aethereal_substrate::harness::Unheard;
+use aethereal_data::{Budget, Str, from_bytes};
+use aethereal_substrate::harness::{Asked, Unheard};
 use std::collections::BTreeMap;
 use std::format;
 use std::string::String;
@@ -138,6 +138,20 @@ fn exported(seeded: &Seeded, base: Option<(Ref<Commit>, GitOid)>, tip: Ref<Commi
     exported
 }
 
+/// Checks that the push `asked` moved the remote's ref from `old_oid`, and sent and named what the oracle did.
+fn assert_pushed(rig: &mut Rig, asked: Asked<PushedGit>, old: GitOid, oracle: &ExportedPack) -> Result<(), Unheard> {
+    let Answered::Yes(PushedGit::Ok { old_oid, new_oid, names }) = rig.harness.answer(asked)? else {
+        panic!("the push lands");
+    };
+    assert_eq!((old_oid, new_oid), (old, oracle.tip_oid));
+    let bytes = rig.harness.read(&names).expect("the names are held");
+    let GitNames { commits } = from_bytes(bytes, &mut Budget::new(1 << 16))?;
+    let sent: Vec<NamedCommit> = oracle.commits.iter().map(|&(commit, oid)| NamedCommit { commit, oid }).collect();
+    assert_eq!(commits, sent, "each commit sent is named");
+
+    Ok(())
+}
+
 /// Serves the advertisement of `git-receive-pack`, `main` at `remote_main` when the remote has it, on a connection
 /// the rig accepts, and answers with the server.
 fn advertise(rig: &mut Rig, remote_main: Option<GitOid>) -> Result<Server, Unheard> {
@@ -218,10 +232,8 @@ fn a_push_sends_the_journal_history_as_a_pack_the_remote_decodes() -> Result<(),
     }
 
     server.respond(&mut rig, Service::ReceivePack.result_content_type(), &report(&format!("ok {MAIN}")))?;
-    let pushed = PushedGit::Ok { old_oid: GitOid::ZERO, new_oid: oracle.tip_oid };
-    assert_eq!(rig.harness.answer(asked)?, Answered::Yes(pushed));
 
-    Ok(())
+    assert_pushed(&mut rig, asked, GitOid::ZERO, &oracle)
 }
 
 #[test]
@@ -246,10 +258,8 @@ fn a_push_past_a_ref_that_moved_is_refused_unless_forced() -> Result<(), Unheard
     let oracle = exported(&seeded, None, seeded.second);
     assert_eq!(update, format!("{theirs} {} {MAIN}\0report-status side-band-64k\n", oracle.tip_oid));
     server.respond(&mut rig, Service::ReceivePack.result_content_type(), &report(&format!("ok {MAIN}")))?;
-    let pushed = PushedGit::Ok { old_oid: theirs, new_oid: oracle.tip_oid };
-    assert_eq!(rig.harness.answer(asked)?, Answered::Yes(pushed));
 
-    Ok(())
+    assert_pushed(&mut rig, asked, theirs, &oracle)
 }
 
 #[test]
@@ -317,10 +327,8 @@ fn a_large_tree_pushes_on_blocking_run_via_batched_reads() -> Result<(), Unheard
     assert_eq!(blobs, 300);
 
     server.respond(&mut rig, Service::ReceivePack.result_content_type(), &report(&format!("ok {MAIN}")))?;
-    let pushed = PushedGit::Ok { old_oid: GitOid::ZERO, new_oid: oracle.tip_oid };
-    assert_eq!(rig.harness.answer(asked)?, Answered::Yes(pushed));
 
-    Ok(())
+    assert_pushed(&mut rig, asked, GitOid::ZERO, &oracle)
 }
 
 #[test]
@@ -372,8 +380,6 @@ fn a_push_applies_link_policy_and_explicit_identity_override() -> Result<(), Unh
     assert!(parsed_root.iter().any(|entry| entry.name.as_str() == "assets"));
 
     server.respond(&mut rig, Service::ReceivePack.result_content_type(), &report(&format!("ok {MAIN}")))?;
-    let pushed = PushedGit::Ok { old_oid: GitOid::ZERO, new_oid: oracle.tip_oid };
-    assert_eq!(rig.harness.answer(asked)?, Answered::Yes(pushed));
 
-    Ok(())
+    assert_pushed(&mut rig, asked, GitOid::ZERO, &oracle)
 }

@@ -70,7 +70,7 @@ pub struct FetchFinished {
 }
 
 /// Told by a [`PushRun`] to its root: what the push it ran came to.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.tree.git.push_finished")]
 pub struct PushFinished {
     /// The run's key.

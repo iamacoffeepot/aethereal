@@ -7,8 +7,8 @@
 
 use aethereal_bloomery_journal::{Ref, Symbol};
 use aethereal_bloomery_tree::Commit;
-use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::git::pack::GitLinkPolicy;
+use aethereal_bloomery_tree::git::{GitNames, GitOid};
 use aethereal_data::{Migrate, Plain, Str, text};
 use aethereal_tools::ToolSpec;
 
@@ -62,7 +62,22 @@ pub struct GitRemoteRemoved {
     pub head: Symbol,
 }
 
-/// Durable Journal event recording a completed Git pull or push synchronization outcome.
+/// The Git names a completed sync gave, or took, beside the one it ended at.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.git.synced_names")]
+pub enum SyncedNames {
+    /// The event was written before they were kept. A pull that found nothing new, or merged, then told the head's own
+    /// commit as the one the remote's ref names, which it is not.
+    #[default]
+    Untold,
+    /// None that earlier syncs of the head had not told.
+    Known,
+    /// Each commit read or sent, and its Git name.
+    New(Ref<GitNames>),
+}
+
+/// Durable Journal event recording a completed Git pull or push synchronization outcome: `remote_oid`, which the
+/// remote's ref names, is the Git commit `bloomery_commit` was read from or written as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.git.synced")]
 pub struct GitSynced {
@@ -71,6 +86,9 @@ pub struct GitSynced {
     pub remote_oid: GitOid,
     pub bloomery_commit: Ref<Commit>,
     pub updated: bool,
+    /// The Git names of the commits it read or sent, which a later sync of the head goes by.
+    #[migrate(default)]
+    pub names: SyncedNames,
 }
 
 /// Live activity phase for one configured Git remote shown in Desk.

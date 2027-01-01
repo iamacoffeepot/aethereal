@@ -3,6 +3,7 @@
 //! `aethereal-bloomery-tree::git::remote::GitRemote`, `Journal`, and `StageBus` (ADR-0068).
 
 mod fold;
+mod names;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -13,24 +14,27 @@ use super::source::Cache;
 use aethereal_actor::{Answered, Anywhere, Fault, Held, Level, NoContext, Reply, Turn, actor, path};
 use aethereal_bloomery_journal::{
     Advanced, Append, Appended, ArtifactRead, Batch, Cause, DispatchOutcome, EntriesRead, Follower, GetHead, HeadIs,
-    Journal, Listen, Ref, SchemaRead, Symbol, Unfollowed,
+    Journal, Listen, ReadArtifact, Ref, SchemaRead, Symbol, Unfollowed,
 };
+use aethereal_bloomery_program::unpack;
 use aethereal_bloomery_stage::{
     ConfigureGitRemote, GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved, GitRemoteRemovedOutcome,
     GitRemoteStatus, GitRemoteStatusOutcome, GitSynced, PullGitRemote, PushGitRemote, RemoveGitRemote, StageBus,
-    StageGitAction, StageGitPhase, StageGitRemoteStatus, StageGitSync, SubscribeGitBridge,
+    StageGitAction, StageGitPhase, StageGitRemoteStatus, StageGitSync, SubscribeGitBridge, SyncedNames,
 };
 use aethereal_bloomery_tree::git::remote::{FetchGit, FetchedGit, GitRemote, PushGit, PushedGit};
-use aethereal_bloomery_tree::git::{GitOid, NamedCommit};
+use aethereal_bloomery_tree::git::{GitNames, NamedCommit};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_data::{Bound, Plain, Str, text, to_bytes};
 use aethereal_tools::{Called, tools};
 use fold::{
-    GitRemoteRecord, apply_entry, build_remote_target, check_syncable_head, tracking_head_for, validate_host_config,
+    CitedNames, GitRemoteRecord, apply_entry, build_remote_target, check_syncable_head, tracking_head_for,
+    validate_host_config,
 };
+use names::HeadNames;
 use std::collections::{BTreeMap, VecDeque};
 use sync::{
-    PullStage, PushStage, SyncTransition, advance_pull, advance_push, ask_commits, build_push_request,
+    Fetched, PullStage, PushStage, SyncTransition, advance_pull, advance_push, ask_commits, build_push_request,
     encode_pull_head_move, encode_pull_noop, encode_push_synced,
 };
 
@@ -50,12 +54,14 @@ pub enum WantedArtifact {
     Tree(Ref<Tree>),
 }
 
-/// Ask context for `Journal::ReadArtifact` calls during pull/push ancestry and merge walks.
+/// Ask context for `Journal::ReadArtifact` calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.git_bridge.reading_artifact")]
-pub struct ReadingArtifact {
-    pub call: u64,
-    pub wanted: WantedArtifact,
+pub enum ReadingArtifact {
+    /// During a pull's or push's ancestry and merge walks.
+    Walk { call: u64, wanted: WantedArtifact },
+    /// For the Git names a folded sync of `head` cites.
+    Names { head: Symbol, names: Ref<GitNames> },
 }
 
 /// Ask context for `GitRemote::FetchGit`.
@@ -108,8 +114,7 @@ struct FetchedPull {
     head: Symbol,
     config: GitRemoteConfig,
     fast_forward_only: bool,
-    remote: Ref<Commit>,
-    remote_oid: GitOid,
+    fetched: Fetched,
     overtaken: Overtaken,
 }
 
@@ -183,6 +188,10 @@ struct QueuedToolCall {
 pub struct GitBridge {
     remotes: BTreeMap<Symbol, GitRemoteRecord>,
     heads: BTreeMap<Symbol, Ref<Commit>>,
+    /// The Git names of each synced head's commits.
+    names: BTreeMap<Symbol, HeadNames>,
+    /// How many artifacts of names the Journal owes: what waits for the log to be folded waits for them too.
+    names_unread: u32,
     follower: Follower,
     queued_calls: VecDeque<QueuedToolCall>,
     queued_actions: VecDeque<StageGitAction>,
@@ -203,6 +212,8 @@ impl GitBridge {
         Ok(Self {
             remotes: BTreeMap::new(),
             heads: BTreeMap::new(),
+            names: BTreeMap::new(),
+            names_unread: 0,
             follower: Follower::default(),
             queued_calls: VecDeque::new(),
             queued_actions: VecDeque::new(),
@@ -258,11 +269,12 @@ impl GitBridge {
         };
 
         match answered {
-            Answered::Yes(FetchedGit::Ok { git_oid, commit, journal_head, .. }) => {
+            Answered::Yes(FetchedGit::Ok { git_oid, commit, journal_head, names }) => {
                 self.follower.advanced(journal_head);
                 let overtaken = Overtaken::default();
-                let pull =
-                    FetchedPull { head, config, fast_forward_only, remote: commit, remote_oid: git_oid, overtaken };
+                let names = names.map_or(SyncedNames::Known, SyncedNames::New);
+                let fetched = Fetched { commit, oid: git_oid, names };
+                let pull = FetchedPull { head, config, fast_forward_only, fetched, overtaken };
                 self.start_walk(call, Box::new(pull), caller, turn)
             }
             Answered::Yes(FetchedGit::Err(error)) => {
@@ -287,8 +299,12 @@ impl GitBridge {
         };
 
         match answered {
-            Answered::Yes(PushedGit::Ok { old_oid, new_oid }) => {
-                let transition = encode_push_synced(head, old_oid, new_oid, tip);
+            Answered::Yes(PushedGit::Ok { old_oid, new_oid, names }) => {
+                let names = unpack::<GitNames>(turn.read(&names));
+                if let Err(error) = &names {
+                    turn.log(Level::Error, format_args!("the git names of a push of `{head}` do not read: {error}"));
+                }
+                let transition = encode_push_synced(head, old_oid, new_oid, tip, names.ok());
                 self.apply_transition(call, head, caller, transition, turn)
             }
             Answered::Yes(PushedGit::Err(error)) => {
@@ -301,9 +317,13 @@ impl GitBridge {
     #[answer]
     fn artifact_read(
         &mut self,
-        (answered, ReadingArtifact { call, wanted }): (Answered<ArtifactRead>, ReadingArtifact),
+        (answered, reading): (Answered<ArtifactRead>, ReadingArtifact),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        let (call, wanted) = match reading {
+            ReadingArtifact::Walk { call, wanted } => (call, wanted),
+            ReadingArtifact::Names { head, names } => return self.names_read(head, names, answered, turn),
+        };
         let Some(mut pending) = self.active.remove(&call) else {
             return Ok(());
         };
@@ -333,7 +353,7 @@ impl GitBridge {
         match pending.work {
             OpWork::Pull { pull, stage } => self.walk_on(call, pull, stage, pending.caller, turn),
             OpWork::Push { head, config, force, recorded_at_millis, stage } => {
-                let names = self.remotes.get(&head).map_or(&[][..], |record| &record.names);
+                let names = self.names.entry(head).or_default();
                 let transition = advance_push(call, &config, names, force, recorded_at_millis, stage, turn)?;
                 self.handle_push_transition(
                     call,
@@ -458,17 +478,42 @@ impl GitBridge {
         }
 
         let mut changed = false;
+        let mut cited = Vec::new();
+        let (remotes, heads, names) = (&mut self.remotes, &mut self.heads, &mut self.names);
         let passed = self.follower.fold(|followed| {
-            let outcome = apply_entry(&mut self.remotes, &mut self.heads, followed.entry, followed.schemas);
+            let outcome = apply_entry(remotes, heads, names, &mut cited, followed.entry, followed.schemas);
             changed |= matches!(outcome, DispatchOutcome::Handled(true));
             outcome
         });
         for entry in passed {
             turn.log(Level::Error, format_args!("the git bridge cannot fold the log: {entry}"));
         }
+        for CitedNames { head, names } in cited {
+            let reading = ReadingArtifact::Names { head, names };
+            turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: names.digest() }, &reading)?;
+            self.names_unread += 1;
+        }
         if changed {
             self.sync_stage_bus(turn)?;
         }
+
+        self.follow(turn)
+    }
+
+    /// The Journal answered the Git names a sync of `head` cites.
+    fn names_read(
+        &mut self,
+        head: Symbol,
+        names: Ref<GitNames>,
+        answered: Answered<ArtifactRead>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let read = turn.artifact::<GitNames>(names.digest(), answered);
+        if let Err(why) = &read {
+            turn.log(Level::Error, format_args!("the git names a sync of `{head}` cites do not read: {why}"));
+        }
+        self.names.entry(head).or_default().read(names, read.ok());
+        self.names_unread = self.names_unread.saturating_sub(1);
 
         self.follow(turn)
     }
@@ -478,7 +523,7 @@ impl GitBridge {
         if let Some(next) = self.follower.next_read() {
             next.ask(&mut turn.to(path::<Journal>(())), &NoContext)?;
         }
-        if self.follower.is_rested() {
+        if self.follower.is_rested() && self.names_unread == 0 {
             self.land_waiting(turn)?;
             self.drain_queued(turn)?;
         }
@@ -611,12 +656,24 @@ impl GitBridge {
         self.sync_stage_bus(turn)?;
 
         let call = self.next_id();
+        let known = self.names.entry(head).or_default();
+        let (naming, names) = (known.naming(), GitNames { commits: known.iter().collect() });
+        let Ok(names) = turn.put(to_bytes(&names)?) else {
+            return self.fail_op(
+                head,
+                caller,
+                &Str::from_static("engine had no room for the names of its commits"),
+                turn,
+            );
+        };
         let fetch = FetchGit {
             remote,
             reference: config.remote_branch.clone(),
             deepen: None,
             head: tracking_head,
             cause: Cause::Seed,
+            names,
+            naming,
         };
         turn.to(path::<GitRemote>(())).ask(&fetch, &FetchingRemote { call })?;
         self.active.insert(call, PendingOp { caller, work: OpWork::Fetching { head, config, fast_forward_only } });
@@ -649,7 +706,8 @@ impl GitBridge {
         self.sync_stage_bus(turn)?;
 
         let call = self.next_id();
-        let named: Vec<Ref<Commit>> = record.last_remote_oid.into_iter().flat_map(|oid| record.named(oid)).collect();
+        let names = self.names.entry(head).or_default();
+        let named: Vec<Ref<Commit>> = record.last_remote_oid.into_iter().flat_map(|oid| names.named(oid)).collect();
         let base = match record.last_remote_oid {
             Some(oid) if named.contains(&tip) => Some(NamedCommit { commit: tip, oid }),
             Some(last_synced_oid) => {
@@ -703,23 +761,23 @@ impl GitBridge {
         caller: OpCaller,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let FetchedPull { head, remote, remote_oid, .. } = *pull;
+        let FetchedPull { head, fetched, .. } = *pull;
         let Some(local) = self.heads.get(&head).copied() else {
-            let transition = encode_pull_head_move(head, remote_oid, remote);
+            let transition = encode_pull_head_move(head, fetched);
             return self.handle_pull_transition(call, pull, Tip::Unset, caller, transition, turn);
         };
 
-        let mut named = vec![remote];
-        named.extend(self.remotes.get(&head).into_iter().flat_map(|record| record.named(remote_oid)));
+        let mut named = vec![fetched.commit];
+        named.extend(self.names.get(&head).into_iter().flat_map(|names| names.named(fetched.oid)));
         if named.contains(&local) {
-            let transition = encode_pull_noop(head, remote_oid, local, local);
+            let transition = encode_pull_noop(head, Fetched { commit: local, ..fetched }, local);
             return self.handle_pull_transition(call, pull, Tip::At(local), caller, transition, turn);
         }
 
         let mut cache = Cache::default();
-        let frontier = vec![local, remote];
+        let frontier = vec![local, fetched.commit];
         ask_commits(call, &frontier, &mut cache, turn)?;
-        let stage = PullStage::WalkingHistory { local, remote, remote_oid, named, frontier, cache };
+        let stage = PullStage::WalkingHistory { local, fetched, named, frontier, cache };
         self.active.insert(call, PendingOp { caller, work: OpWork::Pull { pull, stage } });
 
         Ok(())
@@ -888,8 +946,6 @@ impl GitBridge {
                 if let Some(commit) = moved {
                     self.heads.insert(synced.head, commit);
                 }
-                // The fetch this pull is of moved the tracking head in a batch of its own, which may not be folded yet,
-                // and the fold of this event names its commit from there: here the event is this bridge's own.
                 if let Some(record) = self.remotes.get_mut(&synced.head) {
                     record.phase = StageGitPhase::Idle;
                     record.apply_synced(&synced, Some(synced.bloomery_commit));

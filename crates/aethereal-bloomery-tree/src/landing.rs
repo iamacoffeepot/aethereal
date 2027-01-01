@@ -2,7 +2,10 @@
 //! after its subtrees, every commit after its parents, and the head move to the tip, alongside the blobs the trees
 //! cite, which are staged ahead of it.
 
-use crate::{BlobRead, Commit, CommitRead, LinkTarget, MemoryError, MemoryStore, Node, Tree, TreeRead, commit_range};
+use crate::{
+    BlobRead, Commit, CommitRead, LinkTarget, MemoryError, MemoryStore, Node, Tree, TreeRead, commit_range,
+    commits_past,
+};
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Head, Ref, Symbol};
 use aethereal_data::EncodeError;
 use alloc::collections::BTreeSet;
@@ -34,8 +37,6 @@ pub struct Landing {
     pub blobs: Vec<LandedBlob>,
     /// The trees, the commits, and the head move.
     pub batch: Batch,
-    /// The tip commit's tree.
-    pub tree: Ref<Tree>,
 }
 
 /// Why a store's history could not be written as a batch.
@@ -82,6 +83,19 @@ pub fn land_tree_and_commits(
     tip: Ref<Commit>,
     batch: &mut Batch,
 ) -> Result<LandedHistory, LandingError> {
+    let blobs = land_commits(store, commit_range(store, None, tip)?, batch)?;
+    let tree = store.read_commit(tip)?.tree;
+
+    Ok(LandedHistory { blobs, tree })
+}
+
+/// Stages each of `commits` in turn after every tree it holds, each after its subtrees and once, and answers each blob
+/// those cite, once.
+fn land_commits(
+    store: &MemoryStore,
+    commits: Vec<Ref<Commit>>,
+    batch: &mut Batch,
+) -> Result<Vec<LandedBlob>, LandingError> {
     enum Visit {
         Enter(Ref<Tree>),
         Leave(Tree),
@@ -90,7 +104,7 @@ pub fn land_tree_and_commits(
     let mut trees = BTreeSet::new();
     let mut cited = BTreeSet::new();
     let mut blobs = Vec::new();
-    for reference in commit_range(store, None, tip)? {
+    for reference in commits {
         let commit = store.read_commit(reference)?;
         let mut stack = Vec::from([Visit::Enter(commit.tree)]);
         while let Some(visit) = stack.pop() {
@@ -139,19 +153,50 @@ pub fn land_tree_and_commits(
         batch.stage(&commit)?;
     }
 
-    let tree = store.read_commit(tip)?.tree;
-    Ok(LandedHistory { blobs, tree })
+    Ok(blobs)
 }
 
-/// The landing of `tip`'s history, all of which `store` holds, moving the head `head` to it as `cause` caused.
+/// The commits the histories of `tips` cite that `store` does not hold.
+fn absent(store: &MemoryStore, tips: &[Ref<Commit>]) -> BTreeSet<Ref<Commit>> {
+    let mut met = BTreeSet::new();
+    let mut absent = BTreeSet::new();
+    let mut stack = tips.to_vec();
+    while let Some(reference) = stack.pop() {
+        if !met.insert(reference) {
+            continue;
+        }
+        match store.read_commit(reference) {
+            Ok(commit) => stack.extend(commit.parents),
+            Err(_) => {
+                absent.insert(reference);
+            }
+        }
+    }
+
+    absent
+}
+
+/// The landing of `tip`'s history, and of those of `beside`, moving the head `head` to `tip` as `cause` caused.
+///
+/// A commit the histories cite that `store` does not hold is taken to be in the journal already, with all behind it: the
+/// journal checks that as it appends the batch.
 ///
 /// # Errors
 ///
-/// [`LandingError::Store`] when `store` misses a cited artifact, or [`LandingError::Encode`] when encoding fails.
-pub fn land(store: &MemoryStore, tip: Ref<Commit>, head: Symbol, cause: Cause) -> Result<Landing, LandingError> {
+/// [`LandingError::Store`] when `store` misses a tree or blob cited, or [`LandingError::Encode`] when encoding fails.
+pub fn land(
+    store: &MemoryStore,
+    tip: Ref<Commit>,
+    beside: &[Ref<Commit>],
+    head: Symbol,
+    cause: Cause,
+) -> Result<Landing, LandingError> {
+    let tips = [&[tip], beside].concat();
+    let commits = commits_past(store, absent(store, &tips), &tips)?;
+
     let mut batch = Batch::new();
-    let LandedHistory { blobs, tree } = land_tree_and_commits(store, tip, &mut batch)?;
+    let blobs = land_commits(store, commits, &mut batch)?;
     batch.event(&Head::<Commit>::new(head).move_to(tip).into_event(), cause)?;
 
-    Ok(Landing { blobs, batch, tree })
+    Ok(Landing { blobs, batch })
 }

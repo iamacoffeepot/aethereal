@@ -1,11 +1,12 @@
 //! What an actor asks [`GitRemote`](super::GitRemote), and what it is answered (ADR-0068, §5).
 
 use super::GitRemoteError;
+use crate::Commit;
 use crate::git::pack::GitLinkPolicy;
-use crate::git::{GitIdentity, GitOid, NamedCommit};
-use crate::{Commit, Tree};
+use crate::git::{GitIdentity, GitNames, GitOid, NamedCommit};
+use aethereal_actor::Bytes;
 use aethereal_bloomery_journal::{Cause, Ref, Seq, Symbol};
-use aethereal_data::{Plain, Str};
+use aethereal_data::{Bound, Plain, Str};
 use aethereal_http::{Peer, SecretAuth};
 use alloc::vec::Vec;
 
@@ -36,7 +37,7 @@ pub struct RemoteTarget {
 /// Each Git commit becomes a Bloomery [`Commit`], each tree a [`Tree`], and each file a
 /// [`Blob`](aethereal_bloomery_journal::Blob), as [`import_pack_history`](crate::git::pack::import_pack_history) writes
 /// them: the blobs are staged first, and the trees, the commits, and the head's move appended as one batch.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.tree.git.fetch")]
 pub struct FetchGit {
     /// The remote.
@@ -50,6 +51,24 @@ pub struct FetchGit {
     pub head: Symbol,
     /// What caused the fetch: the cause of the head's move.
     pub cause: Cause,
+    /// The Git names known of commits the journal holds, as earlier syncs told them, the plain bytes of a
+    /// [`GitNames`]: a Git commit named is taken as that commit, and not read into another. Of two
+    /// commits one name is known of, the first is taken.
+    pub names: Bytes,
+    /// Which of the commits the remote sends are named.
+    pub naming: Naming,
+}
+
+/// Which commits of a history a [`FetchGit`] reads and names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.tree.git.naming")]
+pub enum Naming {
+    /// Those past the commits named already: all of them, when none is.
+    #[default]
+    New,
+    /// Those behind the commits named already too, as when only some of them are: each is read as it would be if none
+    /// were named.
+    Whole,
 }
 
 /// What became of a [`FetchGit`].
@@ -62,17 +81,17 @@ pub enum FetchedGit {
         git_oid: GitOid,
         /// Its Bloomery commit.
         commit: Ref<Commit>,
-        /// The commit's tree.
-        tree: Ref<Tree>,
         /// The journal's head once the batch moving the head was appended.
         journal_head: Seq,
+        /// The Git name of each commit read, kept in the journal with them: none when every commit was known.
+        names: Option<Ref<GitNames>>,
     },
     /// Why the fetch failed. Blobs staged before it failed may be kept, citing nothing; no head moved.
     Err(GitRemoteError),
 }
 
-/// Push the Bloomery commits `tip`'s history holds that `base`'s does not to a remote, and move the remote's ref to the
-/// last: asked of [`GitRemote`](super::GitRemote), and answered a [`PushedGit`].
+/// Push the Bloomery commits reached from `tip` without passing `base` or one of `names` to a remote, and move the
+/// remote's ref to the last: asked of [`GitRemote`](super::GitRemote), and answered a [`PushedGit`].
 ///
 /// The commits, their trees, and their blobs are read from the journal and written as one pack, as
 /// [`export_pack_range`](crate::git::pack::export_pack_range) writes them: each Git commit names the Git commit of its
@@ -91,8 +110,9 @@ pub struct PushGit {
     pub tip: Ref<Commit>,
     /// The name Git gives `base`, given exactly when `base` is.
     pub git_base_oid: Option<GitOid>,
-    /// The names Git gives commits behind `base`, as far as they are known: a commit pushed whose parent is one of them
-    /// names it, as a merge of what forked before the base does.
+    /// The names Git gives commits behind `base` that the remote holds: a commit pushed whose parent is one of them names
+    /// it, as a merge of what forked before the base does. One reached that is not here is sent. They are as many as the
+    /// commits forked from, and not as the history is long.
     pub names: Vec<NamedCommit>,
     /// When each Git commit written is recorded, in milliseconds since the Unix epoch.
     pub recorded_at_millis: u64,
@@ -105,7 +125,7 @@ pub struct PushGit {
 }
 
 /// What became of a [`PushGit`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.tree.git.pushed")]
 pub enum PushedGit {
     /// The remote's ref moved, or already named the tip, and nothing was sent.
@@ -114,6 +134,8 @@ pub enum PushedGit {
         old_oid: GitOid,
         /// What it names now: the name Git gives the tip.
         new_oid: GitOid,
+        /// The Git name of each commit sent, the plain bytes of a [`GitNames`].
+        names: Bytes,
     },
     /// Why the push failed. The remote's ref did not move.
     Err(GitRemoteError),

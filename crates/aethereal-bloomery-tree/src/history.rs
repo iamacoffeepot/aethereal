@@ -1,4 +1,4 @@
-//! Walks of commit history: [`is_ancestor`], [`merge_base`], and [`commit_range`] (ADR-0068).
+//! Walks of commit history: [`is_ancestor`], [`merge_base`], [`commit_range`], and [`commits_past`] (ADR-0068).
 //!
 //! History is a directed acyclic graph by construction, since a commit names its parents by the digests of their
 //! bytes. Each walk keeps its own stack and the commits it has seen, so a long or wide history costs memory, never call
@@ -72,20 +72,39 @@ pub fn commit_range<S: CommitRead>(
     base: Option<Ref<Commit>>,
     tip: Ref<Commit>,
 ) -> Result<Vec<Ref<Commit>>, S::Error> {
+    let held = match base {
+        Some(base) => history(store, base)?.into_keys().collect(),
+        None => BTreeSet::new(),
+    };
+
+    commits_past(store, held, &[tip])
+}
+
+/// The commits reached from `tips` through parents without passing one of `held`, each once and after all of its parents
+/// but those: what is left to send of their histories to one who holds `held` and all behind it.
+///
+/// It reads nothing of `held`, nor behind it. Unlike [`commit_range`], it holds a commit behind one of `held` that
+/// another path reaches around it.
+///
+/// # Errors
+///
+/// The store's error when a commit cannot be read.
+pub fn commits_past<S: CommitRead>(
+    store: &S,
+    held: BTreeSet<Ref<Commit>>,
+    tips: &[Ref<Commit>],
+) -> Result<Vec<Ref<Commit>>, S::Error> {
     /// A step of the walk.
     enum Visit {
-        /// Reads a commit and walks its parents, unless it has been met or `base`'s history holds it.
+        /// Reads a commit and walks its parents, unless it has been met or is held.
         Enter(Ref<Commit>),
         /// Places a commit, every parent of it placed.
         Leave(Ref<Commit>),
     }
 
-    let mut met: BTreeSet<Ref<Commit>> = match base {
-        Some(base) => history(store, base)?.into_keys().collect(),
-        None => BTreeSet::new(),
-    };
+    let mut met = held;
     let mut range = Vec::new();
-    let mut stack = Vec::from([Visit::Enter(tip)]);
+    let mut stack: Vec<Visit> = tips.iter().rev().copied().map(Visit::Enter).collect();
     while let Some(visit) = stack.pop() {
         match visit {
             Visit::Enter(commit) => {
@@ -229,5 +248,27 @@ mod tests {
         assert_eq!(commit_range(&history.store, None, after), Ok(vec![root, main, side, side_more, merge, after]));
         assert_eq!(commit_range(&history.store, Some(main), after), Ok(vec![side, side_more, merge, after]));
         assert_eq!(commit_range(&history.store, Some(after), merge), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_walk_past_held_commits_reads_nothing_behind_them_and_goes_around_them() {
+        // Catches a walk that reads behind what is held, which a store of a part of a history does not have, and one
+        // that leaves out a commit behind it that another path reaches, so a child is sent without its parent.
+        let mut history = History::new();
+        let root = history.commit("root", &[]);
+        let held = history.commit("held", &[root]);
+        let side = history.commit("side", &[root]);
+        let merge = history.commit("merge", &[held, side]);
+
+        let past = |held: &[Ref<Commit>]| commits_past(&history.store, held.iter().copied().collect(), &[merge]);
+        assert_eq!(past(&[held]), Ok(vec![root, side, merge]));
+        assert_eq!(past(&[held, root]), Ok(vec![side, merge]));
+        assert_eq!(past(&[merge]), Ok(vec![]));
+
+        let mut store = MemoryStore::new();
+        let Ok(only) = history.store.read_commit(merge).and_then(|commit| store.write_commit(&commit)) else {
+            panic!("the merge is copied");
+        };
+        assert_eq!(commits_past(&store, [held, side].into(), &[only]), Ok(vec![merge]));
     }
 }
