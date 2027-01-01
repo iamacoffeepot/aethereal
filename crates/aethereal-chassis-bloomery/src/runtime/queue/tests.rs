@@ -6,21 +6,22 @@ use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors
 use aethereal_acp::Acp;
 use aethereal_actor::Reply;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Beginning, Fault, Turn, actor, path};
+use aethereal_bloomery_agent::AttentionDischarge;
 use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, SabiToolchain};
 use aethereal_bloomery_journal::{
     AgentId, Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal,
     JournalSettings, ProjectId, ReadEntries, Ref, Seq, StageId,
 };
 use aethereal_bloomery_programs::{
-    AttentionDischargeInput, BranchMerged, BuildPublished, DeployTarget, EnqueuePatch, MergeBranch, MergeHow,
-    PatchEnqueued, PublishBuild, ReadAgentTranscript,
+    BranchMerged, BuildPublished, DeployTarget, MergeBranch, MergeHow, PublishBuild, ReadAgentTranscript,
 };
 use aethereal_bloomery_reactor::{
     ReactorFault, ReactorFaultReason, ReactorName, ReactorSettings, ViewFault, ViewFaultReason, ViewName,
 };
 use aethereal_bloomery_stage::{
-    AttentionResolution, AttentionVerdict, MergeStatus, StageAgentSummary, StageBus, StageBusCommand, StageHubSnapshot,
-    StageRuntimeFault, SteeringCadence, SubscribeObserver, TrajectoryPhase, WorkerPhase,
+    AttentionResolution, AttentionSummary, AttentionVerdict, CostSummary, MergeStatus, PatchCommitRef, PatchPinKind,
+    PatchPinLayer, PatchTreeRef, StageAgentSummary, StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault,
+    SteeringCadence, SubscribeObserver, TrajectoryPhase, VerifiedPatchPin, VerifiedPatchRegistration, WorkerPhase,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BranchHead, MAIN_SOURCE, UPSTREAM_SOURCE};
@@ -205,16 +206,31 @@ fn queue_bridge_tracks_real_builds_enqueues_clean_patch_and_handles_discard() ->
     harness.settle();
     assert_eq!(harness.state(observer)?.latest.workers[0].phase, WorkerPhase::Verifying);
 
-    let req = EnqueuePatch {
-        stage: Some(StageId::Project(ProjectId::new(1))),
+    // Verify legacy sender-side `enqueue_patch` tool is retired from `Tools`.
+    let listed = harness.ask(tools, &ListTools)?;
+    harness.settle();
+    let Answered::Yes(Sheets { tools: offered_tools, .. }) = harness.answer(listed)? else {
+        panic!("ListTools must answer Sheets");
+    };
+    assert!(
+        !offered_tools.iter().any(|sheet| sheet.name.as_str() == "enqueue_patch"),
+        "legacy sender-side enqueue_patch tool must be retired from QueueBridge"
+    );
+
+    let reg = VerifiedPatchRegistration {
+        patch_id: 0,
+        stage: StageId::Project(ProjectId::new(1)),
         title: Str::from_static("Tune paddle speed"),
         summary: Str::from_static("Increases return speed slightly."),
-        branch: Str::from_static("branch/desk-1"),
+        branch: aethereal_bloomery_journal::HeadRef::Branch(Str::from_static("branch/desk-1")),
         crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
-        commit: patch_commit,
+        commit: PatchCommitRef::At(patch_commit),
+        parents: vec![main_commit],
+        base_commit: PatchCommitRef::At(main_commit),
+        base_tree: PatchTreeRef::At(tree_ref),
         tree: tree_ref,
         build: build_seq,
-        pin: None,
+        pin: VerifiedPatchPin::Absent,
         files_touched: Str::from_static("1 file"),
         files_changed: 0,
         added_lines: 0,
@@ -225,39 +241,14 @@ fn queue_bridge_tracks_real_builds_enqueues_clean_patch_and_handles_discard() ->
             Str::from_static("-old"),
             Str::from_static("+new"),
         ],
-        cost_ledger_text: None,
-        cost_survey_text: None,
-        attention_report_json: None,
-        baseline_attention_json: None,
-        discharge_ledger_json: None,
-        attention_config_toml: None,
-        discharges: Vec::new(),
+        merge_clean: true,
+        cost: CostSummary::default(),
+        attention: AttentionSummary::default(),
+        attention_report_json: Str::empty(),
     };
-    let input_blob = harness.put(to_bytes(&req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
-    let listed = harness.ask(tools, &ListTools)?;
+    harness.tell(bus, &reg)?;
     harness.settle();
-    let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed)? else {
-        panic!("ListTools must answer Sheets");
-    };
-    let asked = harness.ask(
-        tools,
-        &CallTool {
-            tool: Str::from_static(<EnqueuePatch as ToolSpec>::NAME),
-            revision,
-            input: input_blob,
-            caller: Caller::Owner,
-        },
-    )?;
-    harness.settle();
-    let Answered::Yes(Called::Output(out_blob)) = harness.answer(asked)? else {
-        panic!("enqueue_patch must succeed");
-    };
-    let out_bytes = harness.read(&out_blob).map(<[u8]>::to_vec).unwrap_or_default();
-    let enqueued = from_bytes::<PatchEnqueued>(&out_bytes, &mut Budget::new(4096))?;
-    let PatchEnqueued::Queued { patch_id, clean, .. } = enqueued else {
-        panic!("expected PatchEnqueued::Queued");
-    };
-    assert!(clean);
+    let patch_id = harness.state(observer)?.latest.patches[0].id;
 
     let snap = &harness.state(observer)?.latest;
     assert!(snap.workers.is_empty());
@@ -516,59 +507,51 @@ fn harness_with_review_tools(name: &str) -> Result<(Harness<Headless>, Scratch),
     Ok((harness, dir))
 }
 
-fn enqueue_sample_patch(
+fn register_sample_patch(
     harness: &mut Harness<Headless>,
     branch: &'static str,
     title: &'static str,
     commit: Ref<Commit>,
+    parents: Vec<Ref<Commit>>,
     tree: Ref<Tree>,
     build: Seq,
-) -> Result<PatchEnqueued, Unheard> {
-    let tools = harness.root::<Tools>();
-    let req = EnqueuePatch {
-        stage: Some(StageId::Project(ProjectId::new(1))),
+) -> Result<u64, Unheard> {
+    let bus = harness.root::<StageBus>();
+    let observer = harness.root::<Observer>();
+    let reg = VerifiedPatchRegistration {
+        patch_id: 0,
+        stage: StageId::Project(ProjectId::new(1)),
         title: Str::from_static(title),
         summary: Str::from_static("Summary"),
-        branch: Str::from_static(branch),
+        branch: aethereal_bloomery_journal::HeadRef::Branch(Str::from_static(branch)),
         crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
-        commit,
+        commit: PatchCommitRef::At(commit),
+        parents,
+        base_commit: PatchCommitRef::Absent,
+        base_tree: PatchTreeRef::At(tree),
         tree,
         build,
-        pin: None,
+        pin: VerifiedPatchPin::Absent,
         files_touched: Str::from_static("1 file"),
         files_changed: 0,
         added_lines: 0,
         removed_lines: 0,
         diff_lines: vec![Str::from_static("diff --git a/lib.rs b/lib.rs"), Str::from_static("+x")],
-        cost_ledger_text: None,
-        cost_survey_text: None,
-        attention_report_json: None,
-        baseline_attention_json: None,
-        discharge_ledger_json: None,
-        attention_config_toml: None,
-        discharges: Vec::new(),
+        merge_clean: true,
+        cost: CostSummary::default(),
+        attention: AttentionSummary::default(),
+        attention_report_json: Str::empty(),
     };
-    let input_blob = harness.put(to_bytes(&req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
-    let listed = harness.ask(tools, &ListTools)?;
+    harness.tell(bus, &reg)?;
     harness.settle();
-    let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed)? else {
-        panic!("ListTools must answer Sheets");
-    };
-    let asked = harness.ask(
-        tools,
-        &CallTool {
-            tool: Str::from_static(<EnqueuePatch as ToolSpec>::NAME),
-            revision,
-            input: input_blob,
-            caller: Caller::Owner,
-        },
-    )?;
-    harness.settle();
-    let Answered::Yes(Called::Output(out_blob)) = harness.answer(asked)? else {
-        panic!("enqueue_patch must succeed");
-    };
-    let out_bytes = harness.read(&out_blob).map(<[u8]>::to_vec).unwrap_or_default();
-    Ok(from_bytes::<PatchEnqueued>(&out_bytes, &mut Budget::new(4096))?)
+    let patch_id = harness
+        .state(observer)?
+        .latest
+        .patches
+        .last()
+        .map(|p| p.id)
+        .ok_or_else(|| Unheard::Program(String::from("verified patch not registered")))?;
+    Ok(patch_id)
 }
 
 #[test]
@@ -594,11 +577,15 @@ fn queue_bridge_live_preview_deploys_rolls_back_and_discard_rolls_back() -> Resu
     harness.tell(host, &SetMergeOutcome { refuse: false, commit: patch_commit, tree: tree_ref })?;
     harness.settle();
 
-    let enqueued =
-        enqueue_sample_patch(&mut harness, "branch/desk-1", "Preview me", patch_commit, tree_ref, Seq::new(7))?;
-    let PatchEnqueued::Queued { patch_id, .. } = enqueued else {
-        panic!("expected PatchEnqueued::Queued");
-    };
+    let patch_id = register_sample_patch(
+        &mut harness,
+        "branch/desk-1",
+        "Preview me",
+        patch_commit,
+        vec![main_commit],
+        tree_ref,
+        Seq::new(7),
+    )?;
 
     // Enter Live Preview -> publishes candidate commit/build with promote: false.
     harness.tell(bus, &StageBusCommand::TogglePreviewPatch(patch_id))?;
@@ -663,15 +650,24 @@ fn queue_bridge_deterministic_merge_deploys_and_flips_diverged_patches_to_overla
     harness.tell(host, &SetMergeOutcome { refuse: false, commit: commit_1, tree: tree_ref })?;
     harness.settle();
 
-    let p1 = enqueue_sample_patch(&mut harness, "branch/desk-1", "Patch 1", commit_1, tree_ref, Seq::new(11))?;
-    let PatchEnqueued::Queued { patch_id: p1_id, clean: p1_clean, .. } = p1 else {
-        panic!("expected PatchEnqueued::Queued for p1");
-    };
-    let p2 = enqueue_sample_patch(&mut harness, "branch/desk-2", "Patch 2", commit_2, tree_ref, Seq::new(12))?;
-    let PatchEnqueued::Queued { patch_id: p2_id, clean: p2_clean, .. } = p2 else {
-        panic!("expected PatchEnqueued::Queued for p2");
-    };
-    assert!(p1_clean && p2_clean);
+    let p1_id = register_sample_patch(
+        &mut harness,
+        "branch/desk-1",
+        "Patch 1",
+        commit_1,
+        vec![main_commit],
+        tree_ref,
+        Seq::new(11),
+    )?;
+    let p2_id = register_sample_patch(
+        &mut harness,
+        "branch/desk-2",
+        "Patch 2",
+        commit_2,
+        vec![main_commit],
+        tree_ref,
+        Seq::new(12),
+    )?;
 
     // Merge patch 1 -> calls merge_branch + publish_build, removes p1, and flips p2 to Overlaps!
     harness.tell(bus, &StageBusCommand::CompletePatch(p1_id))?;
@@ -750,95 +746,36 @@ fn sample_defect_attention_json(frame_id: &str, feature: &str, fingerprint: &str
     Str::from_owned(report_to_json(&report))
 }
 
-fn call_enqueue_patch(harness: &mut Harness<Headless>, req: &EnqueuePatch) -> Result<PatchEnqueued, Unheard> {
-    let tools = harness.root::<Tools>();
-    let input_blob = harness.put(to_bytes(req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
-    let listed = harness.ask(tools, &ListTools)?;
-    harness.settle();
-    let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed)? else {
-        panic!("ListTools must answer Sheets");
-    };
-    let asked = harness.ask(
-        tools,
-        &CallTool {
-            tool: Str::from_static(<EnqueuePatch as ToolSpec>::NAME),
-            revision,
-            input: input_blob,
-            caller: Caller::Owner,
-        },
-    )?;
-    harness.settle();
-    let Answered::Yes(Called::Output(out_blob)) = harness.answer(asked)? else {
-        panic!("enqueue_patch must answer Called::Output");
-    };
-    let out_bytes = harness.read(&out_blob).map(<[u8]>::to_vec).unwrap_or_default();
-    Ok(from_bytes::<PatchEnqueued>(&out_bytes, &mut Budget::new(16_384))?)
-}
-
 #[test]
-fn queue_bridge_sabi_cost_closed_proof_auto_discharges_defect() -> Result<(), Unheard> {
-    let (mut harness, _dir) = harness_with_queue("sabi-cost-auto-discharge")?;
-    let observer = harness.root::<Observer>();
+fn sabi_cost_closed_proof_auto_discharges_defect() {
+    use super::sabi::{SabiEvaluation, SabiEvaluator, SabiPatchInput};
 
-    let mut seed = Batch::new();
-    let tree_ref = seed.stage(&Tree::empty()).map_err(|why| Unheard::Program(format!("{why}")))?;
-    let main_commit = seed
-        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let patch_commit = seed
-        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("feat"), author: None })
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let _ = append_batch(&mut harness, Seq::ZERO, &seed)?;
-
+    let evaluator = SabiEvaluator::default();
     let attention_json = sample_defect_attention_json("perf:pong::step", "quadratic_loop_op", "fp-quad-1");
     let cost_ledger = Str::from_static(
         "sabi-cost-ledger v1\ncrate\tpong\nfn\tpong::step\ttime=O(len(xs))\tspace=O(1)\tallocs=O(0)\talloc_bytes=O(0)\tstack=O(1)\tqualifier=worst_case\tproof=static_mir:abcdef0123456789\n",
     );
 
-    let req = EnqueuePatch {
-        stage: Some(StageId::Project(ProjectId::new(1))),
-        title: Str::from_static("Linear step loop"),
-        summary: Str::from_static("Closed static MIR proof discharges quadratic concern."),
-        branch: Str::from_static("branch/desk-cost"),
-        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
-        commit: patch_commit,
-        tree: tree_ref,
-        build: Seq::new(3),
-        pin: None,
-        files_touched: Str::from_static("1 file"),
-        files_changed: 0,
-        added_lines: 0,
-        removed_lines: 0,
-        diff_lines: vec![Str::from_static("+fn step() {}")],
-        cost_ledger_text: Some(cost_ledger),
-        cost_survey_text: None,
-        attention_report_json: Some(attention_json),
-        baseline_attention_json: None,
-        discharge_ledger_json: None,
-        attention_config_toml: None,
-        discharges: Vec::new(),
+    let input = SabiPatchInput {
+        cost_ledger_text: Some(&cost_ledger),
+        attention_report_json: Some(&attention_json),
+        ..SabiPatchInput::default()
     };
-
-    let outcome = call_enqueue_patch(&mut harness, &req)?;
-    let PatchEnqueued::Queued { discharged_count, .. } = outcome else {
+    let outcome = evaluator.evaluate_patch(&input, StageId::Project(ProjectId::new(1)), "abc");
+    let SabiEvaluation::Ready { cost, attention, .. } = outcome else {
         panic!("closed static_mir cost proof should auto-discharge quadratic defect: {outcome:?}");
     };
-    assert_eq!(discharged_count, 0, "formal cost proof is Addressed, not an agent override");
-
-    let snap = &harness.state(observer)?.latest;
-    assert_eq!(snap.patches.len(), 1);
-    let patch = &snap.patches[0];
-    assert_eq!(patch.cost.proved_closed_count, 1);
-    assert_eq!(patch.attention.open_defects, 0);
-    assert_eq!(patch.attention.addressed_count, 1);
-    assert!(!patch.attention.has_overrides());
-    Ok(())
+    assert_eq!(cost.proved_closed_count, 1);
+    assert_eq!(attention.open_defects, 0);
+    assert_eq!(attention.addressed_count, 1);
+    assert_eq!(attention.discharged_count, 0);
+    assert!(!attention.has_overrides());
 }
 
 #[test]
 fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_records_verdict() -> Result<(), Unheard> {
+    use super::sabi::{SabiEvaluation, SabiEvaluator, SabiPatchInput};
+
     let (mut harness, _dir) = harness_with_queue("sabi-attention-override-verdict")?;
     let observer = harness.root::<Observer>();
     let bus = harness.root::<StageBus>();
@@ -856,68 +793,79 @@ fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_record
         .map_err(|why| Unheard::Program(format!("{why}")))?;
     let _ = append_batch(&mut harness, Seq::ZERO, &seed)?;
 
-    // Configure steering cadence live through StageBus -> QueueBridge -> StageHubSnapshot.
     harness.tell(bus, &StageBusCommand::SetSteeringCadence(SteeringCadence::PerEdit))?;
     harness.settle();
     assert_eq!(harness.state(observer)?.latest.steering_cadence, SteeringCadence::PerEdit);
 
     let attention_json = sample_defect_attention_json("disk:pong::save_replay", "unsynced_disk_mutation", "fp-disk-1");
-    let mut req = EnqueuePatch {
-        stage: Some(StageId::Project(ProjectId::new(1))),
-        title: Str::from_static("Save replay helper"),
-        summary: Str::from_static("Writes debug replay file."),
-        branch: Str::from_static("branch/desk-override"),
-        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
-        commit: patch_commit,
-        tree: tree_ref,
-        build: Seq::new(4),
-        pin: None,
-        files_touched: Str::from_static("1 file"),
-        files_changed: 0,
-        added_lines: 0,
-        removed_lines: 0,
-        diff_lines: vec![Str::from_static("+fn save_replay() {}")],
-        cost_ledger_text: None,
-        cost_survey_text: None,
-        attention_report_json: Some(attention_json),
-        baseline_attention_json: None,
-        discharge_ledger_json: None,
-        attention_config_toml: None,
-        discharges: Vec::new(),
-    };
+    let mut evaluator = SabiEvaluator::default();
+    evaluator.set_steering_cadence(SteeringCadence::PerEdit);
 
-    // Unacknowledged Defect must block enqueueing and return an AttentionCard for in-flight steering.
-    let blocked = call_enqueue_patch(&mut harness, &req)?;
-    let PatchEnqueued::NeedsAttention { open_defects, findings_card, .. } = blocked else {
-        panic!("expected open Defect to block enqueue_patch: {blocked:?}");
+    // Unacknowledged Defect must block evaluation and return an AttentionCard for in-flight steering.
+    let blocked = evaluator.evaluate_patch(
+        &SabiPatchInput { attention_report_json: Some(&attention_json), ..SabiPatchInput::default() },
+        StageId::Project(ProjectId::new(1)),
+        "commit-1",
+    );
+    let SabiEvaluation::NeedsAttention { open_defects, findings_card, .. } = blocked else {
+        panic!("expected open Defect to block evaluation: {blocked:?}");
     };
     assert_eq!(open_defects, 1);
     assert!(findings_card.as_str().contains("pong::save_replay"), "card should name flagged symbol: {findings_card}");
-    assert!(harness.state(observer)?.latest.patches.is_empty());
 
-    // Re-submit with explicit semantic-fingerprint discharge -> queues with visible override flag!
-    req.discharges.push(AttentionDischargeInput {
+    // Explicit semantic-fingerprint discharge passes evaluation with visible override flag and registers cleanly!
+    let discharges = vec![AttentionDischarge {
         frame_id: Str::from_static("disk:pong::save_replay"),
         fingerprint: Str::from_static("fp-disk-1"),
         reason: Str::from_static("ephemeral debug replay dump"),
-    });
-    let queued = call_enqueue_patch(&mut harness, &req)?;
-    let PatchEnqueued::Queued { patch_id, discharged_count, .. } = queued else {
-        panic!("expected discharged defect to enqueue: {queued:?}");
+    }];
+    let ready = evaluator.evaluate_patch(
+        &SabiPatchInput {
+            attention_report_json: Some(&attention_json),
+            discharges: &discharges,
+            ..SabiPatchInput::default()
+        },
+        StageId::Project(ProjectId::new(1)),
+        "commit-1",
+    );
+    let SabiEvaluation::Ready { cost, attention, .. } = ready else {
+        panic!("expected discharged defect to pass: {ready:?}");
     };
-    assert_eq!(discharged_count, 1);
-
-    let snap = &harness.state(observer)?.latest;
-    assert_eq!(snap.patches.len(), 1);
-    let patch = &snap.patches[0];
-    assert_eq!(patch.attention.cadence, SteeringCadence::PerEdit);
-    assert!(patch.attention.has_overrides());
+    assert_eq!(attention.cadence, SteeringCadence::PerEdit);
+    assert!(attention.has_overrides());
     assert_eq!(
-        patch.attention.items[0].resolution,
+        attention.items[0].resolution,
         AttentionResolution::Discharged { reason: Str::from_static("ephemeral debug replay dump") }
     );
 
-    // Human thumbs-up verdict updates live Review item, nudges TasteHead, and appends durable verdict to Journal.
+    let reg = VerifiedPatchRegistration {
+        patch_id: 0,
+        stage: StageId::Project(ProjectId::new(1)),
+        title: Str::from_static("Save replay helper"),
+        summary: Str::from_static("Writes debug replay file."),
+        branch: aethereal_bloomery_journal::HeadRef::Branch(Str::from_static("branch/desk-override")),
+        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
+        commit: PatchCommitRef::At(patch_commit),
+        parents: vec![main_commit],
+        base_commit: PatchCommitRef::At(main_commit),
+        base_tree: PatchTreeRef::At(tree_ref),
+        tree: tree_ref,
+        build: Seq::new(4),
+        pin: VerifiedPatchPin::Absent,
+        files_touched: Str::from_static("1 file"),
+        files_changed: 1,
+        added_lines: 1,
+        removed_lines: 0,
+        diff_lines: vec![Str::from_static("+fn save_replay() {}")],
+        merge_clean: true,
+        cost,
+        attention,
+        attention_report_json: attention_json,
+    };
+    harness.tell(bus, &reg)?;
+    harness.settle();
+
+    let patch_id = harness.state(observer)?.latest.patches[0].id;
     harness.tell(
         bus,
         &StageBusCommand::RecordAttentionVerdict {
@@ -940,59 +888,30 @@ fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_record
 }
 
 #[test]
-fn queue_bridge_sabi_attention_tracks_addressed_frames_across_baseline_delta() -> Result<(), Unheard> {
-    let (mut harness, _dir) = harness_with_queue("sabi-attention-addressed-delta")?;
-    let observer = harness.root::<Observer>();
+fn sabi_attention_tracks_addressed_frames_across_baseline_delta() {
+    use super::sabi::{SabiEvaluation, SabiEvaluator, SabiPatchInput};
 
-    let mut seed = Batch::new();
-    let tree_ref = seed.stage(&Tree::empty()).map_err(|why| Unheard::Program(format!("{why}")))?;
-    let main_commit = seed
-        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let patch_commit = seed
-        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("fix"), author: None })
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let _ = append_batch(&mut harness, Seq::ZERO, &seed)?;
-
+    let evaluator = SabiEvaluator::default();
     let before_json = sample_defect_attention_json("disk:pong::save_replay", "unsynced_disk_mutation", "fp-disk-1");
     let clean_after = Str::from_static(r#"{"crate_name":"pong","analyzed_adts":1,"analyzed_bodies":2,"frames":[]}"#);
 
-    let req = EnqueuePatch {
-        stage: Some(StageId::Project(ProjectId::new(1))),
-        title: Str::from_static("Sync replay directory"),
-        summary: Str::from_static("Fixes unsynced disk rename."),
-        branch: Str::from_static("branch/desk-addressed"),
-        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
-        commit: patch_commit,
-        tree: tree_ref,
-        build: Seq::new(5),
-        pin: None,
-        files_touched: Str::from_static("1 file"),
-        files_changed: 0,
-        added_lines: 0,
-        removed_lines: 0,
-        diff_lines: vec![Str::from_static("+sync_dir()?;")],
-        cost_ledger_text: None,
-        cost_survey_text: None,
-        attention_report_json: Some(clean_after),
-        baseline_attention_json: Some(before_json),
-        discharge_ledger_json: None,
-        attention_config_toml: None,
-        discharges: Vec::new(),
+    let outcome = evaluator.evaluate_patch(
+        &SabiPatchInput {
+            attention_report_json: Some(&clean_after),
+            baseline_attention_json: Some(&before_json),
+            ..SabiPatchInput::default()
+        },
+        StageId::Project(ProjectId::new(1)),
+        "commit-2",
+    );
+    let SabiEvaluation::Ready { attention, .. } = outcome else {
+        panic!("expected Ready: {outcome:?}");
     };
-
-    let outcome = call_enqueue_patch(&mut harness, &req)?;
-    assert!(matches!(outcome, PatchEnqueued::Queued { discharged_count: 0, .. }));
-
-    let patch = &harness.state(observer)?.latest.patches[0];
-    assert_eq!(patch.attention.phase, TrajectoryPhase::Clean);
-    assert_eq!(patch.attention.addressed_count, 1);
-    assert!(!patch.attention.has_overrides());
-    assert_eq!(patch.attention.items.len(), 1);
-    assert_eq!(patch.attention.items[0].resolution, AttentionResolution::Addressed);
-    Ok(())
+    assert_eq!(attention.phase, TrajectoryPhase::Clean);
+    assert_eq!(attention.addressed_count, 1);
+    assert!(!attention.has_overrides());
+    assert_eq!(attention.items.len(), 1);
+    assert_eq!(attention.items[0].resolution, AttentionResolution::Addressed);
 }
 
 fn read_recorded_verdict(
@@ -1130,7 +1049,7 @@ fn queue_bridge_auto_extracts_sabi_outputs_from_step_completed_and_evaluates_per
     // Catches broken automatic AnalyseResult.outputs extraction from Journal StepCompleted entries, broken
     // CheckSteeringCadence / EvaluateBuildSteering Per-Edit steering without queuing a patch, or lost Cost/Attention
     // summaries when enqueue_patch passes None for all optional Sabi text fields.
-    use aethereal_bloomery_programs::{AttentionDischargeInput, CheckSteeringCadence, EvaluateBuildSteering};
+    use aethereal_bloomery_programs::{CheckSteeringCadence, EvaluateBuildSteering};
     use aethereal_bloomery_stage::{StageBusCommand, SteeringCadence};
 
     let (mut harness, _dir) = harness_with_queue("sabi-auto-extract-and-steer")?;
@@ -1142,7 +1061,7 @@ fn queue_bridge_auto_extracts_sabi_outputs_from_step_completed_and_evaluates_per
     let main_commit = seed
         .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })
         .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let patch_commit = seed
+    let _patch_commit = seed
         .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("auto-sabi"), author: None })
         .map_err(|why| Unheard::Program(format!("{why}")))?;
     seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
@@ -1176,57 +1095,6 @@ fn queue_bridge_auto_extracts_sabi_outputs_from_step_completed_and_evaluates_per
     assert!(steering.findings_card.as_ref().is_some_and(|card| card.as_str().contains("unsynced_disk_mutation")));
     assert!(harness.state(observer)?.latest.patches.is_empty(), "Per-Edit steering must not queue a patch");
 
-    // 3. enqueue_patch with ALL optional Sabi text fields set to None automatically extracts the build's
-    //    .cost.ledger and sabi-attention.json from Journal and gates on the open Defect.
-    let mut req = EnqueuePatch {
-        stage: Some(StageId::Project(ProjectId::new(1))),
-        title: Str::from_static("Auto-extracted Sabi patch"),
-        summary: Str::from_static("Verifies zero-manual-arg Sabi extraction from AnalyseResult.outputs."),
-        branch: Str::from_static("branch/desk-auto-sabi"),
-        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
-        commit: patch_commit,
-        tree: tree_ref,
-        build: build_seq,
-        pin: None,
-        files_touched: Str::from_static("1 file"),
-        files_changed: 0,
-        added_lines: 0,
-        removed_lines: 0,
-        diff_lines: vec![Str::from_static("+let x = 1;")],
-        cost_ledger_text: None,
-        cost_survey_text: None,
-        attention_report_json: None,
-        baseline_attention_json: None,
-        discharge_ledger_json: None,
-        attention_config_toml: None,
-        discharges: Vec::new(),
-    };
-    let blocked = call_enqueue_patch(&mut harness, &req)?;
-    let PatchEnqueued::NeedsAttention { open_defects, findings_card, .. } = blocked else {
-        panic!("expected NeedsAttention from auto-extracted compiler report, got {blocked:?}");
-    };
-    assert_eq!(open_defects, 1);
-    assert!(
-        findings_card.as_str().contains("frame_id=disk:pong::save_replay fingerprint=fp-auto-1"),
-        "expected discharge key in findings_card, got: {findings_card}"
-    );
-
-    // 4. Supplying an explicit discharge allows queuing with BOTH CostSummary (1 MIR proof) and AttentionSummary
-    //    (1 override) populated directly from the build's AnalyseResult.outputs.
-    req.discharges.push(AttentionDischargeInput {
-        frame_id: Str::from_static("disk:pong::save_replay"),
-        fingerprint: Str::from_static("fp-auto-1"),
-        reason: Str::from_static("Atomic temp file lives on tmpfs scratch mount."),
-    });
-    let queued = call_enqueue_patch(&mut harness, &req)?;
-    assert!(matches!(queued, PatchEnqueued::Queued { discharged_count: 1, .. }));
-
-    let patch = &harness.state(observer)?.latest.patches[0];
-    assert_eq!(patch.cost.proved_closed_count, 1);
-    assert_eq!(patch.cost.entries.len(), 1);
-    assert_eq!(patch.cost.entries[0].fn_id.as_str(), "pong::step");
-    assert!(patch.attention.has_overrides());
-    assert_eq!(patch.attention.discharged_count, 1);
     Ok(())
 }
 
@@ -1240,12 +1108,6 @@ fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
     use std::collections::BTreeMap;
 
     let evaluator = super::sabi::SabiEvaluator::default();
-    let mut seed = Batch::new();
-    let tree_ref = seed.stage(&Tree::empty()).expect("stage empty tree");
-    let commit_ref = seed
-        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("test"), author: None })
-        .expect("stage commit");
-
     let span =
         SourceSpan { file: String::from("src/lib.rs"), start_line: 12, start_column: 5, end_line: 12, end_column: 30 };
     let mut features = BTreeMap::new();
@@ -1281,31 +1143,15 @@ fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
         }],
     };
 
-    let mut req = EnqueuePatch {
-        stage: Some(StageId::Project(ProjectId::new(1))),
-        title: Str::from_static("Add raw head reader"),
-        summary: Str::from_static("Test unsafe hotspot blocking"),
-        branch: Str::from_static("branch/desk-test"),
-        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
-        commit: commit_ref,
-        tree: tree_ref,
-        build: Seq::new(1),
-        pin: None,
-        files_touched: Str::from_static("1 file"),
-        files_changed: 0,
-        added_lines: 0,
-        removed_lines: 0,
-        diff_lines: vec![Str::from_static("+unsafe { *ptr }")],
-        cost_ledger_text: None,
-        cost_survey_text: None,
-        attention_report_json: Some(Str::from_owned(report_to_json(&report))),
-        baseline_attention_json: None,
-        discharge_ledger_json: None,
-        attention_config_toml: None,
-        discharges: Vec::new(),
-    };
-
-    let blocked = evaluator.evaluate_enqueue(&req, StageId::Project(ProjectId::new(1)), "abc123");
+    let report_json = Str::from_owned(report_to_json(&report));
+    let blocked = evaluator.evaluate_patch(
+        &super::sabi::SabiPatchInput {
+            attention_report_json: Some(&report_json),
+            ..super::sabi::SabiPatchInput::default()
+        },
+        StageId::Project(ProjectId::new(1)),
+        "abc123",
+    );
     let super::sabi::SabiEvaluation::NeedsAttention { open_defects, open_hotspots, findings_card } = blocked else {
         panic!("expected NeedsAttention for objective [BLOCK] unsafe_boundary hotspot");
     };
@@ -1316,12 +1162,20 @@ fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
         "expected discharge key in findings_card, got: {findings_card}"
     );
 
-    req.discharges.push(AttentionDischargeInput {
+    let discharges = vec![AttentionDischarge {
         frame_id: Str::from_static("unsafe:read_raw_head"),
         fingerprint: Str::from_static("fp-unsafe-1"),
         reason: Str::from_static("Non-empty slice invariant checked above."),
-    });
-    let ready = evaluator.evaluate_enqueue(&req, StageId::Project(ProjectId::new(1)), "abc123");
+    }];
+    let ready = evaluator.evaluate_patch(
+        &super::sabi::SabiPatchInput {
+            attention_report_json: Some(&report_json),
+            discharges: &discharges,
+            ..super::sabi::SabiPatchInput::default()
+        },
+        StageId::Project(ProjectId::new(1)),
+        "abc123",
+    );
     let super::sabi::SabiEvaluation::Ready { attention, .. } = ready else {
         panic!("expected Ready once blocking hotspot is discharged");
     };
@@ -1762,88 +1616,6 @@ fn queue_bridge_handles_switch_config_compact_and_runtime_lru_cap() -> Result<()
 }
 
 #[test]
-fn multi_commit_branch_descended_from_main_enqueues_clean() -> Result<(), Unheard> {
-    // Catches depth-1 parent checks that falsely mark multi-commit agent branches as `MergeStatus::Overlaps`.
-    let (mut harness, _dir) = harness_with_queue("multi_commit_clean")?;
-    let observer = harness.root::<Observer>();
-    let tools = harness.root::<Tools>();
-
-    let mut seed = Batch::new();
-    let (request, tree_ref) = dummy_build_request(&mut seed, "aethereal-bloomery-brick-breaker")?;
-    let main_commit = seed
-        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let commit_1 = seed
-        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("first attempt"), author: None })
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let commit_2 = seed
-        .stage(&Commit { tree: tree_ref, parents: vec![commit_1], message: text!("fix compile error"), author: None })
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    seed.event(&request, Cause::Seed).map_err(|why| Unheard::Program(format!("{why}")))?;
-    let build_seq = append_batch(&mut harness, Seq::ZERO, &seed)?;
-    harness.settle();
-
-    let req = EnqueuePatch {
-        stage: Some(StageId::Project(ProjectId::new(1))),
-        title: Str::from_static("Add Brick Breaker"),
-        summary: Str::from_static("Multi-commit branch created from engine/main."),
-        branch: Str::from_static("branch/desk-agent-6"),
-        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/brick_breaker"),
-        commit: commit_2,
-        tree: tree_ref,
-        build: build_seq,
-        pin: None,
-        files_touched: Str::from_static("6 files"),
-        files_changed: 0,
-        added_lines: 0,
-        removed_lines: 0,
-        diff_lines: vec![
-            Str::from_static("diff --git a/lib.rs b/lib.rs"),
-            Str::from_static("@@ -0,0 +1,1 @@"),
-            Str::from_static("+fn main() {}"),
-        ],
-        cost_ledger_text: None,
-        cost_survey_text: None,
-        attention_report_json: None,
-        baseline_attention_json: None,
-        discharge_ledger_json: None,
-        attention_config_toml: None,
-        discharges: Vec::new(),
-    };
-    let input_blob = harness.put(to_bytes(&req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
-    let listed = harness.ask(tools, &ListTools)?;
-    harness.settle();
-    let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed)? else {
-        panic!("ListTools must answer Sheets");
-    };
-    let asked = harness.ask(
-        tools,
-        &CallTool {
-            tool: Str::from_static(<EnqueuePatch as ToolSpec>::NAME),
-            revision,
-            input: input_blob,
-            caller: Caller::Owner,
-        },
-    )?;
-    harness.settle();
-    let Answered::Yes(Called::Output(out_blob)) = harness.answer(asked)? else {
-        panic!("enqueue_patch must succeed");
-    };
-    let out_bytes = harness.read(&out_blob).map(<[u8]>::to_vec).unwrap_or_default();
-    let enqueued = from_bytes::<PatchEnqueued>(&out_bytes, &mut Budget::new(4096))?;
-    let PatchEnqueued::Queued { clean, .. } = enqueued else {
-        panic!("expected PatchEnqueued::Queued");
-    };
-    assert!(clean, "multi-commit branch descended from engine/main must enqueue as Clean");
-    let snap = &harness.state(observer)?.latest;
-    assert_eq!(snap.patches.len(), 1);
-    assert_eq!(snap.patches[0].merge_status, MergeStatus::Clean);
-    Ok(())
-}
-
-#[test]
 fn live_reactor_and_view_faults_forward_to_observers() -> Result<(), Unheard> {
     // Catches silent journal `ViewFault` / `ReactorFault` entries that leave `Desk` stuck waiting without notice.
     let (mut harness, _dir) = harness_with_queue("runtime_faults")?;
@@ -2154,7 +1926,6 @@ fn resolve_stage_pin_layer_coerces_non_void_back_pins_to_board() {
 fn merge_pin_screen_refusal_emits_runtime_fault_and_keeps_patch_in_queue() -> Result<(), Unheard> {
     // Catches `after_pin_for_merge` ignoring a refused `PinScreen` call, falsely persisting `StagePinned`, and
     // clearing the Review Queue even though the merged stage trapped on startup.
-    use aethereal_bloomery_programs::DeployPin;
     use aethereal_data::KindName;
     use aethereal_ui::{PinLayer, PinName};
 
@@ -2162,7 +1933,6 @@ fn merge_pin_screen_refusal_emits_runtime_fault_and_keeps_patch_in_queue() -> Re
     let observer = harness.root::<Observer>();
     let bus = harness.root::<StageBus>();
     let host = harness.root::<ReviewToolHost>();
-    let tools = harness.root::<Tools>();
 
     let mut seed = Batch::new();
     let (_, tree_ref) = dummy_build_request(&mut seed, "aethereal-bloomery-pong")?;
@@ -2182,59 +1952,37 @@ fn merge_pin_screen_refusal_emits_runtime_fault_and_keeps_patch_in_queue() -> Re
     )?;
     harness.settle();
 
-    let req = EnqueuePatch {
-        stage: Some(StageId::Project(ProjectId::new(1))),
+    let reg = VerifiedPatchRegistration {
+        patch_id: 0,
+        stage: StageId::Project(ProjectId::new(1)),
         title: Str::from_static("LLM Deck Stage"),
         summary: Str::from_static("Add stage"),
-        branch: Str::from_static("branch/desk-agent-1"),
+        branch: aethereal_bloomery_journal::HeadRef::Branch(Str::from_static("branch/desk-agent-1")),
         crate_dir: Str::from_static("crates/demo"),
-        commit: patch_commit,
+        commit: PatchCommitRef::At(patch_commit),
+        parents: vec![main_commit],
+        base_commit: PatchCommitRef::At(main_commit),
+        base_tree: PatchTreeRef::At(tree_ref),
         tree: tree_ref,
         build: Seq::new(17),
-        pin: Some(DeployPin {
+        pin: VerifiedPatchPin::Pin {
             name: PinName::new("stage-1"),
-            kind: Some(KindName::new("bloomery.llm_deck")),
-            layer: Some(PinLayer::Board),
-            at: None,
-        }),
+            kind: PatchPinKind::Kind(KindName::new("bloomery.llm_deck")),
+            layer: PatchPinLayer::Layer(PinLayer::Board),
+        },
         files_touched: Str::from_static("1 file"),
         files_changed: 1,
         added_lines: 10,
         removed_lines: 0,
         diff_lines: vec![Str::from_static("+pub struct LlmDeck;")],
-        cost_ledger_text: None,
-        cost_survey_text: None,
-        attention_report_json: None,
-        baseline_attention_json: None,
-        discharge_ledger_json: None,
-        attention_config_toml: None,
-        discharges: Vec::new(),
+        merge_clean: true,
+        cost: CostSummary::default(),
+        attention: AttentionSummary::default(),
+        attention_report_json: Str::empty(),
     };
-    let input_blob = harness.put(to_bytes(&req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
-    let listed = harness.ask(tools, &ListTools)?;
+    harness.tell(bus, &reg)?;
     harness.settle();
-    let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed)? else {
-        panic!("Tools answers ListTools");
-    };
-    let enq = harness.ask(
-        tools,
-        &CallTool {
-            revision,
-            tool: Str::from_static(<EnqueuePatch as ToolSpec>::NAME),
-            input: input_blob,
-            caller: Caller::Owner,
-        },
-    )?;
-    harness.settle();
-    let Answered::Yes(Called::Output(out_blob)) = harness.answer(enq)? else {
-        panic!("enqueue_patch answers Output");
-    };
-    let out_bytes = harness.read(&out_blob).expect("read enqueue output");
-    let decoded = from_bytes::<PatchEnqueued>(out_bytes, &mut Budget::new(1 << 16)).expect("decode PatchEnqueued");
-    let patch_id = match decoded {
-        PatchEnqueued::Queued { patch_id, .. } => patch_id,
-        other @ PatchEnqueued::NeedsAttention { .. } => panic!("expected PatchEnqueued::Queued, got {other:?}"),
-    };
+    let patch_id = harness.state(observer)?.latest.patches[0].id;
 
     harness.tell(bus, &StageBusCommand::CompletePatch(patch_id))?;
     harness.settle();

@@ -1,6 +1,6 @@
 //! A prompt: a turn of a session, what it holds, and how it stopped (ADR-0070).
 
-use aethereal_data::{Plain, Str};
+use aethereal_data::{Migrate, Plain, Str};
 
 /// One block of a prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -57,7 +57,7 @@ impl AcpStopReason {
 }
 
 /// Token counts reported by an agent in `session/prompt`'s `usage` object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain, Migrate)]
 #[kind(name = "aether.acp.usage")]
 pub struct AcpUsage {
     pub input_tokens: u64,

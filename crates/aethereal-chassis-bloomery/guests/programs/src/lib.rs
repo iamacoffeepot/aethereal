@@ -1,6 +1,6 @@
 //! Bloomery's genesis tools bundle (ADR-0064, ADR-0068, ADR-0069, ADR-0071):
 //! - Shared core verb-first tools (11): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`,
-//!   `submit_patch`, `inspect_screen`, `test_screen`, `read_diagnostics`, `read_history`, and
+//!   `build`, `inspect_screen`, `test_screen`, `read_diagnostics`, `read_history`, and
 //!   `describe_sabi_base`, which lists the crates packed for guests.
 //! - `Main` orchestrator tools (+3): `manage_board`, `manage_agents`, and `manage_git_links`.
 //! - Plus shared host tool specs.
@@ -27,7 +27,6 @@ mod sabi_base;
 mod sandbox;
 mod search;
 mod steer;
-mod submit;
 mod test;
 
 pub use aethereal_bloomery_test::{
@@ -47,9 +46,10 @@ pub use branch::{
     MergeBranch, MergeHow, WorkspaceCommitted,
 };
 pub use build::{
-    BuildBranch, BuildCrate, BuildCrateOutcome, BuildCrateOutput, BuildCrateTarget, BuildProgram, BuildPublished,
-    BuildQueued, BuildStatus, BuildStatusProgram, BuildTimeout, DeployTarget, PlanCrateGraph, PlanMode, PublishBuild,
-    RequestBuild, RequestBuildProgram, WaitForBuild, WaitForBuildProgram,
+    ApplyTreeEdits, BuildBranch, BuildCrate, BuildCrateOutcome, BuildCrateOutput, BuildCrateTarget, BuildProgram,
+    BuildPublished, BuildQueued, BuildStatus, BuildStatusProgram, BuildTimeout, DeployTarget, FilePatch,
+    PlanCrateGraph, PlanMode, PublishBuild, RequestBuild, RequestBuildProgram, TreeEditsApplied, WaitForBuild,
+    WaitForBuildProgram,
 };
 pub use deploy::{CrateDeployed, DeployCrate, DeployCrateProgram, DeployPin};
 pub use history::{HistoryOutput, HistoryQuery, ReadHistoryInput, ReadHistoryProgram};
@@ -72,10 +72,6 @@ pub use steer::{
     CheckSteeringCadence, EditSteeringOutcome, EvaluateBuildSteering, SteeredEditFileOutput, SteeredEditFileProgram,
     SteeringCadenceChecked,
 };
-pub use submit::{
-    ApplyTreeEdits, AttentionDischargeInput, EnqueuePatch, FilePatch, PatchEnqueued, PatchSubmitted, SubmitMode,
-    SubmitPatch, SubmitPatchOutput, SubmitPatchProgram, TreeEditsApplied,
-};
 
 pub use test::{
     ProofSeq, RunPolicy, RunTestsInput, RunTestsOutcome, RunTestsOutput, RunTestsProgram, TestBranch,
@@ -92,7 +88,6 @@ aethereal_bloomery_program::bundle!(
     SearchTreeProgram,
     BuildProgram,
     RunTestsProgram,
-    SubmitPatchProgram,
     InspectScreenProgram,
     TestScreenProgram,
     ReadDiagnosticsProgram,

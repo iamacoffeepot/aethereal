@@ -5,7 +5,7 @@
 //!   isolated feature branch when needed, resolves any X-ray element `source` spans into inline ~15-line code snippets
 //!   (and style definitions) from the workspace Merkle tree, and emits [`UserPrompted`].
 //! - Every session (`Agent` and `Main`) receives the consolidated **11-tool verb-first core** (`list_tree`,
-//!   `search_tree`, `read_file`, `edit_file`, `diff_trees`, `submit_patch`, `inspect_screen`, `test_screen`,
+//!   `search_tree`, `read_file`, `edit_file`, `diff_trees`, `build`, `inspect_screen`, `test_screen`,
 //!   `read_diagnostics`, `read_history`, `describe_sabi_base`), while `Main` adds **3 orchestrator tools**
 //!   (`manage_board`, `manage_agents`, `manage_git_links`) for **14 tools total**.
 //! - On [`TurnCompleted`], [`SessionCancelled`], and [`SessionFaulted`], any uncommitted workspace edits are
@@ -30,8 +30,7 @@ use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
     BuildCrate, BuildCrateOutput, BuildProgram, DescribeSabiBaseInput, DescribeSabiBaseProgram, InspectScreenProgram,
     ManageAgentsProgram, ManageBoardProgram, ManageGitLinksInput, ManageGitLinksProgram, ReadDiagnosticsProgram,
-    ReadHistoryProgram, SearchTreeProgram, SteeredEditFileOutput, SteeredEditFileProgram, SubmitPatch,
-    SubmitPatchOutput, SubmitPatchProgram, TestScreenProgram,
+    ReadHistoryProgram, SearchTreeProgram, SteeredEditFileOutput, SteeredEditFileProgram, TestScreenProgram,
 };
 use aethereal_bloomery_reactor::{Event, Queries, ReactorEnv, reactor};
 use aethereal_bloomery_tree::programs::{
@@ -57,19 +56,19 @@ const DEFAULT_ACP_PROFILE: &str = "agy";
 const CORE_SYSTEM_PROMPT: &str = concat!(
     "You are a coding agent inside Bloomery (Aethereal). Use Bloomery MCP tools only (no shell/`run_command`). ",
     "Never mutate `engine/main` or `engine/deployed`; queue changes into **Ready to Review** on your feature branch.\n\n",
-    "Core tools (12): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`, `build`, `submit_patch`, ",
+    "Core tools (12): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`, `build`, `build`, ",
     "`inspect_screen`, `test_screen`, `read_diagnostics`, `read_history`, `describe_sabi_base`.\n\n",
     "Self-editing & colony:\n",
     "- Add 0-token reflexes (`on_mail`, `on_turn_done`, `on_timer`, `on_build_event`), state, or `#[tool]`s in ",
     "`file` from `[Self: ...]`, compile via `build`, then switch live WASM via `set_code_source` (`Branch` or ",
-    "`Inherit`); submit a `Patch` via `send_mail` to `human` to promote upstream.\n",
+    "`Inherit`); send a typed `PatchProposal` via your session-local `send_patch` tool to `human` or your parent reviewer to promote upstream.\n",
     "- Colony discovery/invocation: `list_agents`, `describe_agent`, `call_agent_tool` by logical path (`human`, ",
     "`default_agent:1`).\n\n",
     "Fast workflow:\n",
     "- If `[Viewport markup]` or `[X-ray source context]` includes the snippet, edit on Turn 1. Guests: ",
     "`crates/aethereal-chassis-bloomery/guests/{pong,sandbox,backdrop,stage,desk,desk-ui}`.\n",
-    "- Prefer ONE `submit_patch` (inline `edits`, auto-infers `crate_dir`, `mode`: `CheckOnly`/`Preview`/`Submit`; ",
-    "edits persist on `BuildFailed`). Verify with `inspect_screen`, `test_screen` (`Inspect`/`Capture`/`Click`/`Hover`/",
+    "- Use `build` (inline `edits`, auto-infers `crate_dir`, keyed by `(tree, crate)` cache; edits persist on `Failed`) ",
+    "to compile, then call your session-local `send_patch` tool to send a typed `PatchProposal` for receiver-owned verification. Verify with `inspect_screen`, `test_screen` (`Inspect`/`Capture`/`Click`/`Hover`/",
     "`Drag`/`Scroll`/`Type`/`Key`/`StageAction`/`StepFrames`), `read_diagnostics` (`ActorLogs`/`RecentEvents`/",
     "`EngineStats`/`RenderStats`/`RecentStalls`), `read_history` (`Log`/`ShowCommit`/`ReadFileAt`). Reply in 2-4 ",
     "sentences; skip edits on questions/review notes.\n\n",
@@ -343,7 +342,7 @@ fn format_self_identity_card(agent_id: AgentId, manifest: Option<&AgentManifest>
     };
     text!(
         "[Self: path={path}, parent=root, crate={crate_name}, file={source_file}, code_source=Inherit, branch={branch}]\n\
-         Your live `#[agent]` Rust actor wraps this session and owns your reflexes, state, and session-local tools (`set_code_source`, `send_mail`, `spawn_child`, `terminate_child`).\n\
+         Your live `#[agent]` Rust actor wraps this session and owns your reflexes, state, and session-local tools (`set_code_source`, `send_mail`, `send_patch`, `spawn_child`, `terminate_child`).\n\
          Edit `file` on your branch, compile via `build`, then call `set_code_source` to hot-swap your live WASM actor without touching `engine/main`.\n\
          Use `describe_agent` (e.g. `path: \"human\"` or any peer path) to discover another actor's live `crate_name` and `source_file` on demand.",
     )
@@ -379,7 +378,7 @@ fn agent_prompt_prefix(
         text!("Agent `{title}` on branch `{branch}`.\n\n{card_prompt}")
     } else {
         text!(
-            "You are Bloomery agent `{title}` on branch `{branch}`. Prefer a single `submit_patch` call with inline `edits` to apply edits, compile via Sabi, and queue into Ready to Review, then reply concisely."
+            "You are Bloomery agent `{title}` on branch `{branch}`. Use `build` with inline `edits` to compile via Sabi, then call your session-local `send_patch` tool to send a typed `PatchProposal` to your reviewer or `human`, and reply concisely."
         )
     };
     let base = if self_header.is_empty() {
@@ -844,16 +843,6 @@ fn build_acp_session(params: AcpSessionParams) -> Result<SessionOpened, FaultErr
         .map_err(|error| FaultError::new(text!("failed to bind build owned_branch: {error:?}")))?
         .bind_output(field!(BuildCrateOutput::new_tree), &workspace)
         .map_err(|error| FaultError::new(text!("failed to bind build output: {error:?}")))?;
-    builder
-        .offer::<SubmitPatchProgram>(tool("submit_patch")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer submit_patch: {error:?}")))?
-        .description(text!("{} Branch: `{branch}`.", SubmitPatchProgram::DOC))
-        .bind_input(field!(SubmitPatch::tree), &workspace)
-        .map_err(|error| FaultError::new(text!("failed to bind submit_patch input: {error:?}")))?
-        .bind_input(field!(SubmitPatch::owned_branch), &owned_branch_slot)
-        .map_err(|error| FaultError::new(text!("failed to bind submit_patch owned_branch: {error:?}")))?
-        .bind_output(field!(SubmitPatchOutput::new_tree), &workspace)
-        .map_err(|error| FaultError::new(text!("failed to bind submit_patch output: {error:?}")))?;
     builder
         .offer::<InspectScreenProgram>(tool("inspect_screen")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer inspect_screen: {error:?}")))?;

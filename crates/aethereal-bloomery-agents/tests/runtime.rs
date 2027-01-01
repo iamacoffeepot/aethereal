@@ -6,19 +6,21 @@
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Held, Reply, Turn, actor, path};
 use aethereal_bloomery_agent::{
     AgentBus, AgentBusConfig, AgentBusEvent, AgentControl, AgentEvent, AgentId, AgentIdentity, AgentMail,
-    AgentSessionId, AgentStatus, AgentToolsSnapshot, BroadcastEvent, CodeSource, DataLink, DeliverIdentity,
-    DeliverMail, DeliverTimer, DeliverTurnDone, HeadRef, HumanInbox, InboxEntryId, InboxEntryKind, Patch, PatchId,
-    PatchPreviewWasm, PatchReviewCard, ReadAgentTools, SessionScope, SubscribeColonyBridge, SupervisionScope,
+    AgentSessionId, AgentStatus, AgentToolsSnapshot, BroadcastEvent, CodeSource, CompactionPolicy, DataLink,
+    DataLinkPatch, DeliverIdentity, DeliverMail, DeliverPatchVerified, DeliverTimer, DeliverTurnDone, HeadRef,
+    HumanInbox, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm, PatchProposal, PatchReviewCard,
+    PatchVerificationOutcome, PatchVerified, ReadAgentTools, SessionScope, SubscribeColonyBridge, SupervisionScope,
     TimerToken, ToolsEndpoint, TurnDone, is_human_actor_path,
 };
 use aethereal_bloomery_agents::{
     AutoReplyUpdate, AutoTriagePolicy, BuildMedic, BuildMedicConfig, ChildSpawnConfig, DefaultAgent,
     DefaultAgentConfig, DefaultBuildEvent, HumanActor, HumanActorConfig, ListInboxIn, ListInboxOut, MarkResolvedIn,
-    MarkResolvedOut, ObserveBuildResult, ReadBranchHealthIn, ReadBranchHealthOut, ReadEventStatsIn, ReadEventStatsOut,
-    ReadHumanActorInbox, ReadSelfStateIn, ReadSelfStateOut, RecordCircuitBreaker, RecordCompileError, RecordPatchEntry,
-    ResetBranchFailuresIn, ResetBranchFailuresOut, SendMailIn, SendMailOut, SetAutoTriageIn, SetAutoTriageOut,
-    SetCodeSourceIn, SetCodeSourceOut, SetSelfNoteIn, SetSelfNoteOut, SetWakeThresholdIn, SetWakeThresholdOut,
-    SpawnChildIn, SpawnChildOut, TerminateChildIn, TerminateChildOut,
+    MarkResolvedOut, ObserveBuildResult, PatchPolicy, PatchReviewer, PolicyOverride, ReadBranchHealthIn,
+    ReadBranchHealthOut, ReadEventStatsIn, ReadEventStatsOut, ReadHumanActorInbox, ReadSelfStateIn, ReadSelfStateOut,
+    RecordCircuitBreaker, RecordCompileError, RecordPatchEntry, ResetBranchFailuresIn, ResetBranchFailuresOut,
+    SendMailIn, SendMailOut, SendPatchIn, SendPatchOut, SetAutoTriageIn, SetAutoTriageOut, SetCodeSourceIn,
+    SetCodeSourceOut, SetSelfNoteIn, SetSelfNoteOut, SetWakeThresholdIn, SetWakeThresholdOut, SpawnChildIn,
+    SpawnChildOut, TerminateChildIn, TerminateChildOut,
 };
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed};
 use aethereal_bloomery_journal::{Batch, Blob, HeadMoved, Seq};
@@ -74,6 +76,7 @@ enum AgentToolCall {
     SetSelfNote(SetSelfNoteIn),
     SetCodeSource(SetCodeSourceIn),
     SendMail(SendMailIn),
+    SendPatch(Box<SendPatchIn>),
     SpawnChild(SpawnChildIn),
     TerminateChild(TerminateChildIn),
 }
@@ -92,6 +95,7 @@ impl AgentToolCall {
             Self::SetSelfNote(_) => "set_self_note",
             Self::SetCodeSource(_) => "set_code_source",
             Self::SendMail(_) => "send_mail",
+            Self::SendPatch(_) => "send_patch",
             Self::SpawnChild(_) => "spawn_child",
             Self::TerminateChild(_) => "terminate_child",
         }
@@ -110,6 +114,7 @@ impl AgentToolCall {
             Self::SetSelfNote(input) => to_bytes(input),
             Self::SetCodeSource(input) => to_bytes(input),
             Self::SendMail(input) => to_bytes(input),
+            Self::SendPatch(input) => to_bytes(input.as_ref()),
             Self::SpawnChild(input) => to_bytes(input),
             Self::TerminateChild(input) => to_bytes(input),
         };
@@ -144,6 +149,8 @@ impl AgentToolCall {
                 .map_or_else(|err| AgentToolResult::Error(text!("{err:?}")), AgentToolResult::SetCodeSource),
             Self::SendMail(_) => from_bytes::<SendMailOut>(bytes, &mut budget)
                 .map_or_else(|err| AgentToolResult::Error(text!("{err:?}")), AgentToolResult::SendMail),
+            Self::SendPatch(_) => from_bytes::<SendPatchOut>(bytes, &mut budget)
+                .map_or_else(|err| AgentToolResult::Error(text!("{err:?}")), AgentToolResult::SendPatch),
             Self::SpawnChild(_) => from_bytes::<SpawnChildOut>(bytes, &mut budget)
                 .map_or_else(|err| AgentToolResult::Error(text!("{err:?}")), AgentToolResult::SpawnChild),
             Self::TerminateChild(_) => from_bytes::<TerminateChildOut>(bytes, &mut budget)
@@ -186,6 +193,7 @@ enum AgentToolResult {
     SetSelfNote(SetSelfNoteOut),
     SetCodeSource(SetCodeSourceOut),
     SendMail(SendMailOut),
+    SendPatch(SendPatchOut),
     SpawnChild(SpawnChildOut),
     TerminateChild(TerminateChildOut),
     Refused(Str),
@@ -204,6 +212,10 @@ struct RecordedEvents {
     code_sources: Vec<(ActorPath, CodeSource)>,
     session_tool_names: Vec<Str>,
     colony_tool_names: Vec<Str>,
+    verify_requests: Vec<(ActorPath, u64, ActorPath, HeadRef)>,
+    compact_actors: Vec<ActorPath>,
+    hibernate_actors: Vec<ActorPath>,
+    scheduled_timers: Vec<(ActorPath, u64, TimerToken)>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
@@ -214,7 +226,7 @@ struct ReadRecorded;
 #[kind(name = "bloomery.agents.test.pending_tool")]
 enum PendingTool {
     Idle,
-    Waiting { held: Held<AgentToolResult>, call: AgentToolCall, caller: Caller },
+    Waiting { held: Held<AgentToolResult>, call: Box<AgentToolCall>, caller: Caller },
 }
 
 #[derive(Bound)]
@@ -229,6 +241,10 @@ struct AgentsProbe {
     code_sources: Vec<(ActorPath, CodeSource)>,
     session_tool_names: Vec<Str>,
     colony_tool_names: Vec<Str>,
+    verify_requests: Vec<(ActorPath, u64, ActorPath, HeadRef)>,
+    compact_actors: Vec<ActorPath>,
+    hibernate_actors: Vec<ActorPath>,
+    scheduled_timers: Vec<(ActorPath, u64, TimerToken)>,
     scopes: TestScopes,
     pending_tool: PendingTool,
     humans: Vec<ActorRef<HumanActor>>,
@@ -250,6 +266,10 @@ impl AgentsProbe {
             code_sources: Vec::new(),
             session_tool_names: Vec::new(),
             colony_tool_names: Vec::new(),
+            verify_requests: Vec::new(),
+            compact_actors: Vec::new(),
+            hibernate_actors: Vec::new(),
+            scheduled_timers: Vec::new(),
             scopes: TestScopes {
                 own: ToolScope::beginning(turn, fixed!("own")),
                 parent: ToolScope::beginning(turn, fixed!("parent")),
@@ -292,6 +312,18 @@ impl AgentsProbe {
             AgentBusEvent::CodeSourceChanged { actor, source } => {
                 self.code_sources.push((actor, source));
             }
+            AgentBusEvent::VerifyPatchRequested { actor, request_id, sender, proposal } => {
+                self.verify_requests.push((actor, request_id, sender, proposal.branch));
+            }
+            AgentBusEvent::CompactRequested { actor } => {
+                self.compact_actors.push(actor);
+            }
+            AgentBusEvent::HibernateRequested { actor } => {
+                self.hibernate_actors.push(actor);
+            }
+            AgentBusEvent::TimerScheduled { actor, delay_millis, token } => {
+                self.scheduled_timers.push((actor, delay_millis, token));
+            }
             _ => {}
         }
         Ok(())
@@ -299,7 +331,10 @@ impl AgentsProbe {
 
     #[tell]
     fn spawn_human(&mut self, msg: SpawnHuman, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Ok(actor) = turn.spawn::<HumanActor>(&(), HumanActorConfig { auto_triage: msg.auto_triage }) else {
+        let Ok(actor) = turn.spawn::<HumanActor>(
+            &(),
+            HumanActorConfig { auto_triage: msg.auto_triage, patch_policy: PatchPolicy::BounceFailuresToSender },
+        ) else {
             return Err(Fault::new(&ProbeErr(Str::from_static("spawn HumanActor failed")))?);
         };
         self.humans.push(actor);
@@ -318,7 +353,11 @@ impl AgentsProbe {
 
     #[tell]
     fn spawn_default(&mut self, msg: SpawnDefault, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let cfg = DefaultAgentConfig { note: msg.note, auto_reply_enabled: msg.auto_reply_enabled };
+        let cfg = DefaultAgentConfig {
+            note: msg.note,
+            auto_reply_enabled: msg.auto_reply_enabled,
+            policy: PolicyOverride::InheritFromHost,
+        };
         let Ok(actor) = turn.spawn::<DefaultAgent>(&msg.key, cfg) else {
             return Err(Fault::new(&ProbeErr(Str::from_static("spawn DefaultAgent failed")))?);
         };
@@ -333,7 +372,7 @@ impl AgentsProbe {
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<AgentToolResult>, Fault> {
         let (held, later) = turn.hold();
-        self.pending_tool = PendingTool::Waiting { held, call: msg.call, caller: msg.caller };
+        self.pending_tool = PendingTool::Waiting { held, call: Box::new(msg.call), caller: msg.caller };
         turn.to(path::<AgentBus>(())).ask_bare(&ReadAgentTools { target: msg.target })?;
         Ok(Reply::Later(later))
     }
@@ -394,6 +433,10 @@ impl AgentsProbe {
             code_sources: self.code_sources.clone(),
             session_tool_names: self.session_tool_names.clone(),
             colony_tool_names: self.colony_tool_names.clone(),
+            verify_requests: self.verify_requests.clone(),
+            compact_actors: self.compact_actors.clone(),
+            hibernate_actors: self.hibernate_actors.clone(),
+            scheduled_timers: self.scheduled_timers.clone(),
         })
     }
 
@@ -760,12 +803,10 @@ fn build_medic_stays_zero_token_until_threshold_and_handles_agent_events() -> Re
         bus,
         &DeliverTurnDone {
             target: medic_path,
-            done: TurnDone {
-                session: AgentSessionId::new(medic_id, 1),
-                succeeded: true,
-                summary: Str::from_static("Identified missing Plain derive on BranchState"),
-                attachments: Vec::new(),
-            },
+            done: TurnDone::completed(
+                AgentSessionId::new(medic_id, 1),
+                Str::from_static("Identified missing Plain derive on BranchState"),
+            ),
         },
     )?;
     harness.settle();
@@ -846,12 +887,7 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
         bus,
         &DeliverTurnDone {
             target: default_path.clone(),
-            done: TurnDone {
-                session: AgentSessionId::new(agent_id, 1),
-                succeeded: true,
-                summary: Str::from_static("Completed review"),
-                attachments: Vec::new(),
-            },
+            done: TurnDone::completed(AgentSessionId::new(agent_id, 1), Str::from_static("Completed review")),
         },
     )?;
     harness.settle();
@@ -923,6 +959,7 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
                 path: default_path.clone(),
                 own_scope: SessionScope::Active(scopes.own),
                 supervision: SupervisionScope::Child { parent_scope: SessionScope::Active(scopes.parent) },
+                policy: CompactionPolicy::default(),
             },
         },
     )?;
@@ -1185,7 +1222,7 @@ mod wasm_runtime {
             turn: &mut Turn<'_, Self>,
         ) -> Result<Reply<AgentToolResult>, Fault> {
             let (held, later) = turn.hold();
-            self.pending_tool = PendingTool::Waiting { held, call: msg.call, caller: msg.caller };
+            self.pending_tool = PendingTool::Waiting { held, call: Box::new(msg.call), caller: msg.caller };
             turn.to(path::<AgentBus>(())).ask_bare(&ReadAgentTools { target: msg.target })?;
             Ok(Reply::Later(later))
         }
@@ -1247,6 +1284,10 @@ mod wasm_runtime {
                 code_sources: Vec::new(),
                 session_tool_names: Vec::new(),
                 colony_tool_names: Vec::new(),
+                verify_requests: Vec::new(),
+                compact_actors: Vec::new(),
+                hibernate_actors: Vec::new(),
+                scheduled_timers: Vec::new(),
             })
         }
 
@@ -1326,6 +1367,7 @@ mod wasm_runtime {
                     path: default_logical.clone(),
                     own_scope: SessionScope::Active(scopes.own),
                     supervision: SupervisionScope::Child { parent_scope: SessionScope::Active(scopes.parent) },
+                    policy: CompactionPolicy::default(),
                 },
             },
         )?;
@@ -1554,4 +1596,284 @@ mod wasm_runtime {
 
         Ok(())
     }
+}
+
+#[test]
+fn default_agent_send_patch_and_human_actor_receiver_verification_and_bounce() -> Result<(), Unheard> {
+    // Catches broken `send_patch` tool routing, missing `VerifyPatchRequested` dispatch from `HumanActor::on_mail`,
+    // broken bounce-to-sender on `CompileFailed` at 0 LLM tokens, or broken enriched `HumanInbox` recording on
+    // `PatchVerificationOutcome::Verified`.
+    let mut harness = build_harness()?;
+    let bus = harness.root::<AgentBus>();
+    let probe = harness.root::<AgentsProbe>();
+
+    harness.tell(probe, &SpawnHuman { agent_id: AgentId::new(100), auto_triage: AutoTriagePolicy::Manual })?;
+    harness.tell(
+        probe,
+        &SpawnDefault { agent_id: AgentId::new(9), key: 9, note: Str::empty(), auto_reply_enabled: false },
+    )?;
+    harness.settle();
+
+    let human_actor = harness.state(probe)?.humans[0];
+    let human_path = probe_logical(HumanActor::NAME, None);
+    let default_path = probe_logical(DefaultAgent::NAME, Some(9));
+
+    let scopes_ask = harness.ask(probe, &ReadScopes)?;
+    harness.settle();
+    let scopes: TestScopes = unwrap_answer(harness.answer(scopes_ask)?, "ReadScopes");
+    harness.tell(
+        bus,
+        &DeliverIdentity {
+            target: default_path.clone(),
+            identity: AgentIdentity {
+                path: default_path.clone(),
+                own_scope: SessionScope::Active(scopes.own),
+                supervision: SupervisionScope::Root,
+                policy: CompactionPolicy::default(),
+            },
+        },
+    )?;
+    harness.settle();
+
+    let branch = HeadRef::DeskAgent(AgentId::new(9));
+    let proposal = PatchProposal::new(branch.clone(), Str::from_static("Tune camera spring"));
+
+    // Peer caller must be refused by `send_patch`.
+    let refused = invoke_as(
+        &mut harness,
+        probe,
+        default_path.clone(),
+        AgentToolCall::SendPatch(Box::new(SendPatchIn {
+            reviewer: PatchReviewer::DefaultSupervisor,
+            proposal: proposal.clone(),
+        })),
+        Caller::Scoped { scope: scopes.peer },
+    )?;
+    assert!(matches!(refused, AgentToolResult::Refused(_)), "peer caller must be refused: {refused:?}");
+
+    // Own session calls `send_patch` -> routes to `.../human` -> `HumanActor::on_mail` requests host verification!
+    let sent = invoke_as(
+        &mut harness,
+        probe,
+        default_path.clone(),
+        AgentToolCall::SendPatch(Box::new(SendPatchIn { reviewer: PatchReviewer::DefaultSupervisor, proposal })),
+        Caller::Scoped { scope: scopes.own },
+    )?;
+    let AgentToolResult::SendPatch(sent_out) = sent else {
+        panic!("expected SendPatch output, got {sent:?}");
+    };
+    assert_eq!(sent_out.reviewer, human_path);
+    assert_eq!(sent_out.branch, branch);
+
+    let rec_ask = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let recorded: RecordedEvents = unwrap_answer(harness.answer(rec_ask)?, "ReadRecorded");
+    assert_eq!(recorded.verify_requests.len(), 1);
+    let (req_actor, req_id, req_sender, req_branch) = recorded.verify_requests[0].clone();
+    assert_eq!(req_actor, human_path);
+    assert_eq!(req_sender, default_path);
+    assert_eq!(req_branch, branch);
+
+    // 1. Failing verification bounces diagnostic straight back to sender at 0 tokens and keeps HumanInbox empty!
+    harness.tell(
+        bus,
+        &DeliverPatchVerified {
+            target: human_path.clone(),
+            verified: PatchVerified {
+                request_id: req_id,
+                sender: default_path.clone(),
+                outcome: PatchVerificationOutcome::CompileFailed {
+                    branch: branch.clone(),
+                    crate_target: Str::from_static("aethereal-bloomery-agents"),
+                    diagnostic: Str::from_static("error[E0425]: cannot find value `x`"),
+                    occurred_at_millis: 10_000,
+                },
+            },
+        },
+    )?;
+    harness.settle();
+
+    let inbox_ask = harness.ask(human_actor, &ReadHumanActorInbox)?;
+    harness.settle();
+    let inbox_after_fail: HumanInbox = unwrap_answer(harness.answer(inbox_ask)?, "ReadHumanActorInbox");
+    assert!(
+        inbox_after_fail.entries.is_empty(),
+        "BounceFailuresToSender must not pollute HumanInbox on CompileFailed: {inbox_after_fail:?}"
+    );
+
+    let rec_ask2 = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let recorded2: RecordedEvents = unwrap_answer(harness.answer(rec_ask2)?, "ReadRecorded");
+    assert!(
+        recorded2.prompts.iter().any(|p| p.as_str().contains("error[E0425]: cannot find value `x`")),
+        "bounced compile diagnostic must reach DefaultAgent cortex: {:?}",
+        recorded2.prompts
+    );
+
+    // 2. Passing verification lands enriched Patch in HumanInbox with DataLink::for_patch!
+    let mut batch = Batch::new();
+    let diff_blob = batch
+        .stage(&Blob(
+            b"--- a/lib.rs
++++ b/lib.rs
++let x = 1;
+"
+            .to_vec(),
+        ))
+        .expect("stage diff");
+    let patch = Patch {
+        patch_id: PatchId::new(11),
+        author: AgentId::new(9),
+        source_branch: branch,
+        target_branch: HeadRef::EngineMain,
+        summary: Str::from_static("Tune camera spring"),
+        diff_blob,
+        build_ids: vec![Seq::new(77)],
+        review_card: PatchReviewCard::Absent,
+        sabi_evidence: Vec::new(),
+        preview_wasm: PatchPreviewWasm::Absent,
+    };
+    let patch_ref = batch.stage(&patch).expect("stage patch");
+    harness.tell(
+        bus,
+        &DeliverPatchVerified {
+            target: human_path,
+            verified: PatchVerified {
+                request_id: req_id.saturating_add(1),
+                sender: default_path,
+                outcome: PatchVerificationOutcome::Verified {
+                    patch_ref: DataLinkPatch::Patch(patch_ref),
+                    patch: Box::new(patch),
+                    diff_text: Str::from_static(
+                        "--- a/lib.rs
++++ b/lib.rs
++let x = 1;
+",
+                    ),
+                    verification_summary: Str::from_static("1 file changed (+1/-0)"),
+                    open_hotspots: 0,
+                    discharged_count: 0,
+                    merge_clean: true,
+                    verified_at_millis: 12_000,
+                },
+            },
+        },
+    )?;
+    harness.settle();
+
+    let inbox_ask2 = harness.ask(human_actor, &ReadHumanActorInbox)?;
+    harness.settle();
+    let inbox_after_pass: HumanInbox = unwrap_answer(harness.answer(inbox_ask2)?, "ReadHumanActorInbox");
+    assert_eq!(inbox_after_pass.entries.len(), 1);
+    assert_eq!(inbox_after_pass.entries[0].kind, InboxEntryKind::Patch);
+    assert_eq!(inbox_after_pass.entries[0].title.as_str(), "Tune camera spring");
+    assert_eq!(inbox_after_pass.entries[0].attachments.len(), 1);
+    assert_eq!(inbox_after_pass.entries[0].attachments[0].patch, DataLinkPatch::Patch(patch_ref));
+    Ok(())
+}
+
+#[test]
+fn default_agent_owns_compaction_and_idle_hibernation_triggers() -> Result<(), Unheard> {
+    // Catches broken actor-owned compaction threshold checks in `DefaultAgent::on_turn_done`, broken idle-timer
+    // scheduling/hibernation in `on_timer`, or premature hibernation from stale timers after new activity arrives.
+    let mut harness = build_harness()?;
+    let bus = harness.root::<AgentBus>();
+    let probe = harness.root::<AgentsProbe>();
+
+    harness.tell(
+        probe,
+        &SpawnDefault { agent_id: AgentId::new(12), key: 12, note: Str::empty(), auto_reply_enabled: false },
+    )?;
+    harness.settle();
+
+    let default_path = probe_logical(DefaultAgent::NAME, Some(12));
+    let scopes_ask = harness.ask(probe, &ReadScopes)?;
+    harness.settle();
+    let scopes: TestScopes = unwrap_answer(harness.answer(scopes_ask)?, "ReadScopes");
+    let custom_policy =
+        CompactionPolicy { compact_after_tokens: 50_000, idle_hibernate_seconds: 120, compact_before_hibernate: false };
+    harness.tell(
+        bus,
+        &DeliverIdentity {
+            target: default_path.clone(),
+            identity: AgentIdentity {
+                path: default_path.clone(),
+                own_scope: SessionScope::Active(scopes.own),
+                supervision: SupervisionScope::Root,
+                policy: custom_policy,
+            },
+        },
+    )?;
+    harness.settle();
+
+    // Turn below threshold: no compaction, but idle timer is armed for 120_000ms.
+    let session = AgentSessionId::new(AgentId::new(12), 1);
+    harness.tell(
+        bus,
+        &DeliverTurnDone {
+            target: default_path.clone(),
+            done: TurnDone::completed(session, Str::from_static("Turn 1")).with_tokens(20_000, 200_000),
+        },
+    )?;
+    harness.settle();
+
+    let rec1_ask = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let rec1: RecordedEvents = unwrap_answer(harness.answer(rec1_ask)?, "ReadRecorded");
+    assert!(rec1.compact_actors.is_empty(), "must not compact below threshold");
+    assert_eq!(rec1.scheduled_timers.len(), 1);
+    let (timer_actor, delay_millis, stale_token) = rec1.scheduled_timers[0].clone();
+    assert_eq!(timer_actor, default_path);
+    assert_eq!(delay_millis, 120_000);
+
+    // New mail disarms the older idle timer so firing `stale_token` must NOT hibernate.
+    harness.tell(
+        bus,
+        &DeliverMail {
+            to: default_path.clone(),
+            mail: AgentMail::new(probe_logical(HumanActor::NAME, None), Str::from_static("keep going")),
+        },
+    )?;
+    harness.tell(bus, &DeliverTimer { target: default_path.clone(), token: stale_token })?;
+    harness.settle();
+
+    let rec2_ask = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let rec2: RecordedEvents = unwrap_answer(harness.answer(rec2_ask)?, "ReadRecorded");
+    assert!(rec2.hibernate_actors.is_empty(), "stale idle timer must not hibernate after new mail");
+
+    // Turn crossing threshold triggers `CompactRequested` AND arms a fresh idle timer.
+    harness.tell(
+        bus,
+        &DeliverTurnDone {
+            target: default_path.clone(),
+            done: TurnDone::completed(session, Str::from_static("Turn 2")).with_tokens(65_000, 200_000),
+        },
+    )?;
+    harness.settle();
+
+    let rec3_ask = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let rec3: RecordedEvents = unwrap_answer(harness.answer(rec3_ask)?, "ReadRecorded");
+    assert_eq!(rec3.compact_actors, vec![default_path.clone()]);
+    assert_eq!(rec3.scheduled_timers.len(), 2);
+    let active_token = rec3.scheduled_timers[1].2;
+
+    // Firing the active idle timer triggers `HibernateRequested`.
+    harness.tell(bus, &DeliverTimer { target: default_path.clone(), token: active_token })?;
+    harness.settle();
+
+    let rec4_ask = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let rec4: RecordedEvents = unwrap_answer(harness.answer(rec4_ask)?, "ReadRecorded");
+    assert_eq!(rec4.hibernate_actors, vec![default_path.clone()]);
+
+    let state = invoke(&mut harness, probe, default_path, AgentToolCall::ReadSelfState(ReadSelfStateIn {}))?;
+    let AgentToolResult::ReadSelfState(state) = state else {
+        panic!("expected ReadSelfState output");
+    };
+    assert_eq!(state.compaction_count, 1);
+    assert_eq!(state.hibernation_count, 1);
+    assert_eq!(state.policy, custom_policy);
+    Ok(())
 }

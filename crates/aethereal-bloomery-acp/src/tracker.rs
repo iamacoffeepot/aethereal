@@ -479,8 +479,8 @@ mod tests {
         let new_bundle = staged(&Blob(b"new-programs-wasm".to_vec()));
         let mut opened = agent_session("peer");
         opened.tools = vec![aethereal_bloomery_llm::ToolOffer {
-            tool_name: ToolName::parse("submit_patch").expect("valid tool name"),
-            program: ProgramRef { bundle: old_bundle, name: ProgramName::new("bloomery.submit_patch") },
+            tool_name: ToolName::parse("build").expect("valid tool name"),
+            program: ProgramRef { bundle: old_bundle, name: ProgramName::new("bloomery.build.build") },
             description: None,
             input_bindings: BTreeMap::new(),
             output_binding: None,

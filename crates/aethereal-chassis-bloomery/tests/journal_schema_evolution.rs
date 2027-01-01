@@ -9,6 +9,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use aethereal_bloomery_acp::{AcpTurnTelemetry, ConfiguredThoughtLevel};
 use aethereal_bloomery_build::{
     BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, BuildStage, SabiToolchain, StepCompleted,
     StepFailed,
@@ -304,6 +305,30 @@ fn verify_llm_lifecycle_kinds(ledger: &SchemaLedger, session: &SessionId, profil
         &AcpSessionBound {
             session: session.clone(),
             external_session_id: ExternalSessionId::parse("ext-1").expect("external session id"),
+        },
+        &[],
+    );
+    verify_and_migrate_kind(
+        ledger,
+        &AcpTurnTelemetry {
+            session: session.clone(),
+            agent: text!("agy"),
+            model: None,
+            mode: None,
+            thought_level: ConfiguredThoughtLevel::ProviderDefault,
+            setup_millis: 10,
+            prompt_millis: 20,
+            first_event_millis: None,
+            first_thought_millis: None,
+            first_message_millis: None,
+            thought_chunks: 0,
+            thought_bytes: 0,
+            message_chunks: 1,
+            message_bytes: 42,
+            permission_requests: 0,
+            permission_denials: 0,
+            observed_tools: Vec::new(),
+            usage: None,
         },
         &[],
     );

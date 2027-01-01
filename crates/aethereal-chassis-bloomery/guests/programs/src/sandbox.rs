@@ -26,7 +26,7 @@ use alloc::vec::Vec;
            .wasm module without moving live Library heads or touching the live window.",
 )]
 pub struct OpenBuildUiSandbox {
-    /// Sabi build sequence number returned by `submit_patch` / `request_build`.
+    /// Sabi build sequence number returned by `build` / `request_build`.
     #[flag(position)]
     pub build: u64,
     /// Actor kind name exported by that build's `.wasm` module (e.g. `bloomery.desk`, `bloomery.pong`).
@@ -78,7 +78,7 @@ pub struct ControlStageActorTool {
 pub enum ScreenTestTarget {
     /// Open an isolated offscreen sandbox locked to an unpromoted Sabi build's `.wasm` module.
     Build {
-        /// Completed Sabi build sequence number (from `submit_patch`).
+        /// Completed Sabi build sequence number (from `build`).
         build: Seq,
         /// Actor kind name exported by the build's `.wasm` module (e.g. `bloomery.pong`, `bloomery.desk`).
         kind: KindName,

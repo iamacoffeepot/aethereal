@@ -5,7 +5,7 @@ use aethereal_actor::{ProtocolRef, protocol};
 use aethereal_bloomery_agent::{AgentLifetime, AgentStatus, CodeSource, SessionScope};
 use aethereal_bloomery_journal::{AgentId, ErasedRef, ProjectId, Seq};
 use aethereal_bloomery_llm::{AgentProfileName, ModeId, ModelId, SessionId, UserPrompted};
-use aethereal_data::{ActorPath, Bound, FixedStr, Key, KindName, Plain, Str, text};
+use aethereal_data::{ActorPath, Bound, FixedStr, Key, KindName, Migrate, Plain, Str, text};
 use aethereal_tools::{ToolSheet, Tooling};
 
 /// How a run a tool call requested ended, as its terminal entry, at `at`, says.
@@ -136,7 +136,7 @@ pub struct SetThoughtLevel {
 }
 
 /// Closed set of ACP reasoning/thought levels exposed by Bloomery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.acp.thought_level")]
 pub enum ThoughtLevel {
     Low,

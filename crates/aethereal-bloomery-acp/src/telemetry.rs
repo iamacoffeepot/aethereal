@@ -7,7 +7,7 @@ use aethereal_acp::protocol::AcpUsage;
 #[cfg(feature = "host")]
 use aethereal_actor::Time;
 use aethereal_bloomery_llm::SessionId;
-use aethereal_data::{Plain, Str};
+use aethereal_data::{Migrate, Plain, Str};
 #[cfg(feature = "host")]
 use std::collections::BTreeMap;
 
@@ -16,7 +16,7 @@ pub const MOST_OBSERVED_TOOLS: usize = 128;
 
 /// One tool call observed on the agent's ACP update stream during a turn, including non-Bloomery built-in or external
 /// tools (such as MCP schema reads) that never run through Bloomery's `Program` driver.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.acp.observed_tool")]
 pub struct ObservedToolCall {
     /// Programmatic tool name when reported, otherwise the tool's display title.
@@ -35,7 +35,7 @@ pub struct ObservedToolCall {
 /// separate setup latency, TTFT, thinking vs. prose volume, non-Bloomery tool calls, and token usage without altering
 /// `TurnCompleted`'s provider-parity schema.
 /// Whether an explicit [`ThoughtLevel`] was configured for a turn or left at the provider's default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.acp.configured_thought_level")]
 pub enum ConfiguredThoughtLevel {
     #[default]
@@ -43,7 +43,7 @@ pub enum ConfiguredThoughtLevel {
     Explicit(ThoughtLevel),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.acp.turn_telemetry")]
 pub struct AcpTurnTelemetry {
     /// The Bloomery session.

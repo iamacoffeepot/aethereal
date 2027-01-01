@@ -407,6 +407,7 @@ fn build_colony_harness(label: &str, settings: AgentBridgeSettings) -> Result<(H
             .with_engine(EngineSettings { read_limit: 1 << 20, ..EngineSettings::default() })
             .root::<Files>()
             .root::<Library>()
+            .root::<aethereal_tools::Tools>()
             .root::<Tcp>()
             .root_by::<NativeJournal>(journal)
             .root_by_default::<NativeDriver>()
@@ -1561,6 +1562,7 @@ fn build_wasm_colony_harness_with_settings(
             .with_engine(EngineSettings { read_limit: 16 << 20, ..EngineSettings::default() })
             .root::<Files>()
             .root::<Library>()
+            .root::<aethereal_tools::Tools>()
             .root::<Tcp>()
             .root_by::<NativeJournal>(journal)
             .root_by_default::<NativeDriver>()
@@ -1589,6 +1591,7 @@ fn build_wasm_colony_harness(label: &str) -> Result<(Harness<Headless>, Scratch)
             .with_engine(EngineSettings { read_limit: 16 << 20, ..EngineSettings::default() })
             .root::<Files>()
             .root::<Library>()
+            .root::<aethereal_tools::Tools>()
             .root::<Tcp>()
             .root_by::<NativeJournal>(journal)
             .root_by_default::<NativeDriver>()
@@ -2587,7 +2590,7 @@ fn describe_agent_returns_manifest_metadata_and_acp_offers_strictly_three_colony
     }
     // Host `spawn_agent` shortcut is retired; DefaultAgent's session-local tools are offered natively!
     wait_until_mcp_has_tool(&mut harness, &session_id, "spawn_agent", false);
-    for local_tool in ["set_code_source", "send_mail", "spawn_child", "terminate_child"] {
+    for local_tool in ["set_code_source", "send_mail", "send_patch", "spawn_child", "terminate_child"] {
         wait_until_mcp_has_tool(&mut harness, &session_id, local_tool, true);
     }
 
@@ -2623,5 +2626,381 @@ fn describe_agent_returns_manifest_metadata_and_acp_offers_strictly_three_colony
     assert_eq!(listed.self_path.as_str(), format!("default_agent:{}", agent_id.raw()));
     assert!(listed.agents.iter().any(|a| a.path.as_str() == "human"));
     assert!(listed.agents.iter().any(|a| a.path == listed.self_path));
+    Ok(())
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "full end-to-end WASM PatchProposal verification and bounce test")]
+fn live_default_agent_send_patch_verifies_in_human_actor_and_bounces_compile_failures() -> Result<(), Unheard> {
+    // Catches broken end-to-end receiver-owned `PatchProposal` verification across live WASM `DefaultAgent`,
+    // `AgentBus`, `AgentBridge` (`VerifyPatchJob` over `Vault`), and live WASM `HumanActor`:
+    // 1. Passing `(head_tree, crate)` patch lands enriched in `HumanInbox` + Desk/InboxStage projection with real diff.
+    // 2. Failing `(head_tree, crate)` patch bounces compiler diagnostics straight back to `DefaultAgent` at 0 LLM
+    //    tokens without polluting `HumanInbox`.
+    use aethereal_bloomery_agent::{
+        DataLinkPatch, InboxEntryKind, PatchProposal, ProposalBuildRef, ProposalCrateTarget, ProposalTree,
+    };
+    use aethereal_bloomery_agents::{PatchReviewer, SendPatchIn, SendPatchOut};
+    use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, SabiToolchain};
+    use aethereal_bloomery_tree::{Commit, Name, Node, Tree};
+    use aethereal_data::{Budget, from_bytes};
+
+    let (mut harness, _dir) = build_wasm_colony_harness("receiver_patch_verify_and_bounce")?;
+    let bridge = harness.root::<AgentBridge>();
+
+    let mut seed = Batch::new();
+    let base_blob = seed.stage(&Blob(b"pub fn speed() -> u32 { 1 }\n".to_vec())).expect("stage base blob");
+    let mut base_src = Tree::empty();
+    base_src.entries.insert(Name::parse("lib.rs").expect("name"), Node::File(base_blob));
+    let base_src_ref = seed.stage(&base_src).expect("stage base src");
+    let mut base_root = Tree::empty();
+    base_root.entries.insert(Name::parse("src").expect("name"), Node::Directory(base_src_ref));
+    let base_tree = seed.stage(&base_root).expect("stage base tree");
+    let main_commit = seed
+        .stage(&Commit { tree: base_tree, parents: Vec::new(), message: Str::from_static("main"), author: None })
+        .expect("stage main commit");
+    seed.event(
+        &HeadMoved { symbol: aethereal_bloomery_views::MAIN_SOURCE.symbol(), to: main_commit.erase() },
+        Cause::Seed,
+    )
+    .expect("main head");
+
+    // Publish compiled starter WASM agents so both `HumanActor` and `DefaultAgent` boot live.
+    let starter_wasm = aethereal_bloomery_agents::wasm();
+    let wasm_ref = seed.stage(&Blob(starter_wasm.to_vec())).expect("stage starter wasm");
+    let mut bundles = BTreeMap::new();
+    bundles.insert(FixedStr::<64>::try_from("starter").expect("key"), wasm_ref);
+    let set_ref = seed.stage(&AgentSet { bundles }).expect("stage agent set");
+    seed.event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set_ref.erase() }, Cause::Seed).expect("active agents");
+    let mut head = append_events(&mut harness, Seq::ZERO, &seed)?;
+    wait_until_human_live(&mut harness, bridge);
+
+    // Create a root `DefaultAgent` and wait until its live WASM instance registers.
+    let profile = AgentProfileName::parse("agy").expect("profile");
+    let created = harness.ask(
+        bridge,
+        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Builder"), profile) },
+    )?;
+    harness.settle();
+    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
+        panic!("expected Created");
+    };
+    let expected_logical = colony_agent_path(
+        &query_colony_state(&mut harness, bridge)?.supervisor,
+        aethereal_bloomery_agents::DefaultAgent::NAME,
+        u64::from(agent_id.raw()),
+    );
+    let mut default_ready = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+            return false;
+        };
+        if !snap.agents.iter().any(|a| a.agent_id == agent_id && a.actor_path == expected_logical) {
+            return false;
+        }
+        if matches!(
+            call_actor_worker_directly(
+                &mut harness,
+                expected_logical.clone(),
+                "read_self_state",
+                &aethereal_bloomery_agents::ReadSelfStateIn {},
+                Caller::Owner,
+            ),
+            Ok(Called::Output(_))
+        ) {
+            default_ready = true;
+            return true;
+        }
+        false
+    });
+    assert!(default_ready, "live WASM DefaultAgent did not boot");
+
+    // 1. Seed a passing branch commit + cached Sabi build for `(good_tree, aethereal-bloomery-agents)`.
+    let good_branch = HeadRef::DeskAgent(agent_id);
+    let mut good_batch = Batch::new();
+    let good_blob = good_batch.stage(&Blob(b"pub fn speed() -> u32 { 2 }\n".to_vec())).expect("good blob");
+    let mut good_src = Tree::empty();
+    good_src.entries.insert(Name::parse("lib.rs").expect("name"), Node::File(good_blob));
+    let good_src_ref = good_batch.stage(&good_src).expect("good src");
+    let mut good_root = Tree::empty();
+    good_root.entries.insert(Name::parse("src").expect("name"), Node::Directory(good_src_ref));
+    let good_tree = good_batch.stage(&good_root).expect("good tree");
+    let good_commit = good_batch
+        .stage(&Commit {
+            tree: good_tree,
+            parents: vec![main_commit],
+            message: Str::from_static("Double speed"),
+            author: None,
+        })
+        .expect("good commit");
+    let toolchain =
+        good_batch.stage(&SabiToolchain { analyse: wasm_ref, emit: wasm_ref, link: wasm_ref }).expect("toolchain");
+    let base = good_batch
+        .stage(&BaseLayer {
+            triple: Str::from_static("wasm32-unknown-unknown"),
+            sysroot_libraries: Vec::new(),
+            libraries: Vec::new(),
+            artifacts: Vec::new(),
+            test_harness: Default::default(),
+        })
+        .expect("base");
+    let graph =
+        good_batch.stage(&BuildGraph { target: Str::from_static("demo-agent"), crates: Vec::new() }).expect("graph");
+    good_batch
+        .event(&HeadMoved { symbol: good_branch.to_symbol().expect("sym"), to: good_commit.erase() }, Cause::Seed)
+        .expect("branch move");
+    good_batch
+        .event(
+            &BuildRequested { target: Str::from_static("demo-agent"), tree: good_tree, toolchain, base, graph },
+            Cause::Seed,
+        )
+        .expect("build req");
+    head = append_events(&mut harness, head, &good_batch)?;
+    let good_build_seq = head;
+
+    let mut done_batch = Batch::new();
+    done_batch
+        .event(
+            &BuildCompleted {
+                build: good_build_seq,
+                target: Str::from_static("demo-agent"),
+                wasm: wasm_ref,
+                diagnostics: Str::empty(),
+                cached_steps: 2,
+                ran_steps: 1,
+            },
+            Cause::Seed,
+        )
+        .expect("build completed");
+    head = append_events(&mut harness, head, &done_batch)?;
+    harness.settle();
+
+    // Invoke `send_patch` on live WASM `DefaultAgent` -> `HumanActor` verifies -> lands enriched in `HumanInbox`!
+    let proposal = PatchProposal::new(good_branch.clone(), Str::from_static("Double movement speed"))
+        .with_head_tree(good_tree)
+        .with_crate_dir(Str::from_static("crates/demo-agent"))
+        .with_build(good_build_seq);
+    let send_in = SendPatchIn { reviewer: PatchReviewer::DefaultSupervisor, proposal };
+    let Called::Output(out_bytes) =
+        call_actor_worker_directly(&mut harness, expected_logical.clone(), "send_patch", &send_in, Caller::Owner)?
+    else {
+        panic!("send_patch on live WASM DefaultAgent must succeed");
+    };
+    let sent: SendPatchOut =
+        from_bytes(harness.read(&out_bytes).expect("read"), &mut Budget::new(16 * 1024)).expect("decode");
+    assert!(aethereal_bloomery_agent::is_human_actor_path(&sent.reviewer));
+
+    let mut verified_in_inbox = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+            return false;
+        };
+        if snap.inbox.entries.iter().any(|entry| {
+            entry.kind == InboxEntryKind::Patch
+                && entry.title.as_str() == "Double movement speed"
+                && entry.attachments.iter().any(|link| matches!(link.patch, DataLinkPatch::Patch(_)))
+        }) {
+            verified_in_inbox = true;
+            return true;
+        }
+        false
+    });
+    assert!(
+        verified_in_inbox,
+        "verified PatchProposal must land enriched in HumanInbox + ColonyStateSnapshot: {:?}",
+        query_colony_state(&mut harness, bridge)?.inbox
+    );
+
+    // 2. Seed a failing branch commit + `BuildFailed` and send a `PatchProposal` -> must bounce straight back to
+    //    `DefaultAgent` at 0 LLM tokens without adding a second entry to `HumanInbox`!
+    let mut bad_batch = Batch::new();
+    let bad_blob = bad_batch.stage(&Blob(b"pub fn speed() -> u32 { \"nope\" }\n".to_vec())).expect("bad blob");
+    let mut bad_src = Tree::empty();
+    bad_src.entries.insert(Name::parse("lib.rs").expect("name"), Node::File(bad_blob));
+    let bad_src_ref = bad_batch.stage(&bad_src).expect("bad src");
+    let mut bad_root = Tree::empty();
+    bad_root.entries.insert(Name::parse("src").expect("name"), Node::Directory(bad_src_ref));
+    let bad_tree = bad_batch.stage(&bad_root).expect("bad tree");
+    let bad_commit = bad_batch
+        .stage(&Commit {
+            tree: bad_tree,
+            parents: vec![good_commit],
+            message: Str::from_static("Broken"),
+            author: None,
+        })
+        .expect("bad commit");
+    bad_batch
+        .event(&HeadMoved { symbol: good_branch.to_symbol().expect("sym"), to: bad_commit.erase() }, Cause::Seed)
+        .expect("bad branch move");
+    bad_batch
+        .event(
+            &BuildRequested { target: Str::from_static("demo-agent"), tree: bad_tree, toolchain, base, graph },
+            Cause::Seed,
+        )
+        .expect("bad build req");
+    head = append_events(&mut harness, head, &bad_batch)?;
+    let bad_build_seq = head;
+
+    let mut fail_batch = Batch::new();
+    fail_batch
+        .event(
+            &BuildFailed {
+                build: bad_build_seq,
+                target: Str::from_static("demo-agent"),
+                failed_crate: Str::from_static("demo-agent"),
+                detail: Str::from_static("error[E0308]: mismatched types expected u32, found &str"),
+                diagnostics: Str::from_static("error[E0308]: mismatched types"),
+            },
+            Cause::Seed,
+        )
+        .expect("build failed");
+    let _head = append_events(&mut harness, head, &fail_batch)?;
+    harness.settle();
+
+    let bad_proposal = PatchProposal::new(good_branch, Str::from_static("Broken speed edit"))
+        .with_head_tree(bad_tree)
+        .with_crate_dir(Str::from_static("crates/demo-agent"));
+    assert_eq!(bad_proposal.build_ref, ProposalBuildRef::Unbuilt);
+    assert_eq!(bad_proposal.head_tree, ProposalTree::Exact(bad_tree));
+    assert_eq!(bad_proposal.crate_target, ProposalCrateTarget::CrateDir(Str::from_static("crates/demo-agent")));
+
+    let bad_called = call_actor_worker_directly(
+        &mut harness,
+        expected_logical,
+        "send_patch",
+        &SendPatchIn { reviewer: PatchReviewer::Human, proposal: bad_proposal },
+        Caller::Owner,
+    )?;
+    assert!(matches!(bad_called, Called::Output(_)));
+
+    let mut bounced_to_sender = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+            return false;
+        };
+        if snap.cortex_requests.iter().any(|req| {
+            matches!(
+                req,
+                CortexRequest::Prompt { agent_id: id, request }
+                    if *id == agent_id && request.text.as_str().contains("error[E0308]: mismatched types")
+            )
+        }) {
+            bounced_to_sender = true;
+            return true;
+        }
+        false
+    });
+    assert!(bounced_to_sender, "HumanActor must bounce CompileFailed diagnostic back to DefaultAgent");
+
+    let final_snap = query_colony_state(&mut harness, bridge)?;
+    assert_eq!(
+        final_snap.inbox.entries.len(),
+        1,
+        "broken patch must NOT enqueue into HumanInbox when BounceFailuresToSender is active: {:?}",
+        final_snap.inbox.entries
+    );
+    Ok(())
+}
+
+#[test]
+fn live_default_agent_triggers_compaction_and_idle_hibernation_through_agent_bridge() -> Result<(), Unheard> {
+    // Catches broken host-to-actor `CompactionPolicy` delivery in `AgentIdentity`, broken `TurnDone` token threshold
+    // evaluation in live WASM `DefaultAgent::on_turn_done`, or broken `ScheduleSelf` -> `BridgeTimer::AgentWakeup` ->
+    // `DefaultAgent::on_timer` -> `CortexRequest::Hibernate`.
+    use crate::runtime::agent::ForwardTurnDone;
+    use aethereal_bloomery_agent::{AgentSessionId, TurnDone};
+
+    let custom_policy =
+        CompactionPolicy { compact_after_tokens: 40_000, idle_hibernate_seconds: 1, compact_before_hibernate: false };
+    let settings = AgentBridgeSettings {
+        compaction: CompactionTable::with_default(custom_policy),
+        ..AgentBridgeSettings::default()
+    };
+    let (mut harness, _dir) = build_wasm_colony_harness_with_settings("actor_owned_compaction_idle", settings)?;
+    let bridge = harness.root::<AgentBridge>();
+
+    let mut seed = Batch::new();
+    let wasm_ref = seed.stage(&Blob(aethereal_bloomery_agents::wasm().to_vec())).expect("stage wasm");
+    let mut bundles = BTreeMap::new();
+    bundles.insert(FixedStr::<64>::try_from("starter").expect("key"), wasm_ref);
+    let set_ref = seed.stage(&AgentSet { bundles }).expect("stage set");
+    seed.event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set_ref.erase() }, Cause::Seed).expect("active agents");
+    let _head = append_events(&mut harness, Seq::ZERO, &seed)?;
+    wait_until_human_live(&mut harness, bridge);
+
+    let profile = AgentProfileName::parse("agy").expect("profile");
+    let created = harness.ask(
+        bridge,
+        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Compactor"), profile) },
+    )?;
+    harness.settle();
+    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
+        panic!("expected Created");
+    };
+    let expected_logical = colony_agent_path(
+        &query_colony_state(&mut harness, bridge)?.supervisor,
+        aethereal_bloomery_agents::DefaultAgent::NAME,
+        u64::from(agent_id.raw()),
+    );
+    let mut ready = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        if matches!(
+            call_actor_worker_directly(
+                &mut harness,
+                expected_logical.clone(),
+                "read_self_state",
+                &aethereal_bloomery_agents::ReadSelfStateIn {},
+                Caller::Owner,
+            ),
+            Ok(Called::Output(_))
+        ) {
+            ready = true;
+            return true;
+        }
+        false
+    });
+    assert!(ready, "live WASM DefaultAgent did not boot");
+
+    // Deliver `TurnDone` crossing the 40_000 token threshold -> live WASM DefaultAgent triggers `Compact` AND arms
+    // its 1s idle hibernation timer!
+    let done = TurnDone::completed(AgentSessionId::new(agent_id, 1), Str::from_static("Big refactor done"))
+        .with_tokens(52_000, 200_000);
+    harness.tell(bridge, &ForwardTurnDone { target: agent_id, done })?;
+    harness.settle();
+
+    let snap_after_turn = query_colony_state(&mut harness, bridge)?;
+    assert!(
+        snap_after_turn.cortex_requests.contains(&CortexRequest::Compact { agent_id }),
+        "live WASM DefaultAgent must emit Compact when TurnDone crosses policy threshold: {:?}",
+        snap_after_turn.cortex_requests
+    );
+    assert!(
+        !snap_after_turn.cortex_requests.contains(&CortexRequest::Hibernate { agent_id }),
+        "must not hibernate before idle timer elapses"
+    );
+
+    // Wait for the 1s idle timeout -> `AgentBridge` delivers `AgentTimer` -> live WASM `DefaultAgent` triggers
+    // `Hibernate`!
+    let mut hibernated = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+            return false;
+        };
+        if snap.cortex_requests.contains(&CortexRequest::Hibernate { agent_id }) {
+            hibernated = true;
+            return true;
+        }
+        false
+    });
+    assert!(
+        hibernated,
+        "live WASM DefaultAgent must emit Hibernate when its idle timer fires: {:?}",
+        query_colony_state(&mut harness, bridge)?.cortex_requests
+    );
     Ok(())
 }

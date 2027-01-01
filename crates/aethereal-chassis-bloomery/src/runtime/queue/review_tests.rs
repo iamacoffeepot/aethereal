@@ -10,7 +10,6 @@ use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildGraph, BuildReque
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, Journal, JournalSettings, ReadArtifact, Ref, Seq,
 };
-use aethereal_bloomery_programs::{EnqueuePatch, PatchEnqueued};
 use aethereal_bloomery_reactor::ReactorSettings;
 use aethereal_bloomery_stage::{
     AttachReviewCard, AudioComparisonInput, CritiqueVerdict, DomainReviewCard, MetricStatus, ReviewAudioCommand,
@@ -191,16 +190,25 @@ fn enqueue_sample_patch(
     commit: Ref<Commit>,
     tree: Ref<Tree>,
 ) -> Result<u64, Unheard> {
-    let req = EnqueuePatch {
-        stage: Some(aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(1))),
+    use aethereal_bloomery_stage::{
+        AttentionSummary, CostSummary, PatchCommitRef, PatchTreeRef, VerifiedPatchPin, VerifiedPatchRegistration,
+    };
+    let bus = harness.root::<StageBus>();
+    let observer = harness.root::<ReviewObserver>();
+    let reg = VerifiedPatchRegistration {
+        patch_id: 0,
+        stage: aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(1)),
         title: Str::from_static("Shader & audio refinement"),
         summary: Str::from_static("Updated turntable shadows and reverb tail."),
-        branch: Str::from_static(branch),
+        branch: aethereal_bloomery_journal::HeadRef::Branch(Str::from_static(branch)),
         crate_dir: Str::from_static("crates/guests/pong"),
-        commit,
+        commit: PatchCommitRef::At(commit),
+        parents: Vec::new(),
+        base_commit: PatchCommitRef::Absent,
+        base_tree: PatchTreeRef::Absent,
         tree,
         build: Seq::ZERO.next().expect("first seq"),
-        pin: None,
+        pin: VerifiedPatchPin::Absent,
         files_touched: Str::from_static("2 files"),
         files_changed: 2,
         added_lines: 40,
@@ -210,26 +218,21 @@ fn enqueue_sample_patch(
             Str::from_static("@@ -1,2 +1,3 @@"),
             Str::from_static("+let rim = 0.25;"),
         ],
-        cost_ledger_text: None,
-        cost_survey_text: None,
-        attention_report_json: None,
-        baseline_attention_json: None,
-        discharge_ledger_json: None,
-        attention_config_toml: None,
-        discharges: Vec::new(),
+        merge_clean: true,
+        cost: CostSummary::default(),
+        attention: AttentionSummary::default(),
+        attention_report_json: Str::empty(),
     };
-    let Called::Output(handle) = call_tool_raw::<EnqueuePatch>(harness, &req)? else {
-        return Err(Unheard::Program(String::from("enqueue_patch did not return Output")));
-    };
-    let bytes = harness.read(&handle).expect("enqueue_patch output bytes");
-    let outcome = from_bytes::<PatchEnqueued>(bytes, &mut Budget::new(1 << 20))
-        .map_err(|why| Unheard::Program(format!("decode PatchEnqueued: {why}")))?;
-    match outcome {
-        PatchEnqueued::Queued { patch_id, .. } => Ok(patch_id),
-        other @ PatchEnqueued::NeedsAttention { .. } => {
-            Err(Unheard::Program(format!("expected Queued, got {other:?}")))
-        }
-    }
+    harness.tell(bus, &reg)?;
+    harness.settle();
+    let patch_id = harness
+        .state(observer)?
+        .latest
+        .patches
+        .last()
+        .map(|p| p.id)
+        .ok_or_else(|| Unheard::Program(String::from("verified patch not registered")))?;
+    Ok(patch_id)
 }
 
 fn encode_test_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
@@ -431,6 +434,13 @@ fn attach_review_card_stages_blobs_persists_across_restart_and_loads_audio() -> 
     let mut restarted = boot_harness_on_journal(dir.named("journal"))?;
     let restarted_observer = restarted.root::<ReviewObserver>();
     let _requeued_id = enqueue_sample_patch(&mut restarted, "branch/desk-turntable", commit, tree)?;
+    aethereal_chassis_headless::waiting::until(aethereal_chassis_headless::waiting::BUDGET, || {
+        restarted.settle();
+        restarted
+            .state(restarted_observer)
+            .ok()
+            .is_some_and(|s| s.latest.patches.first().is_some_and(|p| !p.review_cards.is_empty()))
+    });
     let restarted_snap = restarted.state(restarted_observer)?.latest.clone();
     assert_eq!(restarted_snap.patches.len(), 1);
     assert_eq!(restarted_snap.patches[0].review_cards.len(), 1);

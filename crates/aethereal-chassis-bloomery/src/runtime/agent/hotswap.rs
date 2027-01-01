@@ -259,7 +259,10 @@ impl AgentBridge {
                 SupervisionScope::Child { parent_scope }
             }
         };
-        AgentIdentity { path, own_scope, supervision }
+        let policy = self.roster.get(agent_id).map_or(self.compaction.default_policy, |record| {
+            self.compaction.policy_for(&record.provider, &record.model)
+        });
+        AgentIdentity { path, own_scope, supervision, policy }
     }
 
     /// Computes the authoritative [`AgentIdentity`] for live singleton `HumanActor`.
@@ -268,6 +271,7 @@ impl AgentBridge {
             path: colony_human_path(self.roster.supervisor()),
             own_scope: SessionScope::Inactive,
             supervision: SupervisionScope::Root,
+            policy: self.compaction.default_policy,
         }
     }
 
@@ -1031,7 +1035,11 @@ impl AgentBridge {
     }
 
     /// Looks up a completed Sabi build for `(tree, crate_dir_or_name)`.
-    fn find_completed_build(&self, tree: Ref<Tree>, crate_dir_or_name: &str) -> Option<CompletedBuildRecord> {
+    pub(super) fn find_completed_build(
+        &self,
+        tree: Ref<Tree>,
+        crate_dir_or_name: &str,
+    ) -> Option<CompletedBuildRecord> {
         let key = TreeCrateKey::new(tree, crate_dir_or_name);
         self.completed_by_tree.get(&key).cloned()
     }

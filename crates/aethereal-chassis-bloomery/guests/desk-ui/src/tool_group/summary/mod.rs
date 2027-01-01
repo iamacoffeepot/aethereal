@@ -660,8 +660,10 @@ fn classify_phase(bare: &str) -> PhaseKind {
         | "write_to_file"
         | "patch_file"
         | "delete_file" => PhaseKind::Edit,
-        "request_build" | "wait_for_build" | "publish_build" | "plan_crate_graph" | "deploy_crate" | "build_crate"
-        | "cargo_build" | "cargo_test" | "run_tests" | "list_tests" | "run_test_batch" => PhaseKind::Build,
+        "build" | "request_build" | "wait_for_build" | "publish_build" | "plan_crate_graph" | "deploy_crate"
+        | "build_crate" | "cargo_build" | "cargo_test" | "run_tests" | "list_tests" | "run_test_batch" => {
+            PhaseKind::Build
+        }
         "test_screen"
         | "open_ui_sandbox"
         | "open_build_ui_sandbox"
@@ -670,7 +672,7 @@ fn classify_phase(bare: &str) -> PhaseKind {
         | "capture_ui_sandbox"
         | "close_ui_sandbox"
         | "list_ui_sandboxes" => PhaseKind::Sandbox,
-        "submit_patch" => PhaseKind::Patch,
+        "send_patch" | "submit_patch" => PhaseKind::Patch,
         "commit_workspace" => PhaseKind::Commit,
         "manage_git_links" | "git_pull" | "pull_git" | "git_push" | "push_git" | "git_fetch" | "git_status"
         | "add_git_remote" | "remove_git_remote" | "list_branches" | "create_branch" => PhaseKind::Git,

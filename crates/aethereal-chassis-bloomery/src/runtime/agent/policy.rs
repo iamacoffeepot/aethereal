@@ -2,17 +2,12 @@
 //! turn circuit breaker (Bloomery ADR-0005 §2.5, §2.7).
 
 use super::roster::ModelSelection;
+pub use aethereal_bloomery_agent::{CompactionPolicy, DEFAULT_COMPACT_AFTER_TOKENS, DEFAULT_IDLE_HIBERNATE_SECONDS};
 use aethereal_bloomery_agent::{InboxEntry, InboxEntryId, InboxEntryKind};
 use aethereal_bloomery_journal::AgentId;
 use aethereal_bloomery_llm::{AgentProfileName, ModelId};
 use aethereal_data::{ActorPath, Key, Plain, text};
 use std::collections::{BTreeMap, BTreeSet};
-
-/// Default context token threshold before suggesting transcript compaction.
-pub const DEFAULT_COMPACT_AFTER_TOKENS: u64 = 120_000;
-
-/// Default idle prompt-cache TTL hibernation window in seconds (5 minutes).
-pub const DEFAULT_IDLE_HIBERNATE_SECONDS: u64 = 300;
 
 /// Default maximum consecutive autonomous agent-to-agent hops allowed without human input (Bloomery ADR-0005 §2.7).
 pub const DEFAULT_MAX_AUTONOMOUS_HOPS: u32 = 16;
@@ -34,36 +29,6 @@ impl CompactionKey {
     #[must_use]
     pub const fn new(provider: AgentProfileName, model: ModelId) -> Self {
         Self { provider, model }
-    }
-}
-
-/// Context compaction and idle prompt-cache TTL configuration for one provider or `(provider, model)` pair.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.compaction_policy")]
-pub struct CompactionPolicy {
-    /// Trigger context compaction once estimated context tokens reach this threshold (`0` disables auto-compaction).
-    pub compact_after_tokens: u64,
-    /// Hibernate idle ACP subprocesses after this many seconds without activity (`0` disables idle hibernation).
-    pub idle_hibernate_seconds: u64,
-    /// Whether to compact transcript state right before hibernating an idle session.
-    pub compact_before_hibernate: bool,
-}
-
-impl Default for CompactionPolicy {
-    fn default() -> Self {
-        Self {
-            compact_after_tokens: DEFAULT_COMPACT_AFTER_TOKENS,
-            idle_hibernate_seconds: DEFAULT_IDLE_HIBERNATE_SECONDS,
-            compact_before_hibernate: false,
-        }
-    }
-}
-
-impl CompactionPolicy {
-    /// Whether `context_tokens` has reached this policy's compaction threshold.
-    #[must_use]
-    pub const fn should_compact(self, context_tokens: u64) -> bool {
-        self.compact_after_tokens > 0 && context_tokens >= self.compact_after_tokens
     }
 }
 

@@ -8,15 +8,15 @@
 //!
 //! [`BuildRequested`]: aethereal_bloomery_build::BuildRequested
 
-use crate::branch::{CommitWorkspace, WorkspaceCommitted};
+use crate::branch::{CommitWorkspace, ListBranches, WorkspaceCommitted};
 use crate::deploy::cap_diagnostics;
-use crate::submit::{FilePatch, apply_edits_and_resolve_crate_dir, clean_non_empty, crate_dir_leaf};
 use aethereal_bloomery_build::{BuildGraph, BuildStatus as SabiBuildStatus};
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Blob, Ref, Seq, Symbol};
-use aethereal_bloomery_program::{FaultError, program};
-use aethereal_bloomery_tree::{Commit, Name, Tree};
-use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, OwnedBranch};
+use aethereal_bloomery_program::{Env, FaultError, Sampled, program};
+use aethereal_bloomery_tree::programs::{EntryKind, FileEdit, diff_trees_in, find_enclosing_crate_dir};
+use aethereal_bloomery_tree::{Commit, Name, Tree, TreePath};
+use aethereal_bloomery_views::{BranchSnapshot, BuildQuery, BuildSnapshot, MAIN_SOURCE, OwnedBranch};
 use aethereal_data::{KindName, Plain, Str, text};
 use aethereal_tools::ToolSpec;
 use alloc::vec::Vec;
@@ -318,11 +318,13 @@ pub struct BuildCrateOutput {
     pub outcome: BuildCrateOutcome,
 }
 
-/// Apply inline `edits` (`[]` for none), commit onto `branch` (`"Owned"` or `{"Named": "..."}`), and compile
-/// `crate_dir` (`"AutoDetect"` or `{"CrateDir": "..."}`) via Sabi with `timeout` (`"Default"` or `{"Millis": ...}`).
-/// Keyed by `(tree_hash, crate)` in `Journal`: returns an immediate `cached: true` hit with the compiled `.wasm` blob
-/// when that exact tree and crate already built cleanly (including after branch reverts), otherwise compiles and waits
-/// for completion. Never mutates `engine/main` or enqueues a review patch.
+/// Apply inline `edits` (`[]` for none), commit onto `branch` (`Owned` or `Named`), and compile `crate_dir`
+/// (`AutoDetect` or `CrateDir`) via Sabi with `timeout` (`Default` or `Millis`). Keyed by `(tree_hash, crate)` in
+/// `Journal`: returns an immediate `cached: true` hit with the compiled `.wasm` blob when that exact tree and crate
+/// already built cleanly (including after branch reverts), otherwise compiles and waits for completion. Never mutates
+/// `engine/main` or enqueues a review patch. Examples:
+/// `{"branch":"Owned","crate_dir":"AutoDetect","edits":[],"timeout":"Default"}`;
+/// `{"branch":{"Named":"branch/desk-agent-1"},"crate_dir":{"CrateDir":"crates/guests/pong"},"edits":[],"timeout":{"Millis":120000}}`.
 #[program(name = "bloomery.build.build", effects = CallToolRequest, as = BuildProgram)]
 pub async fn build_crate(input: &BuildCrate, env: &mut Env<_>) -> Result<BuildCrateOutput, FaultError> {
     let owned = env.read(input.owned_branch).await?;
@@ -434,4 +436,118 @@ pub async fn build_crate(input: &BuildCrate, env: &mut Env<_>) -> Result<BuildCr
     };
 
     Ok(BuildCrateOutput { new_tree: current_tree, edits_applied, crate_dir, outcome })
+}
+
+/// One file edit inside [`BuildCrate`] or [`ApplyTreeEdits`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_tools.file_patch")]
+pub struct FilePatch {
+    /// Path of the file to edit from the tree's root.
+    pub path: TreePath,
+    /// Edit operation (`Write`, `Replace`, `ReplaceLines`, `Batch`, `Move`, `Delete`, `WriteEnvelope`, `WriteBytes`).
+    pub edit: FileEdit,
+}
+
+/// Host `SourceTools` request applying batched file edits over `Vault` and committing the resulting Merkle tree
+/// artifacts into `Journal` so subsequent build calls in the same compound turn can read them immediately.
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
+#[kind(name = "bloomery.source_tools.apply_tree_edits")]
+#[tool(
+    output = TreeEditsApplied,
+    doc = "Applies batched file edits onto a Merkle tree directly via the host Vault and commits the new tree \
+           artifacts into the Journal.",
+)]
+pub struct ApplyTreeEdits {
+    /// Base workspace tree to apply `edits` onto.
+    pub tree: Ref<Tree>,
+    /// Ordered file edits to apply.
+    pub edits: Vec<FilePatch>,
+}
+
+/// Result of [`ApplyTreeEdits`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.source_tools.tree_edits_applied")]
+pub struct TreeEditsApplied {
+    /// New Merkle tree root after applying `edits`, durably staged in `Journal`.
+    pub new_tree: Ref<Tree>,
+    /// Number of edits applied.
+    pub edits_applied: u32,
+    /// Nearest enclosing crate directory containing `Cargo.toml` for the edited files, if found.
+    pub inferred_crate_dir: Option<Str>,
+}
+
+/// Applies optional inline `edits` to `tree` and resolves the target `crate_dir` (explicit, inferred from edits, or
+/// inferred from the branch diff against `owned.base` / `engine/main`).
+pub async fn apply_edits_and_resolve_crate_dir(
+    tree: Ref<Tree>,
+    edits: Option<&[FilePatch]>,
+    explicit_crate_dir: Option<&Str>,
+    owned: OwnedBranch,
+    env: &mut Env<Sampled<(CallToolRequest,)>>,
+) -> Result<(Ref<Tree>, u32, Str), FaultError> {
+    let pending_edits = edits.unwrap_or(&[]);
+    let (current_tree, edits_applied, inferred_crate_dir) = if pending_edits.is_empty() {
+        (tree, 0, None)
+    } else {
+        let apply_req = ApplyTreeEdits { tree, edits: pending_edits.to_vec() };
+        let applied: TreeEditsApplied = env.call_typed(&apply_req).await?;
+        (applied.new_tree, applied.edits_applied, applied.inferred_crate_dir)
+    };
+
+    let explicit_or_inferred =
+        explicit_crate_dir.and_then(clean_non_empty).or_else(|| inferred_crate_dir.as_ref().and_then(clean_non_empty));
+    let crate_dir = match explicit_or_inferred {
+        Some(dir) => dir,
+        None => infer_crate_dir_from_diff(env, current_tree, owned).await?,
+    };
+
+    Ok((current_tree, edits_applied, crate_dir))
+}
+
+/// Infers the enclosing crate directory from the first changed file against `owned.base` / `engine/main`.
+async fn infer_crate_dir_from_diff(
+    env: &mut Env<Sampled<(CallToolRequest,)>>,
+    tree: Ref<Tree>,
+    owned: OwnedBranch,
+) -> Result<Str, FaultError> {
+    let branches: BranchSnapshot = env.call_typed(&ListBranches).await?;
+    let base_symbol = owned.base;
+    let main_tree = branches
+        .heads
+        .iter()
+        .find(|head| head.head == base_symbol)
+        .or_else(|| branches.heads.iter().find(|head| head.head == MAIN_SOURCE.symbol()))
+        .map(|head| head.tree);
+    let diff = diff_trees_in(env, main_tree, tree, None, Some(false), Some(0), None).await?;
+    for file in &diff.files {
+        if file.kind == EntryKind::Directory {
+            continue;
+        }
+        if let Some(dir) = find_enclosing_crate_dir(env, tree, &file.path).await? {
+            return Ok(dir);
+        }
+    }
+
+    Err(FaultError::new(Str::from_static("could not infer `crate_dir` from edited files: pass `crate_dir` explicitly")))
+}
+
+/// Returns a trimmed copy when `value` contains non-whitespace text.
+pub fn clean_non_empty(value: &Str) -> Option<Str> {
+    let trimmed = value.as_str().trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(Str::copy_str(trimmed))
+    }
+}
+
+/// Extracts the trailing crate directory name for default commit messages.
+pub fn crate_dir_leaf(crate_dir: &Str) -> Str {
+    let trimmed = crate_dir.as_str().trim().trim_end_matches('/');
+    let leaf = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    if leaf.is_empty() {
+        Str::from_static("crate")
+    } else {
+        Str::copy_str(leaf)
+    }
 }

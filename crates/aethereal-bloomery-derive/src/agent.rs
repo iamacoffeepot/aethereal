@@ -10,7 +10,8 @@ use syn::{
     parenthesized,
 };
 
-const VALID_AGENT_METHODS: &[&str] = &["on_mail", "on_event", "on_turn_done", "on_timer", "on_control", "on_identity"];
+const VALID_AGENT_METHODS: &[&str] =
+    &["on_mail", "on_event", "on_turn_done", "on_timer", "on_control", "on_identity", "on_patch_verified"];
 
 pub struct AgentArgs {
     label: LitStr,

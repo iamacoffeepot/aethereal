@@ -7,7 +7,6 @@ use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, ProjectId, R
 use aethereal_bloomery_llm::{
     SessionCancelled, SessionFaulted, ToolCallInput, ToolCallSettled, ToolWaveDispatched, TurnCompleted, UserPrompted,
 };
-use aethereal_bloomery_programs::EnqueuePatch;
 use aethereal_bloomery_reactor::{ReactorFault, ViewFault};
 use aethereal_bloomery_stage::{DomainReviewAttached, MergeStatus, StageRuntimeFault, WorkerJob, WorkerPhase};
 use aethereal_bloomery_tree::Commit;
@@ -137,7 +136,7 @@ impl QueueBridge {
         };
         for call in &wave.calls {
             push_step(&mut record.job.recent_steps, text!("Call {}", call.tool_name.as_str()));
-            if call.tool_name.as_str() == "submit_patch" {
+            if matches!(call.tool_name.as_str(), "build" | "send_patch" | "submit_patch") {
                 record.job.phase = WorkerPhase::Compiling;
                 record.job.detail = Str::from_static("Building & verifying patch via Sabi");
             }
@@ -161,7 +160,7 @@ impl QueueBridge {
             push_step(&mut record.job.recent_steps, text!("✓ {label}"));
             record.job.detail = text!("Completed {label}");
             record.job.stream_preview = text!("✓ {label}");
-            if tool == "submit_patch" {
+            if matches!(tool, "build" | "send_patch" | "submit_patch") {
                 record.job.phase = WorkerPhase::Verifying;
             }
         }
@@ -425,10 +424,6 @@ pub fn truncate_utf8(raw: &str, max_bytes: usize) -> Str {
         cut -= 1;
     }
     text!("{}...", &raw[..cut])
-}
-
-pub fn needs_build_sabi_artifacts(request: &EnqueuePatch) -> bool {
-    request.cost_ledger_text.is_none() || request.cost_survey_text.is_none() || request.attention_report_json.is_none()
 }
 
 /// Extracts a concise target hint (`path`, `query`, `branch`, `crate_dir`, `target`, or `name`) from settled tool

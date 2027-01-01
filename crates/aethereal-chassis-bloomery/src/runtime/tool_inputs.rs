@@ -7,8 +7,8 @@ use aethereal_bloomery_llm::codec::{encode_tool_input, tool_declaration};
 use aethereal_bloomery_llm::{FieldName, SlotDecl, SlotName, ToolName, ToolOffer};
 use aethereal_bloomery_program::{Program, ProgramManifest, ProgramRef};
 use aethereal_bloomery_programs::{
-    ReadDiagnosticsProgram, ReadHistoryProgram, ScreenTestTarget, SearchTreeProgram, SteeredEditFileProgram,
-    SubmitPatchProgram, TestScreenInput, TestScreenProgram,
+    BuildProgram, ReadDiagnosticsProgram, ReadHistoryProgram, ScreenTestTarget, SearchTreeProgram,
+    SteeredEditFileProgram, TestScreenInput, TestScreenProgram,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_tree::programs::{ListTree, ReadFile};
@@ -93,7 +93,7 @@ fn core_tools() -> [CoreTool; 8] {
         CoreTool::of::<SearchTreeProgram>("search_tree"),
         CoreTool::of::<ReadFile>("read_file"),
         CoreTool::of::<SteeredEditFileProgram>("edit_file"),
-        CoreTool::of::<SubmitPatchProgram>("submit_patch"),
+        CoreTool::of::<BuildProgram>("build"),
         CoreTool::of::<TestScreenProgram>("test_screen"),
         CoreTool::of::<ReadDiagnosticsProgram>("read_diagnostics"),
         CoreTool::of::<ReadHistoryProgram>("read_history"),

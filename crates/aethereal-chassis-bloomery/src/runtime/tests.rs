@@ -1162,7 +1162,7 @@ pub mod booting {
             AcpDriver, AgentProfileName, SessionDriver, SessionId, SessionOpened, ToolName, ToolOffer,
         };
         use aethereal_bloomery_program::{Program as _, ProgramRef};
-        use aethereal_bloomery_programs::SubmitPatchProgram;
+        use aethereal_bloomery_programs::BuildProgram;
         use aethereal_bloomery_tree::archive::TreeArchive;
         use aethereal_data::{FixedStr, text};
 
@@ -1208,8 +1208,8 @@ pub mod booting {
             }),
             system: text!("desk"),
             tools: vec![ToolOffer {
-                tool_name: ToolName::parse("submit_patch").expect("valid tool"),
-                program: ProgramRef { bundle: stale_prog_ref, name: SubmitPatchProgram::NAME },
+                tool_name: ToolName::parse("build").expect("valid tool"),
+                program: ProgramRef { bundle: stale_prog_ref, name: BuildProgram::NAME },
                 description: None,
                 input_bindings: BTreeMap::new(),
                 output_binding: None,
@@ -1234,7 +1234,7 @@ pub mod booting {
         use aethereal_bloomery_program::{
             BundleDescribed, BundleManifest, DescribeBundle, Program as _, Requested, Transition,
         };
-        use aethereal_bloomery_programs::{BoardAction, ManageBoardInput, ManageBoardProgram, SubmitPatchProgram};
+        use aethereal_bloomery_programs::{BoardAction, BuildProgram, ManageBoardInput, ManageBoardProgram};
         use aethereal_data::{FixedStr, Kind};
 
         let vault = Arc::new(Memory::default());
@@ -1278,7 +1278,7 @@ pub mod booting {
             "existing open session tool offer upgraded to refreshed bundle"
         );
 
-        // Verify Driver describes SubmitPatchProgram and runs ManageBoardProgram directly from the refreshed journal bundle.
+        // Verify Driver describes BuildProgram and runs ManageBoardProgram directly from the refreshed journal bundle.
         let driver = harness.root::<Driver>();
         let asked = harness.ask(driver, &DescribeBundle { bundle: refreshed_prog_ref })?;
         let Answered::Yes(BundleDescribed::Found { manifest }) = harness.answer(asked)? else {
@@ -1287,8 +1287,8 @@ pub mod booting {
         let manifest_bytes = harness.read(&manifest).map(<[u8]>::to_vec).unwrap_or_default();
         let manifest: BundleManifest = from_bytes(&manifest_bytes, &mut Budget::new(1 << 20))?;
         assert!(
-            manifest.programs.iter().any(|decl| decl.name == SubmitPatchProgram::NAME),
-            "refreshed bundle declares current SubmitPatchProgram"
+            manifest.programs.iter().any(|decl| decl.name == BuildProgram::NAME),
+            "refreshed bundle declares current BuildProgram"
         );
 
         let journal = harness.root::<Journal>();

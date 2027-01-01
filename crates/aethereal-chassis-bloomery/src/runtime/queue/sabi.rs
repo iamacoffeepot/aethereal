@@ -6,8 +6,9 @@
 //! `TasteHead` nudging from human Review verdicts).
 
 use super::artifacts::{BuildAnalyseStep, BuildSabiArtifacts, PendingOutputReads};
+use aethereal_bloomery_agent::AttentionDischarge;
 use aethereal_bloomery_journal::{Seq, StageId};
-use aethereal_bloomery_programs::{AttentionDischargeInput, EditSteeringOutcome, EnqueuePatch};
+use aethereal_bloomery_programs::EditSteeringOutcome;
 use aethereal_bloomery_stage::{
     AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
     CostEntrySummary, CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
@@ -60,7 +61,19 @@ struct BuiltItem {
     card: CardItem,
 }
 
-/// Outcome of evaluating `sabi-cost` and `sabi-attention` artifacts for one `enqueue_patch` request.
+/// Input bundle for evaluating `sabi-cost` and `sabi-attention` artifacts for one verified patch proposal.
+#[derive(Debug, Default)]
+pub struct SabiPatchInput<'a> {
+    pub cost_ledger_text: Option<&'a Str>,
+    pub cost_survey_text: Option<&'a Str>,
+    pub attention_report_json: Option<&'a Str>,
+    pub baseline_attention_json: Option<&'a Str>,
+    pub discharge_ledger_json: Option<&'a Str>,
+    pub attention_config_toml: Option<&'a Str>,
+    pub discharges: &'a [AttentionDischarge],
+}
+
+/// Outcome of evaluating `sabi-cost` and `sabi-attention` artifacts for one patch proposal.
 #[derive(Debug, Clone)]
 pub enum SabiEvaluation {
     /// Zero unacknowledged blocking `Defect` frames remain; patch may enter Ready to Review.
@@ -249,25 +262,24 @@ impl SabiEvaluator {
         EditSteeringOutcome { open_defects, open_hotspots, findings_card }
     }
 
-    /// Evaluates optional `sabi-cost` and `sabi-attention` artifacts attached to one `enqueue_patch` request.
+    /// Evaluates optional `sabi-cost` and `sabi-attention` artifacts for one patch verification request.
     #[must_use]
-    pub fn evaluate_enqueue(&self, request: &EnqueuePatch, stage: StageId, commit_sha: &str) -> SabiEvaluation {
-        let mut config = request
+    pub fn evaluate_patch(&self, input: &SabiPatchInput<'_>, stage: StageId, commit_sha: &str) -> SabiEvaluation {
+        let mut config = input
             .attention_config_toml
-            .as_ref()
             .and_then(|toml_text| AttentionConfig::from_toml(toml_text.as_str()).ok())
             .unwrap_or_default();
-        if request.attention_config_toml.is_none() {
+        if input.attention_config_toml.is_none() {
             config.cadence = cadence_to_sabi(self.steering_cadence);
         }
 
-        let evidence = parse_cost_evidence(request.cost_ledger_text.as_ref(), request.cost_survey_text.as_ref());
-        let mut ledger = parse_discharge_ledger(request.discharge_ledger_json.as_ref(), &request.discharges);
+        let evidence = parse_cost_evidence(input.cost_ledger_text, input.cost_survey_text);
+        let mut ledger = parse_discharge_ledger(input.discharge_ledger_json, input.discharges);
 
         let stage_base = self.stage_baselines.get(&stage);
-        let baseline_json = request.baseline_attention_json.as_ref().or(stage_base);
+        let baseline_json = input.baseline_attention_json.or(stage_base);
         let before_report = parse_attention_report(baseline_json);
-        let after_report = parse_attention_report(request.attention_report_json.as_ref());
+        let after_report = parse_attention_report(input.attention_report_json);
 
         let mut reports = after_report.map_or_else(Vec::new, |report| vec![report]);
         let bridge_summary = apply_cost_evidence(&mut reports, &mut ledger, &evidence);
@@ -576,7 +588,7 @@ fn parse_cost_evidence(ledger_text: Option<&Str>, survey_text: Option<&Str>) -> 
     evidence
 }
 
-fn parse_discharge_ledger(ledger_json: Option<&Str>, discharges: &[AttentionDischargeInput]) -> Ledger {
+fn parse_discharge_ledger(ledger_json: Option<&Str>, discharges: &[AttentionDischarge]) -> Ledger {
     let mut ledger = ledger_json.and_then(|raw| ledger_from_json(raw.as_str()).ok()).unwrap_or_default();
 
     for entry in discharges {
@@ -671,7 +683,7 @@ fn append_discharge_keys(mut card: String, blocking_keys: &[(&str, &str)]) -> St
     if !card.ends_with('\n') {
         card.push('\n');
     }
-    card.push_str("Discharge keys (pass to enqueue_patch.discharges only if intentional):\n");
+    card.push_str("Discharge keys (pass to PatchProposal.discharges only if intentional):\n");
     for (frame_id, fingerprint) in blocking_keys {
         let _ = writeln!(card, "- frame_id={frame_id} fingerprint={fingerprint}");
     }

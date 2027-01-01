@@ -13,10 +13,11 @@
 
 pub use crate::agent_depends as depends;
 pub use crate::agent_handles as handles;
+use alloc::boxed::Box;
 
 use crate::{
-    AgentControl, AgentEvent, AgentIdentity, AgentKeyed, AgentMail, AgentStatus, AgentTimer, CodeSource, PromptRequest,
-    SpawnAgentSpec, TimerToken, TurnDone, strip_generation_segment,
+    AgentControl, AgentEvent, AgentIdentity, AgentKeyed, AgentMail, AgentStatus, AgentTimer, CodeSource, PatchProposal,
+    PatchVerified, PromptRequest, SpawnAgentSpec, TimerToken, TurnDone, strip_generation_segment,
 };
 use aethereal_actor::{
     Actor, Anywhere, Beginning, ChildOf, Conforms, DependsOnProtocol, Ended, ErasedActorRef, Fault, Guard, Mailing,
@@ -87,7 +88,7 @@ pub const RESERVED_AGENT_TOOL_NAMES: &[&str] = &["list_agents", "describe_agent"
 ///     }
 /// }
 /// ```
-#[protocol(AgentMail, AgentEvent, TurnDone, AgentTimer, AgentControl, AgentIdentity)]
+#[protocol(AgentMail, AgentEvent, TurnDone, AgentTimer, AgentControl, AgentIdentity, PatchVerified)]
 pub struct AgentActor;
 
 /// Lifecycle and reflex contract implemented by every programmable Bloomery `#[agent]` actor (Bloomery ADR-0005 §2.3).
@@ -144,6 +145,12 @@ pub trait Agent: Actor<Mode = SyncTurn> {
     /// Receives authoritative host-assigned colony identity and unforgeable `aethereal-tools` scopes for this agent
     /// and its direct supervising parent (Bloomery ADR-0005 §2.9).
     fn on_identity(&mut self, _identity: AgentIdentity, _turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    /// Receives host verification results for a [`PatchProposal`] previously requested through [`verify_patch`]
+    /// (Bloomery ADR-0006 §2.3).
+    fn on_patch_verified(&mut self, _verified: PatchVerified, _turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         Ok(())
     }
 }
@@ -253,6 +260,20 @@ pub struct SetCodeSource {
     pub source: CodeSource,
 }
 
+/// Requests host-side verification of a received [`PatchProposal`] (checking or running Sabi `(tree, crate)` build,
+/// computing unified diff & merge cleanliness, evaluating Sabi cost/attention evidence, and staging the enriched
+/// `Patch` artifact in `Journal`), delivering [`PatchVerified`] back to the requesting actor (Bloomery ADR-0006 §2.3).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent.verify_patch_proposal")]
+pub struct VerifyPatchProposal {
+    /// Caller-chosen correlation identifier echoed back in [`PatchVerified`].
+    pub request_id: u64,
+    /// Logical [`ActorPath`] of the authoring agent that sent `proposal`.
+    pub sender: ActorPath,
+    /// Typed patch proposal to verify.
+    pub proposal: PatchProposal,
+}
+
 /// Narrow protocol covering the guest-facing messages on [`AgentBus`] (Bloomery ADR-0005).
 ///
 /// Guest `#[agent]` crates declare `depends(AgentBus as AgentGuest)` (injected automatically by `with(agent)`) and
@@ -271,7 +292,8 @@ pub struct SetCodeSource {
     SpawnChild,
     ScheduleSelf,
     ReportStatus,
-    SetCodeSource
+    SetCodeSource,
+    VerifyPatchProposal
 )]
 pub struct AgentGuest;
 
@@ -490,6 +512,25 @@ where
     Ok(())
 }
 
+/// Requests host-side verification of a received [`PatchProposal`] over [`AgentGuest`] (Bloomery ADR-0006 §2.3).
+///
+/// The host verifies the `(tree, crate)` Sabi build, computes unified diff and Sabi evidence, stages the enriched
+/// `Patch` artifact in `Journal`, and delivers [`PatchVerified`] back to this actor's `on_patch_verified` hook.
+pub fn verify_patch<'a, A, M, I>(
+    turn: &mut M,
+    request_id: u64,
+    sender: ActorPath,
+    proposal: PatchProposal,
+) -> Result<(), Fault>
+where
+    A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
+    M: Mailing<'a, A>,
+{
+    let bus = path_as::<AgentBus, AgentGuest>(());
+    turn.toward(bus).send(&VerifyPatchProposal { request_id, sender, proposal })?;
+    Ok(())
+}
+
 /// Resolves a potentially multi-hop logical (or concrete) [`ActorPath`] across any number of ADR-0076 replaceable
 /// ancestors by walking segment by segment through `turn.resolve` and `turn.path_of` (Bloomery ADR-0005 §2.2).
 ///
@@ -555,6 +596,16 @@ pub fn __handle_identity<A: Agent>(
     turn: &mut Turn<'_, A>,
 ) -> Result<(), Fault> {
     agent.on_identity(identity, turn)
+}
+
+/// Dispatches [`PatchVerified`] to [`Agent::on_patch_verified`]. Invoked by [`crate::agents!`].
+#[doc(hidden)]
+pub fn __handle_patch_verified<A: Agent>(
+    agent: &mut A,
+    verified: PatchVerified,
+    turn: &mut Turn<'_, A>,
+) -> Result<(), Fault> {
+    agent.on_patch_verified(verified, turn)
 }
 
 /// Configuration for [`DefaultAgent`].
@@ -691,6 +742,16 @@ pub struct DeliverIdentity {
     pub identity: AgentIdentity,
 }
 
+/// Host-to-bus command delivering a [`PatchVerified`] outcome back to the requesting reviewer `#[agent]` actor.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent.deliver_patch_verified")]
+pub struct DeliverPatchVerified {
+    /// Target logical or concrete [`ActorPath`] of the requesting reviewer actor.
+    pub target: ActorPath,
+    /// Verification outcome payload.
+    pub verified: PatchVerified,
+}
+
 /// Subscribes a host colony bridge actor to live [`AgentBusEvent`] notifications.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent.subscribe_bridge")]
@@ -786,6 +847,8 @@ pub enum AgentBusEvent {
     StatusReported { actor: ActorPath, status: AgentStatus, detail: Str },
     /// An agent requested changing its live code source (`Inherit` or `Branch(head)`).
     CodeSourceChanged { actor: ActorPath, source: CodeSource },
+    /// A reviewer agent requested host verification of a received [`PatchProposal`].
+    VerifyPatchRequested { actor: ActorPath, request_id: u64, sender: ActorPath, proposal: Box<PatchProposal> },
     /// A registered concrete agent actor instance terminated and was cleaned up.
     Unregistered { actor: ActorPath, concrete: ActorPath },
 }
@@ -1092,6 +1155,22 @@ impl AgentBus {
     }
 
     #[tell]
+    fn verify_patch_proposal(&mut self, verify: VerifyPatchProposal, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some((logical_path, _)) = self.sender_paths(turn) else {
+            return Ok(());
+        };
+        self.emit_bridge(
+            &AgentBusEvent::VerifyPatchRequested {
+                actor: logical_path,
+                request_id: verify.request_id,
+                sender: verify.sender,
+                proposal: Box::new(verify.proposal),
+            },
+            turn,
+        )
+    }
+
+    #[tell]
     fn deliver_mail(&mut self, deliver: DeliverMail, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Some(actor) = self.resolve_agent(turn, &deliver.to) {
             turn.to(actor).send(&deliver.mail)?;
@@ -1145,6 +1224,18 @@ impl AgentBus {
     fn deliver_identity(&mut self, deliver: DeliverIdentity, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Some(actor) = self.resolve_agent(turn, &deliver.target) {
             turn.to(actor).send(&deliver.identity)?;
+        }
+        Ok(())
+    }
+
+    #[tell]
+    fn deliver_patch_verified(
+        &mut self,
+        deliver: DeliverPatchVerified,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Some(actor) = self.resolve_agent(turn, &deliver.target) {
+            turn.to(actor).send(&deliver.verified)?;
         }
         Ok(())
     }
@@ -1434,7 +1525,7 @@ mod tests {
         #[agent]
         fn on_turn_done(&mut self, done: TurnDone, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
             self.turns_done += 1;
-            if done.succeeded {
+            if done.succeeded() {
                 let target = crate::colony_human_path(turn.path());
                 send_mail(turn, target, AgentMail::new(turn.path().clone(), done.summary))?;
             }
@@ -1543,7 +1634,9 @@ mod tests {
                     text!("timer:{delay_millis}:{}", token.raw())
                 }
                 AgentBusEvent::StatusReported { status, detail, .. } => text!("status:{}:{detail}", status.label()),
-                AgentBusEvent::Unregistered { .. } => Str::from_static("unregistered"),
+                AgentBusEvent::VerifyPatchRequested { .. } | AgentBusEvent::Unregistered { .. } => {
+                    Str::from_static("unregistered")
+                }
             };
             self.events.push(tag);
             Ok(())
@@ -1669,12 +1762,10 @@ mod tests {
             bus,
             &DeliverTurnDone {
                 target: parent_logical.clone(),
-                done: TurnDone {
-                    session: AgentSessionId::new(AgentId::new(11), 1),
-                    succeeded: true,
-                    summary: Str::from_static("Build green after retry"),
-                    attachments: Vec::new(),
-                },
+                done: TurnDone::completed(
+                    AgentSessionId::new(AgentId::new(11), 1),
+                    Str::from_static("Build green after retry"),
+                ),
             },
         )?;
         harness.tell(bus, &DeliverTimer { target: parent_logical.clone(), token: TimerToken::new(9) })?;

@@ -8,7 +8,8 @@
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Reply, Turn, Upgrades, actor, protocol};
 use aethereal_bloomery_agent::{
     AgentControl, AgentIdentity, AgentMail, AgentStatus, DataLink, DataLinkPatch, HeadRef, HumanInbox, InboxEntry,
-    InboxEntryId, InboxEntryKind, Patch, TurnDone, agent, colony_supervisor, format_relative_path, is_human_actor_path,
+    InboxEntryId, InboxEntryKind, MailPayload, Patch, PatchProposal, PatchVerificationOutcome, PatchVerified, TurnDone,
+    agent, colony_human_path, colony_supervisor, format_relative_path, is_human_actor_path,
 };
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_data::{ActorPath, Plain, Str, text};
@@ -16,12 +17,43 @@ use aethereal_tools::{ToolError, ToolSpec, tools};
 
 pub use aethereal_bloomery_agent::AutoTriagePolicy;
 
+/// Programmable `0`-token policy governing how [`HumanActor`] responds to failed or attention-blocked
+/// [`PatchProposal`] verification results (Bloomery ADR-0006 §2.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.patch_policy")]
+pub enum PatchPolicy {
+    /// Default: bounce compile errors and blocking Sabi Attention defects straight back to the sending agent via
+    /// colony mail at `0` LLM tokens without cluttering `HumanInbox`; enqueue only verified patches.
+    #[default]
+    BounceFailuresToSender,
+    /// Bounce diagnostics back to the sending agent AND record a `CompileError` entry in `HumanInbox`.
+    BounceAndRecord,
+    /// Record a `CompileError` entry in `HumanInbox` without mailing the sending agent.
+    RecordOnly,
+}
+
+/// One in-flight [`PatchProposal`] waiting for host verification results ([`PatchVerified`]).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.pending_patch_verification")]
+pub struct PendingPatchVerification {
+    /// Correlation identifier passed to `agent::verify_patch`.
+    pub request_id: u64,
+    /// Logical [`ActorPath`] of the authoring agent that sent the proposal.
+    pub sender: ActorPath,
+    /// Original typed proposal (retained for extra evidence links and fallback summary).
+    pub proposal: PatchProposal,
+    /// Timestamp when the proposal mail arrived in milliseconds.
+    pub received_at_millis: u64,
+}
+
 /// Startup configuration for [`HumanActor`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agents.human_config")]
 pub struct HumanActorConfig {
     /// Initial deterministic triage policy applied to incoming entries.
     pub auto_triage: AutoTriagePolicy,
+    /// Initial deterministic patch verification failure policy (`BounceFailuresToSender` by default).
+    pub patch_policy: PatchPolicy,
 }
 
 /// Typed system notification recording a failed self-edit build diagnostic in [`HumanActor`]'s mailbox.
@@ -104,6 +136,14 @@ pub struct SetHumanAutoTriage {
     pub policy: AutoTriagePolicy,
 }
 
+/// Updates [`HumanActor`]'s deterministic `0`-token patch verification failure policy from Desk / host actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.set_human_patch_policy")]
+pub struct SetHumanPatchPolicy {
+    /// New patch verification failure policy.
+    pub policy: PatchPolicy,
+}
+
 /// Ask message reading a snapshot of [`HumanActor`]'s current [`HumanInbox`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agents.read_human_inbox")]
@@ -114,11 +154,13 @@ pub struct ReadHumanActorInbox;
     AgentMail,
     AgentControl,
     AgentIdentity,
+    PatchVerified,
     ReadHumanActorInbox(answers = HumanInbox),
     MarkHumanInboxRead,
     ResolveHumanInboxEntry,
     ResolveHumanInboxPatch,
     SetHumanAutoTriage,
+    SetHumanPatchPolicy,
     RecordCompileError,
     RecordCircuitBreaker,
     RecordPatchEntry,
@@ -184,6 +226,25 @@ pub struct SetAutoTriageOut {
     pub current: AutoTriagePolicy,
 }
 
+/// Input payload for [`HumanActor`]'s `set_patch_policy` tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
+#[kind(name = "bloomery.agents.set_patch_policy_in")]
+#[tool(name = "set_patch_policy", output = SetPatchPolicyOut)]
+pub struct SetPatchPolicyIn {
+    /// New deterministic patch failure handling policy (`BounceFailuresToSender`, `BounceAndRecord`, or `RecordOnly`).
+    pub policy: PatchPolicy,
+}
+
+/// Output payload returned by [`HumanActor`]'s `set_patch_policy` tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.set_patch_policy_out")]
+pub struct SetPatchPolicyOut {
+    /// Policy active before the update.
+    pub previous: PatchPolicy,
+    /// Policy active after the update.
+    pub current: PatchPolicy,
+}
+
 /// Programmable first-class `Human` mailbox actor (Bloomery ADR-0006 §2.1).
 ///
 /// Inspectable and editable directly as ordinary Rust actor code; deterministic `0`-token rules run inside `on_mail`
@@ -195,6 +256,12 @@ pub struct HumanActor {
     #[upgrade(default = InboxEntryId::new(1))]
     next_entry_id: InboxEntryId,
     auto_triage: AutoTriagePolicy,
+    #[upgrade(default = PatchPolicy::BounceFailuresToSender)]
+    patch_policy: PatchPolicy,
+    #[upgrade(default = 1)]
+    next_verify_request_id: u64,
+    #[upgrade(default = Vec::new())]
+    pending_verifications: Vec<PendingPatchVerification>,
     paused: bool,
 }
 
@@ -203,6 +270,17 @@ impl HumanActor {
         let id = self.next_entry_id;
         self.next_entry_id = id.next();
         id
+    }
+
+    fn allocate_verify_request_id(&mut self) -> u64 {
+        let id = self.next_verify_request_id;
+        self.next_verify_request_id = id.saturating_add(1);
+        id
+    }
+
+    fn take_pending_verification(&mut self, request_id: u64) -> Option<PendingPatchVerification> {
+        let pos = self.pending_verifications.iter().position(|item| item.request_id == request_id)?;
+        Some(self.pending_verifications.swap_remove(pos))
     }
 
     fn pending_count_u32(&self) -> u32 {
@@ -295,6 +373,9 @@ impl HumanActor {
             inbox: HumanInbox::new(),
             next_entry_id: InboxEntryId::new(1),
             auto_triage: config.auto_triage,
+            patch_policy: config.patch_policy,
+            next_verify_request_id: 1,
+            pending_verifications: Vec::new(),
             paused: false,
         })
     }
@@ -375,9 +456,25 @@ impl HumanActor {
     }
 
     /// Updates [`HumanActor`]'s deterministic `0`-token auto-triage policy from Desk / host actions.
+    /// Updates `Human`'s deterministic `0`-token patch verification failure policy.
+    #[agent(shared)]
+    #[tool(spec)]
+    fn set_patch_policy(&mut self, input: SetPatchPolicyIn) -> SetPatchPolicyOut {
+        let previous = self.patch_policy;
+        self.patch_policy = input.policy;
+        SetPatchPolicyOut { previous, current: self.patch_policy }
+    }
+
     #[tell]
     fn set_human_auto_triage(&mut self, cmd: SetHumanAutoTriage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.auto_triage = cmd.policy;
+        self.publish_mailbox_status(turn)
+    }
+
+    /// Updates [`HumanActor`]'s deterministic `0`-token patch verification failure policy from Desk / host actions.
+    #[tell]
+    fn set_human_patch_policy(&mut self, cmd: SetHumanPatchPolicy, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.patch_policy = cmd.policy;
         self.publish_mailbox_status(turn)
     }
 
@@ -450,6 +547,19 @@ impl HumanActor {
 
     #[agent]
     fn on_mail(&mut self, mail: AgentMail, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let MailPayload::PatchProposal(proposal) = mail.payload {
+            let proposal = *proposal;
+            let request_id = self.allocate_verify_request_id();
+            self.pending_verifications.push(PendingPatchVerification {
+                request_id,
+                sender: mail.sender.clone(),
+                proposal: proposal.clone(),
+                received_at_millis: mail.sent_at_millis,
+            });
+            agent::verify_patch(turn, request_id, mail.sender, proposal)?;
+            return agent::report_status(turn, AgentStatus::Reflex, Str::from_static("verifying patch proposal"));
+        }
+
         let kind = classify_mail_kind(&mail);
         let title = mail_title(kind, &mail);
         let id = self.allocate_id();
@@ -465,6 +575,178 @@ impl HumanActor {
             resolved: false,
         });
         self.publish_mailbox_status(turn)
+    }
+
+    #[agent]
+    fn on_patch_verified(&mut self, verified: PatchVerified, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let pending = self.take_pending_verification(verified.request_id);
+        let extra_evidence = pending.as_ref().map_or_else(Vec::new, |item| item.proposal.evidence.clone());
+        let sender = verified.sender;
+
+        match verified.outcome {
+            PatchVerificationOutcome::Verified {
+                patch_ref,
+                patch,
+                verification_summary,
+                open_hotspots,
+                discharged_count,
+                merge_clean,
+                verified_at_millis,
+                ..
+            } => {
+                let id = self.allocate_id();
+                let title = if patch.summary.is_empty() {
+                    text!("Patch {} from {}", patch.patch_id, patch.source_branch)
+                } else {
+                    patch.summary.clone()
+                };
+                let merge_note = if merge_clean {
+                    "Clean merge"
+                } else {
+                    "Merge overlaps"
+                };
+                let body = if open_hotspots > 0 || discharged_count > 0 {
+                    text!(
+                        "{verification_summary} ({merge_note}; {open_hotspots} hotspot(s), {discharged_count} discharged)"
+                    )
+                } else if verification_summary.is_empty() {
+                    text!("{merge_note} from `{}` into `{}`.", patch.source_branch, patch.target_branch)
+                } else {
+                    text!("{verification_summary} ({merge_note})")
+                };
+                let primary_link = match patch_ref {
+                    DataLinkPatch::Patch(reference) => DataLink::for_patch(reference, patch.diff_blob, title.clone()),
+                    DataLinkPatch::None => DataLink::for_kind::<Patch>(patch.diff_blob, title.clone()),
+                };
+                let mut attachments = Vec::with_capacity(1 + extra_evidence.len());
+                attachments.push(primary_link);
+                attachments.extend(extra_evidence);
+                self.append_entry(InboxEntry {
+                    id,
+                    kind: InboxEntryKind::Patch,
+                    sender,
+                    title,
+                    body,
+                    attachments,
+                    created_at_millis: verified_at_millis,
+                    read: false,
+                    resolved: false,
+                });
+                self.publish_mailbox_status(turn)
+            }
+            PatchVerificationOutcome::CompileFailed { branch, crate_target, diagnostic, occurred_at_millis } => {
+                let bounce_body = text!(
+                    "Patch verification failed on `{branch}` ({crate_target}):
+{diagnostic}
+
+Fix the build and resend via `send_patch`."
+                );
+                match self.patch_policy {
+                    PatchPolicy::BounceFailuresToSender => {
+                        let reply =
+                            AgentMail::new(colony_human_path(turn.path()), bounce_body).at_millis(occurred_at_millis);
+                        agent::send_mail(turn, sender, reply)?;
+                        agent::report_status(
+                            turn,
+                            AgentStatus::Reflex,
+                            Str::from_static("bounced failed patch to sender"),
+                        )
+                    }
+                    PatchPolicy::BounceAndRecord => {
+                        let reply =
+                            AgentMail::new(colony_human_path(turn.path()), bounce_body).at_millis(occurred_at_millis);
+                        agent::send_mail(turn, sender.clone(), reply)?;
+                        let id = self.allocate_id();
+                        self.append_entry(InboxEntry {
+                            id,
+                            kind: InboxEntryKind::CompileError,
+                            sender,
+                            title: text!("Patch compile failed ({crate_target})"),
+                            body: text!("{branch}: {diagnostic}"),
+                            attachments: Vec::new(),
+                            created_at_millis: occurred_at_millis,
+                            read: false,
+                            resolved: false,
+                        });
+                        self.publish_mailbox_status(turn)
+                    }
+                    PatchPolicy::RecordOnly => {
+                        let id = self.allocate_id();
+                        self.append_entry(InboxEntry {
+                            id,
+                            kind: InboxEntryKind::CompileError,
+                            sender,
+                            title: text!("Patch compile failed ({crate_target})"),
+                            body: text!("{branch}: {diagnostic}"),
+                            attachments: Vec::new(),
+                            created_at_millis: occurred_at_millis,
+                            read: false,
+                            resolved: false,
+                        });
+                        self.publish_mailbox_status(turn)
+                    }
+                }
+            }
+            PatchVerificationOutcome::NeedsAttention {
+                branch,
+                open_defects,
+                open_hotspots,
+                findings_card,
+                occurred_at_millis,
+            } => {
+                let bounce_body = text!(
+                    "Patch verification on `{branch}` blocked by {open_defects} Sabi Attention defect(s) ({open_hotspots} hotspot(s)):
+{findings_card}
+
+Address the findings or supply explicit discharges and resend via `send_patch`."
+                );
+                match self.patch_policy {
+                    PatchPolicy::BounceFailuresToSender => {
+                        let reply =
+                            AgentMail::new(colony_human_path(turn.path()), bounce_body).at_millis(occurred_at_millis);
+                        agent::send_mail(turn, sender, reply)?;
+                        agent::report_status(
+                            turn,
+                            AgentStatus::Reflex,
+                            Str::from_static("bounced attention defects to sender"),
+                        )
+                    }
+                    PatchPolicy::BounceAndRecord => {
+                        let reply =
+                            AgentMail::new(colony_human_path(turn.path()), bounce_body).at_millis(occurred_at_millis);
+                        agent::send_mail(turn, sender.clone(), reply)?;
+                        let id = self.allocate_id();
+                        self.append_entry(InboxEntry {
+                            id,
+                            kind: InboxEntryKind::CompileError,
+                            sender,
+                            title: text!("Patch needs attention ({open_defects} defect(s))"),
+                            body: findings_card,
+                            attachments: Vec::new(),
+                            created_at_millis: occurred_at_millis,
+                            read: false,
+                            resolved: false,
+                        });
+                        self.publish_mailbox_status(turn)
+                    }
+                    PatchPolicy::RecordOnly => {
+                        let id = self.allocate_id();
+                        self.append_entry(InboxEntry {
+                            id,
+                            kind: InboxEntryKind::CompileError,
+                            sender,
+                            title: text!("Patch needs attention ({open_defects} defect(s))"),
+                            body: findings_card,
+                            attachments: Vec::new(),
+                            created_at_millis: occurred_at_millis,
+                            read: false,
+                            resolved: false,
+                        });
+                        self.publish_mailbox_status(turn)
+                    }
+                }
+            }
+        }
     }
 
     #[agent]
