@@ -1,27 +1,32 @@
-//! Schema-driven Envelope editing, real Ichor asset round-trips, headless `Screen::inspect` layout verification,
-//! live `Files::WriteFile` persistence, and `bloomery.stages` custom-section tests for [`KindViewer`].
+//! Read-only `[Tree | Code | JSON]` projection, color swatch detection, Rust schema formatting,
+//! pretty JSON rendering, 4-theme headless layout invariants, live `OpenReason::BranchUpdated` reload,
+//! and `bloomery.stages` custom-section tests for [`KindViewer`].
 
 use crate::KindViewer;
-use crate::model::{EnvelopeDocument, NodePath, PathStep, RowKind, project_rows};
+use crate::model::{
+    EnvelopeDocument, RowExpansion, SwatchFill, TypeCategory, detect_color_swatch, format_json_lines,
+    format_rust_schema, project_rows, tokenize_rust_lines,
+};
+use crate::viewer::ViewMode;
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Services, Tick, actor};
-use aethereal_bloomery_stage::{OpenReason, OpenTarget, StageBus, StageControl, ViewerTargetKind};
+use aethereal_bloomery_stage::{OpenReason, OpenTarget, ProbePin, StageBus, StageControl, ViewerTargetKind};
 use aethereal_data::{
-    Bound, Budget, Digest, FilePath, Migrate, Plain, Str, from_envelope_bytes, text, to_envelope_bytes,
+    Bound, Digest, FilePath, Kind, KindHead, KindId, Migrate, Plain, SchemaNodes, Str, text, to_envelope_bytes,
 };
 use aethereal_files::{
-    Assets, FileRead, Files, FilesConfig, MemoryFile, MemoryMount, MemoryMountConfig, Mount, MountCapabilities,
-    ReadFile, RegisterMount, Save,
+    Assets, FileWritten, Files, FilesConfig, MemoryFile, MemoryMount, MemoryMountConfig, Mount, MountCapabilities,
+    RegisterMount, Save, WriteFile, Writes,
 };
 use aethereal_ichor_asset::Materials;
 use aethereal_ichor_render::{Likeness, Material, Medium};
-use aethereal_ichor_sdf::{
-    Bone, BoneId, Form, MaterialId, NodeId, Paint, Parent, RigidPose, SdfNode, Shape, Skeleton, Solid,
-};
-use aethereal_math::{Vec2, Vec3};
+use aethereal_lattice::palette::{Opacity, Palette, Theme};
+use aethereal_math::Vec2;
+use aethereal_math::Vec3;
 use aethereal_render::frame::Frame;
 use aethereal_render::shape::ColourFormat;
 use aethereal_render::stats::FrameBudget;
 use aethereal_render::surface::{Front, WindowFormat};
+use aethereal_render::text::Colour;
 use aethereal_render::{Gpu, Renderer, RendererConfig};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
@@ -39,209 +44,235 @@ const WIDTH: u32 = 1040;
 const HEIGHT: u32 = 760;
 
 fn sample_materials() -> Materials {
-    Materials(vec![Material {
-        medium: Medium::Cloth,
-        roughness: 0.75,
-        cover: 0.25,
-        base: Vec3::new(0.2, 0.5, 0.8),
-        granulation: 0.4,
-        emission: Vec3::new(0.0, 0.1, 0.2),
-        rim: 0.15,
-        sway_meters: 0.05,
-    }])
-}
-
-fn sample_form() -> Form {
-    let shape = Shape::RoundCone {
-        from: Vec3::new(0.0, 0.1, 0.0),
-        to: Vec3::new(0.0, 0.6, 0.0),
-        from_radius_meters: 0.25,
-        to_radius_meters: 0.2,
-    };
-    let paint = Paint { material: MaterialId(0), pigment: [12, 34, 56, 255], ink: 0.5 };
-    Form {
-        skeleton: Skeleton {
-            bones: vec![Bone { name: text!("root"), parent: Parent::Root, rest: RigidPose::IDENTITY }],
+    Materials(vec![
+        Material {
+            medium: Medium::Cloth,
+            roughness: 0.75,
+            cover: 1.0,
+            base: Vec3::new(0.2, 0.5, 0.8),
+            granulation: 0.4,
+            emission: Vec3::new(0.0, 0.1, 0.2),
+            rim: 0.15,
+            sway_meters: 0.05,
         },
-        materials: 1,
-        nodes: vec![SdfNode::Shape { shape, paint, bone: BoneId(0) }],
-        solids: vec![Solid::new(NodeId(0))],
-        ribbons: Vec::new(),
-        expressions: Vec::new(),
-        glows: Vec::new(),
-    }
+        Material {
+            medium: Medium::Brass,
+            roughness: 0.28,
+            cover: 1.0,
+            base: Vec3::new(0.82, 0.67, 0.35),
+            granulation: 0.15,
+            emission: Vec3::new(0.0, 0.0, 0.0),
+            rim: 0.78,
+            sway_meters: 0.0,
+        },
+    ])
 }
 
 #[derive(Debug, Clone, PartialEq, Plain, Migrate)]
-#[kind(name = "bloomery.kind.test.custom_mode")]
-enum CustomMode {
-    Off,
+#[kind(name = "bloomery.kind.test.rgb_u8")]
+struct RgbBytes {
+    r: u8,
+    g: u8,
+    b: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Plain, Migrate)]
+#[kind(name = "bloomery.kind.test.rgba_f32")]
+struct RgbaFloat {
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Plain, Migrate)]
+#[kind(name = "bloomery.kind.test.tuple_pair")]
+struct TuplePair(f32, u32);
+
+#[derive(Debug, Clone, PartialEq, Plain, Migrate)]
+#[kind(name = "bloomery.kind.test.sample_mode")]
+enum SampleMode {
+    Idle,
     Linear(f32),
     Range { min: i32, max: i32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Plain, Migrate)]
-#[kind(name = "bloomery.kind.test.custom_asset")]
-struct CustomAsset {
+#[kind(name = "bloomery.kind.test.rich_asset")]
+struct RichAsset {
+    name: Str,
     enabled: bool,
-    level: u8,
-    timestamp: i64,
-    label: Str,
     digest: Digest,
-    weights: [f32; 3],
+    position: Vec3,
+    tint: Colour,
+    accent: RgbaFloat,
+    swatch_bytes: RgbBytes,
+    pair: TuplePair,
     tags: Vec<Str>,
     note: Option<u32>,
     scores: BTreeMap<Str, i32>,
-    mode: CustomMode,
+    mode: SampleMode,
 }
 
-fn sample_custom() -> CustomAsset {
-    CustomAsset {
+fn sample_rich_asset() -> RichAsset {
+    RichAsset {
+        name: text!("atelier"),
         enabled: true,
-        level: 4,
-        timestamp: 9_007_199_254_740_995,
-        label: text!("atelier"),
         digest: Digest::of(b"kind-viewer-sample"),
-        weights: [0.25, 0.5, 0.75],
+        position: Vec3::new(1.25, 2.5, 3.75),
+        tint: Colour { red: 0.89, green: 0.56, blue: 0.52, alpha: 1.0 },
+        accent: RgbaFloat { r: 0.25, g: 0.5, b: 0.75, a: 0.9 },
+        swatch_bytes: RgbBytes { r: 64, g: 128, b: 192 },
+        pair: TuplePair(0.5, 12),
         tags: vec![text!("warm"), text!("paper")],
-        note: None,
+        note: Some(42),
         scores: BTreeMap::from([(text!("alpha"), 10), (text!("beta"), 20)]),
-        mode: CustomMode::Off,
+        mode: SampleMode::Range { min: -4, max: 16 },
     }
 }
 
 #[test]
-fn round_trip_real_ichor_materials_likeness_and_form_envelopes() {
-    // Catches schema decoding, compact vector editing, enum switching, Vec push/remove, or canonical Envelope
-    // re-encoding drifting from real `Materials`, `Likeness`, and `Form` binary layouts.
-    let materials_bytes = to_envelope_bytes(&sample_materials()).expect("encode Materials envelope");
-    let mut mat_doc = EnvelopeDocument::from_envelope_bytes(&materials_bytes).expect("decode Materials");
-    assert_eq!(mat_doc.root_name, text!("Materials"));
-    assert!(!mat_doc.is_dirty());
+fn tree_projection_aligns_fields_detects_real_color_structs_and_filters() {
+    // Catches false-positive color swatches on plain `Vec3` fields, missed swatches on real color structs (`Colour`,
+    // `RgbaFloat`, `RgbBytes`), broken collapse/expand state, or broken case-insensitive filter matching.
+    let bytes = to_envelope_bytes(&sample_rich_asset()).expect("encode RichAsset");
+    let doc = EnvelopeDocument::from_envelope_bytes(&bytes).expect("decode RichAsset");
+    assert_eq!(doc.root_name, text!("RichAsset"));
 
-    let mat0_path = NodePath(vec![PathStep::Field(0), PathStep::Index(0)]);
-    assert!(mat_doc.set_text(&mat0_path.child(PathStep::Field(1)), String::from("0.35")));
-    assert!(mat_doc.set_compact_component(&mat0_path.child(PathStep::Field(3)), 2, String::from("0.9")));
-    assert!(mat_doc.select_enum_variant(&mat0_path.child(PathStep::Field(0)), 1));
-    assert!(mat_doc.push_item(&NodePath(vec![PathStep::Field(0)])));
-    assert!(mat_doc.is_dirty());
+    let full = project_rows(&doc, &BTreeSet::new(), "");
+    assert!(!full.all_collapse_keys.is_empty(), "RichAsset must expose expandable containers");
 
-    let updated_materials_bytes = mat_doc.reencode_envelope().expect("reencode Materials");
-    let mut budget = Budget::new(1 << 20);
-    let decoded_materials: Materials =
-        from_envelope_bytes(&updated_materials_bytes, &mut budget).expect("decode edited Materials");
-    assert_eq!(decoded_materials.0.len(), 2);
-    assert!((decoded_materials.0[0].roughness - 0.35).abs() < 1e-6);
-    assert!((decoded_materials.0[0].base.z - 0.9).abs() < 1e-6);
-    assert_ne!(decoded_materials.0[0].medium, Medium::Cloth);
+    let pos_row = full.rows.iter().find(|r| r.name.as_str() == "position").expect("position row");
+    assert_eq!(pos_row.swatch, SwatchFill::Empty, "Vec3 (x, y, z) must NEVER receive a color swatch");
+    assert_eq!(pos_row.value.as_str(), "(1.25, 2.50, 3.75)");
+    assert_eq!(pos_row.type_category, TypeCategory::Container);
 
-    let likeness_bytes = to_envelope_bytes(&Likeness::PLAIN).expect("encode Likeness envelope");
-    let likeness_doc = EnvelopeDocument::from_envelope_bytes(&likeness_bytes).expect("decode Likeness");
-    assert_eq!(likeness_doc.root_name, text!("Likeness"));
-    let (rows, _) = project_rows(&likeness_doc, &BTreeSet::new());
+    let tint_row = full.rows.iter().find(|r| r.name.as_str() == "tint").expect("tint row");
+    assert!(tint_row.has_swatch(), "aethereal_render::text::Colour must display an inline color swatch");
     assert!(
-        rows.iter().any(|row| row.kind == RowKind::CompactVector),
-        "Likeness should project Vec3 color fields onto compact vector rows"
+        tint_row.value.as_str().contains("rgba(0.89, 0.56, 0.52, 1.00)"),
+        "unexpected tint readout: {}",
+        tint_row.value
     );
-    let reencoded_likeness = likeness_doc.reencode_envelope().expect("reencode Likeness");
-    let decoded_likeness: Likeness =
-        from_envelope_bytes(&reencoded_likeness, &mut Budget::new(1 << 20)).expect("decode Likeness");
-    assert_eq!(decoded_likeness, Likeness::PLAIN);
 
-    let form_bytes = to_envelope_bytes(&sample_form()).expect("encode Form envelope");
-    let mut form_doc = EnvelopeDocument::from_envelope_bytes(&form_bytes).expect("decode Form");
-    assert_eq!(form_doc.root_name, text!("Form"));
-    let pigment_path =
-        NodePath(vec![PathStep::Field(2), PathStep::Index(0), PathStep::EnumNamed(1), PathStep::Field(1)]);
-    assert!(form_doc.set_compact_component(&pigment_path, 0, String::from("200")));
-    let updated_form_bytes = form_doc.reencode_envelope().expect("reencode Form");
-    let decoded_form: Form = from_envelope_bytes(&updated_form_bytes, &mut Budget::new(1 << 20)).expect("decode Form");
-    let SdfNode::Shape { paint, .. } = &decoded_form.nodes[0] else {
-        panic!("expected SdfNode::Shape");
-    };
-    assert_eq!(paint.pigment, [200, 34, 56, 255]);
+    let accent_row = full.rows.iter().find(|r| r.name.as_str() == "accent").expect("accent row");
+    assert!(accent_row.has_swatch(), "RgbaFloat (r, g, b, a) must display an inline color swatch");
+    assert!(accent_row.value.as_str().starts_with("#4080bf"), "unexpected accent hex: {}", accent_row.value);
+
+    let bytes_row = full.rows.iter().find(|r| r.name.as_str() == "swatch_bytes").expect("swatch_bytes row");
+    assert!(bytes_row.has_swatch(), "RgbBytes (r, g, b u8) must display an inline color swatch");
+    assert_eq!(bytes_row.value.as_str(), "#4080c0  rgb(64, 128, 192)");
+
+    let digest_row = full.rows.iter().find(|r| r.name.as_str() == "digest").expect("digest row");
+    assert_eq!(digest_row.type_category, TypeCategory::Primitive);
+
+    let mode_row = full.rows.iter().find(|r| r.name.as_str() == "mode").expect("mode row");
+    assert_eq!(mode_row.type_category, TypeCategory::Enum);
+    assert!(mode_row.is_expandable(), "enum with named payload must be expandable");
+    let mode_key = mode_row.collapse_key().expect("mode collapse key");
+
+    // Collapsing `mode` hides its nested `min` / `max` rows cleanly.
+    let collapsed_set = BTreeSet::from([mode_key]);
+    let collapsed_proj = project_rows(&doc, &collapsed_set, "");
+    assert!(!collapsed_proj.rows.iter().any(|r| r.name.as_str() == "min"));
+    assert!(
+        collapsed_proj
+            .rows
+            .iter()
+            .any(|r| r.name.as_str() == "mode" && r.expansion == RowExpansion::Collapsed { key: mode_key })
+    );
+
+    // Filtering still discovers nested `min` even while `mode` is collapsed!
+    let filtered = project_rows(&doc, &collapsed_set, "MIN");
+    assert!(filtered.rows.iter().any(|r| r.name.as_str() == "min" && r.value.as_str() == "-4"));
+
+    // Verify `detect_color_swatch` returns None on `Materials` Vec3 base/emission fields.
+    let mat_bytes = to_envelope_bytes(&sample_materials()).expect("encode Materials");
+    let mat_doc = EnvelopeDocument::from_envelope_bytes(&mat_bytes).expect("decode Materials");
+    assert!(detect_color_swatch(&mat_doc.root).is_none());
+    let mat_proj = project_rows(&mat_doc, &BTreeSet::new(), "");
+    let base_row = mat_proj.rows.iter().find(|r| r.name.as_str() == "base").expect("Material.base row");
+    assert!(!base_row.has_swatch(), "Material.base is Vec3 and must not guess a color swatch");
+    assert_eq!(base_row.value.as_str(), "(0.20, 0.50, 0.80)");
 }
 
 #[test]
-fn custom_schema_edits_validation_enum_switch_vec_map_option_and_json_sync() {
-    // Catches out-of-range integer acceptance, invalid float/hex acceptance, fixed-array mutation, broken enum default
-    // synthesis, broken Option/Map/Vec edits, or broken JSON-to-Schema sync.
-    let original = sample_custom();
-    let original_bytes = to_envelope_bytes(&original).expect("encode CustomAsset");
-    let mut doc = EnvelopeDocument::from_envelope_bytes(&original_bytes).expect("decode CustomAsset");
+fn code_view_formats_structs_tuple_structs_enums_links_and_references() {
+    // Catches broken Rust schema generation from embedded `SchemaNodes`, missing nested definitions,
+    // or lossy syntax line tokenization.
+    let bytes = to_envelope_bytes(&sample_rich_asset()).expect("encode RichAsset");
+    let doc = EnvelopeDocument::from_envelope_bytes(&bytes).expect("decode RichAsset");
+    let code = doc.rust_code.as_str();
 
-    let level_path = NodePath(vec![PathStep::Field(1)]);
-    assert!(doc.set_text(&level_path, String::from("999")));
-    assert_eq!(doc.validation_error_count(), 1);
-    assert!(doc.reencode_envelope().is_err(), "invalid u8 must refuse Envelope re-encode");
-    assert!(doc.set_text(&level_path, String::from("42")));
-    assert_eq!(doc.validation_error_count(), 0);
+    assert!(code.contains("// kind: RichAsset (key 0x"), "missing kind header comment:\n{code}");
+    assert!(code.contains("pub struct RichAsset {"), "missing root struct:\n{code}");
+    assert!(code.contains("pub position: Vec3,"), "missing Vec3 field:\n{code}");
+    assert!(code.contains("pub tags: Vec<Str>,"), "missing Vec<Str> field:\n{code}");
+    assert!(code.contains("pub note: Option<u32>,"), "missing Option<u32> field:\n{code}");
+    assert!(code.contains("pub scores: BTreeMap<Str, i32>,"), "missing BTreeMap field:\n{code}");
+    assert!(code.contains("pub struct TuplePair(pub f32, pub u32);"), "missing tuple struct:\n{code}");
+    assert!(code.contains("pub enum SampleMode {"), "missing enum definition:\n{code}");
+    assert!(code.contains("    Idle,"), "missing unit variant:\n{code}");
+    assert!(code.contains("    Linear(f32),"), "missing tuple variant:\n{code}");
+    assert!(code.contains("    Range {"), "missing named variant:\n{code}");
 
-    let weights_path = NodePath(vec![PathStep::Field(5)]);
-    assert!(!doc.remove_item(&weights_path, 0), "fixed-length array must lock length and reject remove");
-    assert!(doc.set_compact_component(&weights_path, 1, String::from("not-a-float")));
-    assert!(doc.has_validation_errors());
-    assert!(doc.reencode_envelope().is_err());
-    assert!(doc.set_compact_component(&weights_path, 1, String::from("1.5")));
-    assert!(!doc.has_validation_errors());
+    // Verify Link and Reference schema nodes also format cleanly without panicking.
+    let link_schema = SchemaNodes::of(&aethereal_data::Shape::Struct {
+        name: "LinkHolder",
+        fields: &[
+            aethereal_data::Field {
+                name: "target",
+                shape: aethereal_data::Shape::Link {
+                    written: &aethereal_data::Shape::Integer(aethereal_data::Integer::U64),
+                    kind: Some(RichAsset::KEY),
+                },
+            },
+            aethereal_data::Field {
+                name: "actor",
+                shape: aethereal_data::Shape::Reference { written: &aethereal_data::Shape::String, protocol: &[] },
+            },
+        ],
+    });
+    assert!(link_schema.count() >= 3);
+    let head = KindHead { key: RichAsset::KEY, id: KindId::of::<RichAsset>() };
+    let link_code = format_rust_schema(&link_schema, &text!("LinkHolder"), head);
+    assert!(link_code.as_str().contains("Link<u64>"), "expected Link<u64> in:\n{link_code}");
+    assert!(link_code.as_str().contains("Reference<Str>"), "expected Reference<Str> in:\n{link_code}");
 
-    let digest_path = NodePath(vec![PathStep::Field(4), PathStep::Field(0)]);
-    assert!(doc.set_text(&digest_path, String::from("abc")));
-    assert!(doc.has_validation_errors());
-    assert!(doc.set_text(&digest_path, "aa".repeat(32)));
-    assert!(!doc.has_validation_errors());
+    // Verify line tokenization preserves exact text across all 4 themes.
+    for theme in Theme::ALL {
+        let palette = Palette::of(theme, Opacity::Solid);
+        let lines = tokenize_rust_lines(code, &palette);
+        assert_eq!(lines.len(), code.lines().count());
+        for (line, expected) in lines.iter().zip(code.lines()) {
+            let rejoined: String = line.runs.iter().map(|r| r.text.as_str()).collect();
+            if expected.is_empty() {
+                assert_eq!(rejoined, " ");
+            } else {
+                assert_eq!(rejoined, expected, "Rust tokenizer altered text on theme {:?}", theme);
+            }
+        }
+    }
+}
 
-    assert!(doc.toggle_bool(&NodePath(vec![PathStep::Field(0)])));
-    assert!(doc.set_text(&NodePath(vec![PathStep::Field(2)]), String::from("-9007199254740999")));
-    assert!(doc.set_text(&NodePath(vec![PathStep::Field(3)]), String::from("bloomery")));
+#[test]
+fn json_view_renders_pretty_multiline_adr0007_json_losslessly() {
+    // Catches single-line unformatted JSON or tokenizers dropping characters from `envelope_to_pretty_json`.
+    let bytes = to_envelope_bytes(&sample_materials()).expect("encode Materials");
+    let doc = EnvelopeDocument::from_envelope_bytes(&bytes).expect("decode Materials");
 
-    let tags_path = NodePath(vec![PathStep::Field(6)]);
-    assert!(doc.push_item(&tags_path));
-    assert!(doc.set_text(&tags_path.child(PathStep::Index(2)), String::from("edited")));
-    assert!(doc.remove_item(&tags_path, 0));
+    let json_text = doc.pretty_json.as_str();
+    assert!(json_text.lines().count() > 10, "pretty JSON must be multi-line indented:\n{json_text}");
+    assert!(json_text.contains("\"medium\": \"Cloth\""), "missing enum field in JSON:\n{json_text}");
+    assert!(json_text.contains("  "), "pretty JSON must include indentation:\n{json_text}");
 
-    let note_path = NodePath(vec![PathStep::Field(7)]);
-    assert!(doc.toggle_option(&note_path));
-    assert!(doc.set_text(&note_path.child(PathStep::OptionInner), String::from("77")));
-
-    let scores_path = NodePath(vec![PathStep::Field(8)]);
-    assert!(doc.push_item(&scores_path));
-    assert!(doc.set_map_key(&scores_path, 2, String::from("gamma")));
-    assert!(doc.set_text(&scores_path.child(PathStep::MapValue(2)), String::from("30")));
-
-    let mode_path = NodePath(vec![PathStep::Field(9)]);
-    assert!(doc.select_enum_variant(&mode_path, 2));
-    assert!(doc.set_text(&mode_path.child(PathStep::EnumNamed(1)), String::from("120")));
-
-    let reencoded = doc.reencode_envelope().expect("reencode edited CustomAsset");
-    let decoded: CustomAsset =
-        from_envelope_bytes(&reencoded, &mut Budget::new(1 << 20)).expect("decode edited CustomAsset");
-    assert!(!decoded.enabled);
-    assert_eq!(decoded.level, 42);
-    assert_eq!(decoded.timestamp, -9_007_199_254_740_999);
-    assert_eq!(decoded.label, text!("bloomery"));
-    assert_eq!(decoded.digest, Digest::from_bytes([0xaa_u8; 32]));
-    assert_eq!(decoded.weights, [0.25, 1.5, 0.75]);
-    assert_eq!(decoded.tags, vec![text!("paper"), text!("edited")]);
-    assert_eq!(decoded.note, Some(77));
-    assert_eq!(decoded.scores.get(&text!("gamma")), Some(&30));
-    assert_eq!(decoded.mode, CustomMode::Range { min: 0, max: 120 });
-
-    let before_json_err = doc.root.clone();
-    assert!(doc.apply_json_text("{ not valid json").is_err());
-    assert_eq!(doc.root, before_json_err);
-
-    let pretty = doc.to_pretty_json().expect("pretty JSON");
-    let edited_json = pretty.replace("\"bloomery\"", "\"synced\"");
-    doc.apply_json_text(&edited_json).expect("apply edited JSON");
-    let synced_bytes = doc.reencode_envelope().expect("reencode after JSON sync");
-    let synced: CustomAsset =
-        from_envelope_bytes(&synced_bytes, &mut Budget::new(1 << 20)).expect("decode synced CustomAsset");
-    assert_eq!(synced.label, text!("synced"));
-
-    assert!(doc.is_dirty());
-    doc.revert();
-    assert!(!doc.is_dirty());
+    let palette = Palette::of(Theme::Lichen, Opacity::Solid);
+    let lines = format_json_lines(json_text, &palette);
+    assert_eq!(lines.len(), json_text.lines().count());
+    for (line, expected) in lines.iter().zip(json_text.lines()) {
+        let rejoined: String = line.runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(rejoined, expected, "JSON tokenizer must preserve every character verbatim");
+    }
 }
 
 desk!(
@@ -312,10 +343,6 @@ impl Bootstrap<KindDesk> for Renderer {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.kind.test.refusing_mount")]
-struct RefusingWriteMount;
-
 #[derive(Clone)]
 struct MemoryProvided(ActorRef<MemoryMount>);
 
@@ -331,35 +358,41 @@ impl Bootstrap<KindDesk> for MemoryMount {
         cx: &mut Bootstrapping<'_, KindDesk, Self>,
     ) -> Result<(MemoryProvided,), Unbuilt> {
         let materials_bytes = to_envelope_bytes(&sample_materials()).expect("encode Materials");
+        let rich_bytes = to_envelope_bytes(&sample_rich_asset()).expect("encode RichAsset");
         let likeness_bytes = to_envelope_bytes(&Likeness::PLAIN).expect("encode Likeness");
-        let mat_blob = cx.put_blob(materials_bytes.clone())?;
-        let like_blob = cx.put_blob(likeness_bytes)?;
-        let refuse_blob = cx.put_blob(materials_bytes)?;
+        let mat_blob = cx.put_blob(materials_bytes)?;
+        let rich_blob = cx.put_blob(rich_bytes)?;
+        let like_blob = cx.put_blob(likeness_bytes.clone())?;
+        let long_blob = cx.put_blob(likeness_bytes)?;
         let broken_blob = cx.put_blob(b"not-a-valid-envelope".to_vec())?;
 
         let cfg = MemoryMountConfig::default()
-            .serving::<RefusingWriteMount>(MountCapabilities::READ_ONLY)
             .holding(MemoryFile {
                 mount: Mount::save(),
-                path: FilePath::parse("assets/wren/materials.bin").expect("valid path"),
+                path: FilePath::parse("assets/figure/materials.bin").expect("valid path"),
                 bytes: mat_blob,
             })
             .holding(MemoryFile {
+                mount: Mount::save(),
+                path: FilePath::parse("assets/figure/rich.bin").expect("valid path"),
+                bytes: rich_blob,
+            })
+            .holding(MemoryFile {
                 mount: Mount::assets(),
-                path: FilePath::parse("assets/wren/likeness.bin").expect("valid path"),
+                path: FilePath::parse("assets/figure/likeness.bin").expect("valid path"),
                 bytes: like_blob,
             })
             .holding(MemoryFile {
-                mount: Mount::unit::<RefusingWriteMount>(),
+                mount: Mount::save(),
                 path: FilePath::parse(
-                    "branches/very_long_unbreakable_segment_for_overflow_verification_0123456789abcdef0123456789abcdef/materials.bin",
+                    "branches/very_long_unbreakable_segment_for_overflow_verification_0123456789abcdef0123456789abcdef/likeness.bin",
                 )
                 .expect("valid long path"),
-                bytes: refuse_blob,
+                bytes: long_blob,
             })
             .holding(MemoryFile {
                 mount: Mount::save(),
-                path: FilePath::parse("assets/wren/broken.bin").expect("valid path"),
+                path: FilePath::parse("assets/figure/broken.bin").expect("valid path"),
                 bytes: broken_blob,
             });
         let actor_ref = cx.begin(&(), cfg)?;
@@ -382,9 +415,6 @@ impl Bootstrap<KindDesk> for Files {
         let cfg = FilesConfig::new(vec![
             RegisterMount::of::<Save>(MountCapabilities::WRITTEN, mount),
             RegisterMount::of::<Assets>(MountCapabilities::READ_ONLY, mount),
-            // Register `RefusingWriteMount` with `WRITTEN` on `Files` while `MemoryMount` enforces `READ_ONLY` so
-            // `KindViewer` attempts `WriteFile` and exercises the live `FileWritten::ReadOnly` alert path!
-            RegisterMount::of::<RefusingWriteMount>(MountCapabilities::WRITTEN, mount),
         ]);
         cx.begin(&(), cfg)?;
         Ok(())
@@ -502,25 +532,22 @@ fn click_at(
 }
 
 #[test]
-fn headless_layout_clean_across_materials_likeness_save_readonly_and_long_errors() -> Result<(), Unheard> {
-    // Catches layout overflow/clip/overlap on `KindViewer` across clean/dirty Save/Revert button transitions,
-    // real `Materials` and `Likeness` envelopes, live `Files::WriteFile` persistence, read-only mounts, raw JSON mode,
-    // and long unbreakable paths/alerts.
+fn headless_four_theme_invariants_across_tree_code_json_and_error_states() -> Result<(), Unheard> {
+    // Catches layout overflow, clipping, overlap, or button shift across all 4 themes (`Lichen`, `Slate`, `Stone`,
+    // `Bloom`) in `Tree`, `Code`, and `JSON` modes, as well as empty, long-path, and corrupt-file states.
     let mut harness = build_harness()?;
     let host = harness.root::<KindTestHost>();
     let viewer = harness.state(host)?.viewer;
-    let files = harness.root::<Files>();
-    let materials_path = FilePath::parse("assets/wren/materials.bin").expect("valid path");
 
     // 0. Empty state is layout-clean.
     let _ = assert_screen_clean(harness.state(viewer)?.screen());
 
-    // 1. Open `materials.bin` via real `OpenTarget` -> `Files::ReadFile`.
+    // 1. Open `rich.bin` containing color swatches, Vec3, collections, and enums.
     harness.tell(
         viewer,
         &OpenTarget {
             mount: Mount::save(),
-            path: materials_path.clone(),
+            path: FilePath::parse("assets/figure/rich.bin").expect("valid path"),
             kind: ViewerTargetKind::File,
             reason: OpenReason::Initial,
             saved_state: None,
@@ -528,84 +555,74 @@ fn headless_layout_clean_across_materials_likeness_save_readonly_and_long_errors
     )?;
     pump(&mut harness);
 
-    let clean_screen = assert_screen_clean(harness.state(viewer)?.screen());
+    let initial_screen = assert_screen_clean(harness.state(viewer)?.screen());
+    assert!(initial_screen.nodes.iter().any(|n| n.text.as_str() == "FIELD"));
+    assert!(initial_screen.nodes.iter().any(|n| n.text.as_str() == "TYPE"));
+    assert!(initial_screen.nodes.iter().any(|n| n.text.as_str() == "VALUE"));
     assert!(
-        clean_screen.nodes.iter().any(|n| n.text.as_str().contains("Materials")),
-        "header must display loaded Envelope schema kind name"
-    );
-    let (save_path, save_center) = find_named_center(&clean_screen, "save_btn");
-    let (revert_path, _) = find_named_center(&clean_screen, "revert_btn");
-
-    // Clicking disabled Save when clean raises zero events.
-    let inert_save = click_at(&mut harness, viewer, save_center)?;
-    assert_eq!(inert_save.raised_events, 0, "disabled Save button must raise zero events when clean");
-
-    // 2. Click real `+ Add` button to append a Material, transitioning Clean -> Modified without shifting Save/Revert!
-    let add_center = find_text_center(&clean_screen, "+ Add");
-    let _ = click_at(&mut harness, viewer, add_center)?;
-    let dirty_screen = assert_screen_clean(harness.state(viewer)?.screen());
-    assert!(
-        dirty_screen.nodes.iter().any(|n| n.text.as_str() == "Modified"),
-        "adding an item must mark document Modified"
-    );
-    assert_no_layout_shift(&clean_screen, &dirty_screen, &[save_path.as_str(), revert_path.as_str()]);
-
-    // 3. Click real `Save` button and verify canonical Envelope bytes persist through `Files::WriteFile`!
-    let _ = click_at(&mut harness, viewer, save_center)?;
-    let after_save_screen = assert_screen_clean(harness.state(viewer)?.screen());
-    assert!(
-        after_save_screen.nodes.iter().any(|n| n.text.as_str() == "Saved Envelope"),
-        "successful Save must show Saved Envelope alert"
+        !initial_screen.nodes.iter().any(|n| n.text.as_str() == "Save" || n.text.as_str() == "Revert"),
+        "read-only KindViewer must not render editing buttons"
     );
 
-    let read_back_ask = harness.ask(files, &ReadFile { mount: Mount::save(), path: materials_path })?;
-    pump(&mut harness);
-    let Answered::Yes(FileRead::Read { bytes }) = harness.answer(read_back_ask)? else {
-        panic!("expected saved materials.bin bytes from Files::ReadFile");
-    };
-    let saved_bytes = Steps::engine(harness.host()).blob(&bytes).expect("blob bytes").to_vec();
-    let decoded: Materials =
-        from_envelope_bytes(&saved_bytes, &mut Budget::new(1 << 20)).expect("saved bytes must be valid Envelope");
-    assert_eq!(decoded.0.len(), 2, "persisted Materials envelope must contain the newly added Material");
+    // Verify TYPE column aligns vertically across depth-0 (`Vec3`) and depth-1 (`i32` inside `mode`) rows!
+    let type_header_x =
+        initial_screen.nodes.iter().find(|n| n.text.as_str() == "TYPE").expect("TYPE column header").rect.min.x;
+    let vec3_badge_x =
+        initial_screen.nodes.iter().find(|n| n.text.as_str() == "Vec3").expect("depth-0 Vec3 badge").rect.min.x;
+    let nested_i32_x =
+        initial_screen.nodes.iter().find(|n| n.text.as_str() == "i32").expect("depth-1 i32 badge").rect.min.x;
+    assert!(
+        (vec3_badge_x - nested_i32_x).abs() < 1.0,
+        "TYPE column must stay vertically aligned regardless of tree depth: depth0={vec3_badge_x}, depth1={nested_i32_x}"
+    );
+    assert!(
+        (vec3_badge_x - type_header_x).abs() <= 10.0,
+        "TYPE badges must align with TYPE header column: header={type_header_x}, badge={vec3_badge_x}"
+    );
 
-    // 4. Switch to Raw JSON mode and back in Light theme, checking layout cleanliness on both.
-    let json_tab_center = find_text_center(&after_save_screen, "JSON");
-    let _ = click_at(&mut harness, viewer, json_tab_center)?;
-    let _ = assert_screen_clean(harness.state(viewer)?.screen());
+    // 2. Collapse & Expand All must keep buttons fixed with zero layout shift.
+    let (expand_path, expand_center) = find_named_center(&initial_screen, "expand_all_btn");
+    let (collapse_path, collapse_center) = find_named_center(&initial_screen, "collapse_all_btn");
+    let _ = click_at(&mut harness, viewer, collapse_center)?;
+    let collapsed_screen = assert_screen_clean(harness.state(viewer)?.screen());
+    assert!(harness.state(viewer)?.collapsed_count() > 0, "Collapse button must collapse containers");
+    assert_no_layout_shift(&initial_screen, &collapsed_screen, &[expand_path.as_str(), collapse_path.as_str()]);
 
+    let _ = click_at(&mut harness, viewer, expand_center)?;
+    let expanded_screen = assert_screen_clean(harness.state(viewer)?.screen());
+    assert_eq!(harness.state(viewer)?.collapsed_count(), 0, "Expand All must expand every container");
+    assert_no_layout_shift(&collapsed_screen, &expanded_screen, &[expand_path.as_str(), collapse_path.as_str()]);
+
+    // 3. Verify all 4 themes across Tree, Code, and JSON tabs.
+    for theme in Theme::ALL {
+        harness.tell(viewer, &theme)?;
+        pump(&mut harness);
+
+        let tree_screen = assert_screen_clean(harness.state(viewer)?.screen());
+        let code_center = find_text_center(&tree_screen, "Code");
+        let _ = click_at(&mut harness, viewer, code_center)?;
+        assert_eq!(harness.state(viewer)?.view_mode(), ViewMode::Code);
+        let code_screen = assert_screen_clean(harness.state(viewer)?.screen());
+
+        let json_center = find_text_center(&code_screen, "JSON");
+        let _ = click_at(&mut harness, viewer, json_center)?;
+        assert_eq!(harness.state(viewer)?.view_mode(), ViewMode::Json);
+        let json_screen = assert_screen_clean(harness.state(viewer)?.screen());
+
+        let tree_center = find_text_center(&json_screen, "Tree");
+        let _ = click_at(&mut harness, viewer, tree_center)?;
+        assert_eq!(harness.state(viewer)?.view_mode(), ViewMode::Tree);
+        let _ = assert_screen_clean(harness.state(viewer)?.screen());
+    }
+
+    // 4. Long unbreakable path & StageControl::SetThemeDark toggle remain layout-clean.
     harness.tell(viewer, &StageControl::SetThemeDark(false))?;
-    pump(&mut harness);
-    let light_json_screen = assert_screen_clean(harness.state(viewer)?.screen());
-    let schema_tab_center = find_text_center(&light_json_screen, "Schema");
-    let _ = click_at(&mut harness, viewer, schema_tab_center)?;
-    let _ = assert_screen_clean(harness.state(viewer)?.screen());
-
-    // 5. Open real `Likeness` Envelope on read-only `Mount::assets()` and verify Read-only badge + clean layout.
     harness.tell(
         viewer,
         &OpenTarget {
-            mount: Mount::assets(),
-            path: FilePath::parse("assets/wren/likeness.bin").expect("valid path"),
-            kind: ViewerTargetKind::File,
-            reason: OpenReason::Initial,
-            saved_state: None,
-        },
-    )?;
-    pump(&mut harness);
-    let readonly_screen = assert_screen_clean(harness.state(viewer)?.screen());
-    assert!(
-        readonly_screen.nodes.iter().any(|n| n.text.as_str() == "Read-only"),
-        "read-only Assets mount must display Read-only badge"
-    );
-
-    // 6. Open long unbreakable path on `RefusingWriteMount`, add item, click Save -> live `FileWritten::ReadOnly`
-    //    wrapped InlineAlert must render with zero horizontal overflow!
-    harness.tell(
-        viewer,
-        &OpenTarget {
-            mount: Mount::unit::<RefusingWriteMount>(),
+            mount: Mount::save(),
             path: FilePath::parse(
-                "branches/very_long_unbreakable_segment_for_overflow_verification_0123456789abcdef0123456789abcdef/materials.bin",
+                "branches/very_long_unbreakable_segment_for_overflow_verification_0123456789abcdef0123456789abcdef/likeness.bin",
             )
             .expect("valid long path"),
             kind: ViewerTargetKind::File,
@@ -614,23 +631,14 @@ fn headless_layout_clean_across_materials_likeness_save_readonly_and_long_errors
         },
     )?;
     pump(&mut harness);
-    let refuse_loaded = assert_screen_clean(harness.state(viewer)?.screen());
-    let add_refuse = find_text_center(&refuse_loaded, "+ Add");
-    let _ = click_at(&mut harness, viewer, add_refuse)?;
-    let (_, save_refuse) = find_named_center(&assert_screen_clean(harness.state(viewer)?.screen()), "save_btn");
-    let _ = click_at(&mut harness, viewer, save_refuse)?;
-    let refuse_alert_screen = assert_screen_clean(harness.state(viewer)?.screen());
-    assert!(
-        refuse_alert_screen.nodes.iter().any(|n| n.text.as_str() == "Read-only mount"),
-        "refused WriteFile must surface wrapped Read-only mount InlineAlert"
-    );
+    let _ = assert_screen_clean(harness.state(viewer)?.screen());
 
-    // 7. Open a malformed non-Envelope file and verify error card renders cleanly without overflow.
+    // 5. Corrupt non-Envelope file surfaces calm error card cleanly.
     harness.tell(
         viewer,
         &OpenTarget {
             mount: Mount::save(),
-            path: FilePath::parse("assets/wren/broken.bin").expect("valid path"),
+            path: FilePath::parse("assets/figure/broken.bin").expect("valid path"),
             kind: ViewerTargetKind::File,
             reason: OpenReason::Initial,
             saved_state: None,
@@ -638,10 +646,100 @@ fn headless_layout_clean_across_materials_likeness_save_readonly_and_long_errors
     )?;
     pump(&mut harness);
     let broken_screen = assert_screen_clean(harness.state(viewer)?.screen());
-    assert!(
-        broken_screen.nodes.iter().any(|n| n.text.as_str() == "Cannot inspect Envelope"),
-        "corrupt non-Envelope file must surface error card"
+    assert!(broken_screen.nodes.iter().any(|n| n.text.as_str() == "Cannot inspect Envelope"));
+
+    Ok(())
+}
+
+#[test]
+fn branch_updated_live_reload_preserves_active_tab_filter_and_collapsed_state() -> Result<(), Unheard> {
+    // Catches `OpenReason::BranchUpdated` resetting the user's active `[Tree | Code | JSON]` tab, filter query,
+    // or collapsed container paths when a commit updates the viewed file in place.
+    let mut harness = build_harness()?;
+    let host = harness.root::<KindTestHost>();
+    let viewer = harness.state(host)?.viewer;
+    let save_mount = harness.root::<Files>();
+    let files = save_mount;
+    let path = FilePath::parse("assets/figure/materials.bin").expect("valid path");
+
+    harness.tell(
+        viewer,
+        &OpenTarget {
+            mount: Mount::save(),
+            path: path.clone(),
+            kind: ViewerTargetKind::File,
+            reason: OpenReason::Initial,
+            saved_state: None,
+        },
+    )?;
+    pump(&mut harness);
+
+    // Collapse containers, switch to Code tab, and type a filter query first.
+    let loaded = assert_screen_clean(harness.state(viewer)?.screen());
+    let (_, collapse_center) = find_named_center(&loaded, "collapse_all_btn");
+    let _ = click_at(&mut harness, viewer, collapse_center)?;
+    let collapsed_before = harness.state(viewer)?.collapsed_count();
+    assert!(collapsed_before > 0);
+
+    let (_, filter_center) = find_named_center(&assert_screen_clean(harness.state(viewer)?.screen()), "filter_input");
+    let _ = click_at(&mut harness, viewer, filter_center)?;
+    let type_ask = harness.ask(viewer, &SandboxInput { action: SandboxAction::TypeText { text: text!("rough") } })?;
+    let _ = harness.answer(type_ask)?;
+    pump(&mut harness);
+    assert_eq!(harness.state(viewer)?.filter_query(), "rough");
+
+    let code_center = find_text_center(&assert_screen_clean(harness.state(viewer)?.screen()), "Code");
+    let _ = click_at(&mut harness, viewer, code_center)?;
+    assert_eq!(harness.state(viewer)?.view_mode(), ViewMode::Code);
+
+    // Replace the file contents on the mount and deliver `OpenReason::BranchUpdated`.
+    let updated_materials = Materials(vec![Material {
+        medium: Medium::Glass,
+        roughness: 0.12,
+        cover: 0.9,
+        base: Vec3::new(0.9, 0.8, 0.5),
+        granulation: 0.05,
+        emission: Vec3::new(1.0, 0.5, 0.2),
+        rim: 0.6,
+        sway_meters: 0.0,
+    }]);
+    let updated_bytes = to_envelope_bytes(&updated_materials).expect("encode updated Materials");
+    let updated_blob = Steps::engine(harness.host()).put_blob(updated_bytes).expect("put updated blob");
+    let write_ask = harness
+        .ask(files, &WriteFile { mount: Mount::save(), path: path.clone(), bytes: updated_blob, how: Writes::Whole })?;
+    pump(&mut harness);
+    assert_eq!(harness.answer(write_ask)?, Answered::Yes(FileWritten::Written));
+    harness.tell(
+        viewer,
+        &OpenTarget {
+            mount: Mount::save(),
+            path,
+            kind: ViewerTargetKind::File,
+            reason: OpenReason::BranchUpdated,
+            saved_state: None,
+        },
+    )?;
+    pump(&mut harness);
+
+    assert_eq!(harness.state(viewer)?.view_mode(), ViewMode::Code, "BranchUpdated must preserve active Code tab");
+    assert_eq!(harness.state(viewer)?.filter_query(), "rough", "BranchUpdated must preserve filter query");
+    assert_eq!(
+        harness.state(viewer)?.collapsed_count(),
+        collapsed_before,
+        "BranchUpdated must preserve collapsed container paths"
     );
+    let reloaded_json = harness.state(viewer)?.document().expect("reloaded doc").pretty_json.as_str();
+    assert!(reloaded_json.contains("\"Glass\""), "BranchUpdated must reload updated Envelope bytes");
+
+    // Verify `ProbePin` reports decoded kind metadata accurately.
+    let probe_ask = harness.ask(viewer, &ProbePin { point: Vec2::new(20.0, 20.0) })?;
+    pump(&mut harness);
+    let Answered::Yes(reply) = harness.answer(probe_ask)? else {
+        panic!("ProbePin must answer");
+    };
+    let ctx = reply.context.expect("ProbePin returns semantic PinContext");
+    assert!(ctx.fields.iter().any(|(k, v)| k.as_str() == "kind" && v.as_str() == "Materials"));
+    assert!(ctx.fields.iter().any(|(k, v)| k.as_str() == "mode" && v.as_str() == "Code"));
 
     Ok(())
 }
@@ -651,7 +749,6 @@ fn headless_layout_clean_across_materials_likeness_save_readonly_and_long_errors
 fn bundled_kind_wasm_embeds_kind_viewer_with_any_envelope_input() {
     // Catches `KindViewer` missing from `bloomery.stages`, declaring the wrong `StageInputKind`, or leaking playback.
     use aethereal_bloomery_stage::{StageInputKind, read_stage_manifest};
-    use aethereal_data::Kind;
 
     let wasm = crate::wasm();
     assert!(!wasm.is_empty(), "bundled KindViewer wasm must be non-empty");
