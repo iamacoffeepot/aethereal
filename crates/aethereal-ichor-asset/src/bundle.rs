@@ -5,7 +5,10 @@ use crate::{
     decode_manifest_json, decode_slot,
 };
 use aethereal_actor::{Bytes, Refused};
-use aethereal_data::{Kind, Str, unframe_kind};
+use aethereal_data::{
+    Bare, Budget, EnvelopeError, FrameError, KIND_PREFIX_BYTES, Kind, KindId, Migrate, Plain, Str, from_envelope_bytes,
+    split_envelope, to_bytes,
+};
 use aethereal_ichor_mesh::{Detail, SculptRead};
 use aethereal_ichor_render::{Character, Likeness};
 use aethereal_ichor_rig::RigSpec;
@@ -105,9 +108,21 @@ fn read_file<T>(
     found.and_then(read).map_err(|error| error.at(file))
 }
 
-/// The document of the kind `T` that a slot's file keeps, as the plain data that a character holds.
-fn document<T: Kind>(file: &[u8]) -> Result<Vec<u8>, AssetError> {
-    Ok(unframe_kind::<T>(file)?.to_vec())
+/// The document of the kind `T` that a slot's envelope keeps, as the plain data that a character holds.
+///
+/// Takes the zero-decode fast path when the inner [`KindId`] matches `T`, and migrates through [`Migrate`] before
+/// re-encoding to current plain bytes when `file` was written under a compatible prior layout.
+fn document<T: Plain + Kind + Migrate<Bare>>(file: &[u8]) -> Result<Vec<u8>, AssetError> {
+    let parts = split_envelope(file)?;
+    if parts.head.key != T::KEY {
+        return Err(EnvelopeError::Inner(FrameError::WrongKind { expected: T::KEY, found: parts.head.key }).into());
+    }
+    if parts.head.id == KindId::of::<T>() {
+        return Ok(parts.inner[KIND_PREFIX_BYTES..].to_vec());
+    }
+    let migrated: T = from_envelope_bytes(file, &mut Budget::new(MOST_SLOT_BYTES))?;
+
+    Ok(to_bytes(&migrated)?)
 }
 
 /// A sculpt's file as it is, once its head says that this release reads it.
@@ -120,10 +135,13 @@ fn sculpt(file: Vec<u8>) -> Result<Vec<u8>, AssetError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::samples::{Kept, character_bundle, detail, spec};
+    use crate::samples::{Kept, character_bundle, detail, form, spec};
     use crate::{encode_manifest_json, encode_slot};
-    use aethereal_data::{FrameError, text};
+    use aethereal_data::{EnvelopeError, FrameError, Plain, text, to_bytes};
     use aethereal_ichor_mesh::SculptRefused;
+    use aethereal_ichor_sdf::{BoneId, NodeId, SdfNode, Skeleton};
+    use aethereal_substrate::harness::Steps;
+    use alloc::vec;
 
     /// Why the bundle in `kept` is no character. Nothing is put, as every file is read first.
     fn refused(kept: &Kept) -> Option<AssetError> {
@@ -142,11 +160,13 @@ mod tests {
         };
 
         let swapped = with("form.bin", encode_slot(&spec())?);
-        let wrong = AssetError::Slot(FrameError::WrongKind { expected: Form::KEY, found: RigSpec::KEY });
+        let wrong =
+            AssetError::Slot(EnvelopeError::Inner(FrameError::WrongKind { expected: Form::KEY, found: RigSpec::KEY }));
         assert_eq!(swapped, Some(wrong.at(&text!("form.bin"))));
         assert!(swapped.is_some_and(|error| !error.is_outdated()));
 
-        let short = AssetError::Slot(FrameError::Truncated { length: 0 }).at(&text!("materials.bin"));
+        let short =
+            AssetError::Slot(EnvelopeError::Outer(FrameError::Truncated { length: 0 })).at(&text!("materials.bin"));
         assert_eq!(with("materials.bin", Vec::new()), Some(short));
 
         let older = with("hair.sculpt", [0; 20].into());
@@ -176,6 +196,60 @@ mod tests {
 
         kept.files.remove(MANIFEST_FILE);
         assert_eq!(refused(&kept), Some(AssetError::NoManifest));
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_character_migrates_older_slot_envelopes_on_load() -> Result<(), AssetError> {
+        // Catches `load_character`'s `document` path failing to migrate prior-layout `form.bin` or `rig.bin`
+        // envelopes into current plain bytes before handing blobs to the stage.
+        #[derive(Debug, Plain)]
+        struct OlderSolid {
+            node: NodeId,
+        }
+
+        #[derive(Debug, Plain)]
+        #[kind(name = "ichor.sdf.form")]
+        struct OlderForm {
+            skeleton: Skeleton,
+            materials: u16,
+            nodes: Vec<SdfNode>,
+            solids: Vec<OlderSolid>,
+            retired_tag: Str,
+        }
+
+        #[derive(Debug, Plain)]
+        #[kind(name = "ichor.rig.spec")]
+        struct OlderRigSpec {
+            center: BoneId,
+            mass_kilograms: f32,
+        }
+
+        let current_form = form();
+        let older_form = OlderForm {
+            skeleton: current_form.skeleton.clone(),
+            materials: current_form.materials,
+            nodes: current_form.nodes.clone(),
+            solids: vec![OlderSolid { node: NodeId(0) }],
+            retired_tag: text!("legacy"),
+        };
+        let older_rig = OlderRigSpec { center: BoneId(0), mass_kilograms: 5.0 };
+
+        let mut kept = Kept::of(&character_bundle()?)?;
+        kept.files.insert(Str::from_static("form.bin"), encode_slot(&older_form)?);
+        kept.files.insert(Str::from_static("rig.bin"), encode_slot(&older_rig)?);
+
+        let mut harness = aethereal_substrate::harness::Harness::bare(
+            aethereal_substrate::Engine::new(core::num::NonZeroUsize::MIN, 1024, 1 << 20, 1 << 20, 0).ready(),
+        )
+        .expect("harness");
+        let character = load_character(&kept, detail(), |bytes| harness.host().engine().put_blob(bytes))?;
+
+        let read_form = harness.read(&character.form).expect("form blob").to_vec();
+        let read_rig = harness.read(&character.rig).expect("rig blob").to_vec();
+        assert_eq!(read_form, to_bytes(&current_form)?);
+        assert_eq!(read_rig, to_bytes(&spec())?);
 
         Ok(())
     }

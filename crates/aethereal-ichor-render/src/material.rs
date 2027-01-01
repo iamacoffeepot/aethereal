@@ -1,5 +1,5 @@
 use crate::stage::Block;
-use aethereal_data::Plain;
+use aethereal_data::{Migrate, Plain};
 use aethereal_ichor_sdf::MaterialId;
 use aethereal_math::Vec3;
 
@@ -7,9 +7,10 @@ use aethereal_math::Vec3;
 const MOST_EMISSION: f32 = 64.0;
 
 /// What a surface is made of, as its author writes it.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub struct Material {
     /// What it is painted in.
+    #[migrate(nested)]
     pub medium: Medium,
     /// How wide a glossy medium's highlight is, from 0 to 1.
     pub roughness: f32,
@@ -26,11 +27,12 @@ pub struct Material {
     /// How far across the air carries the tips of its ribbons at most, from 0 to 1, in metres. A ribbon goes by how far
     /// along it a place is, and a solid of the material does not move. At most six tenths of the length of its shortest
     /// ribbon keeps every one within an eighth of its length in any wind, and more draws them out.
+    #[migrate(default)]
     pub sway_meters: f32,
 }
 
 /// What a surface is painted in, which says how it takes the light.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
 pub enum Medium {
     /// Wet watercolour, whose shadows are modelled by blush.
     Skin,

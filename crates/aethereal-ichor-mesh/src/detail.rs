@@ -2,11 +2,11 @@
 
 use crate::BakeRefused;
 use crate::place::Place;
-use aethereal_data::Plain;
+use aethereal_data::{Migrate, Plain};
 use aethereal_math::{Aabb, Vec3};
 
 /// How finely a form is cut.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub struct Detail {
     /// The side of the coarsest cell, in metres: what a flat place is cut into.
     pub cell_meters: f32,

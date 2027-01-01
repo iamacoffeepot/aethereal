@@ -2,7 +2,8 @@
 
 use crate::AssetError;
 use aethereal_data::{
-    Budget, Digest, Key, Plain, Schema, SchemaNodes, Str, from_bytes, from_json, text, to_bytes, to_json_pretty,
+    Budget, Digest, Key, Migrate, Plain, Schema, SchemaNodes, Str, from_bytes, from_json, text, to_bytes,
+    to_json_pretty,
 };
 use alloc::vec::Vec;
 
@@ -10,12 +11,12 @@ use alloc::vec::Vec;
 pub const MANIFEST_FILE: &str = "ichor.asset.json";
 
 /// What an asset is known by, whatever it is renamed to and wherever it is moved. Its author picks it once.
-#[derive(Debug, Clone, Copy, Hash, Plain, Key)]
+#[derive(Debug, Clone, Copy, Hash, Plain, Migrate, Key)]
 #[kind(name = "ichor.asset.id")]
 pub struct AssetId(pub Digest);
 
 /// What an asset is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain, Migrate)]
 #[kind(name = "ichor.asset.kind")]
 pub enum AssetKind {
     /// Someone or something that moves by itself.
@@ -33,7 +34,7 @@ pub enum AssetKind {
 }
 
 /// Which rigs a motion can move, and which motions a rig can play.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Plain, Migrate)]
 #[kind(name = "ichor.asset.rig_family")]
 pub enum RigFamily {
     /// Two legs, two arms, and a head.
@@ -45,24 +46,32 @@ pub enum RigFamily {
 }
 
 /// The files of a bundle. Each is named from the bundle's own directory, and none lies outside it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "ichor.asset.slots")]
 pub struct AssetSlots {
     /// A `Form`.
+    #[migrate(default)]
     pub form: Option<Str>,
     /// A `RigSpec`.
+    #[migrate(default)]
     pub rig: Option<Str>,
     /// A `Likeness`.
+    #[migrate(default)]
     pub likeness: Option<Str>,
     /// Its [`Materials`](crate::Materials).
+    #[migrate(default)]
     pub materials: Option<Str>,
     /// `Sculpt`s worn with the form, each as [`Sculpt::to_file`](aethereal_ichor_mesh::Sculpt::to_file) writes it.
+    #[migrate(default)]
     pub sculpts: Vec<Str>,
     /// How it moves.
+    #[migrate(default)]
     pub motion: Option<Str>,
     /// What was baked of the form, kept to save baking it again.
+    #[migrate(default)]
     pub baked: Option<Str>,
     /// The digest of the form's file that `baked` was made from.
+    #[migrate(default)]
     pub baked_from: Option<Digest>,
 }
 
@@ -77,7 +86,7 @@ impl AssetSlots {
 }
 
 /// What a bundle says of itself.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "ichor.asset.manifest")]
 pub struct AssetManifest {
     /// What it is known by.
@@ -85,12 +94,16 @@ pub struct AssetManifest {
     /// What it is called.
     pub name: Str,
     /// What it is.
+    #[migrate(nested)]
     pub kind: AssetKind,
     /// What it may be looked for by.
+    #[migrate(default)]
     pub tags: Vec<Str>,
     /// Whose motions it plays, or whom it moves.
+    #[migrate(default)]
     pub rig_family: Option<RigFamily>,
     /// Its files.
+    #[migrate(nested, default)]
     pub slots: AssetSlots,
 }
 

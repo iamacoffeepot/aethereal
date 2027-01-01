@@ -1,7 +1,7 @@
 use super::Paint;
 use crate::number::{is_direction, is_fraction, is_length, is_place, is_plane_place, is_size};
 use crate::{BoneId, LEAST_METERS};
-use aethereal_data::Plain;
+use aethereal_data::{Migrate, Plain};
 use aethereal_math::{Vec2, Vec3};
 use alloc::vec::Vec;
 
@@ -13,21 +13,25 @@ const LEAST_TURN: f32 = 1.0 / 1024.0;
 ///
 /// The spine is the centripetal Catmull–Rom curve through its stations. Its direction at one is midway between the
 /// directions there from the station before and on to the station after, and at an end is that of the one it has.
-#[derive(Debug, Clone, PartialEq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain, Migrate)]
 pub struct Ribbon {
     /// The points the spine passes through, from root to tip: two or more, no two neighbours at one place, and none at
     /// which it doubles straight back.
+    #[migrate(nested)]
     pub spine: Vec<Station>,
     /// What is swept.
+    #[migrate(nested)]
     pub section: Section,
     /// What it is made of.
+    #[migrate(nested)]
     pub paint: Paint,
     /// Whether what is behind it shows through.
+    #[migrate(nested)]
     pub surface: Surface,
 }
 
 /// A point of a ribbon's spine.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub struct Station {
     /// Where it is, in rest space.
     pub at: Vec3,
@@ -40,7 +44,7 @@ pub struct Station {
 }
 
 /// What a ribbon sweeps along its spine.
-#[derive(Debug, Clone, PartialEq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain, Migrate)]
 pub enum Section {
     /// A closed tube, flattened and ridged as a lock of hair is.
     Lock {
@@ -61,7 +65,7 @@ pub enum Section {
 }
 
 /// Whether what is behind a ribbon shows through it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
 pub enum Surface {
     /// It hides what is behind.
     Opaque,

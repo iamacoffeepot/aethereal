@@ -1,8 +1,8 @@
-use aethereal_data::Plain;
+use aethereal_data::{Migrate, Plain};
 use aethereal_math::{Quat, Vec3};
 
 /// A rigid move: turned, then moved.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain, Migrate)]
 pub struct RigidPose {
     /// The turn, which is read at length one.
     pub rotation: Quat,

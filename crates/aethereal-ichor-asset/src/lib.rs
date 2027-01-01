@@ -1,9 +1,10 @@
 //! Ichor's assets, kept as bundles of files (ICDR-0009).
 //!
 //! A bundle is a directory with an [`AssetManifest`] in it, written as JSON under the name [`MANIFEST_FILE`], and the
-//! files that its [`AssetSlots`] name. A slot's file is a typed blob of `aethereal-data` and begins with the kind of
-//! what it holds ([`encode_slot`]), so one written for another layout is told from one of another kind and from a
-//! damaged one ([`decode_slot`]), and is made again from its source.
+//! files that its [`AssetSlots`] name. A slot's file is a self-describing [`aethereal_data::Envelope`] ([`encode_slot`],
+//! ADR-0063): compatible prior layouts migrate automatically through [`aethereal_data::Migrate`] ([`decode_slot`]), any
+//! slot renders to JSON from its embedded schema alone ([`slot_to_json`]), and an unmigratable layout is told from one
+//! of another kind and from a damaged file.
 //!
 //! [`load_character`] reads a bundle out of any [`AssetSource`] into the `Character` that a stage is asked to enter.
 //!
@@ -31,6 +32,6 @@ pub use error::{AssetError, CharacterSlot};
 pub use manifest::{
     AssetId, AssetKind, AssetManifest, AssetSlots, MANIFEST_FILE, RigFamily, decode_manifest_json, encode_manifest_json,
 };
-pub use slot::{MOST_SLOT_BYTES, Materials, decode_slot, encode_slot};
+pub use slot::{MOST_SLOT_BYTES, Materials, decode_slot, encode_slot, slot_to_json};
 #[cfg(feature = "bloomery")]
 pub use tree::{AssetQuery, BundleFile, DiscoveredAsset, TreeAssetSource, discover_assets, write_bundle};

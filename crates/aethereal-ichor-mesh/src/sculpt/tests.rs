@@ -1,8 +1,9 @@
-use super::contents::Contents;
+use super::contents::{Contents, KeptLayer, KeptLevel, KeptRun};
 use super::file::{Packed, headed};
+use super::lattice::Lattice;
 use super::*;
 use crate::{Delta, RestVertex, pack_direction};
-use aethereal_data::text;
+use aethereal_data::{Kind, KindId, Migrate, Plain, text, to_envelope_bytes, wrap_in_envelope};
 use aethereal_ichor_sdf::{Bone, Expression, Parent, RigidPose, Skeleton};
 use aethereal_math::Quat;
 
@@ -13,7 +14,7 @@ const SIDE: u16 = 58;
 /// The last vertex of a patch.
 const LAST: usize = SIDE as usize * SIDE as usize - 1;
 
-/// A file of [`sculpt`] written on 2026-12-25, by the first release that kept any.
+/// A file of [`sculpt`] kept as a fixture with its `Envelope`-wrapped [`Contents`] header.
 const KEPT: &[u8] = include_bytes!("kept.sculpt");
 
 /// A curved patch at a head's height, whose every column differs from vertex to vertex. Its coarser level has the first
@@ -277,14 +278,16 @@ fn a_file_that_says_other_than_it_holds_is_refused() -> Result<(), SculptRefused
 
 #[test]
 fn contents_as_long_as_any_may_be_are_read_and_longer_ones_are_not_kept() -> Result<(), SculptRefused> {
-    // Catches a limit that a sculpt is kept past and its file is then refused by. Empty names take the most room for
-    // the bytes they are written in: 4 each, after 16 for the four counts.
+    // Catches a limit that a sculpt is kept past and its file is then refused by. Empty names take 4 bytes each past
+    // the fixed envelope and empty `Contents` overhead.
+    let empty = Contents { bones: Vec::new(), expressions: Vec::new(), pieces: Vec::new(), blocks: Vec::new() };
+    let base = to_envelope_bytes(&empty).expect("empty contents envelope").len();
     let named = |names: usize| Sculpt { bones: vec![text!(""); names], expressions: Vec::new(), pieces: Vec::new() };
-    let most = ((1 << 20) - 16) / 4;
+    let most = ((1 << 20) - base) / 4;
 
     let fullest = named(most);
     assert_eq!(Sculpt::from_file(&fullest.to_file()?)?, fullest);
-    assert_eq!(named(most + 1).to_file(), Err(SculptRefused::TooLarge { bytes: (1 << 20) + 4 }));
+    assert_eq!(named(most + 1).to_file(), Err(SculptRefused::TooLarge { bytes: (base + (most + 1) * 4) as u64 }));
 
     Ok(())
 }
@@ -292,9 +295,95 @@ fn contents_as_long_as_any_may_be_are_read_and_longer_ones_are_not_kept() -> Res
 #[test]
 fn a_count_that_no_bytes_stand_behind_is_refused() -> Result<(), SculptRefused> {
     // Catches room made for as many pieces as a file claims, half a terabyte here, before one of them is read.
-    let mut contents = [0; 16];
-    contents[8..12].fill(0xff);
-    assert_eq!(Sculpt::from_file(&headed(&contents, &[])?), Err(SculptRefused::Unreadable));
+    let mut framed = Vec::with_capacity(32);
+    framed.extend_from_slice(&Contents::KEY.plain_bytes());
+    framed.extend_from_slice(&KindId::of::<Contents>().plain_bytes());
+    let mut payload = [0_u8; 16];
+    payload[8..12].fill(0xff);
+    framed.extend_from_slice(&payload);
+    let envelope = wrap_in_envelope::<Contents>(&framed).expect("wrap bogus payload");
+    assert_eq!(Sculpt::from_file(&headed(&envelope, &[])?), Err(SculptRefused::Unreadable));
+
+    Ok(())
+}
+
+#[test]
+fn an_older_contents_envelope_migrates_into_the_same_sculpt() -> Result<(), SculptRefused> {
+    // Catches a `.sculpt` header written under a prior `Contents` / `KeptPiece` layout failing to migrate through its
+    // embedded envelope schema, or diverging between one-shot `from_file` and slabbed `SculptRead`.
+    #[derive(Debug, Plain, Migrate)]
+    struct OlderKeptPiece {
+        retired_tag: Str,
+        material: u16,
+        name: Str,
+        layer: KeptLayer,
+        lattice: Lattice,
+        levels: Vec<KeptLevel>,
+        vertices: u32,
+        runs: Vec<KeptRun>,
+        moves: u32,
+    }
+
+    #[derive(Debug, Plain, Migrate)]
+    #[kind(name = "ichor.mesh.sculpt_contents")]
+    struct OlderContents {
+        retired_revision: u32,
+        blocks: Vec<u32>,
+        pieces: Vec<OlderKeptPiece>,
+        expressions: Vec<Str>,
+        bones: Vec<Str>,
+    }
+
+    let expected = Sculpt::from_file(&sculpt().to_file()?)?;
+    let packed = Packed::of(&sculpt())?;
+    let older = OlderContents {
+        retired_revision: 7,
+        blocks: packed.contents.blocks,
+        pieces: packed
+            .contents
+            .pieces
+            .into_iter()
+            .map(|piece| OlderKeptPiece {
+                retired_tag: text!("legacy"),
+                material: piece.material,
+                name: piece.name,
+                layer: piece.layer,
+                lattice: piece.lattice,
+                levels: piece.levels,
+                vertices: piece.vertices,
+                runs: piece.runs,
+                moves: piece.moves,
+            })
+            .collect(),
+        expressions: packed.contents.expressions,
+        bones: packed.contents.bones,
+    };
+    let envelope = to_envelope_bytes(&older).expect("encode older contents envelope");
+    let file = headed(&envelope, &packed.blocks)?;
+
+    assert_eq!(Sculpt::from_file(&file)?, expected);
+    let mut read = SculptRead::new(&file)?;
+    while read.advance(&file, 1)? == Progress::More {}
+    assert_eq!(read.finish()?, expected);
+
+    Ok(())
+}
+
+#[test]
+fn an_incompatible_contents_envelope_is_refused_as_layout() -> Result<(), SculptRefused> {
+    // Catches an unmigratable prior `Contents` layout being misreported as corrupt bytes instead of `Layout`.
+    #[derive(Debug, Plain)]
+    #[kind(name = "ichor.mesh.sculpt_contents")]
+    struct IncompatibleContents {
+        bones: Vec<u32>,
+        pieces: Vec<u32>,
+        blocks: Vec<u32>,
+    }
+
+    let envelope = to_envelope_bytes(&IncompatibleContents { bones: vec![1], pieces: Vec::new(), blocks: Vec::new() })
+        .expect("encode incompatible contents");
+    let file = headed(&envelope, &[])?;
+    assert_eq!(Sculpt::from_file(&file), Err(SculptRefused::Layout));
 
     Ok(())
 }

@@ -5,7 +5,7 @@ use crate::canvas::CanvasEvent;
 use crate::driver::{Fitting, Laying, StageCommand};
 use crate::playback::{FRAME_NANOS, LocomotionMode, MOST_LOCOMOTION_METERS_PER_SECOND, SpeedPreset};
 use aethereal_actor::Answered;
-use aethereal_data::{FrameError, Plain, Str, text};
+use aethereal_data::{EnvelopeError, FrameError, Plain, Str, text};
 use aethereal_ichor_asset::AssetError;
 use aethereal_ichor_mesh::Detail;
 use aethereal_ichor_render::{
@@ -136,7 +136,9 @@ impl From<&AssetError> for AssetStatus {
         }
 
         match error.cause() {
-            AssetError::WrongKind { .. } | AssetError::Slot(FrameError::WrongKind { .. }) => Self::WrongKind { detail },
+            AssetError::WrongKind { .. } | AssetError::Slot(EnvelopeError::Inner(FrameError::WrongKind { .. })) => {
+                Self::WrongKind { detail }
+            }
             AssetError::NoManifest | AssetError::MissingFile | AssetError::EmptySlot(_) => Self::MissingFile { detail },
             _ => Self::Error { detail },
         }
@@ -595,7 +597,7 @@ mod tests {
     use crate::driver::{Fitting, Laying, StageCommand};
     use crate::playback::{FRAME_NANOS, LocomotionMode, SpeedPreset};
     use aethereal_actor::{Answered, Unanswered};
-    use aethereal_data::{FrameError, Kind, KindId, text};
+    use aethereal_data::{EnvelopeError, FrameError, Kind, MigrateError, text};
     use aethereal_ichor_asset::{AssetError, AssetKind};
     use aethereal_ichor_render::{
         EntityId, GroundRefused, Grounded, Look, Output, Resize, SetMood, SetTimeScale, StepStage, StorybookMood,
@@ -841,9 +843,8 @@ mod tests {
         // Catches a bundle with the wrong file in a slot said to need a rebuild, which would only make it again, and an
         // error that is not recognised once it names its file.
         let kind = Form::KEY;
-        let outdated =
-            FrameError::OutdatedLayout { kind, expected: KindId::of::<Form>(), found: KindId::of::<RigSpec>() };
-        let swapped = FrameError::WrongKind { expected: kind, found: RigSpec::KEY };
+        let outdated = EnvelopeError::Migrate(MigrateError::Missing { field: "skeleton" });
+        let swapped = EnvelopeError::Inner(FrameError::WrongKind { expected: kind, found: RigSpec::KEY });
         let named = |error: AssetError| AssetStatus::from(&error.at(&text!("form.bin")));
 
         let status = named(AssetError::Slot(outdated));

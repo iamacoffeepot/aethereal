@@ -1,6 +1,6 @@
 //! Where a piece's places lie: steps of a power of two of a metre, counted from a corner of its own.
 
-use aethereal_data::Plain;
+use aethereal_data::{Migrate, Plain};
 use aethereal_math::Vec3;
 use core::ops::RangeInclusive;
 
@@ -11,7 +11,7 @@ const FINENESS: RangeInclusive<u8> = 8..=20;
 const FARTHEST: f32 = 16_777_216.0;
 
 /// A lattice whose steps are 2 to the minus `fineness` of a metre, 65536 of them along each axis.
-#[derive(Debug, Clone, Copy, Plain)]
+#[derive(Debug, Clone, Copy, Plain, Migrate)]
 pub struct Lattice {
     pub fineness: u8,
     /// Where its first place is, in steps from the origin.
