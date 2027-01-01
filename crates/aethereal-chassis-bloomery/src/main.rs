@@ -46,8 +46,8 @@ mod native {
     use aethereal_chassis_bloomery::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
     use aethereal_chassis_bloomery::runtime::{
         AgentBridge, Boot, BuildSandboxTool, BuildTools, DaemonsBridge, GitBridge, HostWriteTool, JournalMount,
-        JournalMountSettings, MOST_BLOB_BYTES, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed, SabiSeedSettings,
-        SourceTools, StorageBridge, StorageBridgeSettings, ViewerBridge, ViewerBridgeSettings,
+        JournalMountSettings, MOST_BLOB_BYTES, ProofTools, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed,
+        SabiSeedSettings, SourceTools, StorageBridge, StorageBridgeSettings, ViewerBridge, ViewerBridgeSettings,
     };
     use aethereal_chassis_bloomery::{AgentBus, BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -244,7 +244,7 @@ mod native {
                 (
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
                     (CaptureTool, RecordTool, TargetTool, StatsTool, BuildSandboxTool),
-                    (BuildTools, SourceTools, QueueBridge, EngineStatsTool),
+                    (BuildTools, SourceTools, ProofTools, QueueBridge, EngineStatsTool),
                     (RecentStallsTool, GitBridge, ReactorTools, ReadTool, ListMountsTool),
                     (DaemonsTools, ScreensTools),
                 ),

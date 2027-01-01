@@ -1,5 +1,5 @@
 //! Bloomery's genesis vocabulary and views bundle: [`Release`], [`ReleaseVersion`], [`DeskRequested`],
-//! [`GenesisView`], [`BuildView`], [`BranchView`], [`AgentView`], and `SessionView` (ADR-0065, ADR-0069, ADR-0071).
+//! [`GenesisView`], [`BuildView`], [`BranchView`], [`AgentView`], [`ProofView`], and `SessionView` (ADR-0065, ADR-0069, ADR-0071).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -11,6 +11,7 @@ mod branch;
 mod build;
 mod desk;
 mod links;
+mod proof;
 mod release;
 mod version;
 mod view;
@@ -38,6 +39,10 @@ pub use links::{
     BranchLinks, LinkBranch, LinkRemoved, LinkStatus, LinkUpdated, ListLinks, ListedLink, SyncLink, SyncLinksOutcome,
     SyncedLink, UnlinkBranch,
 };
+pub use proof::{
+    ProofCommitted, ProofQuery, ProofQueryOutput, ProofRequirementCheck, ProofTarget, ProofView, QueryProofs,
+    RecordProof,
+};
 pub use release::{
     ACTIVE_REACTORS, BACKDROP_SCREEN, BRANCH_PREFIX, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, MAIN_SOURCE,
     PROJECT_PREFIX, RELEASE_HEAD, Release, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
@@ -46,4 +51,11 @@ pub use version::{ReleaseVersion, VersionError};
 pub use view::{GenesisQuery, GenesisSnapshot, GenesisView};
 
 #[cfg(feature = "bundle")]
-aethereal_bloomery_reactor::views!(aethereal_bloomery_llm::SessionView, GenesisView, BuildView, BranchView, AgentView);
+aethereal_bloomery_reactor::views!(
+    aethereal_bloomery_llm::SessionView,
+    GenesisView,
+    BuildView,
+    BranchView,
+    AgentView,
+    ProofView
+);

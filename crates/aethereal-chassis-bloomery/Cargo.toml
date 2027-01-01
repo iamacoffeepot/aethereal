@@ -51,6 +51,7 @@ aethereal-bloomery-patch = { path = "../aethereal-bloomery-patch" }
 aethereal-bloomery-pong = { path = "guests/pong" }
 aethereal-bloomery-program = { path = "../aethereal-bloomery-program" }
 aethereal-bloomery-programs = { path = "guests/programs", default-features = false }
+aethereal-bloomery-proof = { path = "../aethereal-bloomery-proof" }
 aethereal-bloomery-reactor = { path = "../aethereal-bloomery-reactor" }
 aethereal-bloomery-reactors = { path = "guests/reactors", default-features = false }
 aethereal-bloomery-sandbox = { path = "guests/sandbox" }

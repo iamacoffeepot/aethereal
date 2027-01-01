@@ -10,6 +10,8 @@ description = "What Bloomery's guests are built against, named in one manifest: 
 [dependencies]
 # The guest SDK is what Bloomery's own desk is built from. The desk itself is left out of the bundle.
 aethereal-bloomery-desk = { path = "../aethereal-chassis-bloomery/guests/desk" }
+# Prover-agnostic per-tree Proof Ledger vocabulary and fold state.
+aethereal-bloomery-proof = { path = "../aethereal-bloomery-proof" }
 # What a guest describes, moves, and enters a character with, finds and loads one with, and shows one in a screen with
 # (ICDR-0001, ICDR-0009, ICDR-0010).
 aethereal-ichor-asset = { path = "../aethereal-ichor-asset", default-features = false, features = ["bloomery"] }

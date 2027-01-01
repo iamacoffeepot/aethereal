@@ -7,7 +7,7 @@
 pub use aethereal_bloomery_views::{
     ACTIVE_REACTORS, AgentView, BACKDROP_SCREEN, BASE_LAYER, BranchView, BuildEntry, BuildQuery, BuildSnapshot,
     BuildView, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, GenesisQuery, GenesisSnapshot, GenesisView, MAIN_SOURCE,
-    RELEASE_HEAD, Release, ReleaseVersion, SABI_TOOLCHAIN, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
+    ProofView, RELEASE_HEAD, Release, ReleaseVersion, SABI_TOOLCHAIN, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
 
 use aethereal_actor::{Anywhere, BlockingTurn, Bytes, Fault, actor};
@@ -297,7 +297,9 @@ fn build_bundled_reactors(
     if let Some(bytes) = views_wasm {
         let bundle = store.write_blob(&Blob(bytes.to_vec())).map_err(|error| GenesisError::new(text!("{error}")))?;
         blobs.push(LandedBlob { reference: bundle, bytes: bytes.to_vec() });
-        for name in [SessionView::NAME, GenesisView::NAME, BuildView::NAME, BranchView::NAME, AgentView::NAME] {
+        for name in
+            [SessionView::NAME, GenesisView::NAME, BuildView::NAME, BranchView::NAME, AgentView::NAME, ProofView::NAME]
+        {
             reactors.views.insert(name, ViewRef { bundle, name });
         }
     }

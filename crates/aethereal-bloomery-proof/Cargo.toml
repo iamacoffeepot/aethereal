@@ -1,0 +1,15 @@
+[package]
+name = "aethereal-bloomery-proof"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Prover-agnostic, policy-free per-tree Proof Ledger vocabulary and fold state for Bloomery"
+
+[dependencies]
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", default-features = false }
+aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", default-features = false }
+aethereal-data = { path = "../aethereal-data" }
+
+[lints]
+workspace = true
