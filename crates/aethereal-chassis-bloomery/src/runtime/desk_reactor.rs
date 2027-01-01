@@ -2528,3 +2528,219 @@ fn agent_created_and_agent_prompted_forward_media_attachments_to_user_prompted()
         "AgentPrompted.media must travel into emitted UserPrompted.attachments"
     );
 }
+
+#[test]
+fn agent_system_prompts_share_identical_static_prefix_across_different_agents() {
+    // Catches prepending per-agent identity (`[Self: ...]`, branch, title, or card prompt) ahead of the shared static
+    // Bloomery system prompt, which busts cross-agent prompt-cache prefixes on turn 1.
+    use aethereal_bloomery_llm::AgentProfileName;
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentId, AgentModelChoice, AgentRole, AgentScope, AgentThoughtLevel,
+        agent_wire_session_id,
+    };
+
+    let programs = staged(&Blob(b"programs".to_vec()));
+    let main = Commit { tree: tree("main"), parents: Vec::new(), message: text!("genesis"), author: None };
+    let main_ref = staged(&main);
+    let release = Release {
+        version: ReleaseVersion::parse("0.1.0").unwrap_or_else(|error| panic!("a version: {error:?}")),
+        source: main_ref,
+        programs: BTreeMap::from([(
+            FixedStr::try_from(TREE_PROGRAMS_KEY).unwrap_or_else(|_| panic!("a key")),
+            programs,
+        )]),
+        screens: BTreeMap::new(),
+        reactors: staged(&ReactorSet::default()),
+    };
+    let genesis = GenesisSnapshot {
+        release: Some(staged(&release)),
+        main_source: Some(main_ref),
+        active_agents: ActiveAgentsHead::Unset,
+        desk: None,
+    };
+    let config = AgentConfig {
+        profile: AgentProfileName::parse("claude").unwrap_or_else(|error| panic!("profile: {error:?}")),
+        model: AgentModelChoice::ProviderDefault,
+        thought_level: AgentThoughtLevel::ProviderDefault,
+    };
+
+    let open_agent = |seq: u64, id: u32, role: AgentRole, title: &'static str, card: &'static str| -> SessionOpened {
+        let agent_id = AgentId::new(id);
+        let created = AgentCreated {
+            agent_id,
+            session: agent_wire_session_id(agent_id.session(1)).expect("agent session id"),
+            generation: 1,
+            branch: aethereal_bloomery_journal::HeadRef::DeskAgent(agent_id),
+            role,
+            scope: AgentScope::General,
+            title: Str::from_static(title),
+            config: config.clone(),
+            initial_prompt: None,
+            initial_media: Vec::new(),
+            system_prompt: Str::from_static(card),
+        };
+        let mut run = ReactorRun::new();
+        let _ = run.start::<DeskReactor>(entry(seq, &created));
+        let _ = run.resume(ReactorResume::Answers(vec![ViewQueryReply::Fault(text!("no such session"))]));
+        let _ = run.resume(ReactorResume::Answers(vec![answer(&genesis)]));
+        let _ = run.resume(ReactorResume::Artifacts(vec![Some(read(&release))]));
+        let _ = run.resume(ReactorResume::Artifacts(vec![Some(read(&main))]));
+        let step = run.resume(ReactorResume::Answers(vec![answer(&BranchSnapshot { heads: Vec::new() })]));
+        emitted::<SessionOpened>(step).remove(0)
+    };
+
+    let worker_a = open_agent(1, 1, AgentRole::Agent, "Physics Tuner", "Focus on spring damping.");
+    let worker_b = open_agent(2, 2, AgentRole::Agent, "Shader Artist", "Focus on bloom thresholds.");
+
+    let (prefix_a, suffix_a) = worker_a
+        .system
+        .as_str()
+        .split_once("\n[Self: path=")
+        .expect("worker_a system prompt must contain dynamic [Self: ...] suffix");
+    let (prefix_b, suffix_b) = worker_b
+        .system
+        .as_str()
+        .split_once("\n[Self: path=")
+        .expect("worker_b system prompt must contain dynamic [Self: ...] suffix");
+
+    assert_eq!(
+        prefix_a, prefix_b,
+        "two isolated agents must share a byte-for-byte identical static prefix before [Self: ...]"
+    );
+    assert!(
+        prefix_a.starts_with("You are a coding agent inside Bloomery (Aethereal)."),
+        "shared static prompt must begin at byte 0: {prefix_a}"
+    );
+    assert!(prefix_a.len() > 2_000, "shared static prefix unexpectedly short: {} bytes", prefix_a.len());
+    assert!(
+        !prefix_a.contains("branch/desk-agent-")
+            && !prefix_a.contains("Physics Tuner")
+            && !prefix_a.contains("Focus on spring damping."),
+        "shared static prefix must not contain per-agent identity or branch: {prefix_a}"
+    );
+    assert!(
+        suffix_a.contains("branch=branch/desk-agent-1")
+            && suffix_a.contains("Physics Tuner")
+            && suffix_a.contains("Focus on spring damping.")
+            && suffix_a.contains("Your feature branch is `branch/desk-agent-1`."),
+        "worker_a dynamic suffix must appear after the shared prefix: {suffix_a}"
+    );
+    assert!(
+        suffix_b.contains("branch=branch/desk-agent-2")
+            && suffix_b.contains("Shader Artist")
+            && suffix_b.contains("Focus on bloom thresholds.")
+            && suffix_b.contains("Your feature branch is `branch/desk-agent-2`."),
+        "worker_b dynamic suffix must appear after the shared prefix: {suffix_b}"
+    );
+
+    let main_a = open_agent(3, 3, AgentRole::Main, "Main Alpha", "");
+    let main_b = open_agent(4, 4, AgentRole::Main, "Main Beta", "");
+    let (main_prefix_a, main_suffix_a) = main_a
+        .system
+        .as_str()
+        .split_once("\n[Self: path=")
+        .expect("main_a system prompt must contain dynamic [Self: ...] suffix");
+    let (main_prefix_b, main_suffix_b) = main_b
+        .system
+        .as_str()
+        .split_once("\n[Self: path=")
+        .expect("main_b system prompt must contain dynamic [Self: ...] suffix");
+    assert_eq!(main_prefix_a, main_prefix_b, "Main sessions must share an identical static prefix before [Self: ...]");
+    assert!(main_prefix_a.contains("Main orchestrator tools (+3):"));
+    assert!(main_suffix_a.contains("branch=branch/desk-agent-3"));
+    assert!(main_suffix_b.contains("branch=branch/desk-agent-4"));
+}
+
+#[test]
+fn session_opened_system_prompt_lists_exact_offered_tools_without_duplicates() {
+    // Catches drift or duplicate entries (such as the old `build, build` typo) between `SessionOpened.tools` and the
+    // `Core tools (N): ...` summary line embedded in `SessionOpened.system`.
+    use aethereal_bloomery_llm::AgentProfileName;
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentId, AgentModelChoice, AgentRole, AgentScope, AgentThoughtLevel,
+        agent_wire_session_id,
+    };
+    use std::collections::BTreeSet;
+
+    let programs = staged(&Blob(b"programs".to_vec()));
+    let main = Commit { tree: tree("main"), parents: Vec::new(), message: text!("genesis"), author: None };
+    let main_ref = staged(&main);
+    let release = Release {
+        version: ReleaseVersion::parse("0.1.0").unwrap_or_else(|error| panic!("a version: {error:?}")),
+        source: main_ref,
+        programs: BTreeMap::from([(
+            FixedStr::try_from(TREE_PROGRAMS_KEY).unwrap_or_else(|_| panic!("a key")),
+            programs,
+        )]),
+        screens: BTreeMap::new(),
+        reactors: staged(&ReactorSet::default()),
+    };
+    let genesis = GenesisSnapshot {
+        release: Some(staged(&release)),
+        main_source: Some(main_ref),
+        active_agents: ActiveAgentsHead::Unset,
+        desk: None,
+    };
+    let config = AgentConfig {
+        profile: AgentProfileName::parse("claude").unwrap_or_else(|error| panic!("profile: {error:?}")),
+        model: AgentModelChoice::ProviderDefault,
+        thought_level: AgentThoughtLevel::ProviderDefault,
+    };
+
+    let open_role = |seq: u64, id: u32, role: AgentRole| -> SessionOpened {
+        let agent_id = AgentId::new(id);
+        let created = AgentCreated {
+            agent_id,
+            session: agent_wire_session_id(agent_id.session(1)).expect("agent session id"),
+            generation: 1,
+            branch: aethereal_bloomery_journal::HeadRef::DeskAgent(agent_id),
+            role,
+            scope: AgentScope::General,
+            title: Str::from_static("Tool Check"),
+            config: config.clone(),
+            initial_prompt: None,
+            initial_media: Vec::new(),
+            system_prompt: Str::empty(),
+        };
+        let mut run = ReactorRun::new();
+        let _ = run.start::<DeskReactor>(entry(seq, &created));
+        let _ = run.resume(ReactorResume::Answers(vec![ViewQueryReply::Fault(text!("no such session"))]));
+        let _ = run.resume(ReactorResume::Answers(vec![answer(&genesis)]));
+        let _ = run.resume(ReactorResume::Artifacts(vec![Some(read(&release))]));
+        let _ = run.resume(ReactorResume::Artifacts(vec![Some(read(&main))]));
+        let step = run.resume(ReactorResume::Answers(vec![answer(&BranchSnapshot { heads: Vec::new() })]));
+        emitted::<SessionOpened>(step).remove(0)
+    };
+
+    for (label, opened) in [("Agent", open_role(1, 10, AgentRole::Agent)), ("Main", open_role(2, 11, AgentRole::Main))]
+    {
+        let sys = opened.system.as_str();
+        let expected_names: Vec<&str> = opened.tools.iter().map(|offer| offer.tool_name.as_str()).collect();
+        let expected_header = format!("Core tools ({}): ", expected_names.len());
+        let line = sys
+            .lines()
+            .find(|line| line.starts_with("Core tools ("))
+            .unwrap_or_else(|| panic!("{label} session missing `Core tools (...)` line: {sys}"));
+        let rest = line.strip_prefix(&expected_header).and_then(|s| s.strip_suffix('.')).unwrap_or_else(|| {
+            panic!("{label} session had mismatched tools header `{line}` (expected `{expected_header}...`)")
+        });
+
+        let listed: Vec<&str> = rest
+            .split(", ")
+            .map(|token| {
+                token
+                    .strip_prefix('`')
+                    .and_then(|s| s.strip_suffix('`'))
+                    .unwrap_or_else(|| panic!("{label} tool entry not backtick-quoted: `{token}`"))
+            })
+            .collect();
+
+        let unique: BTreeSet<&str> = listed.iter().copied().collect();
+        assert_eq!(unique.len(), listed.len(), "{label} Core tools line contains duplicate tool names: {line}");
+        assert_eq!(listed, expected_names, "{label} Core tools line must match SessionOpened.tools 1-to-1");
+        assert!(
+            sys.find("Core tools (").expect("tools line") < sys.find("\n[Self: path=").expect("[Self: path= suffix"),
+            "{label} Core tools line must sit inside the shared static prefix before [Self: ...]"
+        );
+    }
+}

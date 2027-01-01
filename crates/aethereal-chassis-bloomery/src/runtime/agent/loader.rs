@@ -11,7 +11,7 @@ use aethereal_bloomery_agent::{
     AgentManifest, AgentManifestError, AgentSet, declared_offers_tooling, read_agent_manifest,
 };
 use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_data::{Bound, Budget, FixedStr, Kind, KindName, Plain, from_bytes};
+use aethereal_data::{Bound, Budget, Digest, FixedStr, Key, Kind, KindName, Plain, from_bytes};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum decode budget for journal entries and [`AgentSet`], and minimum budget per agent bundle.
@@ -69,6 +69,16 @@ pub enum AgentPublishing {
     Underway,
 }
 
+/// Deduplication key for one failed `ACTIVE_AGENTS` bundle validation or publish alert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[kind(name = "bloomery.agent_bridge.failed_agent_bundle")]
+pub struct FailedAgentBundle {
+    pub key: FixedStr<64>,
+    pub module_digest: Digest,
+}
+
+impl Key for FailedAgentBundle {}
+
 /// Tracks journal scanning and safe `Library::PublishBytes` publishing for `ACTIVE_AGENTS` (`agents/active`).
 #[derive(Bound)]
 #[kind(name = "bloomery.agent_bridge.bundle_loader")]
@@ -80,6 +90,7 @@ pub struct AgentBundleLoader {
     pub pending_bundles: Vec<LoadedAgentBundle>,
     pub unpublished_modules: Vec<UnpublishedAgentModule>,
     pub published_modules: BTreeMap<FixedStr<64>, Ref<Blob>>,
+    pub reported_failed_bundles: BTreeSet<FailedAgentBundle>,
     pub publishing: AgentPublishing,
     pub deployed_agents: Vec<DeployedAgent>,
 }
@@ -94,6 +105,7 @@ impl Default for AgentBundleLoader {
             pending_bundles: Vec::new(),
             unpublished_modules: Vec::new(),
             published_modules: BTreeMap::new(),
+            reported_failed_bundles: BTreeSet::new(),
             publishing: AgentPublishing::Idle,
             deployed_agents: Vec::new(),
         }
@@ -163,6 +175,11 @@ impl AgentBundleLoader {
     /// Records that `module` for `key` was accepted by `Library::PublishBytes`.
     pub fn mark_published(&mut self, key: FixedStr<64>, module: Ref<Blob>) {
         self.published_modules.insert(key, module);
+    }
+
+    /// Records `(key, module.digest())` as reported and returns `true` only the first time this failed bundle is seen.
+    pub fn record_bundle_failure_alert(&mut self, key: FixedStr<64>, module: Ref<Blob>) -> bool {
+        self.reported_failed_bundles.insert(FailedAgentBundle { key, module_digest: module.digest() })
     }
 
     /// Sorts pending modules deterministically so each module publishes in its own `Library::PublishBytes` group.

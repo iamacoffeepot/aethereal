@@ -33,10 +33,10 @@ use aethereal_bloomery_acp::{
 use aethereal_bloomery_agent::{
     ACTIVE_AGENTS, AgentActor, AgentBus, AgentBusEvent, AgentControl, AgentEvent, AgentLifetime, AgentMail, AgentSet,
     AgentStatus, AutoTriagePolicy, BroadcastEvent, CodeSource, DataLinkPatch, DeliverControl, DeliverIdentity,
-    DeliverMail, DeliverTimer, DeliverTurnDone, HumanInbox, InboxEntryId, InitialPrompt, MAX_AGENT_TOOLS_PER_AGENT,
-    Patch, PatchId, PatchPreviewWasm, PatchReviewCard, PromptRequest, SessionScope, SpawnAgentSpec,
-    SubscribeColonyBridge, TimerToken, TurnDone, TurnOutcome, colony_human_path, declared_offers_tooling,
-    is_human_actor_path, logical_actor_path, read_agent_manifest,
+    DeliverMail, DeliverTimer, DeliverTurnDone, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, InitialPrompt,
+    MAX_AGENT_TOOLS_PER_AGENT, Patch, PatchId, PatchPreviewWasm, PatchReviewCard, PromptRequest, SessionScope,
+    SpawnAgentSpec, SubscribeColonyBridge, TimerToken, TurnDone, TurnOutcome, colony_human_path,
+    declared_offers_tooling, is_human_actor_path, logical_actor_path, read_agent_manifest,
 };
 use aethereal_bloomery_agents::{
     HumanActor, HumanMailbox, MarkHumanInboxRead, ReadHumanActorInbox, RecordCircuitBreaker, RecordCompileError,
@@ -616,14 +616,94 @@ impl AgentBridge {
         self.request_human_inbox_refresh(turn)
     }
 
+    /// Returns the live `HumanActor` inbox projection, surfacing any queued system alerts immediately when `HumanActor`
+    /// has not yet booted (for example when `ACTIVE_AGENTS` itself contains an invalid bundle).
+    fn effective_inbox(&self) -> HumanInbox {
+        let mut inbox = self.projected_inbox.clone();
+        if matches!(self.live_human, LiveHumanActor::Live { .. }) || self.pending_human_notices.is_empty() {
+            return inbox;
+        }
+        let mut next_id = inbox.entries.iter().map(|entry| entry.id.raw()).max().unwrap_or(0);
+        for notice in &self.pending_human_notices {
+            match notice {
+                PendingHumanNotice::CompileError(msg) => {
+                    next_id = next_id.saturating_add(1);
+                    inbox.push(InboxEntry {
+                        id: InboxEntryId::new(next_id),
+                        kind: InboxEntryKind::CompileError,
+                        sender: msg.sender.clone(),
+                        title: text!("Compile error in {}", msg.file_path),
+                        body: text!("{}: {}", msg.branch, msg.diagnostic),
+                        attachments: Vec::new(),
+                        created_at_millis: msg.occurred_at_millis,
+                        read: false,
+                        resolved: false,
+                    });
+                }
+                PendingHumanNotice::CircuitBreaker(msg) => {
+                    next_id = next_id.saturating_add(1);
+                    inbox.push(InboxEntry {
+                        id: InboxEntryId::new(next_id),
+                        kind: InboxEntryKind::CircuitBreaker,
+                        sender: msg.sender.clone(),
+                        title: text!("Circuit breaker after {} turns", msg.autonomous_turns),
+                        body: msg.reason.clone(),
+                        attachments: Vec::new(),
+                        created_at_millis: msg.occurred_at_millis,
+                        read: false,
+                        resolved: false,
+                    });
+                }
+                PendingHumanNotice::PatchEntry(_)
+                | PendingHumanNotice::MarkRead(_)
+                | PendingHumanNotice::ResolveEntry(_)
+                | PendingHumanNotice::ResolvePatch(_)
+                | PendingHumanNotice::SetAutoTriage(_) => {}
+            }
+        }
+        inbox
+    }
+
     fn deliver_human_notice(&mut self, notice: PendingHumanNotice, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let LiveHumanActor::Live { mailbox, .. } = self.live_human {
             self.deliver_human_notice_to_mailbox(mailbox, notice, turn)?;
             self.request_human_inbox_refresh(turn)?;
         } else {
             self.pending_human_notices.push(notice);
+            self.publish_colony_snapshot(turn)?;
         }
         Ok(())
+    }
+
+    /// Surfaces a deduplicated visible `HumanInbox` alert whenever an `ACTIVE_AGENTS` bundle fails validation or
+    /// publishing, so broken agent bundles are never silent in Desk/Inbox.
+    fn report_invalid_agent_bundle(
+        &mut self,
+        key: FixedStr<64>,
+        module: Ref<Blob>,
+        reason: Str,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if !self.loader.record_bundle_failure_alert(key, module) {
+            return Ok(());
+        }
+        let sender = self.roster.supervisor().clone();
+        let branch = HeadRef::EngineDeployed;
+        let file_path = text!("ACTIVE_AGENTS bundle `{key}`");
+        let diagnostic = text!(
+            "Failed to load agent bundle `{key}` ({reason}). Agents in this bundle are unavailable and will not expose session-local tools (`set_code_source`, `send_patch`) until a valid bundle is published to `{}`.",
+            ACTIVE_AGENTS.symbol(),
+        );
+        self.deliver_human_notice(
+            PendingHumanNotice::CompileError(RecordCompileError {
+                sender,
+                branch,
+                file_path,
+                diagnostic,
+                occurred_at_millis: Self::now_millis(turn),
+            }),
+            turn,
+        )
     }
 
     fn deliver_human_notice_to_mailbox(
@@ -856,7 +936,7 @@ impl AgentBridge {
             revision: self.colony_revision,
             agents,
             selected: self.roster.selected(),
-            inbox: self.projected_inbox.clone(),
+            inbox: self.effective_inbox(),
             patches: self.patches.clone(),
             deployed_agents,
             circuit_breaker_hops: self.circuit_breaker.consecutive_hops(),
@@ -2081,7 +2161,7 @@ impl AgentBridge {
             turn.to(mailbox).ask(&ReadHumanActorInbox, &ReadingHumanInbox)?;
             return Ok(Reply::Later(later));
         }
-        Ok(Reply::Now(self.projected_inbox.clone()))
+        Ok(Reply::Now(self.effective_inbox()))
     }
 
     /// Answers the effective `codeBranch` inheritance and monotonic promotion target for `query.agent_id`.
@@ -2117,7 +2197,7 @@ impl AgentBridge {
             human_code_source: self.human_code_source.clone(),
             agents: self.roster.iter().cloned().collect(),
             selected: SelectedAgent::from_option(self.roster.selected()),
-            inbox: self.projected_inbox.clone(),
+            inbox: self.effective_inbox(),
             deployed_agents: self.loader.deployed_agents.clone(),
             published_bundle_keys: self.loader.published_modules.keys().copied().collect(),
             circuit_breaker_hops: self.circuit_breaker.consecutive_hops(),
@@ -2395,38 +2475,66 @@ impl AgentBridge {
                     return Ok(());
                 }
                 self.loader.pending_bundles_remaining = self.loader.pending_bundles_remaining.saturating_sub(1);
-                if let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered {
-                    let raw = turn.read(&payload);
-                    let budget_bytes = raw.len().saturating_mul(4).max(AGENT_JOURNAL_DECODE_BUDGET_BYTES);
-                    let mut budget = Budget::new(budget_bytes);
-                    let wasm = match from_bytes::<Blob>(raw, &mut budget) {
-                        Ok(Blob(bytes)) => bytes,
-                        Err(_) => raw.to_vec(),
-                    };
-                    match read_agent_manifest(&wasm) {
-                        Ok(manifest) => {
-                            let mut agents = Vec::with_capacity(manifest.agents.len());
-                            for entry in manifest.agents {
-                                let offers_tooling = declared_offers_tooling(&wasm, &entry.actor_kind).unwrap_or(false);
-                                agents.push(DeployedAgent { bundle_key: key, module, manifest: entry, offers_tooling });
+                match answered {
+                    Answered::Yes(ArtifactRead::Found { payload, .. }) => {
+                        let raw = turn.read(&payload);
+                        let budget_bytes = raw.len().saturating_mul(4).max(AGENT_JOURNAL_DECODE_BUDGET_BYTES);
+                        let mut budget = Budget::new(budget_bytes);
+                        let wasm = match from_bytes::<Blob>(raw, &mut budget) {
+                            Ok(Blob(bytes)) => bytes,
+                            Err(_) => raw.to_vec(),
+                        };
+                        match read_agent_manifest(&wasm) {
+                            Ok(manifest) => {
+                                let mut agents = Vec::with_capacity(manifest.agents.len());
+                                for entry in manifest.agents {
+                                    let offers_tooling =
+                                        declared_offers_tooling(&wasm, &entry.actor_kind).unwrap_or(false);
+                                    agents.push(DeployedAgent {
+                                        bundle_key: key,
+                                        module,
+                                        manifest: entry,
+                                        offers_tooling,
+                                    });
+                                }
+                                self.loader.pending_bundles.push(LoadedAgentBundle { key, module, agents });
+                                if self.loader.published_modules.get(&key) != Some(&module)
+                                    && let Ok(blob) = turn.put(wasm)
+                                {
+                                    self.loader.unpublished_modules.push(UnpublishedAgentModule {
+                                        key,
+                                        module,
+                                        wasm: blob,
+                                    });
+                                }
                             }
-                            self.loader.pending_bundles.push(LoadedAgentBundle { key, module, agents });
-                            if self.loader.published_modules.get(&key) != Some(&module)
-                                && let Ok(blob) = turn.put(wasm)
-                            {
-                                self.loader.unpublished_modules.push(UnpublishedAgentModule {
+                            Err(error) => {
+                                turn.log(
+                                    Level::Warn,
+                                    format_args!("skipping invalid agent bundle `{key}` in ACTIVE_AGENTS: {error}"),
+                                );
+                                self.report_invalid_agent_bundle(
                                     key,
                                     module,
-                                    wasm: blob,
-                                });
+                                    text!("manifest validation failed: {error}"),
+                                    turn,
+                                )?;
                             }
                         }
-                        Err(error) => {
-                            turn.log(
-                                Level::Warn,
-                                format_args!("skipping invalid agent bundle `{key}` in ACTIVE_AGENTS: {error}"),
-                            );
-                        }
+                    }
+                    other => {
+                        let reason = match other {
+                            Answered::Yes(ArtifactRead::Missing) => Str::from_static("artifact missing from journal"),
+                            Answered::Yes(ArtifactRead::Corrupt) => Str::from_static("artifact corrupt in journal"),
+                            Answered::Yes(ArtifactRead::Failed) => Str::from_static("journal failed to read artifact"),
+                            Answered::Yes(ArtifactRead::Found { .. }) => Str::empty(),
+                            Answered::No(unheard) => text!("journal read unheard: {unheard:?}"),
+                        };
+                        turn.log(
+                            Level::Warn,
+                            format_args!("skipping unreadable agent bundle `{key}` in ACTIVE_AGENTS: {reason}"),
+                        );
+                        self.report_invalid_agent_bundle(key, module, reason, turn)?;
                     }
                 }
                 if self.loader.pending_bundles_remaining == 0 {
@@ -2448,7 +2556,22 @@ impl AgentBridge {
             OpeningAgentLibrary::PublishActiveAgents => {
                 if !matches!(answered, Answered::Yes(Defaulted::Taken { .. })) {
                     self.loader.publishing = AgentPublishing::Idle;
-                    self.loader.unpublished_modules.clear();
+                    let failed = core::mem::take(&mut self.loader.unpublished_modules);
+                    for item in failed {
+                        turn.log(
+                            Level::Warn,
+                            format_args!(
+                                "agent bundle `{}` was not published because Library failed to open: {answered:?}",
+                                item.key,
+                            ),
+                        );
+                        self.report_invalid_agent_bundle(
+                            item.key,
+                            item.module,
+                            text!("Library failed to open: {answered:?}"),
+                            turn,
+                        )?;
+                    }
                     return Ok(());
                 }
                 self.publish_next_agent_module(turn)
@@ -2498,6 +2621,7 @@ impl AgentBridge {
             self.publish_colony_snapshot(turn)?;
         } else {
             turn.log(Level::Warn, format_args!("agent bundle `{key}` was not published: {answered:?}"));
+            self.report_invalid_agent_bundle(key, module, text!("Library::PublishBytes failed: {answered:?}"), turn)?;
         }
         self.publish_next_agent_module(turn)
     }
