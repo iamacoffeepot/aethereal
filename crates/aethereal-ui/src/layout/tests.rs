@@ -106,3 +106,90 @@ fn the_ui_scale_multiplies_every_length() {
     assert_eq!(laid[2].rect, rect(10.0, 10.0, 60.0, 40.0));
     assert_eq!(laid[3].rect, rect(90.0, 10.0, 60.0, 40.0));
 }
+
+#[test]
+fn an_auto_column_with_max_width_wraps_text_and_grows_tall_enough_for_every_line() {
+    // Catches an auto-width flex container with `max_width` offering its wider parent's width to its children, which
+    // either overflows `align_items: Center` children past the box or keeps the single-line height under `Stretch`.
+    use crate::style::Alignment;
+    use crate::widgets::{Flow, Text};
+    use aethereal_data::Str;
+    use aethereal_render::font::Font as FontFile;
+    use aethereal_render::text::{Face, Font};
+
+    const SANS: &[u8] = include_bytes!("../../../aethereal-render/fonts/IBMPlexSans-Regular.ttf");
+
+    let Ok(font) = FontFile::read(SANS) else {
+        panic!("the renderer's proportional font reads");
+    };
+    let mut known = Fonts::default();
+    known.read(Face::regular(Font::Sans), font.metrics().clone(), Vec::new());
+
+    let lay_out_card = |text: &'static str, align_items: Alignment| {
+        let copy = Node::new(
+            Segment::Place(0),
+            Text::new(Str::from_static(text)),
+            Style { font: Font::Sans, font_size: 12.0, text_flow: Flow::BreakWord, ..Style::default() },
+            Vec::new(),
+        );
+        let card = Node::new(
+            Segment::Place(0),
+            Column,
+            Style {
+                align_items,
+                padding: Edges::all(Space::Pixels(10.0)),
+                max_width: Length::Pixels(200.0),
+                ..Style::default()
+            },
+            vec![copy],
+        );
+        let root = Node::new(
+            Segment::Place(0),
+            Column,
+            Style { align_items: Alignment::Center, ..Style::default() },
+            vec![card],
+        );
+        let tree = Tree::new(root);
+        let mut shape = Shape::default();
+        let Ok(flattened) = tree.flat(&mut shape) else {
+            panic!("the tree lays out");
+        };
+        let mut texts = Texts::default();
+        let mut measuring = known.measuring(&mut texts, 1.0);
+
+        Layouts::default()
+            .lay_out(&flattened, &[], &mut measuring, (Vec2::new(800.0, 400.0), 1.0), (1, 1))
+            .boxes
+            .clone()
+    };
+
+    let short = lay_out_card("Baking…", Alignment::Stretch);
+    let single_line = short[2].rect.height();
+    assert!(short[1].rect.width() < 120.0, "short notice hugs its text: {:?}", short[1].rect);
+
+    let long = "assets/characters/long_unbroken_name/form.bin: schema mismatch between stored layout and current reader, rebuild from source.";
+    for align_items in [Alignment::Stretch, Alignment::Center] {
+        let laid = lay_out_card(long, align_items);
+        let card = laid[1];
+        let text = laid[2];
+        assert!(card.rect.width() <= 200.5, "{align_items:?}: card exceeded max_width: {:?}", card.rect);
+        assert!(
+            text.rect.min.x >= card.content.min.x - 0.5 && text.rect.max.x <= card.content.max.x + 0.5,
+            "{align_items:?}: text {:?} overflowed card content {:?}",
+            text.rect,
+            card.content
+        );
+        assert!(
+            text.rect.height() >= single_line * 3.0,
+            "{align_items:?}: text height {} did not grow for wrapped lines (single line {})",
+            text.rect.height(),
+            single_line
+        );
+        assert!(
+            text.rect.max.y <= card.content.max.y + 0.5,
+            "{align_items:?}: text {:?} overflowed card vertically {:?}",
+            text.rect,
+            card.content
+        );
+    }
+}
