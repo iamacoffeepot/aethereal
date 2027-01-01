@@ -1,20 +1,29 @@
-//! `recent_stalls` on the native host: verifies multi-hop causal chain capture, exact actor paths and mail kind
-//! names, `order: Slowest` ranking, `detail: Summary` vs `Full`, and `most` / `min_millis` filtering via `Call`.
+//! `recent_stalls` over a bare engine whose turns take as long as the test says: verifies multi-hop causal chain
+//! capture, exact actor paths and mail kind names, `order: Slowest` ranking, `detail: Summary` vs `Full`, and `most` /
+//! `min_millis` filtering via `Call`.
 
 use aethereal_actor::{Answered, Fault, ProtocolRef, Turn, actor, path};
-use aethereal_chassis_headless::Headless;
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_substrate::Host;
-use aethereal_substrate::harness::{Harness, Steps, Unheard};
+use aethereal_substrate::Engine;
+use aethereal_substrate::harness::{Bench, Harness, Steps, Unheard};
 use aethereal_tools::{
     Call, Called, Caller, ReadRecentStalls, RecentStallsReport, RecentStallsTool, RecentStallsToolConfig, StallDetail,
     StallOrder, Tool, Tooling,
 };
-use std::thread;
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 /// The most bytes reading an answer takes.
 const WALK_BYTES: usize = 1 << 20;
+
+/// How long `Relay`'s turn is measured to take: a stall, and not the slowest.
+const RELAY_TURN: Duration = Duration::from_millis(1);
+
+/// How long `Worker`'s turn is measured to take: the slowest.
+const WORKER_TURN: Duration = Duration::from_millis(3);
+
+/// A `min_millis` that `Worker`'s turn reaches and `Relay`'s does not.
+const BETWEEN_MILLIS: u32 = 2;
 
 /// Kickoff message sent to `Relay` to start a two-hop causal chain.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -30,7 +39,7 @@ struct Work {
     payload: Str,
 }
 
-/// Worker actor at the end of the causal chain that intentionally takes >2ms so `order: Slowest` ranks it first.
+/// Worker actor at the end of the causal chain.
 #[derive(Debug, Default, Plain)]
 #[kind(name = "aether.test.stalls.worker")]
 struct Worker {
@@ -45,8 +54,6 @@ impl Worker {
 
     #[tell]
     fn work(&mut self, Work { payload }: Work) -> Result<(), Fault> {
-        #[allow(clippy::disallowed_methods, reason = "test simulates a slow sync turn to exercise stall ranking")]
-        thread::sleep(Duration::from_millis(3));
         self.handled += u32::try_from(payload.len()).unwrap_or(0);
 
         Ok(())
@@ -73,7 +80,7 @@ impl Relay {
 }
 
 fn call_recent_stalls(
-    harness: &mut Harness<Headless>,
+    harness: &mut Harness<Bench>,
     worker: ProtocolRef<Tooling>,
     read: &ReadRecentStalls,
 ) -> Result<RecentStallsReport, Unheard> {
@@ -100,7 +107,9 @@ fn recent_stalls_tool_captures_causal_chain_with_actor_paths_and_mail_kind_names
     // Catches `RecentStallsTool` failing to read `turn.recent_stalls()`, missing ADR-0012 causal linkage across
     // multi-hop turns, missing `Declared::kind_name` resolution, wrong `Slowest` ordering, or ignoring `detail` /
     // `most` / `min_millis` flags.
-    let mut harness = Harness::of(Headless::program())?;
+
+    // The engine fuses no hops, so `Relay`'s turn and `Worker`'s run in a step each, whose turn length the test states.
+    let mut harness = Harness::bare(Engine::new(NonZeroUsize::MIN, 1 << 16, 1 << 20, 1 << 20, 0).ready())?;
     harness.add_root::<Worker>(&(), Worker::default())?;
     harness.add_root::<Relay>(&(), Relay)?;
     harness.add_root::<RecentStallsTool>(&(), RecentStallsToolConfig)?;
@@ -110,6 +119,12 @@ fn recent_stalls_tool_captures_causal_chain_with_actor_paths_and_mail_kind_names
     let tool = RecentStallsTool::worker(harness.root::<RecentStallsTool>());
     let relay = harness.root::<Relay>();
     harness.tell(relay, &Kick { note: text!("heavy-license-payload") })?;
+
+    harness.set_turn_length(RELAY_TURN);
+    harness.step();
+    harness.set_turn_length(WORKER_TURN);
+    harness.step();
+    harness.set_turn_length(Duration::ZERO);
     harness.settle();
 
     let summary = call_recent_stalls(
@@ -144,6 +159,7 @@ fn recent_stalls_tool_captures_causal_chain_with_actor_paths_and_mail_kind_names
     assert_eq!(work_stall.hot_turn.mail_kind, "aether.test.stalls.work");
     assert_eq!(work_stall.hot_turn.from, relay_path);
     assert!(work_stall.hot_turn.payload_bytes > 0);
+    assert_eq!(Duration::from_nanos(work_stall.hot_turn.duration_nanos), WORKER_TURN);
     assert!(work_stall.root_count >= 1);
 
     let chain_kinds: Vec<&str> = work_stall.causal_chain.iter().map(|hop| hop.mail_kind.as_str()).collect();
@@ -158,7 +174,12 @@ fn recent_stalls_tool_captures_causal_chain_with_actor_paths_and_mail_kind_names
     let filtered = call_recent_stalls(
         &mut harness,
         tool,
-        &ReadRecentStalls { order: Some(StallOrder::Slowest), detail: None, most: None, min_millis: Some(2) },
+        &ReadRecentStalls {
+            order: Some(StallOrder::Slowest),
+            detail: None,
+            most: None,
+            min_millis: Some(BETWEEN_MILLIS),
+        },
     )?;
     assert_eq!(filtered.stalls.len(), 1);
     assert_eq!(filtered.stalls[0].hot_turn.actor, worker_path);
