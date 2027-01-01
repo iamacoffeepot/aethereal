@@ -5,17 +5,17 @@ mod shelves;
 
 use crate::jobs::{
     Counted, Counting, Deliver, Delivered, Delivering, Issue, Issued, Issuing, Recall, Recalled, Recalling, Recount,
-    Shelve, Shelved, Shelving, Source, Stock, Stocked, Stocking,
+    Shelve, Shelved, Shelving, Stock, Stocked, Stocking,
 };
 use crate::record::{ENTRIES_BUDGET_BYTES, NAMES_BUDGET_BYTES, Names, Recorded};
 use crate::{
-    Binary, CheckIn, CheckInDropped, CheckedIn, Held, Hold, Launch, LaunchCopy, Launched, ListStored, Pin, Pinned,
-    Place, Placed, StoreConfig, StoreName, Stored, StoredBinary, Unpin, module_file,
+    Binary, CheckIn, CheckedIn, Held, Hold, Launch, LaunchCopy, Launched, ListStored, Pin, Pinned, Place, Placed,
+    StoreConfig, StoreName, Stored, StoredBinary, Unpin, module_file,
 };
 use aethereal_actor::Held as Debt;
 use aethereal_actor::{Answered, Beginning, Ended, ErasedActorRef, Fault, Later, Level, Turn, actor};
 use aethereal_data::Digest;
-use aethereal_data::{Bound, Budget, FilePath, Plain, from_bytes};
+use aethereal_data::{Bound, Budget, FilePath, Plain, Str, from_bytes};
 use launches::Launches;
 use shelves::{Admitted, Launchable, Shelves};
 use std::collections::{BTreeSet, VecDeque};
@@ -23,9 +23,9 @@ use std::mem;
 
 /// The store: keeps binaries checked in from a path on the host's machine, each named by the BLAKE3 hash of its bytes,
 /// under names that move to the latest build, pruned to a byte budget (ADR-0039). An actor asks it at its typed path,
-/// `path::<Store>(())`: [`CheckIn`], [`CheckInDropped`], [`ListStored`], [`Pin`], [`Unpin`], [`Hold`], [`Launch`], and
-/// [`Place`] (ADR-0040). Its bytes are never given back; a launch copy of an entry is, to run, and copies of entries
-/// are placed in a launch's `Code`, each removed when its asker ends.
+/// `path::<Store>(())`: [`CheckIn`], [`ListStored`], [`Pin`], [`Unpin`], [`Hold`], [`Launch`], and [`Place`]
+/// (ADR-0040). Its bytes are never given back; a launch copy of an entry is, to run, and copies of entries are placed
+/// in a launch's `Code`, each removed when its asker ends.
 ///
 /// It reads its index from its host's stockroom as it begins, holding what it is asked until it has. It runs one job
 /// of its stockroom at a time, so a removal is done before a later copy of the same bytes, and writes land in the
@@ -55,7 +55,7 @@ enum Stage {
 /// A request the store holds, with what it asked.
 #[derive(Bound)]
 enum Ask {
-    CheckIn { debt: Debt<CheckedIn>, from: Source, name: StoreName },
+    CheckIn { debt: Debt<CheckedIn>, path: Str, name: StoreName },
     List { debt: Debt<Stored>, list: ListStored },
     Pin { debt: Debt<Pinned>, binary: Binary },
     Unpin { debt: Debt<Pinned>, binary: Binary },
@@ -67,8 +67,8 @@ enum Ask {
 /// A job of the stockroom waiting for the lane.
 #[derive(Bound)]
 enum Waiting {
-    /// A check-in to `name` of the file `from` names, waiting for its copy.
-    CheckIn { debt: Debt<CheckedIn>, from: Source, name: StoreName },
+    /// A check-in to `name` of the file at `path`, waiting for its copy.
+    CheckIn { debt: Debt<CheckedIn>, path: Str, name: StoreName },
     /// The launch numbered `launch` of the entry `hash`, held already, waiting for its launch copy `copy` and its
     /// `Code`.
     Launch { debt: Debt<Launched>, hash: Digest, copy: LaunchCopy, launch: u64 },
@@ -142,7 +142,7 @@ impl Open {
     /// Answers `ask`, or queues it for the lane when it is a check-in.
     fn take(&mut self, ask: Ask, turn: &mut Turn<'_, Store>) -> Result<(), Fault> {
         match ask {
-            Ask::CheckIn { debt, from, name } => self.queue.push_back(Waiting::CheckIn { debt, from, name }),
+            Ask::CheckIn { debt, path, name } => self.queue.push_back(Waiting::CheckIn { debt, path, name }),
             Ask::List { debt, list } => turn.answer(debt, &self.shelves.stored(list))?,
             Ask::Pin { debt, binary } => self.pin(debt, &binary, true, turn)?,
             Ask::Unpin { debt, binary } => self.pin(debt, &binary, false, turn)?,
@@ -274,8 +274,8 @@ impl Open {
             return Ok(());
         };
         let lane = match waiting {
-            Waiting::CheckIn { debt, from, name } => {
-                turn.run(&Stock { from, most_file_bytes: config.most_file_bytes }, &Stocking)?;
+            Waiting::CheckIn { debt, path, name } => {
+                turn.run(&Stock { path, most_file_bytes: config.most_file_bytes }, &Stocking)?;
                 Lane::Stocking { debt, name }
             }
             Waiting::Launch { debt, hash, copy, launch } => {
@@ -424,20 +424,7 @@ impl Store {
     fn check_in(&mut self, check_in: CheckIn, turn: &mut Turn<'_, Self>) -> Result<Later<CheckedIn>, Fault> {
         let (debt, later) = turn.hold();
         let CheckIn { path, name } = check_in;
-        self.take(Ask::CheckIn { debt, from: Source::Path(path), name }, turn)?;
-
-        Ok(later)
-    }
-
-    #[request]
-    fn check_in_dropped(
-        &mut self,
-        check_in: CheckInDropped,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Later<CheckedIn>, Fault> {
-        let (debt, later) = turn.hold();
-        let CheckInDropped { session, file, name } = check_in;
-        self.take(Ask::CheckIn { debt, from: Source::Dropped { session, file }, name }, turn)?;
+        self.take(Ask::CheckIn { debt, path, name }, turn)?;
 
         Ok(later)
     }

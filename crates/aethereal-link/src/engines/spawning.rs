@@ -1,20 +1,21 @@
 //! What `Engines` is asked of the engines it spawns and terminates, and how it keeps each spawn (ADR-0040).
 
 use super::{Came, Engine, Engines, Linked, Minting, Port, Runs, Spawned, SpawnedConfig, Standing, Waiting};
+use crate::Token;
 use crate::engines::ExitedEngine;
 use crate::engines::tokens::Purpose;
-use crate::{Token, Trust};
 use aethereal_actor::Spawn as _;
 use aethereal_actor::{ActorRef, Draw, Fault, Held, Later, Level, Turn};
 use aethereal_data::{ActorId, Bound, Plain, Str};
 use aethereal_process::{ExitStatus, Exited, Stop};
 use aethereal_store::Binary;
 use aethereal_tcp::Shut;
-use aethereal_tools::{Caller, Done, ToolSpec};
+use aethereal_tools::{Done, ToolSpec};
 use core::mem;
 
-/// What the agent asks of the hub's `spawn_engine`: an engine from the store, `binary`, started with `args`, then the
-/// link's own arguments. It names no one, as who asked is the tool's caller, which [`SpawnFor`] carries.
+/// What the agent asks of the hub's `spawn_engine`, and the tools of `Engines`, at `path::<Engines>(())`: an engine
+/// from the store, `binary`, started with `args`, then the link's own arguments, answered with [`Spawn`] once the
+/// engine has linked, or what came of it before.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.spawn_engine")]
 pub struct SpawnEngine {
@@ -26,17 +27,7 @@ pub struct SpawnEngine {
     pub args: Option<Vec<Str>>,
 }
 
-/// Asks `Engines`, at `path::<Engines>(())`, to spawn the engine `spawn` names, for `by`: answered with [`Spawn`]
-/// once the engine has linked, or what came of it before. The engine is trusted only when `by` is the owner
-/// (ADR-0057).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.link.spawn_for")]
-pub struct SpawnFor {
-    pub spawn: SpawnEngine,
-    pub by: Caller,
-}
-
-/// What came of a [`SpawnFor`].
+/// What came of a [`SpawnEngine`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.spawn")]
 pub enum Spawn {
@@ -59,8 +50,7 @@ pub enum Spawn {
 #[tool(
     output = Done,
     doc = "Terminates an engine. A spawned engine's process is stopped, and an engine started by hand has \
-           its link shut, so it ends. Refused if no engine of that id is linked, or when a session did not start \
-           it.",
+           its link shut, so it ends. Refused if no engine of that id is linked.",
 )]
 pub struct TerminateEngine {
     /// The engine to terminate, by its id.
@@ -89,14 +79,12 @@ enum Request {
 }
 
 /// One spawn `Engines` keeps while its [`Spawned`] lives: the actor, the binary it was asked for, the token its engine
-/// links with, which `Engines` takes once the spawn says the build it runs, and lets go of as it ends, who asked for
-/// it, and its request.
+/// links with, which `Engines` takes once the spawn says the build it runs, and lets go of as it ends, and its request.
 #[derive(Bound)]
 pub(super) struct Spawning {
     pub(super) spawned: ActorRef<Spawned>,
     pub(super) binary: Binary,
     token: Token,
-    by: Caller,
     request: Request,
 }
 
@@ -113,13 +101,13 @@ enum Terminating {
 impl Engines {
     /// Holds the request, and draws its engine's token from the host's randomness.
     #[allow(clippy::unused_self, reason = "a handler's body, it takes and answers what its handler does")]
-    pub(super) fn handle_spawn_for(
+    pub(super) fn handle_spawn_engine(
         &mut self,
-        asked: SpawnFor,
+        spawn: SpawnEngine,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Later<Spawn>, Fault> {
         let (held, later) = turn.hold();
-        turn.run(&Draw, &Minting::Spawn { held, spawn: asked.spawn, by: asked.by })?;
+        turn.run(&Draw, &Minting::Spawn { held, spawn })?;
 
         Ok(later)
     }
@@ -131,12 +119,7 @@ impl Engines {
         let Some((_, spawning)) = self.spawn_of(turn.sender().id()) else {
             return Ok(());
         };
-        let purpose = Purpose::Spawn {
-            spawned: spawning.spawned,
-            binary: spawning.binary.clone(),
-            hash: runs.hash,
-            by: spawning.by,
-        };
+        let purpose = Purpose::Spawn { spawned: spawning.spawned, binary: spawning.binary.clone(), hash: runs.hash };
         self.tokens.mint_spawn(spawning.token, purpose);
 
         Ok(())
@@ -162,11 +145,10 @@ impl Engines {
     /// and the spawn let go of at once, its token with it. From any other actor, it is passed over.
     #[allow(clippy::unnecessary_wraps, reason = "a handler's body, it takes and answers what its handler does")]
     pub(super) fn handle_exited(&mut self, exited: Exited, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((binary, by)) = self.spawn_ended(turn.sender().id()) else {
+        let Some(binary) = self.spawn_ended(turn.sender().id()) else {
             return Ok(());
         };
-        let trust = Trust::from(by);
-        self.exited.push(ExitedEngine { binary, status: exited.status, stderr: exited.stderr, trust });
+        self.exited.push(ExitedEngine { binary, status: exited.status, stderr: exited.stderr });
         let most = usize::try_from(self.settings.most_exited).unwrap_or(usize::MAX);
         let over = self.exited.len().saturating_sub(most);
         self.exited.drain(..over);
@@ -203,7 +185,7 @@ impl Linked {
     fn terminating(&self) -> Terminating {
         match &self.standing {
             Standing::Linked { came: Came::Spawned { spawned, .. }, .. } => Terminating::Spawned(*spawned),
-            Standing::Linked { came: Came::External { .. }, .. } => Terminating::External(self.engine),
+            Standing::Linked { came: Came::External, .. } => Terminating::External(self.engine),
             Standing::Unproven => Terminating::Unproven,
         }
     }
@@ -218,8 +200,8 @@ impl Engines {
             .map(|(&spawn, spawning)| (spawn, spawning))
     }
 
-    /// Spawns, for the request `held` of `by`, the engine `spawn` asks for, which links to this hub at `port` with
-    /// `token`; a spawn the engine will not stand up is answered `Refused` at once.
+    /// Spawns, for the request `held`, the engine `spawn` asks for, which links to this hub at `port` with `token`; a
+    /// spawn the engine will not stand up is answered `Refused` at once.
     pub(super) fn spawn(
         &mut self,
         turn: &mut Turn<'_, Self>,
@@ -227,7 +209,6 @@ impl Engines {
         spawn: SpawnEngine,
         token: Token,
         port: u16,
-        by: Caller,
     ) -> Result<(), Fault> {
         let SpawnEngine { binary, args } = spawn;
         let args = args.into_iter().flatten().chain(self.link_args(token, port)).collect();
@@ -244,40 +225,39 @@ impl Engines {
             }
         };
         turn.watch(spawned);
-        self.spawns.insert(number, Spawning { spawned, binary, token, by, request: Request::Held(held) });
+        self.spawns.insert(number, Spawning { spawned, binary, token, request: Request::Held(held) });
 
         Ok(())
     }
 
     /// Lets go of the spawn whose actor is `gone`, if it is one, as it ends: its token is let go of, and a request for
-    /// it still held is dropped, which the engine answers as unanswered. The binary it was asked for and who asked, or
-    /// none when `gone` is no spawn, or one let go of already.
-    pub(super) fn spawn_ended(&mut self, gone: ActorId) -> Option<(Binary, Caller)> {
+    /// it still held is dropped, which the engine answers as unanswered. The binary it was asked for, or none when
+    /// `gone` is no spawn, or one let go of already.
+    pub(super) fn spawn_ended(&mut self, gone: ActorId) -> Option<Binary> {
         let (spawn, _) = self.spawn_of(gone)?;
-        let Spawning { binary, token, by, request, .. } = self.spawns.remove(&spawn)?;
+        let Spawning { binary, token, request, .. } = self.spawns.remove(&spawn)?;
         self.tokens.forget(token);
         drop(request);
 
-        Some((binary, by))
+        Some(binary)
     }
 
-    /// A token drawn for a spawn of `by`'s: spawned at once when the root listens, or kept waiting for its port.
+    /// A token drawn for a spawn: spawned at once when the root listens, or kept waiting for its port.
     pub(super) fn spawn_drawn(
         &mut self,
         turn: &mut Turn<'_, Self>,
         held: Held<Spawn>,
         spawn: SpawnEngine,
         token: Token,
-        by: Caller,
     ) -> Result<(), Fault> {
         let port = match &mut self.port {
             Port::Bound(port) => *port,
             Port::Asked { minted } => {
-                minted.push(Waiting::Spawn { held, spawn, token, by });
+                minted.push(Waiting::Spawn { held, spawn, token });
                 return Ok(());
             }
         };
 
-        self.spawn(turn, held, spawn, token, port, by)
+        self.spawn(turn, held, spawn, token, port)
     }
 }

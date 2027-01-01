@@ -70,7 +70,7 @@ pub enum Down {
     /// The hub refused the engine's `Hello`, saying why. The hub then hangs up.
     Refused(Refusal),
     /// A call of `tool`, numbered by the hub, with `input` bytes of its input schema in the set of `revision`, the one
-    /// the hub converted it with, the time it has left (ADR-0041), and who called it (ADR-0057).
+    /// the hub converted it with, the time it has left (ADR-0041), and who called it (ADR-0037).
     Call { call: u64, revision: u64, tool: Str, input: Vec<u8>, within: Within, caller: Caller },
 }
 

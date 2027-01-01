@@ -106,9 +106,9 @@ impl Alerts {
         *self = Self { warnings: 0, errors: 0 };
     }
 
-    /// The gutter's line of the counts: `alerts` dim, then each count that is not zero flush right as the rows'
-    /// values are, `! N` in the warning's ink and `× N` in the error's, as IBM Plex Mono has no `⚠` or `✕`; and
-    /// `no alerts` dim when both are zero, so the line is never blank.
+    /// The gutter's line of the counts: `alerts` dim, then each count that is not zero flush right as the rows' values
+    /// are, `! N` in the warning's ink and `× N` in the error's, as IBM Plex Mono has no `⚠` or `✕`; and `no alerts`
+    /// dim when both are zero, so the line is never blank.
     pub fn pieces(self) -> Vec<Piece> {
         let mut counts = Vec::new();
         if self.warnings > 0 {

@@ -1,10 +1,10 @@
 //! The dev overlay over a backdrop, in an engine linked to a hub (ADR-0053): the backtick steps it hidden, band, band
-//! and console, and hidden again. The backdrop is one triangle over the whole window, so the overlay's panels show
-//! what is behind them. The engine hands the hub the tools the `linked_window` example hands it, among them
-//! `capture_frame`, which shows the agent what the window draws (ADR-0043), and `send_input`, which presses the
-//! backtick for it (ADR-0046), and `render_stats`, which reads the renderer's frame statistics (ADR-0053). The
-//! overlay's console calls the same tools, and the overlay's own `mark` and `memory`, from the window: the tools root
-//! is listed before the overlay, which subscribes to it and offers its own as it begins.
+//! and console, and hidden again. The backdrop is one triangle over the whole window, so the overlay's panels show what
+//! is behind them. The engine hands the hub the tools the `linked_window` example hands it, among them `capture_frame`,
+//! which shows the agent what the window draws (ADR-0043), and `send_input`, which presses the backtick for it
+//! (ADR-0046), and `render_stats`, which reads the renderer's frame statistics (ADR-0053). The overlay's console calls
+//! the same tools, and the overlay's own `mark` and `memory`, from the window: the tools root is listed before the
+//! overlay, which subscribes to it and offers its own as it begins.
 //!
 //! With a hub from the `aethereal-hub` crate running, ask its `mint_token` tool for a token, which answers the
 //! arguments to start this engine with, then run `cargo run --release -p aethereal-overlay --example overlay -- <those
@@ -60,10 +60,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// Launches the backdrop with the overlay listed, the root list drawing the overlay over the backdrop, the
-/// link to the hub beside them, and a toolbox of the renderer's, the window's, the pacer's, and the logs' tools offered
-/// to the tools the link hands the hub, on as many workers as the machine has cores, at most four, with what its command
-/// line and environment set over that.
+/// Launches the backdrop with the overlay listed, the root list drawing the overlay over the backdrop, the link to the
+/// hub beside them, and a toolbox of the renderer's, the window's, the pacer's, and the logs' tools offered to the
+/// tools the link hands the hub, on as many workers as the machine has cores, at most four, with what its command line
+/// and environment set over that.
 fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
     let workers = NonZeroU32::try_from(
         thread::available_parallelism().map_or(NonZeroUsize::MIN, |cores| cores.min(MOST_WORKERS)),

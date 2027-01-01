@@ -1,29 +1,19 @@
 //! The job that copies a file into the store (ADR-0039).
 
+use crate::Stockroom;
 use crate::stockroom::{Copied, Uncopied};
-use crate::{DropName, Stockroom};
 use aethereal_actor::{Fault, Job, Runner, Running};
 use aethereal_data::Digest;
 use aethereal_data::{Plain, Str};
 
-/// Copies the file `from` names into the stockroom, hashing it as it copies. The bytes never enter the engine. Private
-/// to this crate, so no actor but [`Store`](crate::Store) copies a file in.
+/// Copies the file at `path` on the host's machine into the stockroom, hashing it as it copies. The bytes never enter
+/// the engine. Private to this crate, so no actor but [`Store`](crate::Store) copies a file in.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.store.stock")]
 pub struct Stock {
-    pub from: Source,
+    pub path: Str,
     /// The most bytes it may hold.
     pub most_file_bytes: u64,
-}
-
-/// Where a file checked in is.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.store.source")]
-pub enum Source {
-    /// At a path on the host's machine, as the owner names it.
-    Path(Str),
-    /// Named `file` in the drop box of the session numbered `session` (ADR-0057).
-    Dropped { session: u32, file: DropName },
 }
 
 /// What the store keeps for a copy it runs: nothing, as it runs one at a time and keeps the check-in it is for.
@@ -60,11 +50,7 @@ impl Job for Stock {
         let Some(room) = job.service::<dyn Stockroom>() else {
             return Ok(Stocked::Failed);
         };
-        let copied = match self.from {
-            Source::Path(path) => room.copy(path, self.most_file_bytes).await,
-            Source::Dropped { session, file } => room.copy_dropped(session, file, self.most_file_bytes).await,
-        };
-        let stocked = match copied {
+        let stocked = match room.copy(self.path, self.most_file_bytes).await {
             Ok(Copied { hash, bytes }) => Stocked::Copied { hash, bytes },
             Err(Uncopied::Missing) => Stocked::Missing,
             Err(Uncopied::NotAFile) => Stocked::NotAFile,

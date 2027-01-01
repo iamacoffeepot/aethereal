@@ -325,8 +325,8 @@ fn called<K: Plain>(harness: &mut Harness<Desk>, tool: &str, input: &K) -> Resul
 
 #[test]
 fn the_worker_asks_the_overlay_for_a_theme_and_an_opacity_and_the_palette_switches() -> Result<(), Unheard> {
-    // Catches a theme or an opacity the worker asks of the overlay never answered to its caller, or never switching
-    // the palette.
+    // Catches a theme or an opacity the worker asks of the overlay never answered to its caller, or never switching the
+    // palette.
     let (mut harness, _) = program()?;
     run(&mut harness, 3);
 

@@ -14,8 +14,8 @@ use aethereal_data::{Kind, Str};
 use aethereal_tools::{Offer, Tools, Unlisted};
 
 impl Overlay {
-    /// Spawns the worker of the overlay's tools and offers them to the engine's tools root, as it begins. A worker refused as it was spawned is a program built wrong, as it is for a toolbox, and the overlay
-    /// does not begin.
+    /// Spawns the worker of the overlay's tools and offers them to the engine's tools root, as it begins. A worker
+    /// refused as it was spawned is a program built wrong, as it is for a toolbox, and the overlay does not begin.
     pub(super) fn spawn_tools(turn: &mut Beginning<'_, Self>) -> Result<(), Fault> {
         let overlay = turn.me().protocol();
         let Ok(tools) = turn.spawn::<OverlayTools>(&(), OverlayToolsConfig { overlay }) else {

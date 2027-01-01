@@ -28,9 +28,9 @@
 //! which the wheel slides, which keeps to its newest row, and whose bar at its right edge shows where the view stands.
 //! Its line calls the engine's tools, held by the tools root every engine lists (ADR-0053: Commands are tools), and
 //! prints their answers as they would be typed, with the engine's recent log beneath them as it comes; what it has
-//! called and not yet heard from shows at the prompt's right end. The overlay offers tools of its own, `mark`, `memory`,
-//! `set_theme`, and `set_opacity`, which an agent may call too, all served by one worker that mails the overlay what
-//! needs its state. The grip, the seam between the band and the console, sets how tall the console is.
+//! called and not yet heard from shows at the prompt's right end. The overlay offers tools of its own, `mark`,
+//! `memory`, `set_theme`, and `set_opacity`, which an agent may call too, all served by one worker that mails the
+//! overlay what needs its state. The grip, the seam between the band and the console, sets how tall the console is.
 
 mod binned;
 mod chart;

@@ -90,8 +90,8 @@ impl Console {
         self.history.keep(typed);
     }
 
-    /// Enters `entered`, the line as its text input submitted it: it is kept in the history and echoed as the owner's line, the line is left empty, and what its command comes to is printed, or
-    /// answered for the overlay to call.
+    /// Enters `entered`, the line as its text input submitted it: it is kept in the history and echoed as the owner's
+    /// line, the line is left empty, and what its command comes to is printed, or answered for the overlay to call.
     pub fn submitted(&mut self, entered: &str) -> Command {
         self.kept(entered);
         self.echo(entered);

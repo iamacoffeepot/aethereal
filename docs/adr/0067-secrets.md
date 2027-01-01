@@ -18,7 +18,7 @@ What is already decided and leaned on here:
 
 - **Resources, guards, and off-step jobs** (ADR-0010, ADR-0018, ADR-0058, ADR-0059: `Resource`, `Handle<R>`, `Given<R>`, `Guard` / `Checks`, `Runner::Io`, `Running::service`).
 - **Host services and bootstrapping** (ADR-0022, ADR-0028, ADR-0029, ADR-0034: `path::<L>`, `#[settings]`, `Bootstrap<H>`, `Services`).
-- **Process trust boundary** (ADR-0057: the hub owns host credentials; spawned engines do not hold them).
+- **Process trust boundary:** in a hub with engines (ADR-0040), the hub owns the host's credentials, and the engines it spawns do not hold them.
 - **Wire strings and mail limits** (ADR-0042, ADR-0062: `Str`, `FixedStr`, `BoundedStr`, `Bytes`).
 - **Native crypto already present** (ADR-0066: `aws-lc-rs` in `aethereal-chassis-headless`, zero additional C compile cost).
 
@@ -227,7 +227,7 @@ Reuses `aws-lc-rs` already compiled by `aethereal-chassis-headless` (ADR-0066) â
 
 - **Process ownership & companion lock file:**
   - **One trusted host process owns a given `FileVault` path**, and **`Driver` plus its outbound capability injectors (such as HTTPS) run in that same trusted host process** so their `Runner::Io` jobs reach `job.service::<dyn SecretStore>()` in-process.
-  - In hub-and-engines deployments (ADR-0057), the **hub** is that trusted process; spawned engines do not bootstrap `FileVault` or hold host credentials. Standalone desktop/Bloomery owns its own local vault file.
+  - In hub-and-engines deployments (ADR-0040), the **hub** is that trusted process; spawned engines do not bootstrap `FileVault` or hold host credentials. Standalone desktop/Bloomery owns its own local vault file.
   - On Unix, `FileVault::open` acquires a non-blocking exclusive advisory file lock (`flock`) on a dedicated **companion `.lock` file** (e.g., `<vault>.lock`) that is **never renamed or unlinked** â€” never on the vault file itself, whose atomic rename would leave an `flock` stranded on the old unlinked inode. Boot fails cleanly if another process already holds the lock.
 - **Encrypted `FileVault` (`SecretRetention::Persistent`):**
   - **Envelope encryption:** Generates a random 256-bit Data Encryption Key (DEK) wrapped by the host's 256-bit Master Key (KEK) via `AES-256-GCM`, enabling O(1) KEK rotation without re-encrypting every secret entry.

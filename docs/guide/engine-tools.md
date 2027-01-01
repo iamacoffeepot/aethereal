@@ -36,7 +36,7 @@ a hub.
 
 | Tool actor | Crate (feature) | Tool names offered | Sibling roots required |
 | --- | --- | --- | --- |
-| `EngineTools` | `aethereal-link` (`tools`) | `list_engines`, `describe_engine`, `call_tool`, `mint_token`, `spawn_engine`, `place_modules`, `terminate_engine`, `grant_engine`, `revoke_engine` | `Engines` (plus `Store` and `Processes` for spawning) |
+| `EngineTools` | `aethereal-link` (`tools`) | `list_engines`, `describe_engine`, `call_tool`, `mint_token`, `spawn_engine`, `place_modules`, `terminate_engine` | `Engines` (plus `Store` and `Processes` for spawning) |
 | `StoreTools` | `aethereal-store` (`tools`) | `check_in`, `list_stored`, `pin`, `unpin` | `Store` |
 | `DescribeHubTool` | `aethereal-hub` | `describe_hub` | *(none)* |
 

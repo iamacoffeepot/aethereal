@@ -1,6 +1,6 @@
 //! The host's randomness: bytes no other process can guess, which a host serves its jobs (ADR-0034), as it hands them
-//! its timer, and the job that draws from it. `Engines` mints its link's tokens with that job (ADR-0040), and
-//! `Sessions` each session's route bearer as it readies the session's container (ADR-0057).
+//! its timer, and the job that draws from it. `Engines` mints its link's tokens with that job (ADR-0040), and Bloomery
+//! its agents' bearers (ADR-0070).
 
 use crate::{Fault, Job, Runner, Running};
 use aethereal_data::Plain;

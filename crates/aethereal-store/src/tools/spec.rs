@@ -5,9 +5,7 @@ use aethereal_tools::{Done, ToolSpec};
 
 impl ToolSpec for CheckIn {
     const NAME: &'static str = "check_in";
-    const DOC: &'static str = "Copies a file into the store and names it. Called from a Claude session, the file is \
-        one the session put directly in its drop box, `/session/drop`, named by its path there, such as \
-        `/session/drop/engine`; a link there is not followed. Otherwise it is at a path on the hub's machine. The \
+    const DOC: &'static str = "Copies a file at a path on the hub's machine into the store and names it. The \
         name pointed at it is 1 to 128 of ASCII letters, digits, `_`, `-`, and `.`, and not the 64 lowercase \
         hexadecimal digits that spell a hash. Answers the BLAKE3 hash of its bytes, how many bytes it holds, and \
         whether they were not already stored. A name checked in again moves to the newer bytes.";

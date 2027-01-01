@@ -10,8 +10,8 @@ use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_link::{
     CallEngine, DescribeEngine, Described, Down, Engine, EngineList, EngineListing, Engines, EnginesSettings, Link,
-    LinkSettings, ListEngines, MintFor, Minted, Origin, Outcome, REVISION, Refusal, TakeToken, Token, TokenFor, Trust,
-    Up, Within,
+    LinkSettings, ListEngines, MintToken, Minted, Origin, Outcome, REVISION, Refusal, TakeToken, Token, TokenFor, Up,
+    Within,
 };
 use aethereal_process::Processes;
 use aethereal_store::{Store, StoreSettings};
@@ -202,7 +202,7 @@ fn dialed(port: u16) -> TcpStream {
 /// A token `Engines` minted for an engine started outside the hub.
 fn minted(harness: &mut Harness<Headless>) -> Result<Token, Unheard> {
     let engines = harness.root::<Engines>();
-    let minting = harness.ask(engines, &MintFor { by: Caller::Owner })?;
+    let minting = harness.ask(engines, &MintToken)?;
     let Answered::Yes(Minted { token, .. }) = harness.answer(minting)? else {
         panic!("`Engines` mints a token");
     };
@@ -291,8 +291,6 @@ fn an_engines_hello_with_a_minted_token_and_latest_set_are_listed_and_described(
             link_revision: REVISION,
             build: None,
             origin: Origin::External,
-            trust: Trust::Trusted,
-            granted: Vec::new(),
         }]
     );
 
@@ -438,8 +436,6 @@ fn a_token_is_good_for_one_hello_and_refused_the_second_time() -> Result<(), Unh
             link_revision: REVISION,
             build: None,
             origin: Origin::External,
-            trust: Trust::Trusted,
-            granted: Vec::new(),
         }]
     );
 
@@ -449,8 +445,7 @@ fn a_token_is_good_for_one_hello_and_refused_the_second_time() -> Result<(), Unh
 #[test]
 fn a_token_asked_for_by_an_actor_that_is_no_engine_is_refused_and_left_for_its_engine() -> Result<(), Unheard> {
     // Catches `Engines` taking a token for any sender: an actor that is no engine, holding the token, would spend it
-    // and learn what it was for and whether its engine is trusted, and the engine that brings it would be refused
-    // (#586).
+    // and learn what it was for, and the engine that brings it would be refused (#586).
     let dir = Dir::new("no_engine");
     let (mut harness, port) = hub(&dir)?;
     let token = minted(&mut harness)?;

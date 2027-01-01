@@ -129,8 +129,8 @@ fn a_path_no_package_or_rule_claims_selects_every_package() {
 
 #[test]
 fn a_file_read_from_another_package_selects_its_reader() {
-    // Catches each coupling the graph alone would miss: aethereal-ui's fonts, read from aethereal-render's directory
-    // by `include_bytes!`; the headless chassis's guest, which its build script builds on every build of the chassis,
+    // Catches each coupling the graph alone would miss: aethereal-ui's fonts, read from aethereal-render's directory by
+    // `include_bytes!`; the headless chassis's guest, which its build script builds on every build of the chassis,
     // dependents' included; and the browser examples' page, which xtask reads.
     let workspace = loaded();
     let font = packages(selected(&workspace, &["crates/aethereal-render/fonts/IBMPlexSans-Regular.ttf"]));

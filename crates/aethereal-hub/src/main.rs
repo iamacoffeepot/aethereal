@@ -1,10 +1,9 @@
 //! The hub: an MCP server whose tools list the engines linked to it, describe an engine's tools, call one, mint a token
 //! for an engine started by hand, spawn an engine from its store, place guest modules from its store in the `Code` of
-//! an engine it spawned, and terminate one (ADR-0037, ADR-0038, ADR-0040, ADR-0054),
-//! and check binaries into its store, list them, and pin them (ADR-0039). It lists `Processes`, which starts each
-//! engine it spawns, and `actor_logs`, which reads what its own actors logged (ADR-0044). Its own tool `describe_hub`
-//! answers the commit it was built from and the link revision it speaks (ADR-0038). It runs no cycle: its sockets wake
-//! it as they are ready (ADR-0033).
+//! an engine it spawned, and terminate one (ADR-0037, ADR-0038, ADR-0040, ADR-0054), and check binaries into its store,
+//! list them, and pin them (ADR-0039). It lists `Processes`, which starts each engine it spawns, and `actor_logs`,
+//! which reads what its own actors logged (ADR-0044). Its own tool `describe_hub` answers the commit it was built from
+//! and the link revision it speaks (ADR-0038). It runs no cycle: its sockets wake it as they are ready (ADR-0033).
 //!
 //! Each section's flags are named within it, `--engines.most-calls` and `--http.window`, so no two roots' collide
 //! (ADR-0028). The hub gives the ones it is run with bare names of its own: `--link-port` and `--link-most-bytes` for

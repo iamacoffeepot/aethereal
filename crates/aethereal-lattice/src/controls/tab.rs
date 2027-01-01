@@ -1,9 +1,9 @@
-//! [`TabButton`]: a tab, pressed to open what it names. Its children are its label, stacked in its box over its style's background, which is the open
-//! tab's surface while it is open. The library's button shows the pointer over it as a fixed light tint, too bright for
-//! a dark strip of tabs; a tab shows it as a soft shade of the palette's instead, a step between the strip and the open
-//! tab, and only while it is closed, as the open tab is already lit. The open tab's line along its bottom edge is drawn
-//! here too, inset from either side, so two tabs side by side never read as joined. It takes no focus, so a screen's
-//! text input keeps the keys while a tab is pressed.
+//! [`TabButton`]: a tab, pressed to open what it names. Its children are its label, stacked in its box over its style's
+//! background, which is the open tab's surface while it is open. The library's button shows the pointer over it as a
+//! fixed light tint, too bright for a dark strip of tabs; a tab shows it as a soft shade of the palette's instead, a
+//! step between the strip and the open tab, and only while it is closed, as the open tab is already lit. The open tab's
+//! line along its bottom edge is drawn here too, inset from either side, so two tabs side by side never read as joined.
+//! It takes no focus, so a screen's text input keeps the keys while a tab is pressed.
 
 use super::{Fill, paint};
 use crate::palette::{Ink, Palette, Surface};

@@ -10,18 +10,17 @@ mod spawning;
 mod tokens;
 
 pub use asks::{
-    AccessOf, CallEngine, DescribeEngine, Described, EngineAccess, EngineGranted, EngineList, EngineListing,
-    ExitedEngine, GrantEngine, ListEngines, Origin, RevokeEngine, Shown,
+    CallEngine, DescribeEngine, Described, EngineList, EngineListing, ExitedEngine, ListEngines, Origin, Shown,
 };
 pub use engine::{Engine, EngineConfig, Lapsing, Sent, Vouching};
 
 pub use placing::{PlaceModules, Placing};
 pub use settings::EnginesSettings;
 pub use spawned::{Booting, Fetching, LinkedAs, Patience, Runs, Spawned, SpawnedConfig};
-pub use spawning::{Spawn, SpawnEngine, SpawnFor, TerminateEngine, Terminated};
-pub use tokens::{MintFor, MintToken, Minted, Minting, TakeToken, TokenFor};
+pub use spawning::{Spawn, SpawnEngine, TerminateEngine, Terminated};
+pub use tokens::{MintToken, Minted, Minting, TakeToken, TokenFor};
 
-use crate::{Token, Trust};
+use crate::Token;
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Draw, Drawn, Ended, Fault, Held, Later, Level, Number, Part, Reply, Streams, Taken,
     Turn, actor, path,
@@ -31,11 +30,10 @@ use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_process::Exited;
 use aethereal_store::{Binary, Placed};
 use aethereal_tcp::{Accept, Accepting, Framing, Interface, Listen, Listening, Shut, Tcp, Unbound};
-use aethereal_tools::Caller;
 use core::mem;
 use core::time::Duration;
 use spawning::Spawning;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use tokens::{Purpose, Tokens};
 
@@ -61,10 +59,10 @@ enum Port {
 /// A token minted before the root listens, and the request it is for, which waits until it does.
 #[derive(Debug, Bound)]
 enum Waiting {
-    /// A [`MintFor`]'s, answered with the token and the port.
+    /// A [`MintToken`]'s, answered with the token and the port.
     Minted { held: Held<Minted>, token: Token },
-    /// A [`SpawnFor`]'s, whose engine is spawned for `by` to link with the token at the port.
-    Spawn { held: Held<Spawn>, spawn: SpawnEngine, token: Token, by: Caller },
+    /// A [`SpawnEngine`]'s, whose engine is spawned to link with the token at the port.
+    Spawn { held: Held<Spawn>, spawn: SpawnEngine, token: Token },
 }
 
 /// What the agent is shown of one engine whose token was taken.
@@ -76,36 +74,28 @@ enum Shows {
     Named { name: Str, tools: u32, link_revision: u32, build: Option<Str> },
 }
 
-/// Where an engine whose token was taken came from, and who asked for it.
+/// Where an engine whose token was taken came from.
 #[derive(Bound)]
 enum Came {
-    /// It was started outside the hub, with a token minted for `by`.
-    External { by: Caller },
-    /// The hub spawned it for `by`: its spawn, the binary the spawn was asked for, and the hash of the build it runs.
-    Spawned { spawned: ActorRef<Spawned>, binary: Binary, hash: Digest, by: Caller },
+    /// It was started outside the hub, with a token minted for it.
+    External,
+    /// The hub spawned it: its spawn, the binary the spawn was asked for, and the hash of the build it runs.
+    Spawned { spawned: ActorRef<Spawned>, binary: Binary, hash: Digest },
 }
 
 impl Came {
-    /// Whether the hub trusts it: only when the owner asked for it (ADR-0057).
-    fn trust(&self) -> Trust {
-        match self {
-            Self::External { by } | Self::Spawned { by, .. } => Trust::from(*by),
-        }
-    }
-
     /// What its token was for, as the engine that brought it is answered.
-    fn token_for(&self) -> TokenFor {
-        let trust = self.trust();
+    const fn token_for(&self) -> TokenFor {
         match self {
-            Self::External { .. } => TokenFor::External { trust },
-            Self::Spawned { .. } => TokenFor::Spawned { trust },
+            Self::External => TokenFor::External,
+            Self::Spawned { .. } => TokenFor::Spawned,
         }
     }
 
     /// Where it came from, as the agent is shown.
     fn origin(&self) -> Origin {
         match self {
-            Self::External { .. } => Origin::External,
+            Self::External => Origin::External,
             Self::Spawned { binary, hash, .. } => Origin::Spawned { binary: binary.clone(), hash: *hash },
         }
     }
@@ -116,8 +106,8 @@ impl Came {
 enum Standing {
     /// Its token has not been taken: it has not said `Hello`, or `Engines` has not answered it.
     Unproven,
-    /// Its token was taken: where it came from, what it shows, and which sessions the owner granted access to it.
-    Linked { came: Came, shows: Box<Shows>, granted: BTreeSet<u32> },
+    /// Its token was taken: where it came from, and what it shows.
+    Linked { came: Came, shows: Box<Shows> },
 }
 
 /// An engine connected: its actor, and whether it is linked.
@@ -230,7 +220,7 @@ impl Engines {
         for waiting in minted {
             match waiting {
                 Waiting::Minted { held, token } => turn.answer(held, &self.minted(token, port))?,
-                Waiting::Spawn { held, spawn, token, by } => self.spawn(turn, held, spawn, token, port, by)?,
+                Waiting::Spawn { held, spawn, token } => self.spawn(turn, held, spawn, token, port)?,
             }
         }
 
@@ -316,52 +306,11 @@ impl Engines {
         Ok(EngineList { engines, exited: self.exited.clone() })
     }
 
-    /// What access `asked.caller` has to the engine linked under `asked.engine`, decided from its trust and any owner
-    /// grants: an engine whose token has not been taken is denied.
-    #[request]
-    fn access_of(&mut self, asked: AccessOf) -> Result<EngineAccess, Fault> {
-        Ok(self.linked.get(&asked.engine).map_or(EngineAccess::Denied, |linked| linked.access(asked.caller)))
-    }
-
-    /// Grants `grant.session` access to the trusted engine `grant.engine` until revoked or the engine ends (ADR-0057).
-    #[request]
-    fn grant_engine(&mut self, grant: GrantEngine) -> Result<EngineGranted, Fault> {
-        let Some(linked) = self.linked.get_mut(&grant.engine) else {
-            return Ok(EngineGranted::NotLinked);
-        };
-        let Standing::Linked { came, granted, .. } = &mut linked.standing else {
-            return Ok(EngineGranted::NotLinked);
-        };
-        if !came.trust().is_trusted() {
-            return Ok(EngineGranted::Untrusted);
-        }
-        granted.insert(grant.session);
-
-        Ok(EngineGranted::Done)
-    }
-
-    /// Revokes `revoke.session`'s grant to the trusted engine `revoke.engine` (ADR-0057).
-    #[request]
-    fn revoke_engine(&mut self, revoke: RevokeEngine) -> Result<EngineGranted, Fault> {
-        let Some(linked) = self.linked.get_mut(&revoke.engine) else {
-            return Ok(EngineGranted::NotLinked);
-        };
-        let Standing::Linked { came, granted, .. } = &mut linked.standing else {
-            return Ok(EngineGranted::NotLinked);
-        };
-        if !came.trust().is_trusted() {
-            return Ok(EngineGranted::Untrusted);
-        }
-        granted.remove(&revoke.session);
-
-        Ok(EngineGranted::Done)
-    }
-
     /// Holds the request, and draws a token for it from the host's randomness.
     #[request]
-    fn mint_for(&mut self, mint: MintFor, turn: &mut Turn<'_, Self>) -> Result<Later<Minted>, Fault> {
+    fn mint_token(&mut self, _: MintToken, turn: &mut Turn<'_, Self>) -> Result<Later<Minted>, Fault> {
         let (held, later) = turn.hold();
-        turn.run(&Draw, &Minting::External { held, by: mint.by })?;
+        turn.run(&Draw, &Minting::External { held })?;
 
         Ok(later)
     }
@@ -384,13 +333,13 @@ impl Engines {
             return Ok(());
         };
         let token = Token(bytes);
-        let (held, by) = match minting {
-            Minting::External { held, by } => (held, by),
-            Minting::Spawn { held, spawn, by } => return self.spawn_drawn(turn, held, spawn, token, by),
+        let held = match minting {
+            Minting::External { held } => held,
+            Minting::Spawn { held, spawn } => return self.spawn_drawn(turn, held, spawn, token),
         };
         let within = Duration::from_millis(self.settings.token_within_millis);
         let most = usize::try_from(self.settings.most_tokens).unwrap_or(usize::MAX);
-        self.tokens.mint_external(token, turn.now(), within, most, by);
+        self.tokens.mint_external(token, turn.now(), within, most);
         let port = match &mut self.port {
             Port::Bound(port) => *port,
             Port::Asked { minted } => {
@@ -403,10 +352,10 @@ impl Engines {
         Ok(())
     }
 
-    /// Takes the token out of the table: what it was for and whether its engine is trusted, or that it is unknown,
-    /// once used, expired, or its spawn ended too. The engine that asked is linked from then on, with where it came
-    /// from, and a spawn's told its id. Only an engine connected here takes a token: any other sender is answered that
-    /// it is unknown, and the token stays in the table for its engine.
+    /// Takes the token out of the table: what it was for, or that it is unknown, once used, expired, or its spawn ended
+    /// too. The engine that asked is linked from then on, with where it came from, and a spawn's told its id. Only an
+    /// engine connected here takes a token: any other sender is answered that it is unknown, and the token stays in the
+    /// table for its engine.
     #[request]
     fn take_token(&mut self, take: TakeToken, turn: &mut Turn<'_, Self>) -> Result<TokenFor, Fault> {
         let sender = turn.sender();
@@ -423,15 +372,15 @@ impl Engines {
         if let Came::Spawned { spawned, .. } = &came {
             turn.to(*spawned).send(&LinkedAs { engine })?;
         }
-        linked.standing = Standing::Linked { came, shows: Box::new(Shows::Nothing), granted: BTreeSet::new() };
+        linked.standing = Standing::Linked { came, shows: Box::new(Shows::Nothing) };
 
         Ok(token_for)
     }
 
     /// Holds the request, and draws its engine's token from the host's randomness.
     #[request]
-    fn spawn_for(&mut self, spawn_for: SpawnFor, turn: &mut Turn<'_, Self>) -> Result<Later<Spawn>, Fault> {
-        self.handle_spawn_for(spawn_for, turn)
+    fn spawn_engine(&mut self, spawn: SpawnEngine, turn: &mut Turn<'_, Self>) -> Result<Later<Spawn>, Fault> {
+        self.handle_spawn_engine(spawn, turn)
     }
 
     /// One of its spawns runs a build: the token its engine links with is taken from now on. From any other actor, it
@@ -494,8 +443,8 @@ impl Engines {
 impl From<Purpose> for Came {
     fn from(purpose: Purpose) -> Self {
         match purpose {
-            Purpose::External { by, .. } => Self::External { by },
-            Purpose::Spawn { spawned, binary, hash, by } => Self::Spawned { spawned, binary, hash, by },
+            Purpose::External { .. } => Self::External,
+            Purpose::Spawn { spawned, binary, hash } => Self::Spawned { spawned, binary, hash },
         }
     }
 }
@@ -525,7 +474,7 @@ impl Engines {
 impl Linked {
     /// What the agent is shown of it, as engine `engine`: nothing until it is linked and has told what it shows.
     fn listing(&self, engine: u32) -> Option<EngineListing> {
-        let Standing::Linked { came, shows, granted } = &self.standing else {
+        let Standing::Linked { came, shows } = &self.standing else {
             return None;
         };
         let Shows::Named { name, tools, link_revision, build } = &**shows else {
@@ -539,23 +488,6 @@ impl Linked {
             link_revision: *link_revision,
             build: build.clone(),
             origin: came.origin(),
-            trust: came.trust(),
-            granted: granted.iter().copied().collect(),
         })
-    }
-
-    /// What access `caller` has to this engine, once its token is taken.
-    fn access(&self, caller: Caller) -> EngineAccess {
-        let Standing::Linked { came, granted, .. } = &self.standing else {
-            return EngineAccess::Denied;
-        };
-        match caller {
-            Caller::Owner => EngineAccess::Full,
-            Caller::Session { .. } | Caller::Scoped { .. } if came.trust().reachable_by(caller) => EngineAccess::Full,
-            Caller::Session { session } if came.trust().is_trusted() && granted.contains(&session) => {
-                EngineAccess::Granted
-            }
-            Caller::Session { .. } | Caller::Scoped { .. } => EngineAccess::Denied,
-        }
     }
 }
