@@ -968,7 +968,7 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
     assert!(harness.state(desk)?.projects_sidebar_open());
     let pong_popup = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(0)))
+        .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0));
     let pong_btn = pong_popup.child(Segment::Place(0)).child(Segment::Place(0)).child(Segment::Place(1));
     let pong_ctx_open_files = pong_popup.child(Segment::Place(1)).child(Segment::Place(1));
@@ -1122,7 +1122,7 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     harness.tell(bus, &sync)?;
     run(&mut harness, 3);
 
-    // 1. Switch to Void -> no phantom Main chat. Switch to Pong (index 0) -> selects Pong's project agent!
+    // 1. Switch to Void -> no phantom Main chat. Switch to Pong (index 1, below General) -> selects Pong's project agent!
     harness
         .tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Void))?;
     run(&mut harness, 2);
@@ -1131,7 +1131,7 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     assert!(harness.state(desk)?.projects_sidebar_open());
     let pong_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(0)))
+        .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
@@ -1204,10 +1204,10 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
         "StageAgentAction::Stop transitions peer agent to Idle"
     );
 
-    // 3. Switch to Sandbox (index 1) -> starts cleanly with no selected agent (zero bleed from Pong!).
+    // 3. Switch to Sandbox (index 2, below General and Pong) -> starts cleanly with no selected agent (zero bleed!).
     let sandbox_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Item(ItemKey::new(2)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
@@ -1310,7 +1310,7 @@ fn stopped_peer_agent_recovers_on_followup_streams_next_gen_and_drains_queue() -
     assert!(harness.state(desk)?.projects_sidebar_open());
     let pong_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(0)))
+        .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))

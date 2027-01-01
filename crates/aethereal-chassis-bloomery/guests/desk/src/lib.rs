@@ -38,8 +38,8 @@ pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, forma
 pub use canvas::{DockAnchor, ToolMode};
 pub use colony::{
     AgentColonyMeta, AgentLifecycleState, AgentPersistence, AgentToolSpec, AttentionLevel, CodeSourceState,
-    ColonyCommand, ColonyNodeId, ColonySettings, ColonyTreeChildItem, CompactionThreshold, EphemeralAutoArchive,
-    IdleCacheTtl, MoveOutcome,
+    ColonyCommand, ColonyMoveTargetItem, ColonyNodeId, ColonySettings, ColonyTreeChildItem, CompactionThreshold,
+    EphemeralAutoArchive, IdleCacheTtl, MoveOutcome,
 };
 pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, ArchiveUndoToast, ComposerDraft, ComposerDraftKey, DraftAgentTab,

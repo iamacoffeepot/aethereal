@@ -1313,20 +1313,18 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
         })
     );
 
-    // No built-in Void/General project row: Pong is index 0 and Particle Sandbox is index 1.
-    assert!(
-        harness
-            .state(desk)?
-            .active_project_items()
-            .iter()
-            .all(|item| item.id != aethereal_bloomery_stage::StageId::Void),
-        "built-in Void/General project row is retired"
-    );
+    // General sits always-visible at index 0 (non-deletable); Pong is index 1 and Particle Sandbox is index 2.
+    {
+        let items = harness.state(desk)?.active_project_items();
+        assert_eq!(items[0].id, aethereal_bloomery_stage::StageId::Void);
+        assert_eq!(items[0].title.as_str(), "General");
+        assert!(!items[0].can_archive);
+    }
 
-    // Delete Particle Sandbox (index 1) via 2-choice Delete Project confirmation modal.
+    // Delete Particle Sandbox (index 2, non-blank legacy stage) via 2-choice Delete Project confirmation modal.
     let delete_sandbox = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Item(ItemKey::new(2)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
@@ -1409,9 +1407,10 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
         .laid(&DeskNode::composer(ComposerNode::Card).path())
         .expect("Docked composer laid out beside sidebar");
     assert!(docked_card.rect.min.x >= sidebar.rect.max.x);
-    assert!(
-        void_with_sidebar.active_project_items().iter().all(|item| item.id != StageId::Void),
-        "no built-in Void project row in the sidebar"
+    assert_eq!(
+        void_with_sidebar.active_project_items()[0].id,
+        StageId::Void,
+        "General is always visible at index 0 of the sidebar"
     );
 
     click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())?;
@@ -1774,7 +1773,7 @@ fn active_stage_xray_never_reports_void_waves_on_pong_sandbox_or_blank() -> Resu
     assert!(harness.state(desk)?.projects_sidebar_open());
     let sandbox_row = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Item(ItemKey::new(2)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
@@ -3206,10 +3205,10 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
         .expect("restored project-2 must appear in ProjectsSidebar");
     assert_eq!(restored_item.title.as_str(), "Amber Kitsune");
 
-    // Delete `stage-1` with contents (index 0 in ProjectsSidebar — no built-in Void/General row).
+    // Delete `stage-1` with contents (index 1 in ProjectsSidebar, below General at index 0).
     let delete_stage1 = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(0)))
+        .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
@@ -3343,12 +3342,12 @@ fn project_scoped_files_flat_sidebar_and_archive_undo() -> Result<(), Unheard> {
         );
     }
 
-    // 4. Delete the active blank project via the 2-choice Delete Project modal.
-    let blank_index = harness.state(desk)?.active_project_items().len() - 1;
+    // 4. Deleting an empty blank project removes it immediately without confirmation modal.
+    let blank_index = harness.state(desk)?.active_project_items().last().expect("blank project").index;
     let blank_id = harness.state(desk)?.active_stage_id();
     let delete_blank = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(blank_index as u64)))
+        .child(Segment::Item(ItemKey::new(blank_index)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
@@ -3356,10 +3355,11 @@ fn project_scoped_files_flat_sidebar_and_archive_undo() -> Result<(), Unheard> {
         .child(Segment::Place(0));
     click(&mut harness, &delete_blank)?;
     run(&mut harness, 2);
-    assert!(harness.state(desk)?.delete_project_modal_open(), "Trash button opens Delete Project modal");
-    click(&mut harness, &DeskNode::DeleteProjectWithContentsBtn.path())?;
-    run(&mut harness, 2);
-    assert!(harness.state(desk)?.is_stage_deleted(blank_id), "Delete with contents removes blank project");
+    assert!(
+        !harness.state(desk)?.delete_project_modal_open(),
+        "empty blank project deletes immediately without confirmation modal"
+    );
+    assert!(harness.state(desk)?.is_stage_deleted(blank_id), "empty blank project is immediately deleted");
 
     Ok(())
 }
@@ -3461,11 +3461,12 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
         invariants::assert_clean_audit(&report, &format!("EmptyCenterVoidBackdrop ({name})"));
     }
 
-    // 6. Expanding Pong (if collapsed) and clicking its App stage child reopens the closable App tab cleanly.
-    if !harness.state(desk)?.active_project_items()[0].expanded {
+    // 6. Expanding Pong (index 1, below General) and clicking its App stage child reopens the closable App tab cleanly.
+    let pong_idx = harness.state(desk)?.active_project_items()[1].index;
+    if !harness.state(desk)?.active_project_items()[1].expanded {
         let pong_chevron = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
             .path()
-            .child(Segment::Item(aethereal_ui::ItemKey::new(0)))
+            .child(Segment::Item(aethereal_ui::ItemKey::new(pong_idx)))
             .child(Segment::Place(0))
             .child(Segment::Place(0))
             .child(Segment::Place(0))
@@ -3473,11 +3474,11 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
         click(&mut harness, &pong_chevron)?;
         run(&mut harness, 2);
     }
-    let pong_children = harness.state(desk)?.colony_children_for(StageId::Project(ProjectId::new(1)), 0);
+    let pong_children = harness.state(desk)?.colony_children_for(StageId::Project(ProjectId::new(1)), pong_idx);
     let app_child = pong_children.iter().find(|c| c.is_stage).expect("Pong stage child listed");
     let app_child_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(aethereal_ui::ItemKey::new(0)))
+        .child(Segment::Item(aethereal_ui::ItemKey::new(pong_idx)))
         .child(Segment::Place(2))
         .child(Segment::Item(aethereal_ui::ItemKey::new(app_child.key)))
         .child(Segment::Place(0))

@@ -744,8 +744,15 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
     report_demo_stages(&mut harness)?;
     run(&mut harness, 4);
     let project_stage = harness.state(desk)?.active_stage_id();
+    let project_idx = harness
+        .state(desk)?
+        .active_project_items()
+        .into_iter()
+        .find(|item| item.id == project_stage)
+        .expect("active user project row")
+        .index;
     let create_popup_path = DeskNode::ProjectsSidebar(
-        aethereal_bloomery_desk::ProjectsSidebarNode::ProjectCreatePopup(aethereal_ui::ItemKey::from(0_u64)),
+        aethereal_bloomery_desk::ProjectsSidebarNode::ProjectCreatePopup(aethereal_ui::ItemKey::from(project_idx)),
     )
     .path();
     let create_popup_prefix = create_popup_path.format_str();

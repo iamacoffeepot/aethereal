@@ -310,9 +310,10 @@ fn unified_tree_horizon_general_group_attention_bubbling_archive_and_move_invari
         );
 
         let items = state.active_project_items();
-        assert_eq!(items[0].title.as_str(), "Pong", "user projects come first");
-        assert!(items.iter().any(|item| item.is_general), "General appears conditionally when ungrouped agents exist");
-        let general = items.iter().find(|item| item.is_general).expect("General row present");
+        assert_eq!(items[0].title.as_str(), "General", "General always sits at index 0");
+        assert!(items[0].is_general);
+        assert_eq!(items[1].title.as_str(), "Pong", "user projects follow General");
+        let general = &items[0];
         assert!(
             state
                 .colony_children_for(StageId::Void, general.index)
@@ -323,9 +324,10 @@ fn unified_tree_horizon_general_group_attention_bubbling_archive_and_move_invari
     }
 
     // 2. Collapsed attention bubbling: Error > NeedsYou > Thinking.
+    let pong_index = harness.state(desk)?.active_project_items()[1].index;
     let project_1_disclosure = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(0)))
+        .child(Segment::Item(ItemKey::new(pong_index)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
@@ -349,7 +351,7 @@ fn unified_tree_horizon_general_group_attention_bubbling_archive_and_move_invari
         .key;
     let overseer_disclosure = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(0)))
+        .child(Segment::Item(ItemKey::new(pong_index)))
         .child(Segment::Place(2))
         .child(Segment::Item(ItemKey::new(overseer_key)))
         .child(Segment::Place(0))
@@ -675,17 +677,19 @@ fn fresh_launch_clean_empty_state_escape_cancels_new_project_and_popover_stays_o
     let desk = desk_of(&mut harness)?;
     run(&mut harness, 3);
 
-    // 1. Fresh launch: 0 projects, no General/Void row, no phantom Main agent, unified New agent screen + composer.
+    // 1. Fresh launch: General always visible at top, expanded, non-deletable, zero user projects/stages/agents.
     {
         let state = harness.state(desk)?;
-        assert!(state.active_project_items().is_empty(), "fresh launch starts with zero default projects");
-        assert!(state.is_projects_tree_empty(), "fresh launch shows empty-tree CTA");
+        let items = state.active_project_items();
+        assert_eq!(items.len(), 1, "fresh launch starts with only General at top");
+        assert_eq!(items[0].id, StageId::Void);
+        assert_eq!(items[0].title.as_str(), "General");
+        assert!(items[0].is_general);
+        assert!(items[0].expanded, "General is expanded by default on fresh launch");
+        assert!(!items[0].can_archive, "General is non-deletable and non-renameable");
+        assert!(state.colony_children_for(StageId::Void, items[0].index).is_empty(), "zero phantom stages or agents");
         assert!(state.active_agent().is_none(), "fresh launch has no phantom Main agent");
         assert_eq!(state.active_agent_switcher_label().as_str(), "Select agent");
-        assert!(
-            state.ui.laid(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsEmptyCta).path()).is_some(),
-            "empty-tree CTA must be laid out on fresh launch"
-        );
         assert!(
             state.ui.laid(&DeskNode::chat(ChatPaneNode::NewAgentEmptyView).path()).is_some(),
             "unified New agent view must be laid out when no agent is selected"
@@ -703,7 +707,11 @@ fn fresh_launch_clean_empty_state_escape_cancels_new_project_and_popover_stays_o
     // 2. Clicking Projects + creates the project immediately with its default generated name (no auto-inline rename).
     click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;
     run(&mut harness, 3);
-    assert_eq!(harness.state(desk)?.active_project_items().len(), 1, "Projects + creates project immediately");
+    assert_eq!(
+        harness.state(desk)?.active_project_items().len(),
+        2,
+        "Projects + adds user project beneath General immediately"
+    );
     assert!(
         harness.state(desk)?.active_project_items().iter().all(|p| !p.renaming),
         "Projects + must not auto-enter inline rename"
@@ -713,29 +721,34 @@ fn fresh_launch_clean_empty_state_escape_cancels_new_project_and_popover_stays_o
         StageId::Void,
     );
 
-    // 3. Delete the auto-created project via 2-choice modal, then create a named project and test per-project + popover!
-    let first_idx = harness.state(desk)?.active_project_items()[0].index;
+    // 3. Deleting an empty user project removes it immediately without confirmation modal!
+    let created_idx = harness.state(desk)?.active_project_items()[1].index;
     let delete_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(first_idx)))
+        .child(Segment::Item(ItemKey::new(created_idx)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(3))
         .child(Segment::Place(0));
     click(&mut harness, &delete_btn)?;
-    run(&mut harness, 2);
-    assert!(harness.state(desk)?.delete_project_modal_open(), "Trash button opens 2-choice Delete Project modal");
-    click_desk_node(&mut harness, desk, DeskNode::DeleteProjectWithContentsBtn)?;
     run(&mut harness, 3);
-    assert!(harness.state(desk)?.active_project_items().is_empty(), "Delete with contents removes project folder");
+    assert!(
+        !harness.state(desk)?.delete_project_modal_open(),
+        "empty project deletes immediately with zero confirmation modal"
+    );
+    assert_eq!(
+        harness.state(desk)?.active_project_items().len(),
+        1,
+        "only General remains after deleting the empty user project"
+    );
 
     let bus = harness.root::<StageBus>();
     harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Atelier") })?;
     run(&mut harness, 4);
     let active_projects = harness.state(desk)?.active_project_items();
-    assert_eq!(active_projects.len(), 1);
-    let first_project_idx = active_projects[0].index;
+    assert_eq!(active_projects.len(), 2);
+    let first_project_idx = active_projects[1].index;
     let create_popup =
         DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectCreatePopup(ItemKey::from(first_project_idx))).path();
     let create_prefix = create_popup.format_str();
@@ -1114,7 +1127,14 @@ fn honest_commands_hotswap_promote_model_persistence_and_archive_search() -> Res
         "CodeStage renders read-only Rust source scroll"
     );
 
-    // Delete Alpha folder only -> Alpha's agent moves cleanly into conditional General!
+    // Delete Alpha folder only -> Alpha's agent moves cleanly into General!
+    let alpha_idx = harness
+        .state(desk)?
+        .active_project_items()
+        .into_iter()
+        .find(|p| p.title.as_str() == "Alpha")
+        .expect("Alpha project row")
+        .index;
     let delete_btn = |idx: u64| {
         DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
             .path()
@@ -1125,7 +1145,7 @@ fn honest_commands_hotswap_promote_model_persistence_and_archive_search() -> Res
             .child(Segment::Place(3))
             .child(Segment::Place(0))
     };
-    click(&mut harness, &delete_btn(0))?;
+    click(&mut harness, &delete_btn(alpha_idx))?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.delete_project_modal_open());
     click_desk_node(&mut harness, desk, DeskNode::DeleteProjectFolderOnlyBtn)?;
@@ -1168,9 +1188,10 @@ fn new_agent_screen_selects_archetype_attaches_active_project_on_first_send_and_
     // 1. Active project has active=true, row_selected=false (no fill when expanded or without active child).
     {
         let items = harness.state(desk)?.active_project_items();
-        assert_eq!(items.len(), 1);
-        assert!(items[0].active, "Atelier is the active project");
-        assert!(!items[0].row_selected, "active project takes no fill without a hidden active child");
+        assert_eq!(items.len(), 2, "General + Atelier");
+        assert_eq!(items[0].id, StageId::Void);
+        assert!(items[1].active, "Atelier is the active project");
+        assert!(!items[1].row_selected, "active project takes no fill without a hidden active child");
         assert!(harness.state(desk)?.active_agent().is_none());
     }
 
@@ -1202,24 +1223,487 @@ fn new_agent_screen_selects_archetype_attaches_active_project_on_first_send_and_
     }
 
     // 4. Expanded project with active agent -> project row has NO fill; collapse it -> collapsed project takes fill!
+    let atelier_idx = harness.state(desk)?.active_project_items()[1].index;
     let project_chevron = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(0)))
+        .child(Segment::Item(ItemKey::new(atelier_idx)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0));
     {
-        let item = &harness.state(desk)?.active_project_items()[0];
+        let item = &harness.state(desk)?.active_project_items()[1];
         assert!(item.expanded, "project expands when its agent is active");
         assert!(!item.row_selected, "expanded project row takes no fill (only active leaf gets fill)");
     }
     click(&mut harness, &project_chevron)?;
     run(&mut harness, 2);
     {
-        let item = &harness.state(desk)?.active_project_items()[0];
+        let item = &harness.state(desk)?.active_project_items()[1];
         assert!(!item.expanded, "project collapsed via chevron");
         assert!(item.row_selected, "collapsed project hiding active agent must take row_selected fill");
+    }
+
+    Ok(())
+}
+
+#[derive(aethereal_data::Plain)]
+#[aethereal_data::kind(name = "bloomery.desk_tests.colony_viewer_probe_cfg")]
+struct ColonyViewerProbeConfig;
+
+#[derive(aethereal_data::Plain)]
+#[aethereal_data::kind(name = "bloomery.desk_tests.colony_viewer_probe")]
+struct ColonyViewerProbe {
+    actions: Vec<aethereal_bloomery_stage::StageViewerAction>,
+}
+
+#[aethereal_actor::actor(depends(StageBus))]
+impl ColonyViewerProbe {
+    fn begin(
+        _: ColonyViewerProbeConfig,
+        turn: &mut aethereal_actor::Beginning<'_, Self>,
+    ) -> Result<Self, aethereal_actor::Fault> {
+        turn.to(aethereal_actor::path::<StageBus>(())).send(&aethereal_bloomery_stage::SubscribeViewerBridge)?;
+        Ok(Self { actions: Vec::new() })
+    }
+
+    #[tell]
+    fn on_event(
+        &mut self,
+        event: aethereal_bloomery_stage::StageViewerEvent,
+        _: &mut aethereal_actor::Turn<'_, Self>,
+    ) -> Result<(), aethereal_actor::Fault> {
+        if let aethereal_bloomery_stage::StageViewerEvent::Action(action) = event {
+            self.actions.push(action);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn general_always_visible_creates_standalone_items_and_switcher_has_unique_keys() -> Result<(), Unheard> {
+    // Catches: (1) General disappearing or starting collapsed/deletable on fresh launch, (2) clicking General's `+`
+    // failing to create standalone Stages or Agents under StageId::Void, and (3) duplicate ItemKeys in
+    // `agent_switcher_tree_items()` when General and user projects both hold agents.
+    use aethereal_bloomery_stage::{
+        PaneId, StageBusCommand, StageInputKind, StageManifest, StageViewerAction, StageViewerSnapshot, StageViewerSync,
+    };
+    use aethereal_data::KindName;
+    use std::collections::BTreeSet;
+
+    let mut harness = program()?;
+    harness.add_root::<ColonyViewerProbe>(&(), ColonyViewerProbeConfig)?;
+    let probe = harness.root::<ColonyViewerProbe>();
+    let bus = harness.root::<StageBus>();
+    let desk = desk_of(&mut harness)?;
+    let pong_kind = KindName::new("bloomery.pong");
+    harness.tell(
+        bus,
+        &StageViewerSync {
+            snapshot: StageViewerSnapshot {
+                revision: 1,
+                stages: vec![StageManifest {
+                    actor_kind: pong_kind.clone(),
+                    label: Str::from_static("Pong"),
+                    input: StageInputKind::Standalone,
+                    supports_probe_pin: false,
+                    supports_playback: true,
+                }],
+                ..StageViewerSnapshot::default()
+            },
+        },
+    )?;
+    run(&mut harness, 4);
+
+    // 1. Fresh launch: General is index 0, expanded, non-deletable, with zero phantom user projects/stages/agents.
+    let general_index = {
+        let state = harness.state(desk)?;
+        let items = state.active_project_items();
+        assert_eq!(items.len(), 1, "fresh launch shows only General");
+        let general = &items[0];
+        assert_eq!(general.id, StageId::Void);
+        assert_eq!(general.title.as_str(), "General");
+        assert!(general.is_general);
+        assert!(general.expanded, "General starts expanded");
+        assert!(!general.can_archive, "General is non-deletable and non-renameable");
+        assert!(state.colony_children_for(StageId::Void, general.index).is_empty());
+        assert!(state.stage_hub.agents.is_empty());
+        assert!(state.stage_hub.viewer.open_stages.is_empty());
+        general.index
+    };
+
+    // 2. General's `+` creates a standalone Stage scoped to StageId::Void.
+    let create_popup =
+        DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectCreatePopup(ItemKey::from(general_index))).path();
+    let create_prefix = create_popup.format_str();
+    click(&mut harness, &create_popup)?;
+    run(&mut harness, 2);
+    super::viewer::click_button_containing_in(&mut harness, desk, create_prefix.as_str(), "Stage")?;
+    run(&mut harness, 2);
+    super::viewer::click_button_containing_in(&mut harness, desk, create_prefix.as_str(), "Pong")?;
+    run(&mut harness, 4);
+    assert_eq!(
+        harness.state(probe)?.actions.last(),
+        Some(&StageViewerAction::OpenStage { pane: PaneId::PRIMARY, project: StageId::Void, actor_kind: pong_kind }),
+        "General + Stage must emit OpenStage scoped to StageId::Void"
+    );
+
+    // 3. General's `+` creates a standalone Agent scoped to StageAgentScope::General.
+    click(&mut harness, &create_popup)?;
+    run(&mut harness, 2);
+    super::viewer::click_button_containing_in(&mut harness, desk, create_prefix.as_str(), "Agent")?;
+    run(&mut harness, 2);
+    super::viewer::click_button_containing_in(&mut harness, desk, create_prefix.as_str(), "General")?;
+    run(&mut harness, 4);
+    assert!(
+        harness.state(desk)?.stage_hub.agents.iter().any(|agent| agent.scope == StageAgentScope::General),
+        "General + Agent must spawn a standalone General-scoped agent"
+    );
+
+    // 4. With agents in both General and a user project, `agent_switcher_tree_items()` emits strictly unique ItemKeys
+    //    and lists every General agent exactly once.
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Atlas") })?;
+    run(&mut harness, 4);
+    harness.tell(
+        bus,
+        &StageQueueSync {
+            agents: vec![
+                make_agent(10, "Scout", StageAgentScope::General, StageAgentPhase::Idle),
+                make_agent(11, "Builder", StageAgentScope::Project(ProjectId::new(1)), StageAgentPhase::Idle),
+            ],
+            available_profiles: vec![Str::from_static("claude")],
+            ..Default::default()
+        },
+    )?;
+    run(&mut harness, 3);
+
+    let switcher_items = harness.state(desk)?.agent_switcher_tree_items();
+    let mut seen_keys = BTreeSet::new();
+    for item in &switcher_items {
+        assert!(
+            seen_keys.insert(item.key),
+            "duplicate ItemKey {} in agent_switcher_tree_items ({:?})",
+            item.key,
+            item.label
+        );
+    }
+    let scout_count = switcher_items.iter().filter(|item| !item.is_header && item.agent_id == 10).count();
+    let builder_count = switcher_items.iter().filter(|item| !item.is_header && item.agent_id == 11).count();
+    assert_eq!(scout_count, 1, "General agent must appear exactly once in switcher");
+    assert_eq!(builder_count, 1, "Project agent must appear exactly once in switcher");
+    assert!(
+        switcher_items.iter().all(|item| item.label.as_str() != "Top Level"),
+        "duplicate Top Level header must not be emitted beside General"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn empty_project_deletes_immediately_while_non_empty_project_prompts_two_choices() -> Result<(), Unheard> {
+    // Catches: (1) empty project folders unnecessarily popping the 2-choice delete modal on trash or context-menu
+    // delete, and (2) non-empty projects (holding an agent or open stage tab) deleting without confirmation.
+    use aethereal_bloomery_stage::{
+        OpenStageTab, PaneId, StageBusCommand, StageTabId, StageTabKind, StageViewerSnapshot, StageViewerSync,
+    };
+    use aethereal_data::KindName;
+
+    let mut harness = program()?;
+    let bus = harness.root::<StageBus>();
+    let desk = desk_of(&mut harness)?;
+    run(&mut harness, 3);
+
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Empty One") })?;
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Empty Two") })?;
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Has Agent") })?;
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Has Stage") })?;
+    run(&mut harness, 6);
+
+    harness.tell(
+        bus,
+        &StageQueueSync {
+            agents: vec![make_agent(20, "Artisan", StageAgentScope::Project(ProjectId::new(3)), StageAgentPhase::Idle)],
+            available_profiles: vec![Str::from_static("claude")],
+            ..Default::default()
+        },
+    )?;
+    harness.tell(
+        bus,
+        &StageViewerSync {
+            snapshot: StageViewerSnapshot {
+                revision: 1,
+                open_stages: vec![OpenStageTab {
+                    tab_id: StageTabId(4),
+                    tab_kind: StageTabKind::Standalone,
+                    pane: PaneId::PRIMARY,
+                    project: StageId::Project(ProjectId::new(4)),
+                    actor_kind: KindName::new("bloomery.pong"),
+                    pin_name: StageTabId(4).pin_name(),
+                    title: Str::from_static("Pong"),
+                    summary: Str::empty(),
+                    actions: Vec::new(),
+                    paused: false,
+                    tick: 0,
+                    active: true,
+                    supports_playback: true,
+                    fault_notice: None,
+                }],
+                active_stage_tab: Some(StageTabId(4)),
+                ..StageViewerSnapshot::default()
+            },
+        },
+    )?;
+    run(&mut harness, 4);
+
+    // 1. Trash icon on Empty One deletes immediately with zero modal.
+    let empty_one_idx = harness
+        .state(desk)?
+        .active_project_items()
+        .into_iter()
+        .find(|p| p.title.as_str() == "Empty One")
+        .expect("Empty One present")
+        .index;
+    let trash_btn = |idx: u64| {
+        DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+            .path()
+            .child(Segment::Item(ItemKey::new(idx)))
+            .child(Segment::Place(0))
+            .child(Segment::Place(0))
+            .child(Segment::Place(0))
+            .child(Segment::Place(3))
+            .child(Segment::Place(0))
+    };
+    click(&mut harness, &trash_btn(empty_one_idx))?;
+    run(&mut harness, 3);
+    assert!(!harness.state(desk)?.delete_project_modal_open(), "empty project must skip delete confirmation modal");
+    assert!(harness.state(desk)?.is_stage_deleted(StageId::Project(ProjectId::new(1))));
+
+    // 2. Context-menu "Delete Project…" on Empty Two also deletes immediately with zero modal.
+    let empty_two_idx = harness
+        .state(desk)?
+        .active_project_items()
+        .into_iter()
+        .find(|p| p.title.as_str() == "Empty Two")
+        .expect("Empty Two present")
+        .index;
+    let empty_two_popup = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+        .path()
+        .child(Segment::Item(ItemKey::new(empty_two_idx)))
+        .child(Segment::Place(0));
+    let empty_two_row = empty_two_popup.child(Segment::Place(0)).child(Segment::Place(0)).child(Segment::Place(1));
+    let empty_two_ctx_delete = empty_two_popup.child(Segment::Place(1)).child(Segment::Place(4));
+    super::right_click(&mut harness, &empty_two_row)?;
+    run(&mut harness, 2);
+    click(&mut harness, &empty_two_ctx_delete)?;
+    run(&mut harness, 3);
+    assert!(!harness.state(desk)?.delete_project_modal_open(), "context-menu delete on empty project skips modal");
+    assert!(harness.state(desk)?.is_stage_deleted(StageId::Project(ProjectId::new(2))));
+
+    // 3. Trash icon on Has Agent opens 2-choice modal and keeps project alive until confirmed.
+    let has_agent_idx = harness
+        .state(desk)?
+        .active_project_items()
+        .into_iter()
+        .find(|p| p.title.as_str() == "Has Agent")
+        .expect("Has Agent present")
+        .index;
+    click(&mut harness, &trash_btn(has_agent_idx))?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.delete_project_modal_open(), "non-empty project with agent opens 2-choice modal");
+    assert!(!harness.state(desk)?.is_stage_deleted(StageId::Project(ProjectId::new(3))));
+    click_desk_node(&mut harness, desk, DeskNode::DeleteProjectCancelBtn)?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.delete_project_modal_open());
+
+    // 4. Trash icon on Has Stage also opens 2-choice modal.
+    let has_stage_idx = harness
+        .state(desk)?
+        .active_project_items()
+        .into_iter()
+        .find(|p| p.title.as_str() == "Has Stage")
+        .expect("Has Stage present")
+        .index;
+    click(&mut harness, &trash_btn(has_stage_idx))?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.delete_project_modal_open(), "non-empty project with stage tab opens 2-choice modal");
+    assert!(!harness.state(desk)?.is_stage_deleted(StageId::Project(ProjectId::new(4))));
+
+    Ok(())
+}
+
+#[test]
+fn context_menu_move_to_moves_agents_and_stages_across_three_scopes_and_clears_moved_active_stage()
+-> Result<(), Unheard> {
+    // Catches: (1) right-click context menu offering only one hardcoded move target or omitting Stages,
+    // (2) moving root Agents or Stage tabs across General -> Project A -> Project B -> General failing to sync
+    // Desk tree and StageBus (`Rescope` / `MoveStageTab`), and (3) center well staying stuck on an active Stage
+    // tab after it is moved out of the currently viewed project.
+    use aethereal_bloomery_stage::{
+        OpenStageTab, PaneId, ReadStageSnapshot, StageBusCommand, StageTabId, StageTabKind, StageViewerAction,
+        StageViewerSnapshot, StageViewerSync,
+    };
+    use aethereal_data::KindName;
+
+    let mut harness = program()?;
+    harness.add_root::<ColonyViewerProbe>(&(), ColonyViewerProbeConfig)?;
+    let probe = harness.root::<ColonyViewerProbe>();
+    let bus = harness.root::<StageBus>();
+    let desk = desk_of(&mut harness)?;
+
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Project A") })?;
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Project B") })?;
+    run(&mut harness, 6);
+
+    let project_a = StageId::Project(ProjectId::new(1));
+    let project_b = StageId::Project(ProjectId::new(2));
+    let nomad_id = AgentId::new(30);
+    let stage_tab = StageTabId(7);
+
+    harness.tell(
+        bus,
+        &StageQueueSync {
+            agents: vec![make_agent(30, "Nomad", StageAgentScope::General, StageAgentPhase::Idle)],
+            available_profiles: vec![Str::from_static("claude")],
+            ..Default::default()
+        },
+    )?;
+    harness.tell(bus, &StageBusCommand::SelectStage(StageId::Void))?;
+    harness.tell(
+        bus,
+        &StageViewerSync {
+            snapshot: StageViewerSnapshot {
+                revision: 1,
+                open_stages: vec![OpenStageTab {
+                    tab_id: stage_tab,
+                    tab_kind: StageTabKind::Standalone,
+                    pane: PaneId::PRIMARY,
+                    project: StageId::Void,
+                    actor_kind: KindName::new("bloomery.pong"),
+                    pin_name: stage_tab.pin_name(),
+                    title: Str::from_static("Pong"),
+                    summary: Str::empty(),
+                    actions: Vec::new(),
+                    paused: false,
+                    tick: 0,
+                    active: true,
+                    supports_playback: true,
+                    fault_notice: None,
+                }],
+                active_stage_tab: Some(stage_tab),
+                ..StageViewerSnapshot::default()
+            },
+        },
+    )?;
+    run(&mut harness, 4);
+
+    assert_eq!(harness.state(desk)?.active_stage_id(), StageId::Void);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::StageTab(stage_tab));
+
+    // Helper: right-click a child row's interactive label under `owner_stage` and click `dest_label` in "Move to".
+    let click_child_move_to = |harness: &mut Harness<Bench>,
+                               owner_stage: StageId,
+                               child_key: u64,
+                               label_place: u32,
+                               dest_label: &str|
+     -> Result<(), Unheard> {
+        let owner_idx = harness
+            .state(desk)?
+            .active_project_items()
+            .into_iter()
+            .find(|p| p.id == owner_stage)
+            .expect("owner project row")
+            .index;
+        let child_popup = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+            .path()
+            .child(Segment::Item(ItemKey::new(owner_idx)))
+            .child(Segment::Place(2))
+            .child(Segment::Item(ItemKey::new(child_key)));
+        let child_label_btn = child_popup.child(Segment::Place(0)).child(Segment::Place(label_place));
+        super::right_click(harness, &child_label_btn)?;
+        run(harness, 2);
+        assert!(harness.state(desk)?.ui.popup_open(&child_popup), "right-click opens child context menu");
+        let popup_prefix = child_popup.format_str();
+        super::viewer::click_button_containing_in(harness, desk, popup_prefix.as_str(), dest_label)?;
+        run(harness, 4);
+        Ok(())
+    };
+
+    // 1. Move root Agent Nomad across 3 scopes via context menu: General -> Project A -> Project B -> General.
+    let nomad_key = (3_u64 << 56) | u64::from(nomad_id.raw());
+    let dests_from_general: Vec<Str> =
+        harness.state(desk)?.move_destination_projects_for(StageId::Void).into_iter().map(|d| d.label).collect();
+    assert_eq!(dests_from_general, vec![Str::from_static("Project A"), Str::from_static("Project B")]);
+
+    let agent_hops = [
+        (StageId::Void, project_a, StageAgentScope::Project(ProjectId::new(1)), "Project A"),
+        (project_a, project_b, StageAgentScope::Project(ProjectId::new(2)), "Project B"),
+        (project_b, StageId::Void, StageAgentScope::General, "General"),
+    ];
+    for (from_stage, to_stage, expected_scope, label) in agent_hops {
+        click_child_move_to(&mut harness, from_stage, nomad_key, 5, label)?;
+        let to_idx = harness
+            .state(desk)?
+            .active_project_items()
+            .into_iter()
+            .find(|p| p.id == to_stage)
+            .expect("destination project row")
+            .index;
+        assert!(
+            harness
+                .state(desk)?
+                .colony_children_for(to_stage, to_idx)
+                .iter()
+                .any(|c| c.agent_id == u64::from(nomad_id.raw())),
+            "Nomad appears under {label} in Desk tree"
+        );
+        let asked = harness.ask(bus, &ReadStageSnapshot)?;
+        run(&mut harness, 3);
+        let Answered::Yes(snap) = harness.answer(asked)? else {
+            panic!("ReadStageSnapshot must answer");
+        };
+        let bus_agent = snap.agents.iter().find(|a| a.id == nomad_id).expect("Nomad on StageBus");
+        assert_eq!(bus_agent.scope, expected_scope, "StageBus Rescope updated Nomad to {label}");
+    }
+
+    // 2. Move active Stage tab `stage_tab` out of viewed General -> Project A -> Project B -> General.
+    //    Moving the active tab out of General must immediately clear active_lens to StageLens::Empty (Void backdrop)!
+    let stage_key = (2_u64 << 56) | stage_tab.0;
+    let stage_hops = [
+        (StageId::Void, project_a, "Project A"),
+        (project_a, project_b, "Project B"),
+        (project_b, StageId::Void, "General"),
+    ];
+    for (step, (from_stage, to_stage, label)) in stage_hops.into_iter().enumerate() {
+        click_child_move_to(&mut harness, from_stage, stage_key, 4, label)?;
+        let to_idx = harness
+            .state(desk)?
+            .active_project_items()
+            .into_iter()
+            .find(|p| p.id == to_stage)
+            .expect("destination project row")
+            .index;
+        assert!(
+            harness.state(desk)?.colony_children_for(to_stage, to_idx).iter().any(|c| c.stage_tab_id == stage_tab.0),
+            "Stage tab appears under {label} in Desk tree"
+        );
+        assert!(
+            harness
+                .state(probe)?
+                .actions
+                .contains(&StageViewerAction::MoveStageTab { tab_id: stage_tab, project: to_stage }),
+            "MoveStageTab emitted for {label}"
+        );
+        if step == 0 {
+            assert_eq!(
+                harness.state(desk)?.active_lens(),
+                StageLens::Empty,
+                "moving the active stage tab out of the viewed project must reveal Void backdrop immediately"
+            );
+            assert!(
+                harness.state(probe)?.actions.contains(&StageViewerAction::DeactivatePane { pane: PaneId::PRIMARY }),
+                "moving the active stage tab out of the viewed project must deactivate the old viewer pane"
+            );
+        }
     }
 
     Ok(())
