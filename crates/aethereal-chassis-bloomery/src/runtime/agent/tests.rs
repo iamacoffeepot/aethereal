@@ -3630,3 +3630,723 @@ fn invalid_active_agents_bundle_emits_deduplicated_human_inbox_alert() -> Result
 
     Ok(())
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.test.mock_verify_tools_mode")]
+enum MockVerifyTestMode {
+    Pass { passed_count: u32 },
+    FailTest { test_name: Str, message: Str },
+    MissingHarness,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.test.mock_verify_tools_cfg")]
+struct MockVerifyToolsCfg {
+    next_build_seq: Seq,
+    test_wasm: aethereal_bloomery_journal::Ref<Blob>,
+    mode: MockVerifyTestMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.test.mock_verify_tools_set_mode")]
+struct SetMockVerifyTestMode {
+    next_build_seq: Seq,
+    mode: MockVerifyTestMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.test.mock_verify_tools_stats_req")]
+struct ReadMockVerifyToolsStats;
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.test.mock_verify_tools_stats")]
+struct MockVerifyToolsStats {
+    planned_unit_dirs: Vec<Str>,
+    build_requests: u32,
+    listed_calls: u32,
+    run_batches: Vec<Vec<u32>>,
+}
+
+#[derive(Bound)]
+#[kind(name = "bloomery.test.mock_verify_tools")]
+struct MockVerifyTools {
+    next_build_seq: Seq,
+    test_wasm: aethereal_bloomery_journal::Ref<Blob>,
+    mode: MockVerifyTestMode,
+    planned_unit_dirs: Vec<Str>,
+    build_requests: u32,
+    listed_calls: u32,
+    run_batches: Vec<Vec<u32>>,
+}
+
+#[aethereal_tools::tools]
+#[actor(parent = Anywhere)]
+impl MockVerifyTools {
+    fn begin(cfg: MockVerifyToolsCfg) -> Result<Self, Fault> {
+        Ok(Self {
+            next_build_seq: cfg.next_build_seq,
+            test_wasm: cfg.test_wasm,
+            mode: cfg.mode,
+            planned_unit_dirs: Vec::new(),
+            build_requests: 0,
+            listed_calls: 0,
+            run_batches: Vec::new(),
+        })
+    }
+
+    #[tell]
+    fn set_mode(&mut self, msg: SetMockVerifyTestMode) -> Result<(), Fault> {
+        self.next_build_seq = msg.next_build_seq;
+        self.mode = msg.mode;
+        Ok(())
+    }
+
+    #[request]
+    fn read_stats(
+        &mut self,
+        _: ReadMockVerifyToolsStats,
+    ) -> Result<aethereal_actor::Reply<MockVerifyToolsStats>, Fault> {
+        Ok(aethereal_actor::Reply::Now(MockVerifyToolsStats {
+            planned_unit_dirs: self.planned_unit_dirs.clone(),
+            build_requests: self.build_requests,
+            listed_calls: self.listed_calls,
+            run_batches: self.run_batches.clone(),
+        }))
+    }
+
+    #[tool(spec)]
+    fn plan_crate_graph(
+        &mut self,
+        input: aethereal_bloomery_programs::PlanCrateGraph,
+    ) -> Result<aethereal_bloomery_build::BuildGraph, Str> {
+        assert_eq!(input.mode, aethereal_bloomery_programs::PlanMode::UnitTests);
+        self.planned_unit_dirs.push(input.crate_dir.clone());
+        let leaf = input.crate_dir.as_str().rsplit('/').next().unwrap_or(input.crate_dir.as_str());
+        Ok(aethereal_bloomery_build::BuildGraph { target: Str::copy_str(leaf), crates: Vec::new() })
+    }
+
+    #[tool(spec)]
+    fn request_build(
+        &mut self,
+        _input: aethereal_bloomery_programs::RequestBuild,
+    ) -> Result<aethereal_bloomery_programs::BuildQueued, Str> {
+        self.build_requests = self.build_requests.saturating_add(1);
+        Ok(aethereal_bloomery_programs::BuildQueued { build: self.next_build_seq })
+    }
+
+    #[tool(spec)]
+    fn list_tests(
+        &mut self,
+        input: aethereal_bloomery_test::ListTests,
+    ) -> Result<aethereal_bloomery_test::TestList, Str> {
+        use aethereal_bloomery_test::{TestIgnore, TestItemMeta, TestKind, TestList, TestShouldPanic};
+
+        self.listed_calls = self.listed_calls.saturating_add(1);
+        let tests = vec![
+            TestItemMeta {
+                index: 0,
+                name: Str::from_static("layout::measures_width"),
+                source_file: Str::from_static("src/lib.rs"),
+                source_line: 10,
+                ignore: TestIgnore::Run,
+                should_panic: TestShouldPanic::No,
+                kind: TestKind::Unit,
+                is_bench: false,
+            },
+            TestItemMeta {
+                index: 1,
+                name: Str::from_static("layout::wraps_lines"),
+                source_file: Str::from_static("src/lib.rs"),
+                source_line: 24,
+                ignore: TestIgnore::Run,
+                should_panic: TestShouldPanic::No,
+                kind: TestKind::Unit,
+                is_bench: false,
+            },
+            TestItemMeta {
+                index: 2,
+                name: Str::from_static("layout::slow_ignored"),
+                source_file: Str::from_static("src/lib.rs"),
+                source_line: 40,
+                ignore: TestIgnore::Ignored,
+                should_panic: TestShouldPanic::No,
+                kind: TestKind::Unit,
+                is_bench: false,
+            },
+            TestItemMeta {
+                index: 3,
+                name: Str::from_static("layout::bench_draw"),
+                source_file: Str::from_static("src/lib.rs"),
+                source_line: 55,
+                ignore: TestIgnore::Run,
+                should_panic: TestShouldPanic::No,
+                kind: TestKind::Unit,
+                is_bench: true,
+            },
+        ];
+
+        Ok(TestList { wasm: input.wasm, tests })
+    }
+
+    #[tool(spec)]
+    fn run_test_batch(
+        &mut self,
+        input: aethereal_bloomery_test::RunTests,
+    ) -> Result<aethereal_bloomery_test::TestReport, Str> {
+        use aethereal_bloomery_test::{TestCaseOutcome, TestCaseRecord, TestReport};
+
+        self.run_batches.push(input.tests.clone());
+        let cases = match &self.mode {
+            MockVerifyTestMode::Pass { .. } => vec![
+                TestCaseRecord {
+                    name: Str::from_static("layout::measures_width"),
+                    source_file: Str::from_static("src/lib.rs"),
+                    source_line: 10,
+                    duration_millis: 2,
+                    outcome: TestCaseOutcome::Passed,
+                },
+                TestCaseRecord {
+                    name: Str::from_static("layout::wraps_lines"),
+                    source_file: Str::from_static("src/lib.rs"),
+                    source_line: 24,
+                    duration_millis: 3,
+                    outcome: TestCaseOutcome::Passed,
+                },
+            ],
+            MockVerifyTestMode::FailTest { test_name, message } => vec![
+                TestCaseRecord {
+                    name: Str::from_static("layout::measures_width"),
+                    source_file: Str::from_static("src/lib.rs"),
+                    source_line: 10,
+                    duration_millis: 2,
+                    outcome: TestCaseOutcome::Passed,
+                },
+                TestCaseRecord {
+                    name: test_name.clone(),
+                    source_file: Str::from_static("src/lib.rs"),
+                    source_line: 24,
+                    duration_millis: 4,
+                    outcome: TestCaseOutcome::Failed { message: message.clone() },
+                },
+            ],
+            MockVerifyTestMode::MissingHarness => Vec::new(),
+        };
+
+        Ok(TestReport { wasm: input.wasm, cases, total_duration_millis: 5 })
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "end-to-end WASM unit-test verification, caching, bounce, and fallback test")]
+fn live_patch_verification_runs_wasm_unit_tests_caches_builds_bounces_failures_and_degrades_without_harness()
+-> Result<(), Unheard> {
+    // Catches `VerifyPatchProposal` skipping WASM unit tests on edited library crates, clobbering guest cdylib builds
+    // in `completed_by_tree`, failing to reuse cached `(tree, test_target)` test builds, failing to bounce `TestsFailed`
+    // diagnostics back to `DefaultAgent` at 0 LLM tokens, or falsely failing when `BaseLayer::test_harness` is absent.
+    use aethereal_bloomery_agent::{DataLinkPatch, InboxEntryKind, PatchProposal};
+    use aethereal_bloomery_agents::{PatchReviewer, SendPatchIn};
+    use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, SabiToolchain};
+    use aethereal_bloomery_journal::Ref;
+    use aethereal_bloomery_tree::{Commit, Name, Node, Tree};
+    use aethereal_tools::{Offer, Offered, Tools};
+
+    fn stage_dir<const N: usize>(batch: &mut Batch, entries: [(&str, Node); N]) -> Ref<Tree> {
+        let map: BTreeMap<Name, Node> =
+            entries.into_iter().map(|(label, node)| (Name::parse(label).expect("valid name"), node)).collect();
+        batch.stage(&Tree::new(map)).expect("tree stages")
+    }
+
+    fn stage_workspace_tree(batch: &mut Batch, lib_src: &[u8]) -> Ref<Tree> {
+        let root_toml = Node::File(
+            batch
+                .stage(&Blob(b"[workspace]\nmembers = [\"crates/shared-ui\", \"crates/desk-guest\"]\n".to_vec()))
+                .expect("root toml"),
+        );
+        let ui_toml = Node::File(batch.stage(&Blob(b"[package]\nname = \"shared-ui\"\n".to_vec())).expect("ui toml"));
+        let ui_lib = Node::File(batch.stage(&Blob(lib_src.to_vec())).expect("ui lib"));
+        let ui_src = stage_dir(batch, [("lib.rs", ui_lib)]);
+        let ui_dir = stage_dir(batch, [("Cargo.toml", ui_toml), ("src", Node::Directory(ui_src))]);
+
+        let guest_toml = Node::File(
+            batch
+                .stage(&Blob(
+                    b"[package]\nname = \"desk-guest\"\n[lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n[dependencies]\nshared-ui = { path = \"../shared-ui\" }\n"
+                        .to_vec(),
+                ))
+                .expect("guest toml"),
+        );
+        let guest_lib = Node::File(batch.stage(&Blob(b"pub fn draw() {}\n".to_vec())).expect("guest lib"));
+        let guest_src = stage_dir(batch, [("lib.rs", guest_lib)]);
+        let guest_dir = stage_dir(batch, [("Cargo.toml", guest_toml), ("src", Node::Directory(guest_src))]);
+
+        let crates_dir =
+            stage_dir(batch, [("desk-guest", Node::Directory(guest_dir)), ("shared-ui", Node::Directory(ui_dir))]);
+
+        stage_dir(batch, [("Cargo.toml", root_toml), ("crates", Node::Directory(crates_dir))])
+    }
+
+    let (mut harness, _dir) = build_wasm_colony_harness("verify_wasm_unit_tests_e2e")?;
+    let bridge = harness.root::<AgentBridge>();
+    let tools = harness.root::<Tools>();
+
+    let mut seed = Batch::new();
+    let base_tree = stage_workspace_tree(&mut seed, b"pub fn width() -> u32 { 1 }\n");
+    let main_commit = seed
+        .stage(&Commit { tree: base_tree, parents: Vec::new(), message: Str::from_static("main"), author: None })
+        .expect("stage main commit");
+    seed.event(
+        &HeadMoved { symbol: aethereal_bloomery_views::MAIN_SOURCE.symbol(), to: main_commit.erase() },
+        Cause::Seed,
+    )
+    .expect("main head");
+
+    let starter_wasm = aethereal_bloomery_agents::wasm();
+    let wasm_ref = seed.stage(&Blob(starter_wasm.to_vec())).expect("stage starter wasm");
+    let test_wasm_ref = seed.stage(&Blob(b"\0asm\x01\0\0\0test-module".to_vec())).expect("stage test wasm");
+    let mut bundles = BTreeMap::new();
+    bundles.insert(FixedStr::<64>::try_from("starter").expect("key"), wasm_ref);
+    let set_ref = seed.stage(&AgentSet { bundles }).expect("stage agent set");
+    seed.event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set_ref.erase() }, Cause::Seed).expect("active agents");
+    let toolchain =
+        seed.stage(&SabiToolchain { analyse: wasm_ref, emit: wasm_ref, link: wasm_ref }).expect("toolchain");
+    let base = seed
+        .stage(&BaseLayer {
+            triple: Str::from_static("wasm32-unknown-unknown"),
+            sysroot_libraries: Vec::new(),
+            libraries: Vec::new(),
+            artifacts: Vec::new(),
+            test_harness: Default::default(),
+        })
+        .expect("base");
+    let guest_graph =
+        seed.stage(&BuildGraph { target: Str::from_static("desk-guest"), crates: Vec::new() }).expect("g");
+    let test_graph = seed.stage(&BuildGraph { target: Str::from_static("shared-ui"), crates: Vec::new() }).expect("t");
+
+    let mut head = append_events(&mut harness, Seq::ZERO, &seed)?;
+    wait_until_human_live(&mut harness, bridge);
+
+    // Create a live WASM `DefaultAgent`.
+    let profile = AgentProfileName::parse("agy").expect("profile");
+    let created = harness.ask(
+        bridge,
+        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Tester"), profile) },
+    )?;
+    harness.settle();
+    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
+        panic!("expected Created");
+    };
+    let default_logical = colony_agent_path(
+        &query_colony_state(&mut harness, bridge)?.supervisor,
+        aethereal_bloomery_agents::DefaultAgent::NAME,
+        u64::from(agent_id.raw()),
+    );
+    let mut default_ready = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        if matches!(
+            call_actor_worker_directly(
+                &mut harness,
+                default_logical.clone(),
+                "read_self_state",
+                &aethereal_bloomery_agents::ReadSelfStateIn {},
+                Caller::Owner,
+            ),
+            Ok(Called::Output(_))
+        ) {
+            default_ready = true;
+            return true;
+        }
+        false
+    });
+    assert!(default_ready, "live WASM DefaultAgent did not boot");
+
+    // 1. Seed commit v2 editing `crates/shared-ui` + passing guest `desk-guest` build AND unit-test build for `shared-ui`.
+    let branch = HeadRef::DeskAgent(agent_id);
+    let mut v2_batch = Batch::new();
+    let v2_tree = stage_workspace_tree(&mut v2_batch, b"pub fn width() -> u32 { 2 }\n");
+    let v2_commit = v2_batch
+        .stage(&Commit { tree: v2_tree, parents: vec![main_commit], message: Str::from_static("v2"), author: None })
+        .expect("v2 commit");
+    v2_batch
+        .event(&HeadMoved { symbol: branch.to_symbol().expect("sym"), to: v2_commit.erase() }, Cause::Seed)
+        .expect("move branch");
+    v2_batch
+        .event(
+            &BuildRequested {
+                target: Str::from_static("desk-guest"),
+                tree: v2_tree,
+                toolchain,
+                base,
+                graph: guest_graph,
+            },
+            Cause::Seed,
+        )
+        .expect("guest req");
+    head = append_events(&mut harness, head, &v2_batch)?;
+    let v2_guest_build = head;
+
+    let mut v2_done = Batch::new();
+    v2_done
+        .event(
+            &BuildCompleted {
+                build: v2_guest_build,
+                target: Str::from_static("desk-guest"),
+                wasm: wasm_ref,
+                diagnostics: Str::empty(),
+                cached_steps: 1,
+                ran_steps: 1,
+            },
+            Cause::Seed,
+        )
+        .expect("guest done");
+    v2_done
+        .event(
+            &BuildRequested {
+                target: Str::from_static("shared-ui"),
+                tree: v2_tree,
+                toolchain,
+                base,
+                graph: test_graph,
+            },
+            Cause::Seed,
+        )
+        .expect("test req");
+    head = append_events(&mut harness, head, &v2_done)?;
+    let v2_test_build = head;
+
+    let mut v2_test_done = Batch::new();
+    v2_test_done
+        .event(
+            &BuildCompleted {
+                build: v2_test_build,
+                target: Str::from_static("shared-ui"),
+                wasm: test_wasm_ref,
+                diagnostics: Str::empty(),
+                cached_steps: 0,
+                ran_steps: 1,
+            },
+            Cause::Seed,
+        )
+        .expect("test done");
+    head = append_events(&mut harness, head, &v2_test_done)?;
+    harness.settle();
+
+    // Register MockVerifyTools with `Tools` so `VerifyPatchProposal` executes unit tests!
+    harness.add_root::<MockVerifyTools>(
+        &(),
+        MockVerifyToolsCfg {
+            next_build_seq: v2_test_build,
+            test_wasm: test_wasm_ref,
+            mode: MockVerifyTestMode::Pass { passed_count: 2 },
+        },
+    )?;
+    let mock_tools = harness.root::<MockVerifyTools>();
+    let offered =
+        harness.ask(tools, &Offer { tools: MockVerifyTools::tool_sheets(), worker: mock_tools.protocol() })?;
+    harness.settle();
+    assert_eq!(harness.answer(offered)?, Answered::Yes(Offered::Yes));
+
+    // Send patch v2 -> must run unit tests on `crates/shared-ui` and land in HumanInbox with test summary!
+    let proposal_v2 = PatchProposal::new(branch.clone(), Str::from_static("Update shared-ui width"))
+        .with_head_tree(v2_tree)
+        .with_build(v2_guest_build);
+    let _ = call_actor_worker_directly(
+        &mut harness,
+        default_logical.clone(),
+        "send_patch",
+        &SendPatchIn { reviewer: PatchReviewer::DefaultSupervisor, proposal: proposal_v2.clone() },
+        Caller::Owner,
+    )?;
+
+    let mut v2_verified = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+            return false;
+        };
+        if snap.inbox.entries.iter().any(|entry| {
+            entry.kind == InboxEntryKind::Patch
+                && entry.title.as_str() == "Update shared-ui width"
+                && entry.body.as_str().contains("2 tests passed (1 ignored)")
+                && entry.attachments.iter().any(|link| matches!(link.patch, DataLinkPatch::Patch(_)))
+        }) {
+            v2_verified = true;
+            return true;
+        }
+        false
+    });
+    assert!(
+        v2_verified,
+        "passing WASM unit tests must record test summary in HumanInbox: {:?}",
+        query_colony_state(&mut harness, bridge)?.inbox
+    );
+
+    let stats1_ask = harness.ask(mock_tools, &ReadMockVerifyToolsStats)?;
+    harness.settle();
+    let Answered::Yes(stats1) = harness.answer(stats1_ask)? else {
+        panic!("expected stats");
+    };
+    assert_eq!(stats1.planned_unit_dirs, vec![Str::from_static("crates/shared-ui")]);
+    assert_eq!(stats1.build_requests, 1);
+    assert_eq!(stats1.run_batches, vec![vec![0, 1]], "must skip ignored and bench tests");
+
+    // Re-send same tree -> must hit `completed_test_by_tree` cache (0 new `request_build` calls)!
+    let proposal_v2_again =
+        PatchProposal::new(branch.clone(), Str::from_static("Update shared-ui width (cached)")).with_head_tree(v2_tree);
+    let _ = call_actor_worker_directly(
+        &mut harness,
+        default_logical.clone(),
+        "send_patch",
+        &SendPatchIn { reviewer: PatchReviewer::DefaultSupervisor, proposal: proposal_v2_again },
+        Caller::Owner,
+    )?;
+    let mut cached_verified = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+            return false;
+        };
+        if snap.inbox.entries.iter().any(|entry| entry.title.as_str() == "Update shared-ui width (cached)") {
+            cached_verified = true;
+            return true;
+        }
+        false
+    });
+    assert!(cached_verified, "cached test build re-verification must succeed");
+
+    let stats2_ask = harness.ask(mock_tools, &ReadMockVerifyToolsStats)?;
+    harness.settle();
+    let Answered::Yes(stats2) = harness.answer(stats2_ask)? else {
+        panic!("expected stats2");
+    };
+    assert_eq!(stats2.build_requests, 1, "cached (tree, test_target) must skip request_build");
+    assert_eq!(stats2.run_batches.len(), 2);
+
+    // 2. Seed commit v3 with failing WASM unit test -> must bounce to DefaultAgent at 0 LLM tokens, keeping Inbox at 2!
+    let mut v3_batch = Batch::new();
+    let v3_tree = stage_workspace_tree(&mut v3_batch, b"pub fn width() -> u32 { 0 }\n");
+    let v3_commit = v3_batch
+        .stage(&Commit { tree: v3_tree, parents: vec![v2_commit], message: Str::from_static("v3"), author: None })
+        .expect("v3 commit");
+    v3_batch
+        .event(&HeadMoved { symbol: branch.to_symbol().expect("sym"), to: v3_commit.erase() }, Cause::Seed)
+        .expect("move v3");
+    v3_batch
+        .event(
+            &BuildRequested {
+                target: Str::from_static("desk-guest"),
+                tree: v3_tree,
+                toolchain,
+                base,
+                graph: guest_graph,
+            },
+            Cause::Seed,
+        )
+        .expect("v3 guest req");
+    head = append_events(&mut harness, head, &v3_batch)?;
+    let v3_guest_build = head;
+
+    let mut v3_done = Batch::new();
+    v3_done
+        .event(
+            &BuildCompleted {
+                build: v3_guest_build,
+                target: Str::from_static("desk-guest"),
+                wasm: wasm_ref,
+                diagnostics: Str::empty(),
+                cached_steps: 1,
+                ran_steps: 1,
+            },
+            Cause::Seed,
+        )
+        .expect("v3 guest done");
+    v3_done
+        .event(
+            &BuildRequested {
+                target: Str::from_static("shared-ui"),
+                tree: v3_tree,
+                toolchain,
+                base,
+                graph: test_graph,
+            },
+            Cause::Seed,
+        )
+        .expect("v3 test req");
+    head = append_events(&mut harness, head, &v3_done)?;
+    let v3_test_build = head;
+
+    let mut v3_test_done = Batch::new();
+    v3_test_done
+        .event(
+            &BuildCompleted {
+                build: v3_test_build,
+                target: Str::from_static("shared-ui"),
+                wasm: test_wasm_ref,
+                diagnostics: Str::empty(),
+                cached_steps: 0,
+                ran_steps: 1,
+            },
+            Cause::Seed,
+        )
+        .expect("v3 test done");
+    head = append_events(&mut harness, head, &v3_test_done)?;
+    harness.tell(
+        mock_tools,
+        &SetMockVerifyTestMode {
+            next_build_seq: v3_test_build,
+            mode: MockVerifyTestMode::FailTest {
+                test_name: Str::from_static("layout::wraps_lines"),
+                message: Str::from_static("expected 42, got 0"),
+            },
+        },
+    )?;
+    harness.settle();
+
+    let proposal_v3 = PatchProposal::new(branch.clone(), Str::from_static("Broken layout wrap"))
+        .with_head_tree(v3_tree)
+        .with_build(v3_guest_build);
+    let _ = call_actor_worker_directly(
+        &mut harness,
+        default_logical.clone(),
+        "send_patch",
+        &SendPatchIn { reviewer: PatchReviewer::DefaultSupervisor, proposal: proposal_v3 },
+        Caller::Owner,
+    )?;
+
+    let mut bounced_to_sender = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+            return false;
+        };
+        if snap.cortex_requests.iter().any(|req| {
+            matches!(
+                req,
+                CortexRequest::Prompt { agent_id: id, request }
+                    if *id == agent_id && request.text.as_str().contains("expected 42, got 0")
+            )
+        }) {
+            bounced_to_sender = true;
+            return true;
+        }
+        false
+    });
+    assert!(
+        bounced_to_sender,
+        "failing WASM unit test must bounce exact diagnostics straight to sender: {:?}",
+        query_colony_state(&mut harness, bridge)?.cortex_requests
+    );
+    assert_eq!(
+        query_colony_state(&mut harness, bridge)?.inbox.entries.len(),
+        2,
+        "failing WASM unit test must not pollute HumanInbox"
+    );
+
+    // 3. Seed commit v4 whose test build fails with missing wasm32 test harness -> must degrade cleanly to Skipped!
+    let mut v4_batch = Batch::new();
+    let v4_tree = stage_workspace_tree(&mut v4_batch, b"pub fn width() -> u32 { 4 }\n");
+    let v4_commit = v4_batch
+        .stage(&Commit { tree: v4_tree, parents: vec![v3_commit], message: Str::from_static("v4"), author: None })
+        .expect("v4 commit");
+    v4_batch
+        .event(&HeadMoved { symbol: branch.to_symbol().expect("sym"), to: v4_commit.erase() }, Cause::Seed)
+        .expect("move v4");
+    v4_batch
+        .event(
+            &BuildRequested {
+                target: Str::from_static("desk-guest"),
+                tree: v4_tree,
+                toolchain,
+                base,
+                graph: guest_graph,
+            },
+            Cause::Seed,
+        )
+        .expect("v4 guest req");
+    head = append_events(&mut harness, head, &v4_batch)?;
+    let v4_guest_build = head;
+
+    let mut v4_done = Batch::new();
+    v4_done
+        .event(
+            &BuildCompleted {
+                build: v4_guest_build,
+                target: Str::from_static("desk-guest"),
+                wasm: wasm_ref,
+                diagnostics: Str::empty(),
+                cached_steps: 1,
+                ran_steps: 1,
+            },
+            Cause::Seed,
+        )
+        .expect("v4 guest done");
+    v4_done
+        .event(
+            &BuildRequested {
+                target: Str::from_static("shared-ui"),
+                tree: v4_tree,
+                toolchain,
+                base,
+                graph: test_graph,
+            },
+            Cause::Seed,
+        )
+        .expect("v4 test req");
+    head = append_events(&mut harness, head, &v4_done)?;
+    let v4_test_build = head;
+
+    let mut v4_test_fail = Batch::new();
+    v4_test_fail
+        .event(
+            &BuildFailed {
+                build: v4_test_build,
+                target: Str::from_static("shared-ui"),
+                failed_crate: Str::from_static("shared-ui"),
+                detail: Str::from_static("the base layer holds no wasm32 test harness (`test`)"),
+                diagnostics: Str::empty(),
+            },
+            Cause::Seed,
+        )
+        .expect("v4 test fail");
+    let _head = append_events(&mut harness, head, &v4_test_fail)?;
+    harness.tell(
+        mock_tools,
+        &SetMockVerifyTestMode { next_build_seq: v4_test_build, mode: MockVerifyTestMode::MissingHarness },
+    )?;
+    harness.settle();
+
+    let proposal_v4 = PatchProposal::new(branch, Str::from_static("Unseeded harness patch"))
+        .with_head_tree(v4_tree)
+        .with_build(v4_guest_build);
+    let _ = call_actor_worker_directly(
+        &mut harness,
+        default_logical,
+        "send_patch",
+        &SendPatchIn { reviewer: PatchReviewer::DefaultSupervisor, proposal: proposal_v4 },
+        Caller::Owner,
+    )?;
+
+    let mut degraded_verified = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+            return false;
+        };
+        if snap.inbox.entries.iter().any(|entry| {
+            entry.kind == InboxEntryKind::Patch
+                && entry.title.as_str() == "Unseeded harness patch"
+                && entry.body.as_str().contains("tests skipped")
+        }) {
+            degraded_verified = true;
+            return true;
+        }
+        false
+    });
+    assert!(
+        degraded_verified,
+        "missing wasm32 test harness must degrade cleanly to Skipped instead of bouncing: {:?}",
+        query_colony_state(&mut harness, bridge)?.inbox
+    );
+
+    Ok(())
+}

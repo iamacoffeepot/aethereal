@@ -201,13 +201,34 @@ impl PatchProposal {
     }
 }
 
+/// Outcome of running WASM unit tests for the crate(s) edited by a verified [`PatchProposal`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "bloomery.agent.patch_test_summary")]
+pub enum PatchTestSummary {
+    /// No runnable WASM unit tests existed in the edited crate(s).
+    #[default]
+    NoTests,
+    /// WASM unit tests compiled and passed cleanly across the edited crate(s).
+    Passed {
+        /// Total passing unit tests executed.
+        passed: u32,
+        /// Total `#[ignore]` unit tests skipped.
+        ignored: u32,
+    },
+    /// Unit test execution was skipped because the test runner or base-layer test harness was unavailable.
+    Skipped {
+        /// Concise reason unit tests could not run.
+        reason: Str,
+    },
+}
+
 /// Result of host verification for one [`PatchProposal`] delivered back to the requesting `#[agent]` actor in
 /// [`PatchVerified`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.agent.patch_verification_outcome")]
 pub enum PatchVerificationOutcome {
-    /// Verification succeeded: Sabi build passed, unified diff and Sabi evidence were collected, and the enriched
-    /// [`Patch`] artifact was staged in `Journal`.
+    /// Verification succeeded: Sabi build passed, WASM unit tests passed (when available), unified diff and Sabi
+    /// evidence were collected, and the enriched [`Patch`] artifact was staged in `Journal`.
     Verified {
         /// Content-addressed journal reference to the staged [`Patch`] artifact.
         patch_ref: DataLinkPatch,
@@ -216,7 +237,7 @@ pub enum PatchVerificationOutcome {
         patch: Box<Patch>,
         /// Compact unified diff text (full diff is stored in `patch.diff_blob`).
         diff_text: Str,
-        /// Concise verification summary (files changed, line stats, merge cleanliness, Sabi status).
+        /// Concise verification summary (files changed, line stats, merge cleanliness, Sabi and test status).
         verification_summary: Str,
         /// Number of open Sabi Attention hotspots surfaced for human review.
         open_hotspots: u32,
@@ -224,6 +245,9 @@ pub enum PatchVerificationOutcome {
         discharged_count: u32,
         /// Whether `branch` merges cleanly onto `target_branch`.
         merge_clean: bool,
+        /// Structured summary of WASM unit-test verification across the edited crate(s).
+        #[migrate(default)]
+        test_summary: PatchTestSummary,
         /// Verification completion timestamp in milliseconds.
         verified_at_millis: u64,
     },
@@ -234,6 +258,21 @@ pub enum PatchVerificationOutcome {
         /// Target crate directory or package name that failed.
         crate_target: Str,
         /// Concise compiler or verification diagnostic suitable for bouncing straight back to the sender.
+        diagnostic: Str,
+        /// Failure timestamp in milliseconds.
+        occurred_at_millis: u64,
+    },
+    /// Candidate guest build succeeded, but WASM unit tests failed to compile or reported failing test cases.
+    TestsFailed {
+        /// Source branch from the proposal.
+        branch: HeadRef,
+        /// Edited crate directory whose unit tests failed.
+        crate_dir: Str,
+        /// Number of unit tests that passed before or alongside the failure.
+        passed: u32,
+        /// Number of failing unit tests (`0` when the test module failed to compile).
+        failed: u32,
+        /// Concise test failure or test compilation diagnostic suitable for bouncing straight back to the sender.
         diagnostic: Str,
         /// Failure timestamp in milliseconds.
         occurred_at_millis: u64,
@@ -299,5 +338,31 @@ mod tests {
         let vbytes = to_bytes(&verified).expect("encode verified");
         let vdecoded: PatchVerified = from_bytes(&vbytes, &mut Budget::new(8192)).expect("decode verified");
         assert_eq!(vdecoded, verified);
+
+        let tests_failed = PatchVerified {
+            request_id: 10,
+            sender: ActorPath::new("bloomery.agent_bridge/bloomery.agents.default_agent:3"),
+            outcome: PatchVerificationOutcome::TestsFailed {
+                branch: HeadRef::DeskAgent(AgentId::new(3)),
+                crate_dir: Str::from_static("crates/demo-agent"),
+                passed: 4,
+                failed: 1,
+                diagnostic: Str::from_static("math::adds (src/lib.rs:12): assertion failed"),
+                occurred_at_millis: 56_000,
+            },
+        };
+        let tbytes = to_bytes(&tests_failed).expect("encode tests failed");
+        let tdecoded: PatchVerified = from_bytes(&tbytes, &mut Budget::new(8192)).expect("decode tests failed");
+        assert_eq!(tdecoded, tests_failed);
+
+        for summary in [
+            PatchTestSummary::NoTests,
+            PatchTestSummary::Passed { passed: 5, ignored: 1 },
+            PatchTestSummary::Skipped { reason: Str::from_static("no test harness") },
+        ] {
+            let sbytes = to_bytes(&summary).expect("encode test summary");
+            let sdecoded: PatchTestSummary = from_bytes(&sbytes, &mut Budget::new(4096)).expect("decode test summary");
+            assert_eq!(sdecoded, summary);
+        }
     }
 }

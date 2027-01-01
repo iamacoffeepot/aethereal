@@ -8,8 +8,8 @@
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Reply, Turn, Upgrades, actor, protocol};
 use aethereal_bloomery_agent::{
     AgentControl, AgentIdentity, AgentMail, AgentStatus, DataLink, DataLinkPatch, HeadRef, HumanInbox, InboxEntry,
-    InboxEntryId, InboxEntryKind, MailPayload, Patch, PatchProposal, PatchVerificationOutcome, PatchVerified, TurnDone,
-    agent, colony_human_path, colony_supervisor, format_relative_path, is_human_actor_path,
+    InboxEntryId, InboxEntryKind, MailPayload, Patch, PatchProposal, PatchTestSummary, PatchVerificationOutcome,
+    PatchVerified, TurnDone, agent, colony_human_path, colony_supervisor, format_relative_path, is_human_actor_path,
 };
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_data::{ActorPath, Plain, Str, text};
@@ -591,6 +591,7 @@ impl HumanActor {
                 open_hotspots,
                 discharged_count,
                 merge_clean,
+                test_summary,
                 verified_at_millis,
                 ..
             } => {
@@ -610,7 +611,21 @@ impl HumanActor {
                         "{verification_summary} ({merge_note}; {open_hotspots} hotspot(s), {discharged_count} discharged)"
                     )
                 } else if verification_summary.is_empty() {
-                    text!("{merge_note} from `{}` into `{}`.", patch.source_branch, patch.target_branch)
+                    match test_summary {
+                        PatchTestSummary::Passed { passed, ignored: 0 } => text!(
+                            "{merge_note} from `{}` into `{}` ({passed} test(s) passed).",
+                            patch.source_branch,
+                            patch.target_branch
+                        ),
+                        PatchTestSummary::Passed { passed, ignored } => text!(
+                            "{merge_note} from `{}` into `{}` ({passed} test(s) passed, {ignored} ignored).",
+                            patch.source_branch,
+                            patch.target_branch
+                        ),
+                        PatchTestSummary::NoTests | PatchTestSummary::Skipped { .. } => {
+                            text!("{merge_note} from `{}` into `{}`.", patch.source_branch, patch.target_branch)
+                        }
+                    }
                 } else {
                     text!("{verification_summary} ({merge_note})")
                 };
@@ -683,6 +698,84 @@ Fix the build and resend via `send_patch`."
                             read: false,
                             resolved: false,
                         });
+                        self.publish_mailbox_status(turn)
+                    }
+                }
+            }
+            PatchVerificationOutcome::TestsFailed {
+                branch,
+                crate_dir,
+                passed,
+                failed,
+                diagnostic,
+                occurred_at_millis,
+            } => {
+                let bounce_body = if failed > 0 {
+                    text!(
+                        "WASM unit tests failed on `{branch}` ({crate_dir}: {passed} passed, {failed} failed):
+{diagnostic}
+
+Fix the failing tests and resend via `send_patch`."
+                    )
+                } else {
+                    text!(
+                        "WASM unit tests failed to build on `{branch}` ({crate_dir}):
+{diagnostic}
+
+Fix the test build and resend via `send_patch`."
+                    )
+                };
+                let entry_title = if failed > 0 {
+                    text!("Patch tests failed ({crate_dir}: {failed} failed)")
+                } else {
+                    text!("Patch test build failed ({crate_dir})")
+                };
+                match self.patch_policy {
+                    PatchPolicy::BounceFailuresToSender => {
+                        let reply =
+                            AgentMail::new(colony_human_path(turn.path()), bounce_body).at_millis(occurred_at_millis);
+                        agent::send_mail(turn, sender, reply)?;
+
+                        agent::report_status(
+                            turn,
+                            AgentStatus::Reflex,
+                            Str::from_static("bounced failing tests to sender"),
+                        )
+                    }
+                    PatchPolicy::BounceAndRecord => {
+                        let reply =
+                            AgentMail::new(colony_human_path(turn.path()), bounce_body).at_millis(occurred_at_millis);
+                        agent::send_mail(turn, sender.clone(), reply)?;
+
+                        let id = self.allocate_id();
+                        self.append_entry(InboxEntry {
+                            id,
+                            kind: InboxEntryKind::CompileError,
+                            sender,
+                            title: entry_title,
+                            body: text!("{branch}: {diagnostic}"),
+                            attachments: Vec::new(),
+                            created_at_millis: occurred_at_millis,
+                            read: false,
+                            resolved: false,
+                        });
+
+                        self.publish_mailbox_status(turn)
+                    }
+                    PatchPolicy::RecordOnly => {
+                        let id = self.allocate_id();
+                        self.append_entry(InboxEntry {
+                            id,
+                            kind: InboxEntryKind::CompileError,
+                            sender,
+                            title: entry_title,
+                            body: text!("{branch}: {diagnostic}"),
+                            attachments: Vec::new(),
+                            created_at_millis: occurred_at_millis,
+                            read: false,
+                            resolved: false,
+                        });
+
                         self.publish_mailbox_status(turn)
                     }
                 }

@@ -190,6 +190,9 @@ struct Crate {
     /// Each `[dev-dependencies]` entry (and matching `[target.'...'.dev-dependencies]`), populated only for the target
     /// crate when planning tests.
     dev_deps: Vec<Dependency>,
+    /// Rustc lint flags (`-A`, `-W`, `-D`, `-F`, and `--check-cfg`) from `[lints.rust]` or inherited
+    /// `[workspace.lints.rust]`, sorted by `(priority, name)`.
+    rust_lints: Vec<Str>,
 }
 
 impl Crate {
@@ -686,7 +689,52 @@ impl Planner<'_> {
             }
         }
 
-        Ok(Crate { name: Str::copy_str(name), edition, version, root_file, proc_macro, features, deps, dev_deps })
+        let rust_lints = self.rust_lints(&manifest, &at)?;
+
+        Ok(Crate {
+            name: Str::copy_str(name),
+            edition,
+            version,
+            root_file,
+            proc_macro,
+            features,
+            deps,
+            dev_deps,
+            rust_lints,
+        })
+    }
+
+    /// Rustc lint flags (`-A`, `-W`, `-D`, `-F`, and `--check-cfg`) from `[lints.rust]` or inherited
+    /// `[workspace.lints.rust]`, sorted by `(priority, name)` just like Cargo; non-`rust` lint tool tables (such as
+    /// `clippy`) are skipped because Sabi invokes `rustc`, not `clippy-driver`.
+    fn rust_lints(&self, manifest: &Table, at: &str) -> Result<Vec<Str>, Halt> {
+        let Some(lints) = manifest.get("lints").and_then(Value::as_table) else {
+            return Ok(Vec::new());
+        };
+        let inherits = lints.get("workspace").and_then(Value::as_bool) == Some(true);
+        if inherits {
+            let root = self.manifest(None)?;
+            let Some(workspace_lints) = root
+                .get("workspace")
+                .and_then(Value::as_table)
+                .and_then(|workspace| workspace.get("lints"))
+                .and_then(Value::as_table)
+            else {
+                return Err(Halt::Refused(text!(
+                    "`{at}{MANIFEST}` inherits lints from a workspace that does not set `[workspace.lints]`"
+                )));
+            };
+            let Some(rust_table) = workspace_lints.get("rust").and_then(Value::as_table) else {
+                return Ok(Vec::new());
+            };
+            return parse_rust_lint_flags(rust_table, "");
+        }
+
+        let Some(rust_table) = lints.get("rust").and_then(Value::as_table) else {
+            return Ok(Vec::new());
+        };
+
+        parse_rust_lint_flags(rust_table, at)
     }
 
     /// The dependency `key` of the manifest at `dir`, as `entry` gives it, its workspace's entry read beneath it when
@@ -973,6 +1021,7 @@ fn node(
     if role == NodeRole::GuestTarget {
         extra_args.push(Str::from_static(STRIP_SYMBOLS));
     }
+    extra_args.extend(krate.rust_lints.iter().cloned());
 
     CrateNode {
         name: krate.name.clone(),
@@ -1010,7 +1059,8 @@ fn integration_test_node(
     } else {
         SMALL_CRATE_CODEGEN_UNITS
     };
-    let extra_args = vec![Str::from_static(codegen_units), Str::from_static(NO_DEBUGINFO)];
+    let mut extra_args = vec![Str::from_static(codegen_units), Str::from_static(NO_DEBUGINFO)];
+    extra_args.extend(lib_crate.rust_lints.iter().cloned());
 
     CrateNode {
         name: test_node_name.clone(),
@@ -1023,6 +1073,76 @@ fn integration_test_node(
         deps,
         extra_args,
     }
+}
+
+/// Translates a `[lints.rust]` or `[workspace.lints.rust]` table into rustc lint flags ordered by `(priority, name)`.
+fn parse_rust_lint_flags(table: &Table, at: &str) -> Result<Vec<Str>, Halt> {
+    struct LintEntry<'a> {
+        priority: i32,
+        name: &'a str,
+        flag_prefix: &'static str,
+        check_cfgs: Vec<Str>,
+    }
+
+    let mut entries: Vec<LintEntry<'_>> = Vec::with_capacity(table.len());
+    for (name, value) in table {
+        let (level_str, priority, check_cfgs) = match value {
+            Value::String(level) => (level.as_str(), 0i32, Vec::new()),
+            Value::Table(spec) => {
+                let Some(level) = spec.get("level").and_then(Value::as_str) else {
+                    return Err(Halt::Refused(text!(
+                        "`{at}{MANIFEST}`'s rust lint `{name}` table has no string `level`"
+                    )));
+                };
+                let priority = match spec.get("priority") {
+                    Some(raw) => {
+                        let Some(raw_int) = raw.as_integer() else {
+                            return Err(Halt::Refused(text!(
+                                "`{at}{MANIFEST}`'s rust lint `{name}` has a non-integer `priority`"
+                            )));
+                        };
+                        i32::try_from(raw_int).map_err(|_| {
+                            Halt::Refused(text!(
+                                "`{at}{MANIFEST}`'s rust lint `{name}` priority `{raw_int}` is out of range"
+                            ))
+                        })?
+                    }
+                    None => 0,
+                };
+                let check_cfgs = spec.get("check-cfg").map(strings).unwrap_or_default();
+                (level, priority, check_cfgs)
+            }
+            _ => {
+                return Err(Halt::Refused(text!(
+                    "`{at}{MANIFEST}`'s rust lint `{name}` must be a level string or inline table"
+                )));
+            }
+        };
+
+        let flag_prefix = match level_str {
+            "allow" => "-A",
+            "warn" => "-W",
+            "deny" => "-D",
+            "forbid" => "-F",
+            other => {
+                return Err(Halt::Refused(text!("`{at}{MANIFEST}`'s rust lint `{name}` has unknown level `{other}`")));
+            }
+        };
+
+        entries.push(LintEntry { priority, name: name.as_str(), flag_prefix, check_cfgs });
+    }
+
+    entries.sort_by(|left, right| left.priority.cmp(&right.priority).then_with(|| left.name.cmp(right.name)));
+
+    let mut flags = Vec::with_capacity(entries.len());
+    for entry in entries {
+        flags.push(text!("{}{}", entry.flag_prefix, entry.name));
+        for cfg in entry.check_cfgs {
+            flags.push(text!("--check-cfg={cfg}"));
+        }
+    }
+
+    Ok(flags)
 }
 
 /// The name rustc and a crate's code give `name`: each `-` read as `_`.

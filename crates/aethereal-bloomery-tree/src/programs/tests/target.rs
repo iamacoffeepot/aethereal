@@ -341,3 +341,52 @@ fn standalone_cdylib_glob_members_exclude_and_non_crate_paths() {
         }
     );
 }
+
+#[cfg(feature = "vault")]
+#[test]
+fn find_edited_crate_dirs_in_vault_returns_all_edited_package_crates_sorted() {
+    // Catches `find_edited_crate_dirs_in_vault` dropping edited library crates when a guest crate is also edited,
+    // returning workspace-only roots without `[package]`, or missing single-crate root packages.
+    use crate::programs::{dir_has_package_manifest_in_vault, find_edited_crate_dirs_in_vault};
+    use aethereal_bloomery_journal::{Seq, Vault, memory::Memory};
+    use core::future::Future;
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+
+    fn block_ready<F: Future>(future: F) -> F::Output {
+        let mut context = Context::from_waker(Waker::noop());
+        match pin!(future).poll(&mut context) {
+            Poll::Ready(out) => out,
+            Poll::Pending => panic!("Memory vault future yielded Pending"),
+        }
+    }
+
+    let (batch, root) = build_tree(&[
+        ("Cargo.toml", b"[workspace]\nmembers = [\"crates/*\"]\n"),
+        ("README.md", b"docs\n"),
+        ("crates/ui-lib/Cargo.toml", b"[package]\nname = \"ui-lib\"\n"),
+        ("crates/ui-lib/src/lib.rs", b"pub fn ui() {}\n"),
+        ("crates/app-guest/Cargo.toml", b"[package]\nname = \"app-guest\"\n[lib]\ncrate-type = [\"cdylib\"]\n"),
+        ("crates/app-guest/src/lib.rs", b"pub fn app() {}\n"),
+    ]);
+
+    let vault = Memory::default();
+    let _ = block_ready(vault.open()).expect("vault opens");
+    let (artifacts, events, schemas) = batch.into_parts();
+    let _ = block_ready(vault.append(Seq::ZERO, 1, events, artifacts, schemas)).expect("seed appends");
+
+    let paths = vec![
+        TreePath::parse("README.md").expect("path"),
+        TreePath::parse("crates/ui-lib/src/lib.rs").expect("path"),
+        TreePath::parse("crates/app-guest/src/lib.rs").expect("path"),
+    ];
+    let edited = block_ready(find_edited_crate_dirs_in_vault(&vault, root, &paths)).expect("finds edited crates");
+    assert_eq!(edited, vec![text!("crates/app-guest"), text!("crates/ui-lib")]);
+
+    let docs_only = vec![TreePath::parse("README.md").expect("path")];
+    let none = block_ready(find_edited_crate_dirs_in_vault(&vault, root, &docs_only)).expect("docs only");
+    assert!(none.is_empty());
+
+    assert!(block_ready(dir_has_package_manifest_in_vault(&vault, root, "crates/ui-lib")).expect("check lib"));
+    assert!(!block_ready(dir_has_package_manifest_in_vault(&vault, root, "")).expect("check ws root"));
+}
