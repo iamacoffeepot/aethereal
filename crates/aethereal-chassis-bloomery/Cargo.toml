@@ -131,6 +131,10 @@ libc = "0.2.190"
 
 [dev-dependencies]
 aethereal-ichor-mesh = { path = "../aethereal-ichor-mesh", default-features = false }
+aethereal-ichor-render = { path = "../aethereal-ichor-render", default-features = false }
+aethereal-ichor-rig = { path = "../aethereal-ichor-rig" }
+aethereal-ichor-sdf = { path = "../aethereal-ichor-sdf" }
+aethereal-ichor-viewer = { path = "../aethereal-ichor-viewer", default-features = false }
 
 [lints]
 workspace = true

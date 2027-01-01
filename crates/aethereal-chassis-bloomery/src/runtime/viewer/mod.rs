@@ -20,6 +20,7 @@ pub mod prefs;
 pub mod registry;
 #[cfg(all(test, feature = "bundled"))]
 mod tests;
+mod watch;
 
 pub use inspect::{InspectedTarget, UTF8_SNIFF_BYTES, inspect_blob_bytes, inspect_directory_manifest};
 pub use prefs::{
@@ -37,15 +38,16 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_stage::{
     ACTIVE_STAGES, BuiltinViewer, ColonyDeskDirective, InboxAction, InboxStageActor, LoadInbox, LoadPatch,
-    MAX_VIEWER_STATE_BYTES, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PatchAction, PatchStageActor,
-    PlaybackStage, ProbePin, ProbePinReply, PublishStageState, ResolvedFileViewer, SaveViewerState, SetViewerActive,
-    SetViewerRect, StageAction, StageActor, StageBus, StageBusCommand, StageColonyAction, StageControl, StageInputKind,
-    StageManifest, StagePlayback, StageRect, StageSet, StageTabId, StageTabKind, StageViewerAction, StageViewerEvent,
-    StageViewerProbeResult, StageViewerSnapshot, StageViewerSync, SubscribeInboxActions, SubscribePatchActions,
-    SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerKind, ViewerMatcher, ViewerOrigin,
-    ViewerSlotKey, ViewerSpec, ViewerTargetKind, read_stage_manifest,
+    MAX_VIEWER_STATE_BYTES, OpenReason, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PatchAction,
+    PatchStageActor, PlaybackStage, ProbePin, ProbePinReply, PublishStageState, ResolvedFileViewer, SaveViewerState,
+    SetViewerActive, SetViewerRect, StageAction, StageActor, StageBus, StageBusCommand, StageColonyAction,
+    StageControl, StageInputKind, StageManifest, StagePlayback, StageRect, StageSet, StageTabId, StageTabKind,
+    StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync,
+    SubscribeInboxActions, SubscribePatchActions, SubscribeViewerBridge, ViewerActiveSlot, ViewerActor,
+    ViewerCandidate, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey, ViewerSpec, ViewerTargetKind,
+    read_stage_manifest,
 };
-use aethereal_bloomery_tree::TreePath;
+use aethereal_bloomery_tree::{BranchLink, Commit, LinkTarget, Node, Tree, TreePath};
 use aethereal_data::{
     ActorPath, Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, FilePath, FixedStr, Kind, KindName,
     Plain, Reader, Schema, Shape, Str, Writer, from_bytes,
@@ -62,6 +64,7 @@ use core::mem;
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use watch::{ReloadPhase, WatchScope, WatchedDigest, node_digest, watch_scope_for};
 
 /// Maximum journal entries fetched per head-scan page.
 const HEAD_SCAN_PAGE_ENTRIES: u32 = 128;
@@ -134,14 +137,59 @@ pub struct ListingTarget {
     job_id: u64,
 }
 
-/// Ask context for `Journal::ReadArtifact` while loading the deployed stages.
+/// Ask context for `Journal::ReadArtifact` requests (deployed stage loading and Merkle branch digest walks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.viewer_bridge.reading_stages")]
-pub enum ReadingStages {
+#[kind(name = "bloomery.viewer_bridge.reading_artifact")]
+pub enum ReadingArtifact {
     /// Reading the [`StageSet`] artifact referenced by [`ACTIVE_STAGES`] (Bloomery ADR-0003).
     StageSet { generation: u64 },
     /// Reading one `.wasm` bundle listed inside [`StageSet`] to decode its `bloomery.stages` section.
     StageBundle { generation: u64, key: FixedStr<64>, module: Ref<Blob> },
+    /// Reading the branch head [`Commit`] artifact to find its root [`Tree`].
+    DigestCommit { walk_id: u64 },
+    /// Reading one [`Tree`] artifact along [`WatchScope::Path`] at `segment_index`.
+    DigestTree { walk_id: u64, segment_index: u32 },
+}
+
+/// Payload for an initial `OpenFile` Merkle digest walk before finishing target inspection.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.initial_digest_inspect")]
+struct InitialDigestInspect {
+    job: InspectJob,
+    mount: Mount,
+    path: FilePath,
+    kind: ViewerTargetKind,
+    inspected: InspectedTarget,
+    branch: Symbol,
+    revision: Seq,
+    commit: Ref<Commit>,
+}
+
+/// What [`ViewerBridge`] does once a Merkle [`DigestWalk`] resolves a [`WatchedDigest`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.digest_walk_goal")]
+enum DigestWalkGoal {
+    /// Computing the initial watched digest for an in-flight `OpenFile` inspection before finishing it.
+    InitialInspect(Box<InitialDigestInspect>),
+    /// Checking whether an already-open file or bundle changed at `commit` after a `HeadMoved` event.
+    BranchReload { key: OpenFileKey, revision: Seq, commit: Ref<Commit> },
+}
+
+impl DigestWalkGoal {
+    const fn revision(&self) -> Seq {
+        match self {
+            Self::InitialInspect(initial) => initial.revision,
+            Self::BranchReload { revision, .. } => *revision,
+        }
+    }
+}
+
+/// Active asynchronous Merkle tree walk resolving the [`WatchedDigest`] of one open file or bundle.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.digest_walk")]
+struct DigestWalk {
+    scope: WatchScope,
+    goal: DigestWalkGoal,
 }
 
 /// Ask context for the wait on `Library` to have published `Code`, before which it refuses a [`PublishBytes`].
@@ -219,6 +267,7 @@ struct OpenFileEntry {
     candidates: Vec<ViewerCandidate>,
     target: Option<FileTarget>,
     fault_notice: Option<Str>,
+    reload_phase: ReloadPhase,
 }
 
 /// One open file record stored in [`ViewerBridgeState`].
@@ -270,31 +319,24 @@ struct InspectJob {
 #[kind(name = "bloomery.viewer_bridge.inspection")]
 struct Inspection {
     job: InspectJob,
+    branch: Symbol,
     mount: Mount,
     path: FilePath,
     revision: Seq,
 }
 
-impl Inspection {
-    /// The job, and the target it found to be a `kind`.
-    fn found(self, kind: ViewerTargetKind) -> (InspectJob, FileTarget) {
-        let Self { job, mount, path, revision } = self;
-        (job, FileTarget { mount, path, kind, revision })
-    }
-}
-
-/// Where an inspected file or bundle is, and as of which move of its branch.
+/// Where an inspected file or bundle is, paired with the Merkle [`WatchedDigest`] last loaded by its viewer.
 ///
-/// A path names whatever its branch holds there now, so `revision` is what tells a target to open anew from the one a
-/// viewer already loaded.
+/// Comparing [`FileTarget::watched_digest`] ignores unrelated commits elsewhere on the same branch while catching any
+/// edit to a single file or to any file inside an asset bundle's enclosing directory tree.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer_bridge.file_target")]
 struct FileTarget {
     mount: Mount,
     path: FilePath,
     kind: ViewerTargetKind,
-    /// The entry that last moved the branch's head, as of the inspection.
-    revision: Seq,
+    /// Merkle digest of the watched file blob or enclosing bundle directory as of the last load.
+    watched_digest: WatchedDigest,
 }
 
 /// Lifecycle phase of one per-tab `Screens` file viewer actor.
@@ -433,6 +475,8 @@ struct ViewerBridgeState {
     initial_head_scan_done: bool,
     /// The entry that last moved each head.
     head_moves: BTreeMap<Symbol, Seq>,
+    /// The latest [`Commit`] artifact recorded for each branch head.
+    head_commits: BTreeMap<Symbol, Ref<Commit>>,
     moved_heads_in_scan: Vec<Symbol>,
     latest_stage_set: Option<Ref<StageSet>>,
     loaded_stage_set: Option<Ref<StageSet>>,
@@ -446,8 +490,10 @@ struct ViewerBridgeState {
     deployed_stages: Vec<StageManifest>,
     queued_opens: Vec<InspectJob>,
     next_job_id: u64,
+    next_walk_id: u64,
     next_tab_id: StageTabId,
     inspections: BTreeMap<u64, Inspection>,
+    digest_walks: BTreeMap<u64, DigestWalk>,
     open_files: Vec<OpenFileRecord>,
     active_files: Vec<ActivePaneFile>,
     active_slots: Vec<ActivePaneSlot>,
@@ -649,9 +695,159 @@ impl<D: DefaultPins> ViewerBridge<D> {
             ReadRange { mount: mount.clone(), path: file_path.clone(), offset: 0, bytes: UTF8_SNIFF_BYTES as u64 };
         let job_id = self.state.next_job_id;
         self.state.next_job_id = self.state.next_job_id.saturating_add(1);
-        self.state.inspections.insert(job_id, Inspection { job, mount, path: file_path, revision });
+        self.state.inspections.insert(job_id, Inspection { job, branch, mount, path: file_path, revision });
         turn.to(path::<Files>(())).ask(&read, &ReadingTarget::Prefix { job_id })?;
         Ok(())
+    }
+
+    fn complete_inspection(
+        &mut self,
+        inspection: Inspection,
+        kind: ViewerTargetKind,
+        inspected: InspectedTarget,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Some(&commit) = self.state.head_commits.get(&inspection.branch) {
+            let scope = watch_scope_for(&inspection.job.path, kind);
+            return self.start_digest_walk(
+                commit,
+                scope,
+                DigestWalkGoal::InitialInspect(Box::new(InitialDigestInspect {
+                    job: inspection.job,
+                    mount: inspection.mount,
+                    path: inspection.path,
+                    kind,
+                    inspected,
+                    branch: inspection.branch,
+                    revision: inspection.revision,
+                    commit,
+                })),
+                turn,
+            );
+        }
+
+        let target = FileTarget {
+            mount: inspection.mount,
+            path: inspection.path,
+            kind,
+            watched_digest: WatchedDigest::Unresolved(inspection.revision),
+        };
+        self.finish_inspect(inspection.job, inspected, Some(target), turn)
+    }
+
+    fn start_digest_walk(
+        &mut self,
+        commit: Ref<Commit>,
+        scope: WatchScope,
+        goal: DigestWalkGoal,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let walk_id = self.state.next_walk_id;
+        self.state.next_walk_id = self.state.next_walk_id.saturating_add(1);
+        self.state.digest_walks.insert(walk_id, DigestWalk { scope, goal });
+        turn.to(path::<Journal>(()))
+            .ask(&ReadArtifact { digest: commit.digest() }, &ReadingArtifact::DigestCommit { walk_id })?;
+        Ok(())
+    }
+
+    fn schedule_branch_reload(
+        &mut self,
+        key: &OpenFileKey,
+        revision: Seq,
+        commit: Ref<Commit>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(entry) = self.state.get_open_file_mut(key) else {
+            return Ok(());
+        };
+        match entry.reload_phase {
+            ReloadPhase::Idle => {
+                entry.reload_phase = ReloadPhase::Checking { revision, commit };
+                let kind = entry.target.as_ref().map_or(ViewerTargetKind::File, |target| target.kind);
+                let scope = watch_scope_for(&key.path, kind);
+                self.start_digest_walk(
+                    commit,
+                    scope,
+                    DigestWalkGoal::BranchReload { key: key.clone(), revision, commit },
+                    turn,
+                )
+            }
+            ReloadPhase::Checking { revision: cur_revision, commit: cur_commit }
+            | ReloadPhase::CheckingWithPending { revision: cur_revision, commit: cur_commit, .. } => {
+                if cur_commit != commit || cur_revision != revision {
+                    entry.reload_phase = ReloadPhase::CheckingWithPending {
+                        revision: cur_revision,
+                        commit: cur_commit,
+                        pending_revision: revision,
+                        pending_commit: commit,
+                    };
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn finish_digest_walk(
+        &mut self,
+        goal: DigestWalkGoal,
+        digest: WatchedDigest,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match goal {
+            DigestWalkGoal::InitialInspect(initial) => {
+                let InitialDigestInspect { job, mount, path, kind, inspected, branch, commit, .. } = *initial;
+                let key = OpenFileKey { pane: job.pane, stage: job.stage, path: job.path.clone() };
+                let target = FileTarget { mount, path, kind, watched_digest: digest };
+                self.finish_inspect(job, inspected, Some(target), turn)?;
+                if let Some(&latest_commit) = self.state.head_commits.get(&branch) {
+                    if latest_commit != commit {
+                        let latest_revision = self.state.head_moves.get(&branch).copied().unwrap_or(Seq::ZERO);
+                        self.schedule_branch_reload(&key, latest_revision, latest_commit, turn)?;
+                    }
+                }
+                Ok(())
+            }
+            DigestWalkGoal::BranchReload { key, .. } => {
+                let Some(entry) = self.state.get_open_file_mut(&key) else {
+                    return Ok(());
+                };
+                if let ReloadPhase::CheckingWithPending { pending_revision, pending_commit, .. } = entry.reload_phase {
+                    entry.reload_phase = ReloadPhase::Checking { revision: pending_revision, commit: pending_commit };
+                    let kind = entry.target.as_ref().map_or(ViewerTargetKind::File, |target| target.kind);
+                    let scope = watch_scope_for(&key.path, kind);
+                    return self.start_digest_walk(
+                        pending_commit,
+                        scope,
+                        DigestWalkGoal::BranchReload { key, revision: pending_revision, commit: pending_commit },
+                        turn,
+                    );
+                }
+
+                entry.reload_phase = ReloadPhase::Idle;
+                let unchanged = entry.target.as_ref().is_some_and(|target| target.watched_digest == digest);
+                if unchanged {
+                    return Ok(());
+                }
+
+                let is_actor = matches!(entry.selected, ViewerKind::Actor(_));
+                if is_actor {
+                    if let Some(ref mut target) = entry.target {
+                        target.watched_digest = digest;
+                        entry.fault_notice = None;
+                        if self.state.get_active_file(key.pane) == Some(&key) {
+                            self.activate_pane_target(key.pane, turn)?;
+                        }
+                        return self.publish_snapshot(turn);
+                    }
+                }
+
+                let head = entry.head.clone();
+                self.begin_inspect(
+                    InspectJob { pane: key.pane, stage: key.stage, head, path: key.path, activate: false },
+                    turn,
+                )
+            }
+        }
     }
 
     fn finish_inspect(
@@ -667,6 +863,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         let prev_target = prev_entry.as_ref().and_then(|entry| entry.target.clone());
         let prev_selected = prev_entry.as_ref().map(|entry| entry.selected.clone());
         let prev_tab_id = prev_entry.as_ref().map(|entry| entry.tab_id);
+        let prev_reload_phase = prev_entry.as_ref().map_or(ReloadPhase::Idle, |entry| entry.reload_phase);
         let fault_notice = if prev_target == target {
             prev_entry.as_ref().and_then(|entry| entry.fault_notice.clone())
         } else {
@@ -689,6 +886,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 candidates: resolution.candidates,
                 target: target.clone(),
                 fault_notice,
+                reload_phase: prev_reload_phase,
             },
         );
 
@@ -814,15 +1012,23 @@ impl<D: DefaultPins> ViewerBridge<D> {
 
         if needs_open {
             if let Some(target) = desired {
-                let saved_bytes = self
-                    .state
-                    .prefs
-                    .saved_state(target.stage, &target.path, &actor_kind)
-                    .and_then(|raw| turn.put(raw).ok());
+                let reason = match &slot.loaded {
+                    Some(prev) if prev.stage == target.stage && prev.path == target.path => OpenReason::BranchUpdated,
+                    _ => OpenReason::Initial,
+                };
+                let saved_bytes = match reason {
+                    OpenReason::Initial => self
+                        .state
+                        .prefs
+                        .saved_state(target.stage, &target.path, &actor_kind)
+                        .and_then(|raw| turn.put(raw).ok()),
+                    OpenReason::BranchUpdated => None,
+                };
                 turn.to(actor).send(&OpenTarget {
                     mount: target.target.mount.clone(),
                     path: target.target.path.clone(),
                     kind: target.target.kind,
+                    reason,
                     saved_state: saved_bytes,
                 })?;
                 if let Some(slot_mut) = self.state.get_warm_slot_mut(tab_id) {
@@ -1577,7 +1783,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         self.state.pending_stage_bundles.clear();
         self.state.unpublished_stage_modules.clear();
         turn.to(path::<Journal>(()))
-            .ask(&ReadArtifact { digest: target.digest() }, &ReadingStages::StageSet { generation })?;
+            .ask(&ReadArtifact { digest: target.digest() }, &ReadingArtifact::StageSet { generation })?;
         Ok(())
     }
 
@@ -1702,6 +1908,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 scanning_heads: true,
                 initial_head_scan_done: false,
                 head_moves: BTreeMap::new(),
+                head_commits: BTreeMap::new(),
                 moved_heads_in_scan: Vec::new(),
                 latest_stage_set: None,
                 loaded_stage_set: None,
@@ -1714,8 +1921,10 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 deployed_stages: Vec::new(),
                 queued_opens: Vec::new(),
                 next_job_id: 1,
+                next_walk_id: 1,
                 next_tab_id: StageTabId::FIRST,
                 inspections: BTreeMap::new(),
+                digest_walks: BTreeMap::new(),
                 open_files: Vec::new(),
                 active_files: Vec::new(),
                 active_slots: Vec::new(),
@@ -2013,6 +2222,9 @@ impl<D: DefaultPins> ViewerBridge<D> {
                     }
                 } else {
                     self.state.head_moves.insert(moved.symbol, entry.seq);
+                    if let Some(commit_ref) = moved.to.typed::<Commit>() {
+                        self.state.head_commits.insert(moved.symbol, commit_ref);
+                    }
                     if self.state.initial_head_scan_done && !self.state.moved_heads_in_scan.contains(&moved.symbol) {
                         self.state.moved_heads_in_scan.push(moved.symbol);
                     }
@@ -2033,23 +2245,25 @@ impl<D: DefaultPins> ViewerBridge<D> {
 
         let moved_symbols: BTreeSet<Symbol> = self.state.moved_heads_in_scan.drain(..).collect();
         if !moved_symbols.is_empty() {
-            let affected: Vec<InspectJob> = self
+            let affected: Vec<(OpenFileKey, HeadRef, Symbol)> = self
                 .state
                 .open_files
                 .iter()
                 .filter_map(|rec| {
                     let sym = rec.entry.head.to_symbol().ok()?;
-                    moved_symbols.contains(&sym).then(|| InspectJob {
-                        pane: rec.key.pane,
-                        stage: rec.key.stage,
-                        head: rec.entry.head.clone(),
-                        path: rec.key.path.clone(),
-                        activate: false,
-                    })
+                    moved_symbols.contains(&sym).then(|| (rec.key.clone(), rec.entry.head.clone(), sym))
                 })
                 .collect();
-            for job in affected {
-                self.begin_inspect(job, turn)?;
+            for (key, head, sym) in affected {
+                let revision = self.state.head_moves.get(&sym).copied().unwrap_or(Seq::ZERO);
+                if let Some(&commit) = self.state.head_commits.get(&sym) {
+                    self.schedule_branch_reload(&key, revision, commit, turn)?;
+                } else {
+                    self.begin_inspect(
+                        InspectJob { pane: key.pane, stage: key.stage, head, path: key.path, activate: false },
+                        turn,
+                    )?;
+                }
             }
         }
         Ok(())
@@ -2071,8 +2285,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
             (ReadingTarget::Prefix { .. }, Answered::Yes(RangeRead::Read { bytes, .. })) => {
                 let known_keys = self.state.registry.registered_kind_keys();
                 let inspected = inspect_blob_bytes(&inspection.job.path, turn.read(&bytes), &known_keys);
-                let (job, target) = inspection.found(ViewerTargetKind::File);
-                self.finish_inspect(job, inspected, Some(target), turn)
+                self.complete_inspection(inspection, ViewerTargetKind::File, inspected, turn)
             }
             (ReadingTarget::Prefix { .. }, Answered::Yes(RangeRead::Missing)) => {
                 let list = ListEntries { mount: inspection.mount.clone(), prefix: Some(inspection.path.clone()) };
@@ -2088,8 +2301,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                     _ => None,
                 };
                 let inspected = inspect_directory_manifest(descriptor, &known_keys);
-                let (job, target) = inspection.found(ViewerTargetKind::Directory);
-                self.finish_inspect(job, inspected, Some(target), turn)
+                self.complete_inspection(inspection, ViewerTargetKind::Directory, inspected, turn)
             }
         }
     }
@@ -2117,8 +2329,12 @@ impl<D: DefaultPins> ViewerBridge<D> {
             .filter(|descriptor| entries.iter().any(|entry| entry.path == *descriptor));
         let Some(descriptor) = manifest_path else {
             let known_keys = self.state.registry.registered_kind_keys();
-            let (job, target) = inspection.found(ViewerTargetKind::Directory);
-            return self.finish_inspect(job, inspect_directory_manifest(None, &known_keys), Some(target), turn);
+            return self.complete_inspection(
+                inspection,
+                ViewerTargetKind::Directory,
+                inspect_directory_manifest(None, &known_keys),
+                turn,
+            );
         };
         let mount = inspection.mount.clone();
         let read = ReadRange { mount, path: descriptor, offset: 0, bytes: UTF8_SNIFF_BYTES as u64 };
@@ -2127,14 +2343,15 @@ impl<D: DefaultPins> ViewerBridge<D> {
         Ok(())
     }
 
+    /// Dispatches `Journal::ReadArtifact` answers for deployed stage loading and Merkle branch digest walks.
     #[answer]
-    fn on_stages_read(
+    fn on_artifact_read(
         &mut self,
-        (answered, context): (Answered<ArtifactRead>, ReadingStages),
+        (answered, context): (Answered<ArtifactRead>, ReadingArtifact),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match context {
-            ReadingStages::StageSet { generation } => {
+            ReadingArtifact::StageSet { generation } => {
                 if generation != self.state.stage_set_generation {
                     return Ok(());
                 }
@@ -2153,12 +2370,12 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 for (key, blob_ref) in stage_set.bundles {
                     turn.to(path::<Journal>(())).ask(
                         &ReadArtifact { digest: blob_ref.digest() },
-                        &ReadingStages::StageBundle { generation, key, module: blob_ref },
+                        &ReadingArtifact::StageBundle { generation, key, module: blob_ref },
                     )?;
                 }
                 Ok(())
             }
-            ReadingStages::StageBundle { generation, key, module } => {
+            ReadingArtifact::StageBundle { generation, key, module } => {
                 if generation != self.state.stage_set_generation {
                     return Ok(());
                 }
@@ -2171,6 +2388,76 @@ impl<D: DefaultPins> ViewerBridge<D> {
                     return self.publish_stage_set(turn);
                 }
                 Ok(())
+            }
+            ReadingArtifact::DigestCommit { walk_id } => {
+                let Some(walk) = self.state.digest_walks.remove(&walk_id) else {
+                    return Ok(());
+                };
+                let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
+                    let revision = walk.goal.revision();
+                    return self.finish_digest_walk(walk.goal, WatchedDigest::Unresolved(revision), turn);
+                };
+                let mut budget = Budget::new(JOURNAL_DECODE_BUDGET_BYTES);
+                let Ok(commit) = from_bytes::<Commit>(turn.read(&payload), &mut budget) else {
+                    let revision = walk.goal.revision();
+                    return self.finish_digest_walk(walk.goal, WatchedDigest::Unresolved(revision), turn);
+                };
+                match walk.scope {
+                    WatchScope::RootTree => {
+                        self.finish_digest_walk(walk.goal, WatchedDigest::Tree(commit.tree.digest()), turn)
+                    }
+                    WatchScope::Path(_) => {
+                        self.state.digest_walks.insert(walk_id, walk);
+                        turn.to(path::<Journal>(())).ask(
+                            &ReadArtifact { digest: commit.tree.digest() },
+                            &ReadingArtifact::DigestTree { walk_id, segment_index: 0 },
+                        )?;
+                        Ok(())
+                    }
+                }
+            }
+            ReadingArtifact::DigestTree { walk_id, segment_index } => {
+                let Some(walk) = self.state.digest_walks.remove(&walk_id) else {
+                    return Ok(());
+                };
+                let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
+                    return self.finish_digest_walk(walk.goal, WatchedDigest::Missing, turn);
+                };
+                let mut budget = Budget::new(JOURNAL_DECODE_BUDGET_BYTES);
+                let Ok(tree) = from_bytes::<Tree>(turn.read(&payload), &mut budget) else {
+                    return self.finish_digest_walk(walk.goal, WatchedDigest::Missing, turn);
+                };
+                let WatchScope::Path(ref target_path) = walk.scope else {
+                    return self.finish_digest_walk(walk.goal, WatchedDigest::Missing, turn);
+                };
+                let index = segment_index as usize;
+                let Some(segment) = target_path.segments().nth(index) else {
+                    return self.finish_digest_walk(walk.goal, WatchedDigest::Missing, turn);
+                };
+                let is_last = target_path.segments().nth(index + 1).is_none();
+                let Some(node) = tree.get(segment) else {
+                    return self.finish_digest_walk(walk.goal, WatchedDigest::Missing, turn);
+                };
+                if is_last {
+                    return self.finish_digest_walk(walk.goal, node_digest(node), turn);
+                }
+                match node {
+                    Node::Directory(sub) | Node::Link(BranchLink { target: LinkTarget::Tree(sub), .. }) => {
+                        let next_digest = sub.digest();
+                        self.state.digest_walks.insert(walk_id, walk);
+                        turn.to(path::<Journal>(())).ask(
+                            &ReadArtifact { digest: next_digest },
+                            &ReadingArtifact::DigestTree { walk_id, segment_index: segment_index.saturating_add(1) },
+                        )?;
+                        Ok(())
+                    }
+                    Node::File(_)
+                    | Node::Executable(_)
+                    | Node::Symlink(_)
+                    | Node::Link(BranchLink { target: LinkTarget::Blob(_), .. }) => {
+                        self.finish_digest_walk(walk.goal, WatchedDigest::Missing, turn)
+                    }
+                }
             }
         }
     }

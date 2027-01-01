@@ -399,9 +399,20 @@ pub enum ViewerTargetKind {
     Directory,
 }
 
-/// Sent by host `ViewerBridge` when opening a file/bundle, and again each time its branch moves, so the viewer reads
-/// the target anew. It names where the target is and carries none of its contents, so a viewer reads any mount
-/// [`Files`](aethereal_files::Files) serves.
+/// Why host `ViewerBridge` is asking a pinned viewer actor to read its target.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer.open_reason")]
+pub enum OpenReason {
+    /// Opening a file or bundle for the first time in this viewer tab (or switching targets).
+    #[default]
+    Initial,
+    /// Reloading the already-open file or bundle in place after a branch commit changed its watched content.
+    BranchUpdated,
+}
+
+/// Sent by host `ViewerBridge` when opening a file/bundle, and again each time its watched content changes on its
+/// branch, so the viewer reads the target anew. It names where the target is and carries none of its contents, so a
+/// viewer reads any mount [`Files`](aethereal_files::Files) serves.
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "bloomery.viewer.open_target")]
 pub struct OpenTarget {
@@ -410,6 +421,8 @@ pub struct OpenTarget {
     /// Where it is in the mount.
     pub path: FilePath,
     pub kind: ViewerTargetKind,
+    /// Whether this is an initial open or an in-place live reload after a branch commit.
+    pub reason: OpenReason,
     /// Optional studio-local saved state blob (`ADR-0042` handle) for `(project, path, viewer_kind)`.
     pub saved_state: Option<Bytes>,
 }
