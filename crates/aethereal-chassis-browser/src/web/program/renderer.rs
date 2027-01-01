@@ -4,7 +4,7 @@
 use super::super::gpu::{self, Opened};
 use super::unopened;
 use crate::refresh::Refresh;
-use crate::serving::Drawing;
+use crate::serving::{Drawing, Frames};
 use crate::{Browser, Performance};
 use aethereal_render::{Renderer, RendererConfig};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
@@ -38,7 +38,8 @@ impl Bootstrap<Browser<Performance>> for Renderer {
         let (surfaced, _) = cx.source();
         let roots = cx.root_list();
         cx.begin(&(), RendererConfig { gpu, front, presenting, windows, mapping, mapped, surfaced, roots })?;
-        cx.serve(Drawing { surfaces, presents, requests, feed, fronting, refresh: Refresh::new() });
+        let (refresh, frames) = (Refresh::new(), Frames::Settled);
+        cx.serve(Drawing { surfaces, presents, requests, feed, fronting, refresh, frames });
 
         Ok(())
     }
