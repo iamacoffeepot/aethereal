@@ -1,18 +1,16 @@
 //! Frame reads of hidden or undrawn windows are refused `Unshown` instead of waiting forever.
 
-use crate::Gpu;
-use crate::host::renderer::{Renderer, RendererConfig};
+use crate::harness::{RendererEnds, begin_on, gpu};
+use crate::host::renderer::Renderer;
 use crate::mapping::Mapping;
 use crate::readback::{Pixels, ReadBack, ReadRefused, Readable};
 use crate::shape::ColourFormat;
-use crate::stats::FrameBudget;
-use crate::surface::{Front, Handing, Surfaced, WindowFormat};
-use aethereal_actor::{Answered, Render, Requests};
+use crate::surface::{Handing, Surfaced, WindowFormat};
+use aethereal_actor::{Answered, Render};
 use aethereal_data::text;
 use aethereal_substrate::harness::{Harness, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Feed, Host, Unbuilt};
-use aethereal_window::{InitialWindows, Mode, Opening, Surface, WindowFeed, WindowId, Windows};
-use core::any::Any;
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use aethereal_window::{Hosting, InitialWindows, Mode, Opening, Surface, WindowFeed, WindowId, Windows};
 use core::time::Duration;
 
 const SURFACE: Surface = Surface { width: 4, height: 4, scale: 1.0 };
@@ -24,12 +22,9 @@ desk!(
 #[derive(Default)]
 pub(in crate::host::renderer) struct ReadKept {
     windows: Vec<WindowFeed>,
-    device: Option<wgpu::Device>,
-    hand_a: Option<Handing>,
-    hand_b: Option<Handing>,
-    mappings: Option<Requests<Mapping>>,
-    surfaced: Option<Feed<Surfaced>>,
-    ends: Vec<Box<dyn Any>>,
+    hostings: Vec<Hosting>,
+    ends: Vec<RendererEnds>,
+    hands: Vec<Handing>,
 }
 
 impl Bootstrap<ReadDesk> for Windows {
@@ -51,7 +46,7 @@ impl Bootstrap<ReadDesk> for Windows {
 
         let windows = InitialWindows::found(cx, first.window(), &[second.window()])?;
         cx.host().windows.extend([first, second]);
-        cx.host().ends.push(Box::new(hosting));
+        cx.host().hostings.push(hosting);
 
         Ok((windows,))
     }
@@ -68,33 +63,11 @@ impl Bootstrap<ReadDesk> for Renderer {
         (windows,): (InitialWindows,),
         cx: &mut Bootstrapping<'_, ReadDesk, Self>,
     ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device.clone(), queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let _ = windows;
-        let window_a = cx.host().windows[0].window();
-        let window_b = cx.host().windows[1].window();
-        let (hand_a, hand_b) = (fronting.hand(window_a), fronting.hand(window_b));
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let drawn = vec![
-            WindowFormat { window: window_a, format: ColourFormat::Bgra8 },
-            WindowFormat { window: window_b, format: ColourFormat::Bgra8 },
-        ];
-        let config =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
-        cx.begin(&(), config)?;
-
-        let host = cx.host();
-        host.device = Some(device);
-        host.hand_a = Some(hand_a);
-        host.hand_b = Some(hand_b);
-        host.mappings = Some(mapping_requests);
-        host.surfaced = Some(surfaced_feed);
-        host.ends.extend([Box::new(fronting) as Box<dyn Any>, Box::new(presents), Box::new(mapped_feed)]);
+        let opened: Vec<WindowId> = windows.all().map(|window| window.id()).collect();
+        let drawn = opened.iter().map(|&window| WindowFormat { window, format: ColourFormat::Bgra8 }).collect();
+        let ends = begin_on(cx, gpu::noop(), drawn)?;
+        cx.host().hands.extend(opened.iter().map(|&window| ends.fronting().hand(window)));
+        cx.host().ends.push(ends);
 
         Ok(())
     }
@@ -125,22 +98,12 @@ pub(in crate::host::renderer) fn two_windows() -> Result<(Harness<ReadDesk>, Win
 
 fn put_frame(harness: &mut Harness<ReadDesk>, is_first: bool) {
     let kept = harness.host().kept();
-    let Some(device) = kept.device.as_ref() else {
-        panic!("device kept");
-    };
-    let hand = if is_first {
-        kept.hand_a.as_ref()
-    } else {
-        kept.hand_b.as_ref()
-    };
-    let Some(hand) = hand else {
-        panic!("window hand kept");
-    };
-    hand.put(frame_texture(device));
+    let hand = usize::from(!is_first);
+    kept.hands[hand].put(frame_texture(kept.ends[0].device()));
 }
 
 fn take_mappings(harness: &mut Harness<ReadDesk>) -> Vec<Mapping> {
-    harness.host().kept().mappings.as_ref().map_or_else(Vec::new, Requests::take)
+    harness.host().kept().ends[0].mappings().take()
 }
 
 #[test]
@@ -173,9 +136,7 @@ fn a_frame_read_of_a_hidden_window_is_refused_at_once_without_a_render_cycle() -
     let renderer = harness.root::<Renderer>();
 
     let owed = harness.ask(renderer, &ReadBack { of: Readable::Frame(window_a) })?;
-    if let Some(surfaced) = harness.host().kept().surfaced.as_ref() {
-        let _ = surfaced.push(Surfaced::Hidden { window: window_a });
-    }
+    let _ = harness.host().kept().ends[0].surfaced().push(Surfaced::Hidden { window: window_a });
     harness.settle();
     let answer_owed = harness.answer(owed)?;
     assert!(matches!(answer_owed, Answered::Yes(Pixels::Refused(ReadRefused::Unshown))), "got {answer_owed:?}");
@@ -184,9 +145,7 @@ fn a_frame_read_of_a_hidden_window_is_refused_at_once_without_a_render_cycle() -
     let answer_hidden = harness.answer(while_hidden)?;
     assert!(matches!(answer_hidden, Answered::Yes(Pixels::Refused(ReadRefused::Unshown))), "got {answer_hidden:?}");
 
-    if let Some(surfaced) = harness.host().kept().surfaced.as_ref() {
-        let _ = surfaced.push(Surfaced::Shown { window: window_a });
-    }
+    let _ = harness.host().kept().ends[0].surfaced().push(Surfaced::Shown { window: window_a });
     harness.settle();
     let after_shown = harness.ask(renderer, &ReadBack { of: Readable::Frame(window_a) })?;
     put_frame(&mut harness, true);
@@ -301,16 +260,12 @@ fn next_frame_read_is_refused_immediately_when_hidden_and_pruned_when_expired() 
     // Hidden refuses NextFrame immediately without waiting for the 2s deadline.
     harness.tell(reader, &AskNext { window: window_a, within_nanos: 2_000_000_000 })?;
     harness.settle();
-    if let Some(surfaced) = harness.host().kept().surfaced.as_ref() {
-        let _ = surfaced.push(Surfaced::Hidden { window: window_a });
-    }
+    let _ = harness.host().kept().ends[0].surfaced().push(Surfaced::Hidden { window: window_a });
     harness.settle();
     assert_eq!(harness.state(reader)?.refused_unshown, 1, "Hidden refuses buffered NextFrame immediately");
 
     // Restore shown, issue a 100ms NextFrame read, expire it via undrawn cycles, then draw: 0 GPU copies should occur.
-    if let Some(surfaced) = harness.host().kept().surfaced.as_ref() {
-        let _ = surfaced.push(Surfaced::Shown { window: window_a });
-    }
+    let _ = harness.host().kept().ends[0].surfaced().push(Surfaced::Shown { window: window_a });
     harness.settle();
     harness.tell(reader, &AskNext { window: window_a, within_nanos: 100_000_000 })?;
     harness.settle();

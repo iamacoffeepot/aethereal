@@ -1,26 +1,25 @@
 //! Demand-driven idle frame skipping and pure-uniform offscreen effect caching (ADR-0021, ADR-0053).
 
-use crate::Gpu;
 use crate::draw_list::DrawList;
 use crate::effect::{CreateEffect, Effected};
 use crate::frame::{CreateFrame, Does, Ends, FrameId, Framed, PassSpec, RunFrameOnce, SetFramePaused, Size, Target};
-use crate::host::renderer::{Renderer, RendererConfig};
-use crate::mapping::{Mapped, Mapping};
+use crate::harness::{RendererEnds, begin_on, gpu};
+use crate::host::renderer::Renderer;
 use crate::pass::Pass;
 use crate::placement::{Bind, Resource};
 use crate::program::{Binding, BindingKind, Blend, ProgramId};
 use crate::readback::{Pixels, ReadBack, Readable};
 use crate::shape::{ColourFormat, Shape};
-use crate::stats::{FrameBudget, FrameDrawing, FrameStats, SubscribeFrameStats};
-use crate::surface::{Front, Fronting, Handing, Present, WindowFormat};
+use crate::stats::{FrameDrawing, FrameStats, SubscribeFrameStats};
+use crate::surface::{Handing, Present, WindowFormat};
 use crate::texture::TextureFormat;
 use crate::uniforms::{CreateUniforms, Uniformed, UniformsId, WriteUniforms};
-use aethereal_actor::{Answered, Beginning, Fault, Render, Requests, Turn, actor, path};
-use aethereal_data::{Bound, Plain, Str, text};
+use aethereal_actor::{Answered, Beginning, Fault, Render, Turn, actor, path};
+use aethereal_data::{Bound, Plain, Str};
 use aethereal_substrate::harness::{Harness, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Feed, Host, Unbuilt};
-use aethereal_window::{InitialWindows, Mode, Opening, Surface, WindowFeed, WindowId, Windows};
-use core::any::Any;
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use aethereal_window::harness::open_one;
+use aethereal_window::{Hosting, InitialWindows, Surface, WindowFeed, WindowId, Windows};
 use core::time::Duration;
 
 const SURFACE: Surface = Surface { width: 4, height: 4, scale: 1.0 };
@@ -243,13 +242,9 @@ desk!(
 #[derive(Default)]
 struct IdleKept {
     windows: Vec<WindowFeed>,
-    device: Option<wgpu::Device>,
-    fronting: Option<Fronting>,
-    hand: Option<Handing>,
-    presents: Option<Requests<Present>>,
-    mappings: Option<Requests<Mapping>>,
-    mapped: Option<Feed<Mapped>>,
-    ends: Vec<Box<dyn Any>>,
+    hostings: Vec<Hosting>,
+    ends: Vec<RendererEnds>,
+    hands: Vec<Handing>,
 }
 
 impl Bootstrap<IdleDesk> for Windows {
@@ -263,14 +258,9 @@ impl Bootstrap<IdleDesk> for Windows {
         (): (),
         cx: &mut Bootstrapping<'_, IdleDesk, Self>,
     ) -> Result<(InitialWindows,), Unbuilt> {
-        let mut opening = Opening::new(cx.source(), cx.controller());
-        let first = opening.open(text!("idle"), SURFACE, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-
-        let windows = InitialWindows::found(cx, first.window(), &[])?;
-        cx.host().windows.push(first);
-        cx.host().ends.push(Box::new(hosting));
+        let (windows, window, hosting) = open_one(cx, SURFACE)?;
+        cx.host().windows.push(window);
+        cx.host().hostings.push(hosting);
 
         Ok((windows,))
     }
@@ -287,30 +277,10 @@ impl Bootstrap<IdleDesk> for Renderer {
         (windows,): (InitialWindows,),
         cx: &mut Bootstrapping<'_, IdleDesk, Self>,
     ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device.clone(), queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let _ = windows;
-        let window = cx.host().windows[0].window();
-        let hand = fronting.hand(window);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mappings) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let drawn = vec![WindowFormat { window, format: ColourFormat::Bgra8 }];
-        let config =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
-        cx.begin(&(), config)?;
-
-        let host = cx.host();
-        host.device = Some(device);
-        host.fronting = Some(fronting);
-        host.hand = Some(hand);
-        host.presents = Some(presents);
-        host.mappings = Some(mappings);
-        host.mapped = Some(mapped_feed);
-        host.ends.push(Box::new(surfaced_feed));
+        let window = windows.first().id();
+        let ends = begin_on(cx, gpu::noop(), vec![WindowFormat { window, format: ColourFormat::Bgra8 }])?;
+        cx.host().hands.push(ends.fronting().hand(window));
+        cx.host().ends.push(ends);
 
         Ok(())
     }
@@ -353,24 +323,16 @@ fn boot() -> Result<(Harness<IdleDesk>, WindowId), Unheard> {
 }
 
 fn cycle_with(harness: &mut Harness<IdleDesk>, width: u32, height: u32) -> Vec<Present> {
-    let device = harness.host().kept().device.as_ref().expect("device").clone();
-    harness.host().kept().hand.as_ref().expect("hand").put(texture_of(&device, width, height));
+    let kept = harness.host().kept();
+    kept.hands[0].put(texture_of(kept.ends[0].device(), width, height));
     harness.advance(Duration::from_millis(16));
     harness.settle();
 
-    harness.host().kept().presents.as_ref().expect("presents").take()
+    harness.host().kept().ends[0].presents().take()
 }
 
 fn finish_mappings(harness: &mut Harness<IdleDesk>) {
-    let requests = harness.host().kept().mappings.as_ref().expect("mappings").take();
-    let feed = harness.host().kept().mapped.as_ref().expect("mapped").clone();
-    for mapping in requests {
-        let feed = feed.clone();
-        mapping.start(move |done| {
-            let _ = feed.push(done);
-        });
-    }
-    let _ = harness.host().kept().device.as_ref().expect("device").poll(wgpu::PollType::wait_indefinitely());
+    harness.host().kept().ends[0].map();
     harness.settle();
 }
 
@@ -383,10 +345,10 @@ fn idle_render_skips_redundant_gpu_work_until_scene_mutates_or_readback_asked() 
     let renderer = harness.root::<Renderer>();
 
     // First frame always draws and clears the dirty flag.
-    assert!(harness.host().kept().fronting.as_ref().expect("fronting").is_dirty());
+    assert!(harness.host().kept().ends[0].fronting().is_dirty());
     let first = cycle_with(&mut harness, 4, 4);
     assert_eq!(first, vec![Present::of(window)]);
-    assert!(!harness.host().kept().fronting.as_ref().expect("fronting").is_dirty());
+    assert!(!harness.host().kept().ends[0].fronting().is_dirty());
     assert!(matches!(harness.state(watcher)?.stats.last().map(|s| s.drawn), Some(FrameDrawing::Drawn(_))));
 
     // Second idle cycle with zero mutations skips GPU submission and present.
@@ -397,7 +359,7 @@ fn idle_render_skips_redundant_gpu_work_until_scene_mutates_or_readback_asked() 
     // A draw-list update marks dirty and redraws on the next cycle.
     harness.tell(watcher, &TouchList)?;
     harness.settle();
-    assert!(harness.host().kept().fronting.as_ref().expect("fronting").is_dirty());
+    assert!(harness.host().kept().ends[0].fronting().is_dirty());
     let after_list = cycle_with(&mut harness, 4, 4);
     assert_eq!(after_list, vec![Present::of(window)]);
     assert!(matches!(harness.state(watcher)?.stats.last().map(|s| s.drawn), Some(FrameDrawing::Drawn(_))));
@@ -413,7 +375,7 @@ fn idle_render_skips_redundant_gpu_work_until_scene_mutates_or_readback_asked() 
     // ReadBack::Frame marks dirty, draws, presents, and answers pixels cleanly.
     let read = harness.ask(renderer, &ReadBack { of: Readable::Frame(window) })?;
     harness.settle();
-    assert!(harness.host().kept().fronting.as_ref().expect("fronting").is_dirty());
+    assert!(harness.host().kept().ends[0].fronting().is_dirty());
     let after_read = cycle_with(&mut harness, 8, 8);
     assert_eq!(after_read, vec![Present::of(window)]);
     finish_mappings(&mut harness);

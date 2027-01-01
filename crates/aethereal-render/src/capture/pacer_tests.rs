@@ -1,23 +1,20 @@
 //! Integration tests for `CaptureTool`, `Pacer`, `Renderer`, and ADR-0041 `.within(...)` deadlines.
 
 use super::{CaptureTool, CaptureToolConfig, unread};
-use crate::mapping::{Mapped, Mapping};
+use crate::Renderer;
+use crate::harness::{RendererEnds, begin_on, gpu};
 use crate::readback::ReadRefused;
 use crate::shape::ColourFormat;
 use crate::spec::{CAPTURE_WAIT_NANOS, Capture};
-use crate::stats::FrameBudget;
-use crate::surface::{Front, Handing, Surfaced, WindowFormat};
-use crate::{Gpu, Renderer, RendererConfig};
-use aethereal_actor::{
-    ActorRef, Answered, Due, Fault, Render, Requests, Services, Tick, Time, Turn, Unanswered, actor,
-};
+use crate::surface::{Handing, WindowFormat};
+use aethereal_actor::{ActorRef, Answered, Due, Fault, Render, Services, Tick, Time, Turn, Unanswered, actor};
 use aethereal_data::{Bound, Plain, Str, to_bytes};
 use aethereal_pace::{Clockwork, Pace, Pacer, PacerConfig, SetPace};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Feed, Host, Inline, InlineBlocking, Unbuilt};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_tools::{Call, Called, Caller};
-use aethereal_window::{InitialWindows, Mode, Opening, Surface, WindowFeed, WindowId, Windows};
-use core::any::Any;
+use aethereal_window::harness::open_one;
+use aethereal_window::{Hosting, InitialWindows, Surface, WindowFeed, WindowId, Windows};
 use core::time::Duration;
 use std::sync::Arc;
 
@@ -30,13 +27,10 @@ desk!(
 #[derive(Default)]
 struct CaptureKept {
     windows: Vec<WindowFeed>,
-    device: Option<wgpu::Device>,
-    hand: Option<Handing>,
-    mappings: Option<Requests<Mapping>>,
-    mapped: Option<Feed<Mapped>>,
-    surfaced: Option<Feed<Surfaced>>,
+    hostings: Vec<Hosting>,
+    ends: Vec<RendererEnds>,
+    hands: Vec<Handing>,
     clockwork: Option<Clockwork>,
-    ends: Vec<Box<dyn Any>>,
 }
 
 impl Bootstrap<CaptureDesk> for Windows {
@@ -50,13 +44,9 @@ impl Bootstrap<CaptureDesk> for Windows {
         (): (),
         cx: &mut Bootstrapping<'_, CaptureDesk, Self>,
     ) -> Result<(InitialWindows,), Unbuilt> {
-        let mut opening = Opening::new(cx.source(), cx.controller());
-        let first = opening.open(Str::from_static("main"), SURFACE, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        let windows = InitialWindows::found(cx, first.window(), &[])?;
-        cx.host().windows.push(first);
-        cx.host().ends.push(Box::new(hosting));
+        let (windows, window, hosting) = open_one(cx, SURFACE)?;
+        cx.host().windows.push(window);
+        cx.host().hostings.push(hosting);
 
         Ok((windows,))
     }
@@ -89,28 +79,10 @@ impl Bootstrap<CaptureDesk> for Renderer {
         (windows,): (InitialWindows,),
         cx: &mut Bootstrapping<'_, CaptureDesk, Self>,
     ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device.clone(), queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
         let window = windows.first().id();
-        let hand = fronting.hand(window);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let drawn = vec![WindowFormat { window, format: ColourFormat::Bgra8 }];
-        let config =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
-        cx.begin(&(), config)?;
-
-        let host = cx.host();
-        host.device = Some(device);
-        host.hand = Some(hand);
-        host.mappings = Some(mapping_requests);
-        host.mapped = Some(mapped_feed);
-        host.surfaced = Some(surfaced_feed);
-        host.ends.extend([Box::new(fronting) as Box<dyn Any>, Box::new(presents)]);
+        let ends = begin_on(cx, gpu::noop(), vec![WindowFormat { window, format: ColourFormat::Bgra8 }])?;
+        cx.host().hands.push(ends.fronting().hand(window));
+        cx.host().ends.push(ends);
 
         Ok(())
     }
@@ -236,35 +208,11 @@ fn capture_harness() -> Result<(Harness<CaptureDesk>, WindowId, ActorRef<Capture
 
 fn put_frame(harness: &mut Harness<CaptureDesk>) {
     let kept = harness.host().kept();
-    let Some(device) = kept.device.as_ref() else {
-        panic!("device kept");
-    };
-    let Some(hand) = kept.hand.as_ref() else {
-        panic!("window hand kept");
-    };
-    hand.put(frame_texture(device));
+    kept.hands[0].put(frame_texture(kept.ends[0].device()));
 }
 
 fn drain_mappings(harness: &mut Harness<CaptureDesk>) -> usize {
-    let requests = harness.host().kept().mappings.as_ref().map_or_else(Vec::new, Requests::take);
-    let count = requests.len();
-    if count == 0 {
-        return 0;
-    }
-    let Some(feed) = harness.host().kept().mapped.clone() else {
-        panic!("mapped feed kept");
-    };
-    let Some(device) = harness.host().kept().device.clone() else {
-        panic!("device kept");
-    };
-    for mapping in requests {
-        let feed = feed.clone();
-        mapping.start(move |mapped| {
-            let _ = feed.push(mapped);
-        });
-    }
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    harness.settle();
+    let count = harness.host().kept().ends[0].map();
     harness.settle();
 
     count
