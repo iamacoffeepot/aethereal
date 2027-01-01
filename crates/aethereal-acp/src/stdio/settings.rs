@@ -4,9 +4,20 @@ use crate::protocol::{AgentProfileName, ClientCapabilities, EnvVar};
 use crate::remote::{NamedRemoteProfile, RemoteAgentProfile};
 use aethereal_data::{Plain, Str, text};
 
+/// Wire protocol spoken by a local stdio agent profile (ADR-0070).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[kind(name = "aether.acp.agent_protocol")]
+pub enum AgentProtocol {
+    /// Agent Client Protocol (JSON-RPC 2.0 over newline-delimited stdio), e.g. `agy acp`.
+    #[default]
+    Acp,
+    /// Claude Code CLI bidirectional newline-delimited `stream-json` over stdio.
+    ClaudeStreamJson,
+}
+
 /// An agent the host trusts the capability to start: its program and arguments, the directory it runs in unless a
-/// connection names one, the variables set over and removed from the host's environment, and what the client offers
-/// it. Only the host's settings make one: a caller names a profile, and never a program.
+/// connection names one, the variables set over and removed from the host's environment, what the client offers it,
+/// and the wire protocol it speaks. Only the host's settings make one: a caller names a profile, and never a program.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.acp.agent_profile")]
 pub struct AgentProfile {
@@ -21,6 +32,8 @@ pub struct AgentProfile {
     pub env_remove: Vec<Str>,
     /// What the client offers the agent as it initializes.
     pub client_capabilities: ClientCapabilities,
+    /// Wire dialect spoken over the agent's stdio pipes.
+    pub protocol: AgentProtocol,
 }
 
 impl AgentProfile {
@@ -35,6 +48,23 @@ impl AgentProfile {
             env_set: Vec::new(),
             env_remove: Vec::new(),
             client_capabilities: ClientCapabilities::default(),
+            protocol: AgentProtocol::Acp,
+        }
+    }
+
+    /// Claude Code CLI (`claude`) speaking native bidirectional `stream-json`, with built-in tools stripped
+    /// (`--tools ""`) so only scoped MCP tools provided per session via `--mcp-config` and `--strict-mcp-config` are
+    /// exposed.
+    #[must_use]
+    pub fn claude(working_dir: Option<Str>) -> Self {
+        Self {
+            program: text!("claude"),
+            args: vec![text!("--tools"), text!("")],
+            working_dir,
+            env_set: Vec::new(),
+            env_remove: Vec::new(),
+            client_capabilities: ClientCapabilities::default(),
+            protocol: AgentProtocol::ClaudeStreamJson,
         }
     }
 }

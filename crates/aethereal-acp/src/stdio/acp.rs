@@ -1,8 +1,8 @@
 //! The ACP capability's root: it opens a connection to an agent a trusted profile names, attaches one to a byte
 //! stream it is handed, and probes an agent for what it can do and whether it wants a login (ADR-0070).
 
-use super::connection::{AcpConnection, ConnectionConfig, Launch, Plan};
-use super::{AcpEvent, AcpEvents, AcpSettings, AgentProfile, Close, Initialize};
+use super::connection::{AcpConnection, ClaudeLaunchMode, ConnectionConfig, Launch, Plan};
+use super::{AcpEvent, AcpEvents, AcpSettings, AgentProfile, AgentProtocol, Close, Initialize};
 use crate::protocol::{
     AgentCapabilities, AgentProfileName, AuthMethod, ClientCapabilities, InitializeParams, Initialized,
 };
@@ -197,8 +197,9 @@ impl Acp {
     #[request]
     fn open_connection(&mut self, open: OpenConnection, turn: &mut Turn<'_, Self>) -> Result<Reply<Opened>, Fault> {
         if let Some(profile) = self.settings.profile(&open.profile) {
+            let protocol = profile.protocol;
             let launch = launch(profile, open.working_dir);
-            let (key, connection) = match self.spawn(turn, launch, open.listener) {
+            let (key, connection) = match self.spawn(turn, protocol, launch, ClaudeLaunchMode::Session, open.listener) {
                 Ok(spawned) => spawned,
                 Err(refused) => return Ok(Reply::Now(Opened::Refused(refused))),
             };
@@ -255,10 +256,11 @@ impl Acp {
         let Some(profile) = self.settings.profile(&probe.profile) else {
             return Ok(Reply::Now(ProbeResult::Unavailable(AcpStartError::UnknownProfile)));
         };
+        let protocol = profile.protocol;
         let capabilities = profile.client_capabilities;
         let launch = launch(profile, probe.working_dir);
         let listener = turn.me().protocol();
-        let (key, connection) = match self.spawn(turn, launch, listener) {
+        let (key, connection) = match self.spawn(turn, protocol, launch, ClaudeLaunchMode::Probe, listener) {
             Ok(spawned) => spawned,
             Err(refused) => return Ok(Reply::Now(ProbeResult::Unavailable(refused))),
         };
@@ -361,22 +363,23 @@ impl Acp {
 }
 
 impl Acp {
-    /// Spawns a connection, keyed by the root's next count, that starts `launch` and tells `listener`, and watches
-    /// it until it is ready: answers its key and the connection.
+    /// Spawns a connection, keyed by the root's next count, that starts `launch` using `protocol` and tells `listener`,
+    /// watching it until ready.
     fn spawn(
         &mut self,
         turn: &mut Turn<'_, Self>,
+        protocol: AgentProtocol,
         launch: Launch,
+        mode: ClaudeLaunchMode,
         listener: ProtocolRef<AcpEvents>,
     ) -> Result<(u64, ActorRef<AcpConnection>), AcpStartError> {
         let key = self.next;
         self.next += 1;
-        let config = ConnectionConfig {
-            key,
-            plan: Plan::Launch { launch, root: turn.me() },
-            listener,
-            max_line_bytes: self.settings.max_line_bytes,
+        let plan = match protocol {
+            AgentProtocol::Acp => Plan::Launch { launch, root: turn.me() },
+            AgentProtocol::ClaudeStreamJson => Plan::Claude { launch, root: turn.me(), mode },
         };
+        let config = ConnectionConfig { key, plan, listener, max_line_bytes: self.settings.max_line_bytes };
         let connection = turn
             .spawn::<AcpConnection>(&key, config)
             .map_err(|refused| AcpStartError::Failed { detail: text!("{refused:?}") })?;

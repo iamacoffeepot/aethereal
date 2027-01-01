@@ -1,5 +1,10 @@
 //! A connection: one agent spoken to over a byte stream, its program's stdin and stdout or a transport it was handed,
-//! each line it writes handed to the machine, and each frame the machine writes sent to it (ADR-0070).
+//! each line it writes handed to its protocol machine (ACP or Claude `stream-json`), and each frame the machine writes
+//! sent to it (ADR-0070).
+
+mod claude;
+
+pub use claude::{ClaudeLaunchMode, MintingClaudeSession};
 
 use super::{Acp, AcpEvent, AcpEvents, AcpStartError, DisconnectReason, LaunchOutcome, Launched};
 use crate::protocol::{
@@ -10,8 +15,8 @@ use crate::protocol::{
 use crate::remote::{ConnectingRemote, RemoteChannel, RemoteEndpoint, RemoteStreamFramer, ResponseFraming};
 use crate::{AcpMachine, Answer, FrameError, MachineEvent, NdjsonFramer, RequestId};
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Ended, Fault, Held, Later, Level, Number, Part, ProtocolRef, Streams, Taken, Turn,
-    actor, path,
+    ActorRef, Answered, Beginning, Drawn, Ended, Fault, Held, Level, Number, Part, ProtocolRef, Reply, Streams, Taken,
+    Turn, actor, path,
 };
 use aethereal_data::{ActorPath, Bound, Ephemeral, Kind, PathSegment, Plain, Str, bounded, text};
 use aethereal_http::{
@@ -22,6 +27,7 @@ use aethereal_process::{
     Environment, ExitStatus, Exited, Pipe, Piped, Process, Processes, Start, Started, Stderr, Stdio, Stop,
 };
 use aethereal_tcp::{Finish, HungUp, Read, Reading, Shut, Transport, Write, Writing, Wrote};
+use claude::ClaudeLink;
 use core::mem;
 use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroU32;
@@ -100,6 +106,8 @@ pub struct Launch {
 pub enum Plan {
     /// It starts the agent's program beneath `Processes`, and tells the root, `root`, once it has.
     Launch { launch: Launch, root: ActorRef<Acp> },
+    /// It speaks Claude CLI bidirectional `stream-json` over stdio beneath `Processes`.
+    Claude { launch: Launch, root: ActorRef<Acp>, mode: ClaudeLaunchMode },
     /// It reads and writes this transport.
     Attach(Transport),
     /// It speaks Streamable HTTP/SSE/NDJSON over `Http` to a remote ACP worker endpoint.
@@ -127,13 +135,20 @@ pub struct Starting;
 #[kind(name = "aether.acp.sending")]
 pub struct Sending;
 
-/// Which of an agent's streams a part was read from.
+/// Which of an agent's stdio streams a part was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-enum Source {
-    /// Its stdout, or its transport: ACP's frames.
+enum StreamChannel {
+    /// Its stdout, or its transport: protocol frames.
     Output,
     /// Its stderr: lines of its log.
     Errors,
+}
+
+/// A tagged stream source, carrying its subprocess generation so retired pipes never race a replacement session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+struct Source {
+    channel: StreamChannel,
+    generation: u64,
 }
 
 /// A request of the listener's the agent has not answered, by what it answers.
@@ -250,16 +265,19 @@ enum Link {
     Starting { root: ActorRef<Acp> },
     /// It reads and writes its agent over stdio/byte-stream.
     Running(Wires),
+    /// It speaks Claude CLI bidirectional `stream-json` over stdio beneath `Processes`.
+    Claude(Box<ClaudeLink>),
     /// It is dialing the remote ACP HTTP endpoint and will tell `root` once open.
     ConnectingRemote { endpoint: RemoteEndpoint, root: ActorRef<Acp>, max_line_bytes: u32 },
     /// It speaks Streamable HTTP/SSE/NDJSON to its remote ACP endpoint.
     Remote(Box<RemoteWires>),
 }
 
-/// One agent, spoken to over a byte stream, beneath the root, keyed by the root's count (ADR-0070): it is asked to
-/// [`Initialize`], [`Authenticate`], open a [`NewSession`] or [`LoadSession`], and [`Prompt`], each answered once the
-/// agent has; and told to [`Cancel`] a turn, to [`AnswerPermission`], and to [`Close`]. What the agent tells and asks
-/// as a turn runs, and each line of its stderr, it tells its listener as an [`AcpEvent`].
+/// One agent, spoken to over a byte stream or remote HTTP endpoint, beneath the root, keyed by the root's count
+/// (ADR-0070): it is asked to [`Initialize`], [`Authenticate`], open a [`NewSession`] or [`LoadSession`], and
+/// [`Prompt`], each answered once the agent has; and told to [`Cancel`] a turn, to [`AnswerPermission`], and to
+/// [`Close`]. What the agent tells and asks as a turn runs, and each line of its stderr, it tells its listener as an
+/// [`AcpEvent`].
 ///
 /// It reads its agent's frames through a [`Reading`] stream, paced by its credit, and writes them one write at a
 /// time, so a slow agent holds back what is written to it. A program it started is its own: the program's process and
@@ -305,8 +323,17 @@ impl AcpConnection {
                 turn.to(path::<Processes>(())).ask(&start, &Starting)?;
                 Link::Starting { root }
             }
+            Plan::Claude { launch, root, mode } => {
+                let claude = ClaudeLink::begin(config.key, launch, root, mode, config.max_line_bytes, turn)?;
+                Link::Claude(Box::new(claude))
+            }
             Plan::Attach(transport) => {
-                reading.open(turn, transport.reading, Read, Source::Output)?;
+                reading.open(
+                    turn,
+                    transport.reading,
+                    Read,
+                    Source { channel: StreamChannel::Output, generation: 0 },
+                )?;
                 Link::Running(Wires {
                     writing: transport.writing,
                     owner: Owner::Transport,
@@ -353,6 +380,9 @@ impl AcpConnection {
         (answered, Starting): (Answered<Started>, Starting),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        if matches!(self.link, Link::Claude(_)) {
+            return self.claude_started(answered, turn);
+        }
         let Link::Starting { root } = self.link else {
             return Ok(());
         };
@@ -375,9 +405,14 @@ impl AcpConnection {
                 return Ok(());
             }
         };
-        self.reading.open(turn, stdio.protocol(), Read, Source::Output)?;
+        self.reading.open(turn, stdio.protocol(), Read, Source { channel: StreamChannel::Output, generation: 0 })?;
         if let Piped::Connected(errors) = stderr {
-            self.reading.open(turn, errors.protocol(), Read, Source::Errors)?;
+            self.reading.open(
+                turn,
+                errors.protocol(),
+                Read,
+                Source { channel: StreamChannel::Errors, generation: 0 },
+            )?;
         }
         let owner = Owner::Process { process, stdio, stderr, exit: Exit::Running };
         self.link =
@@ -387,18 +422,31 @@ impl AcpConnection {
         self.flush(turn)
     }
 
+    /// Host randomness completed while minting a Claude `--session-id` UUID.
+    #[answer]
+    fn drawn(
+        &mut self,
+        (answered, MintingClaudeSession): (Answered<Drawn>, MintingClaudeSession),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.claude_drawn(&answered, turn)
+    }
+
     #[request]
     fn initialize(
         &mut self,
         Initialize(params): Initialize,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<Later<Initialized>, Fault> {
+    ) -> Result<Reply<Initialized>, Fault> {
+        if matches!(self.link, Link::Claude(_)) {
+            return self.claude_initialize(turn);
+        }
         let id = self.machine.initialize(&params);
         let (held, later) = turn.hold();
         self.asking.insert(id, Asking::Initialize(held));
         self.flush(turn)?;
 
-        Ok(later)
+        Ok(Reply::Later(later))
     }
 
     #[request]
@@ -406,13 +454,16 @@ impl AcpConnection {
         &mut self,
         Authenticate(params): Authenticate,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<Later<Authenticated>, Fault> {
+    ) -> Result<Reply<Authenticated>, Fault> {
+        if matches!(self.link, Link::Claude(_)) {
+            return Ok(self.claude_authenticate());
+        }
         let id = self.machine.authenticate(&params);
         let (held, later) = turn.hold();
         self.asking.insert(id, Asking::Authenticate(held));
         self.flush(turn)?;
 
-        Ok(later)
+        Ok(Reply::Later(later))
     }
 
     #[request]
@@ -420,13 +471,16 @@ impl AcpConnection {
         &mut self,
         NewSession(params): NewSession,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<Later<SessionOpened>, Fault> {
+    ) -> Result<Reply<SessionOpened>, Fault> {
+        if matches!(self.link, Link::Claude(_)) {
+            return self.claude_new_session(params, turn);
+        }
         let id = self.machine.new_session(&params);
         let (held, later) = turn.hold();
         self.asking.insert(id, Asking::Session(held));
         self.flush(turn)?;
 
-        Ok(later)
+        Ok(Reply::Later(later))
     }
 
     #[request]
@@ -434,13 +488,16 @@ impl AcpConnection {
         &mut self,
         LoadSession(params): LoadSession,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<Later<SessionOpened>, Fault> {
+    ) -> Result<Reply<SessionOpened>, Fault> {
+        if matches!(self.link, Link::Claude(_)) {
+            return self.claude_load_session(params, turn);
+        }
         let id = self.machine.load_session(&params);
         let (held, later) = turn.hold();
         self.asking.insert(id, Asking::Session(held));
         self.flush(turn)?;
 
-        Ok(later)
+        Ok(Reply::Later(later))
     }
 
     #[request]
@@ -448,27 +505,36 @@ impl AcpConnection {
         &mut self,
         SetSessionConfigOption(params): SetSessionConfigOption,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<Later<ConfigOptionSet>, Fault> {
+    ) -> Result<Reply<ConfigOptionSet>, Fault> {
+        if matches!(self.link, Link::Claude(_)) {
+            return self.claude_set_config_option(&params, turn);
+        }
         let id = self.machine.set_session_config_option(&params);
         let (held, later) = turn.hold();
         self.asking.insert(id, Asking::SetConfigOption(held));
         self.flush(turn)?;
 
-        Ok(later)
+        Ok(Reply::Later(later))
     }
 
     #[request]
-    fn prompt(&mut self, Prompt(params): Prompt, turn: &mut Turn<'_, Self>) -> Result<Later<Prompted>, Fault> {
+    fn prompt(&mut self, Prompt(params): Prompt, turn: &mut Turn<'_, Self>) -> Result<Reply<Prompted>, Fault> {
+        if matches!(self.link, Link::Claude(_)) {
+            return self.claude_prompt(&params, turn);
+        }
         let id = self.machine.prompt(&params);
         let (held, later) = turn.hold();
         self.asking.insert(id, Asking::Prompt(held));
         self.flush(turn)?;
 
-        Ok(later)
+        Ok(Reply::Later(later))
     }
 
     #[tell]
     fn cancel(&mut self, Cancel(params): Cancel, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if matches!(self.link, Link::Claude(_)) {
+            return self.claude_cancel(turn);
+        }
         self.machine.cancel(&params);
 
         self.flush(turn)
@@ -478,6 +544,9 @@ impl AcpConnection {
     /// listener answered twice, is logged and dropped.
     #[tell]
     fn answer_permission(&mut self, answer: AnswerPermission, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if matches!(self.link, Link::Claude(_)) {
+            return self.claude_answer_permission(&answer.request_id, &answer.decision, turn);
+        }
         if let Err(error) = self.machine.answer_permission(&answer.request_id, &answer.decision) {
             turn.log(Level::Warn, format_args!("an answer to a permission was dropped: {error}"));
         }
@@ -507,13 +576,18 @@ impl AcpConnection {
             return Ok(());
         };
         let source = *kept;
+        if let Link::Claude(claude) = &self.link {
+            if source.generation != claude.generation {
+                return Ok(());
+            }
+        }
         let bytes = turn.read(&value.bytes);
-        let lines = match source {
-            Source::Output => self.output.push(bytes),
-            Source::Errors => self.errors.push(bytes),
+        let lines = match source.channel {
+            StreamChannel::Output => self.output.push(bytes),
+            StreamChannel::Errors => self.errors.push(bytes),
         };
 
-        self.lines(turn, source, lines)
+        self.lines(turn, source.channel, lines)
     }
 
     /// A stream of its agent's ended: the last line of it is read; and once its frames have ended, the connection
@@ -527,12 +601,17 @@ impl AcpConnection {
         let Some(source) = self.reading.answered(turn, &answered, number)? else {
             return Ok(());
         };
-        let last = match source {
-            Source::Output => self.output.finish(),
-            Source::Errors => self.errors.finish(),
+        if let Link::Claude(claude) = &self.link {
+            if source.generation != claude.generation {
+                return Ok(());
+            }
+        }
+        let last = match source.channel {
+            StreamChannel::Output => self.output.finish(),
+            StreamChannel::Errors => self.errors.finish(),
         };
-        self.lines(turn, source, last.into_iter().collect())?;
-        if source == Source::Errors {
+        self.lines(turn, source.channel, last.into_iter().collect())?;
+        if source.channel == StreamChannel::Errors {
             return Ok(());
         }
         let how = match answered {
@@ -546,6 +625,9 @@ impl AcpConnection {
     /// Its program has exited: once its frames have ended too, the connection ends.
     #[tell]
     fn exited(&mut self, Exited { status, .. }: Exited, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if matches!(self.link, Link::Claude(_)) {
+            return self.claude_exited(status, turn);
+        }
         let Link::Running(Wires { owner: Owner::Process { exit, .. }, output, .. }) = &mut self.link else {
             return Ok(());
         };
@@ -564,6 +646,9 @@ impl AcpConnection {
         (answered, Sending): (Answered<Wrote>, Sending),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        if matches!(self.link, Link::Claude(_)) {
+            return self.claude_wrote(answered, turn);
+        }
         let Link::Running(wires) = &mut self.link else {
             return Ok(());
         };
@@ -743,24 +828,24 @@ impl AcpConnection {
 }
 
 impl AcpConnection {
-    /// Handles each of `lines` read from `source`.
+    /// Handles each of `lines` read from `channel`.
     fn lines(
         &mut self,
         turn: &mut Turn<'_, Self>,
-        source: Source,
+        channel: StreamChannel,
         lines: Vec<Result<Str, FrameError>>,
     ) -> Result<(), Fault> {
         for line in lines {
             let line = match line {
                 Ok(line) => line,
                 Err(error) => {
-                    turn.log(Level::Warn, format_args!("a line of the agent's {source:?} was dropped: {error:?}"));
+                    turn.log(Level::Warn, format_args!("a line of the agent's {channel:?} was dropped: {error:?}"));
                     continue;
                 }
             };
-            match source {
-                Source::Output => self.frame(turn, &line)?,
-                Source::Errors => {
+            match channel {
+                StreamChannel::Output => self.frame(turn, &line)?,
+                StreamChannel::Errors => {
                     turn.log(Level::Debug, format_args!("the agent's stderr: {line}"));
                     turn.to(self.listener).send(&AcpEvent::StderrLine(line))?;
                 }
@@ -770,9 +855,12 @@ impl AcpConnection {
         self.flush(turn)
     }
 
-    /// Hands `frame` to the machine, and does what it meant: answers the request it answers, or tells the listener
-    /// what the agent told or asks. A frame that means nothing is logged and passed over.
+    /// Hands `frame` to the active machine, and does what it meant: answers the request it answers, or tells the
+    /// listener what the agent told or asks. A frame that means nothing is logged and passed over.
     fn frame(&mut self, turn: &mut Turn<'_, Self>, frame: &str) -> Result<(), Fault> {
+        if matches!(self.link, Link::Claude(_)) {
+            return self.claude_frame(turn, frame);
+        }
         let events = match self.machine.receive_frame(frame) {
             Ok(events) => events,
             Err(error) => {
@@ -801,6 +889,9 @@ impl AcpConnection {
 
     /// Takes the machine's frames into what is unsent, each ended by `\n`, and sends the next write when none is out.
     fn flush(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if matches!(self.link, Link::Claude(_)) {
+            return self.claude_flush(turn);
+        }
         if let Link::Remote(remote) = &mut self.link {
             for frame in self.machine.take_frames() {
                 if remote.primary.in_flight {
@@ -840,6 +931,9 @@ impl AcpConnection {
     /// Its agent's frames have ended, as `how` says: a transport's connection ends; a program's ends once it is told
     /// the program exited, and the program, which closed its stdout, is stopped so it does.
     fn output_ended(&mut self, turn: &mut Turn<'_, Self>, how: HungUp) -> Result<(), Fault> {
+        if matches!(self.link, Link::Claude(_)) {
+            return self.claude_output_ended(turn, how);
+        }
         let Link::Running(wires) = &mut self.link else {
             return Ok(());
         };
@@ -866,8 +960,10 @@ impl AcpConnection {
         }
         self.unsent.clear();
         turn.to(self.listener).send(&AcpEvent::Disconnected { reason })?;
-        if let Link::Running(wires) = self.link {
-            hang_up(turn, wires)?;
+        match &self.link {
+            Link::Running(wires) => hang_up(turn, *wires)?,
+            Link::Claude(_) => self.claude_disconnect(turn)?,
+            Link::Starting { .. } | Link::ConnectingRemote { .. } | Link::Remote(_) => {}
         }
         turn.close();
 

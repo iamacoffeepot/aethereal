@@ -34,6 +34,12 @@ const INVALID_PARAMS: i32 = -32602;
 pub struct RequestId(u64);
 
 impl RequestId {
+    /// Builds a request id from its monotonic sequence count.
+    #[must_use]
+    pub const fn from_raw(id: u64) -> Self {
+        Self(id)
+    }
+
     /// The id's count.
     #[must_use]
     pub const fn get(self) -> u64 {
