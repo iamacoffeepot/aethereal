@@ -1,6 +1,6 @@
 //! Hot-reloadable multi-screen Pong game guest for Bloomery studio workbench.
 //!
-//! Renders natively into whatever viewport `CorkBoard` assigns via `Area::inherit` (zero custom inset math), freezes
+//! Renders natively into whatever viewport `Screens` assigns via `Area::inherit` (zero custom inset math), freezes
 //! ticks and ignores keys when parked in the background, and advertises optional screen-jump actions to `StageBus`.
 
 #![forbid(unsafe_code)]

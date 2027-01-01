@@ -1,13 +1,13 @@
-//! Type-level lists of [`DefaultPin`] guest screens for [`CorkBoard`](super::CorkBoard) (ADR-0054, ADR-0059).
+//! Type-level lists of [`DefaultPin`] guest screens for [`Screens`](super::Screens) (ADR-0054, ADR-0059).
 
 use crate::{DefaultPin, PinLayer, PinName};
 use aethereal_actor::{Actor, Answer, Beginning, Bytes, DependsOn, Fault, Receives, path};
 use aethereal_data::{KindName, Plain};
 use aethereal_library::{Defaulted, Defaults, Library};
 
-/// Context kept for [`CorkBoard`](super::CorkBoard)'s startup [`Defaults`] ask of [`Library`].
+/// Context kept for [`Screens`](super::Screens)'s startup [`Defaults`] ask of [`Library`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ui.cork_board_defaulting")]
+#[kind(name = "aether.ui.screens_defaulting")]
 pub struct Defaulting;
 
 /// Fault raised when the engine's blob store refuses a bundled default guest module at startup.
@@ -32,7 +32,7 @@ impl DefaultSpec {
     }
 }
 
-/// A type-level list of bundled default guest screens that [`CorkBoard`](super::CorkBoard) submits to [`Library`] as
+/// A type-level list of bundled default guest screens that [`Screens`](super::Screens) submits to [`Library`] as
 /// [`Defaults`] and pins on startup: `()` for none, one [`DefaultPin`], or a tuple of up to eight.
 pub trait DefaultPins: 'static {
     /// The default screens to pin on startup, in declaration order.

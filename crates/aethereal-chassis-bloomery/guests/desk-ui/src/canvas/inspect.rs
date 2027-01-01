@@ -556,7 +556,7 @@ mod tests {
             kind: ElementKind::Control,
             title: Str::from_static("send_btn"),
             chip: Str::from_static("send_btn"),
-            actor: ActorPath::new("aether.ui.cork_board/sabi.cost_card:0"),
+            actor: ActorPath::new("aether.ui.screens/sabi.cost_card:0"),
             entry: 12,
             pass_label: Str::from_static("aether.render.interface"),
             element_path: Some(Str::from_static("0/2/1")),

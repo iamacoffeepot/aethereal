@@ -1,4 +1,4 @@
-//! The contract between a [`CorkBoard`](crate::CorkBoard) and any screen pinned on it (ADR-0056, ADR-0059): plain
+//! The contract between [`Screens`](crate::Screens) and any screen pinned on it (ADR-0056, ADR-0059): plain
 //! types with no host dependencies so WASM guests implement [`Pinned`] by depending on `aethereal-ui` alone, and
 //! bundled default screens implement [`DefaultPin`] without needing the `board` feature.
 
@@ -75,7 +75,7 @@ impl Plain for PinName {}
 
 impl<B: Boundary> Element<B> for PinName {}
 
-/// Which draw-order layer a pinned screen sits in on [`CorkBoard`](crate::CorkBoard): [`Back`](Self::Back) draws
+/// Which draw-order layer a pinned screen sits in on [`Screens`](crate::Screens): [`Back`](Self::Back) draws
 /// beneath [`Board`](Self::Board), which draws beneath [`Top`](Self::Top).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
 #[kind(name = "aether.ui.pin_layer")]
@@ -89,7 +89,7 @@ pub enum PinLayer {
     Top,
 }
 
-/// A guest screen bundled into a host binary as a startup default for [`CorkBoard`](crate::CorkBoard): names its
+/// A guest screen bundled into a host binary as a startup default for [`Screens`](crate::Screens): names its
 /// default [`PinName`], [`PinLayer`], and compiled WASM module bytes (`include_bytes!`). Its actor kind comes from
 /// [`Kind::NAME`].
 ///

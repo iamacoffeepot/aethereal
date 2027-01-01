@@ -20,7 +20,7 @@ use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView, StagePinLay
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Tools};
-use aethereal_ui::{BoardReply, CorkBoard, DefaultPins, PinLayer, PinScreen};
+use aethereal_ui::{BoardReply, DefaultPins, PinLayer, PinScreen, Screens};
 use core::mem;
 use core::time::Duration;
 use std::collections::BTreeMap;
@@ -576,7 +576,7 @@ impl<D: DefaultPins> Boot<D> {
         }
     }
 
-    /// Handles `CorkBoard::PinScreen` for a freshly rebuilt stage pin and persists a refreshed [`StagePinned`] event.
+    /// Handles `Screens::PinScreen` for a freshly rebuilt stage pin and persists a refreshed [`StagePinned`] event.
     pub fn handle_rebuild_pinned(
         &mut self,
         generation: u32,
@@ -1042,7 +1042,7 @@ impl<D: DefaultPins> Boot<D> {
         let current = pins.remove(0);
         let layer = resolve_stage_pin_layer(&current.name, Some(current.layer));
         let request = PinScreen { name: current.name.clone(), kind: current.kind.clone(), layer, at: current.at };
-        turn.to(path::<CorkBoard<D>>(())).ask(&request, &PinningStage::Rebuild { generation })?;
+        turn.to(path::<Screens<D>>(())).ask(&request, &PinningStage::Rebuild { generation })?;
         self.active_rebuild =
             ActiveRebuild::Pinning { generation, tools_revision, rebuild, rebuilt_modules, current, remaining: pins };
 

@@ -1,5 +1,5 @@
 //! `bloomery`: the Bloomery desktop omni-application. It opens one window with a hot-reloadable
-//! `CorkBoard<(VoidBackdrop, Desk)>` hosting the soft pixel-dithered ground (`Back`), live guest screens a person's
+//! `Screens<(VoidBackdrop, Desk)>` hosting the soft pixel-dithered ground (`Back`), live guest screens a person's
 //! requests take form as (`Board`), and the hotel desk (`Top`) (ADR-0054).
 //!
 //! It runs standalone: started with no hub flags, it opens and runs whole on its own, its link to a hub optional and
@@ -14,7 +14,7 @@
 //! Bloomery's own tools and publish to its library; its build tools, `request_build` and `build_status`, and its
 //! source tools, `list_branches`, `create_branch`, `merge_branch`, and `publish_build`, which deploys a commit, are
 //! among those tools. Last of its roots, [`Boot`](aethereal_chassis_bloomery::runtime::Boot)
-//! appends one `Booted` to the journal once the corkboard has pinned its defaults and the tools have settled, so a
+//! appends one `Booted` to the journal once `Screens` has pinned its defaults and the tools have settled, so a
 //! reactor answers each launch. Its journal and view snapshots are kept in Bloomery's per-user data directory (on Linux
 //! `$XDG_DATA_HOME/bloomery`), which `--journal.root` and `--reactors.view-snapshot-dir` move; its secrets vault is
 //! kept only where `--secrets.vault-path` names one, sealed by the key `--secrets.kek-file` names.
@@ -69,7 +69,7 @@ mod native {
     use aethereal_tcp::Tcp;
     use aethereal_tls::Tls;
     use aethereal_tools::{EngineStatsTool, LogsTool, RecentStallsTool, Toolbox, Tools};
-    use aethereal_ui::{BoardPinFilter, CorkBoard, SetActiveBoardPin, SetBoardViewport, UiSandbox};
+    use aethereal_ui::{BoardPinFilter, Screens, SetActiveBoardPin, SetBoardViewport, UiSandbox};
     use aethereal_wasi::{Wasi, WasiSettings};
     use aethereal_window::{InputTool, Mode, PickFile, ReadClipboard, SaveFile, WindowTool, Windows, WriteClipboard};
     use core::error::Error;
@@ -117,13 +117,13 @@ mod native {
     }
 
     type StudioPins = (VoidBackdrop, Desk);
-    type StudioBoard = CorkBoard<StudioPins>;
+    type StudioBoard = Screens<StudioPins>;
 
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
     #[kind(name = "bloomery.stage_frame_bridge_config")]
     struct StageFrameBridgeConfig;
 
-    /// Bridges [`StageBus`] viewport and active-stage selection to `CorkBoard`'s `Area::inherit` framing.
+    /// Bridges [`StageBus`] viewport and active-stage selection to `Screens`'s `Area::inherit` framing.
     #[derive(Debug, Plain)]
     #[kind(name = "bloomery.stage_frame_bridge")]
     struct StageFrameBridge;
@@ -176,7 +176,7 @@ mod native {
         }
     }
 
-    /// Launches Bloomery: `CorkBoard<(VoidBackdrop, Desk)>` on the desktop chassis with guest WASM runtime, `Library`,
+    /// Launches Bloomery: `Screens<(VoidBackdrop, Desk)>` on the desktop chassis with guest WASM runtime, `Library`,
     /// clipboard and sleep guest jobs, its embedded runtime over TCP, an optional hub link, linked only when given a token,
     /// the standard inspection and control tools, and `Boot` last, which journals `Booted` once all of them stand.
     fn run() -> Result<Launched<Exit>, Box<dyn Error>> {

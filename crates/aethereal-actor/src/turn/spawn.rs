@@ -116,14 +116,14 @@ pub trait Spawn<Me: Actor, I> {
     /// struct Pinned;
     ///
     /// #[derive(Plain)]
-    /// #[kind(name = "aether.doc.cork_board")]
-    /// struct CorkBoard {
+    /// #[kind(name = "aether.doc.screens")]
+    /// struct Screens {
     ///     pinned: u64,
     /// }
     ///
     /// #[actor(spawns(Pinned))]
-    /// impl CorkBoard {
-    ///     fn begin(board: CorkBoard) -> Result<Self, Fault> {
+    /// impl Screens {
+    ///     fn begin(board: Screens) -> Result<Self, Fault> {
     ///         Ok(board)
     ///     }
     ///
@@ -154,12 +154,12 @@ pub trait Spawn<Me: Actor, I> {
     /// struct Pinned;
     ///
     /// #[derive(Plain)]
-    /// #[kind(name = "aether.doc.cork_board")]
-    /// struct CorkBoard;
+    /// #[kind(name = "aether.doc.screens")]
+    /// struct Screens;
     ///
     /// #[actor]
-    /// impl CorkBoard {
-    ///     fn begin(board: CorkBoard) -> Result<Self, Fault> {
+    /// impl Screens {
+    ///     fn begin(board: Screens) -> Result<Self, Fault> {
     ///         Ok(board)
     ///     }
     ///

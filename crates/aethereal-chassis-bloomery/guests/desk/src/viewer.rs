@@ -248,7 +248,7 @@ impl Desk {
             .map_or(ViewerKind::Builtin(BuiltinViewer::Text), |resolved| resolved.selected.clone())
     }
 
-    /// Whether the active center file tab is currently rendered by a live `CorkBoard` `Board`-layer viewer actor
+    /// Whether the active center file tab is currently rendered by a live `Screens` `Board`-layer viewer actor
     /// underneath Desk's header bar and Markup Canvas.
     #[must_use]
     pub fn is_actor_file_viewer_active(&self) -> bool {
@@ -318,7 +318,7 @@ impl Desk {
     }
 
     /// Whether the active file viewer surfaced a calm fallback notice (for example after a viewer actor faulted or was
-    /// refused by `CorkBoard`).
+    /// refused by `Screens`).
     #[must_use]
     pub fn has_file_viewer_fault_notice(&self) -> bool {
         self.active_resolved_file_viewer().and_then(|resolved| resolved.fault_notice.as_ref()).is_some()

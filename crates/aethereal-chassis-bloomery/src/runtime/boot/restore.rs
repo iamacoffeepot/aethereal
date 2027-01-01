@@ -1,4 +1,4 @@
-//! Cold-restart restoration of deployed user stages onto `Library` and `CorkBoard` with automatic upgrade-rebuild
+//! Cold-restart restoration of deployed user stages onto `Library` and `Screens` with automatic upgrade-rebuild
 //! queueing and graceful degradation.
 
 use super::super::asked::Asked as _;
@@ -10,7 +10,7 @@ use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ProjectId, ReadArt
 use aethereal_bloomery_stage::{BindStageActor, StageBus, StageBusCommand, StageRuntimeFault};
 use aethereal_data::{Bound, Str, text};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
-use aethereal_ui::{BoardReply, CorkBoard, DefaultPins, PinLayer, PinScreen};
+use aethereal_ui::{BoardReply, DefaultPins, PinLayer, PinScreen, Screens};
 use core::mem;
 use std::collections::BTreeMap;
 
@@ -158,7 +158,7 @@ impl<D: DefaultPins> Boot<D> {
         }
     }
 
-    /// Handles `CorkBoard::PinScreen` for one restored user stage pin.
+    /// Handles `Screens::PinScreen` for one restored user stage pin.
     pub fn handle_restore_pinned(
         &mut self,
         generation: u32,
@@ -257,7 +257,7 @@ impl<D: DefaultPins> Boot<D> {
         let current = pins.remove(0);
         let layer = resolve_stage_pin_layer(&current.name, Some(current.layer));
         let request = PinScreen { name: current.name.clone(), kind: current.kind.clone(), layer, at: current.at };
-        turn.to(path::<CorkBoard<D>>(())).ask(&request, &PinningStage::Restore { generation })?;
+        turn.to(path::<Screens<D>>(())).ask(&request, &PinningStage::Restore { generation })?;
         self.active_restore = ActiveRestore::Pinning { generation, group, current, remaining: pins, failed_pins };
 
         Ok(())
@@ -307,7 +307,7 @@ pub fn is_rebuildable_publish_failure(answered: &Answered<BytesPublished>) -> bo
     )
 }
 
-/// Whether a `CorkBoard::PinScreen` refusal message indicates an ABI, root-dependency, protocol, config, or missing
+/// Whether a `Screens::PinScreen` refusal message indicates an ABI, root-dependency, protocol, config, or missing
 /// head incompatibility caused by a Studio / `BASE_LAYER` upgrade.
 #[must_use]
 pub fn is_rebuildable_pin_refusal(reason: &str) -> bool {
@@ -316,5 +316,5 @@ pub fn is_rebuildable_pin_refusal(reason: &str) -> bool {
         || reason.contains("does not handle the `Pinned` protocol")
         || reason.contains("is not configured by `PinConfig`")
         || reason.contains("no code is published for")
-        || reason.contains("does not stand beneath `CorkBoard`")
+        || reason.contains("does not stand beneath `Screens`")
 }

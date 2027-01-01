@@ -1,5 +1,5 @@
 //! Bloomery's void and desk run in a stepped test harness (ADR-0036): native state/layout tests via a small test host,
-//! plus a real Wasmtime test proving `CorkBoard<(VoidBackdrop, Desk)>` auto-pins both bundled default guests.
+//! plus a real Wasmtime test proving `Screens<(VoidBackdrop, Desk)>` auto-pins both bundled default guests.
 
 use crate::host::{WasmExecutor, WasmReactorExecutor, WasmViewExecutor};
 use crate::{Desk, StageBus, VoidBackdrop};

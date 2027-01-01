@@ -1,4 +1,4 @@
-//! End-to-end Wasmtime tests for the bundled [`Overlay`] guest on [`CorkBoard<(Overlay,)>`] (ADR-0015, ADR-0053,
+//! End-to-end Wasmtime tests for the bundled [`Overlay`] guest on [`Screens<(Overlay,)>`] (ADR-0015, ADR-0053,
 //! ADR-0054): verifies the compiled `.wasm` loads into `Runtime`, auto-pins into `PinLayer::Top`, serves its tools
 //! (`mark`, `memory` via host telemetry ABI, `set_theme`) across the guest boundary, renders frames cleanly when
 //! toggled open, and hot-reloads in place via `Library` `publish` preserving state across `Upgrades::take_over`.
@@ -21,7 +21,7 @@ use aethereal_render::{Gpu, Renderer, RendererConfig};
 use aethereal_substrate::harness::{Asked, Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Jobs, Unbuilt};
 use aethereal_tools::{CallTool, Called, Caller, Done, ListTools, Toolbox, Tools};
-use aethereal_ui::{CorkBoard, DefaultPin, ListScreens, PinLayer, PinName, PinnedScreen, ScreenList};
+use aethereal_ui::{DefaultPin, ListScreens, PinLayer, PinName, PinnedScreen, ScreenList, Screens};
 use aethereal_window::{Event, InitialWindows, Mode, Opening, Surface, WindowFeed, Windows};
 use core::any::Any;
 use core::time::Duration;
@@ -67,7 +67,7 @@ impl Bootstrap<Desk> for Windows {
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(InitialWindows,), Unbuilt> {
         let mut opening = Opening::new(cx.source(), cx.controller());
-        let window = opening.open(text!("corkboard"), SURFACE, Mode::Windowed, true);
+        let window = opening.open(text!("screens"), SURFACE, Mode::Windowed, true);
         let (config, hosting) = opening.config();
         cx.begin(&(), config)?;
 
@@ -116,8 +116,8 @@ impl Bootstrap<Desk> for Renderer {
     }
 }
 
-/// Boots a `CorkBoard<(Overlay,)>` program on a real Wasmtime [`Runtime`] with noop rendering and in-memory `Code`.
-fn guest_corkboard() -> Result<Harness<Desk>, Unheard> {
+/// Boots a `Screens<(Overlay,)>` program on a real Wasmtime [`Runtime`] with noop rendering and in-memory `Code`.
+fn guest_screens() -> Result<Harness<Desk>, Unheard> {
     let settings = EngineSettings { read_limit: 1 << 20, mail_bytes: 0, blob_bytes: 1 << 26, ..Default::default() };
     let program = Desk::program()
         .with_cycle::<(Tick, Prepare, Render)>()
@@ -128,12 +128,12 @@ fn guest_corkboard() -> Result<Harness<Desk>, Unheard> {
         .root::<Windows>()
         .root::<Renderer>()
         .root::<Tools>()
-        .root::<CorkBoard<(Overlay,)>>()
+        .root::<Screens<(Overlay,)>>()
         .root::<Toolbox<(LibraryTool,), Tools>>();
     let mut harness = Harness::of(program)?;
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))) as Arc<dyn Jobs>);
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
-    // Let Library publish defaults, CorkBoard pin Overlay, and Overlay spawn & offer OverlayTools.
+    // Let Library publish defaults, Screens pin Overlay, and Overlay spawn & offer OverlayTools.
     harness.settle();
     harness.advance(CYCLE);
     harness.settle();
@@ -216,7 +216,7 @@ fn placed_patch(harness: &mut Harness<Desk>) -> Result<FilePath, Unheard> {
 
 /// The overlay as the board reports it: pinned in `Top`, its actor in the board's first slot, never respawned.
 fn overlay_pinned() -> PinnedScreen {
-    let board = ActorPath::from_root(&PathSegment::new(CorkBoard::<()>::NAME, &()));
+    let board = ActorPath::from_root(&PathSegment::new(Screens::<()>::NAME, &()));
     let actor = board.child(&PathSegment::new(Overlay::NAME, &0_u64)).expect("one segment beneath a root");
 
     PinnedScreen { name: PinName::new("overlay"), kind: Overlay::NAME, layer: PinLayer::Top, actor }
@@ -224,10 +224,10 @@ fn overlay_pinned() -> PinnedScreen {
 
 #[test]
 fn bundled_overlay_pins_as_wasm_guest_serves_tools_and_renders() -> Result<(), Unheard> {
-    // Catches `aethereal_overlay_guest.wasm` failing to load in Wasmtime, `CorkBoard<(Overlay,)>` failing to auto-pin
+    // Catches `aethereal_overlay_guest.wasm` failing to load in Wasmtime, `Screens<(Overlay,)>` failing to auto-pin
     // it in `PinLayer::Top`, guest `OverlayTools` failing to register with `Tools`, host telemetry (`engine_stats` /
     // `recent`) failing across the WASM ABI, or rendering the toggled-open overlay trapping in WASM.
-    let mut harness = guest_corkboard()?;
+    let mut harness = guest_screens()?;
 
     let listed: ScreenList = call_tool(&mut harness, "list_screens", &ListScreens)?.expect("list_screens succeeds");
     assert_eq!(listed.screens, vec![overlay_pinned()]);
@@ -272,7 +272,7 @@ fn bundled_overlay_pins_as_wasm_guest_serves_tools_and_renders() -> Result<(), U
 fn bundled_overlay_hot_reloads_in_place_via_library_publish() -> Result<(), Unheard> {
     // Catches `Portability` or `Upgrades::take_over` breaking on either `Overlay` or `OverlayTools` during a live
     // Wasmtime hot-reload, or losing state (`Theme::Slate`) across the upgrade.
-    let mut harness = guest_corkboard()?;
+    let mut harness = guest_screens()?;
 
     // Mutate state before upgrade so we can assert it survives `take_over`.
     let themed: ThemesShown =
@@ -327,7 +327,7 @@ fn a_call_the_overlay_has_yet_to_answer_is_answered_by_the_worker_s_new_code() -
     // Catches a call held in the context of its ask lost as `OverlayTools` moves onto new code, or the move held back
     // for as long as calls keep coming. A call is asked in every step until the move, so one is at each stage of its way
     // to the overlay and back as the worker moves.
-    let mut harness = guest_corkboard()?;
+    let mut harness = guest_screens()?;
     let path = placed_patch(&mut harness)?;
     let revision = tools_revision(&mut harness)?;
     let publishing = ask_tool(&mut harness, revision, "publish", &Publish { paths: vec![path] })?;

@@ -1,4 +1,4 @@
-//! The dev overlay (ADR-0053, ADR-0054): a screen, [`Overlay`], hosted natively through [`OverlayHost`] or bundled as a hot-reloadable WebAssembly guest on `CorkBoard<(Overlay,)>`, that knows nothing of any game. The
+//! The dev overlay (ADR-0053, ADR-0054): a screen, [`Overlay`], hosted natively through [`OverlayHost`] or bundled as a hot-reloadable WebAssembly guest on `Screens<(Overlay,)>`, that knows nothing of any game. The
 //! backtick steps it through three stops, [`Stop`]: hidden; a band across the top of the window; and the band with the
 //! console beneath it.
 //!

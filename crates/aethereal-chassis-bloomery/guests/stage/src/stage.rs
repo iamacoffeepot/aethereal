@@ -3,7 +3,7 @@
 //!
 //! Together with [`StageGuest`], this forms the bidirectional stage contract:
 //! - Outbound (`stage -> StageBus`): `path_as::<StageBus, StageGuest>(())`
-//! - Inbound (`StageBus`/`CorkBoard` -> `stage`): [`StageActor`] (`StageControl`, `Unpin`)
+//! - Inbound (`StageBus`/`Screens` -> `stage`): [`StageActor`] (`StageControl`, `Unpin`)
 //!
 //! Stage guests implement [`Stage`], invoke [`stages!`](crate::stages!), declare
 //! `#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]`, and call
@@ -27,7 +27,7 @@ use aethereal_ui::Unpin;
 /// Frozen host-to-stage inbound protocol pairing with [`StageGuest`].
 ///
 /// Every stage subscribing to [`StageBus`] must conform to `StageActor`: handling targeted and broadcast
-/// [`StageControl`] commands from [`StageBus`] and [`Unpin`] teardown from `CorkBoard`. [`StageBus`]'s [`SubscribeStage`] handler
+/// [`StageControl`] commands from [`StageBus`] and [`Unpin`] teardown from `Screens`. [`StageBus`]'s [`SubscribeStage`] handler
 /// enforces this contract via `Speaks<StageActor>`, and [`crate::stages!`] checks conformance at compile time.
 ///
 /// A stage that handles [`StageControl`] but omits [`Unpin`] fails to compile when subscribing to [`StageBus`]:
@@ -193,7 +193,7 @@ where
     Ok(())
 }
 
-/// Subscribes a file-backed stage actor to [`StageBus`] over [`ViewerGuest`] using its `CorkBoard` `pin_name`.
+/// Subscribes a file-backed stage actor to [`StageBus`] over [`ViewerGuest`] using its `Screens` `pin_name`.
 pub fn begin_viewer<'a, A, M, I>(pin_name: PinName, turn: &mut M) -> Result<(), Fault>
 where
     A: Stage + Conforms<ViewerActor> + DependsOnProtocol<StageBus, StageGuest, I>,

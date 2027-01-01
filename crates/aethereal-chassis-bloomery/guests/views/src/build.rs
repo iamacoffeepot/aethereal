@@ -75,7 +75,7 @@ pub struct BuildDeployed {
     pub promoted: bool,
 }
 
-/// Draw layer on `CorkBoard` persisted for a deployed user stage pin.
+/// Draw layer on `Screens` persisted for a deployed user stage pin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage_pin_layer")]
 pub enum StagePinLayer {
@@ -84,16 +84,16 @@ pub enum StagePinLayer {
     Top,
 }
 
-/// Durable record of a user stage pinned onto `CorkBoard` after merge/deploy so cold restarts re-publish its
-/// deployed module `.wasm` blobs into `Library` and re-pin it on `CorkBoard`.
+/// Durable record of a user stage pinned onto `Screens` after merge/deploy so cold restarts re-publish its
+/// deployed module `.wasm` blobs into `Library` and re-pin it on `Screens`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.stage_pinned")]
 pub struct StagePinned {
-    /// Stable isolated project stage identifier pinned onto `CorkBoard`.
+    /// Stable isolated project stage identifier pinned onto `Screens`.
     pub stage: ProjectId,
     /// Actor kind exported by `modules` and pinned under `name`.
     pub kind: KindName,
-    /// Normalized draw layer on `CorkBoard`.
+    /// Normalized draw layer on `Screens`.
     pub layer: StagePinLayer,
     /// Optional layer index.
     pub at: Option<u32>,

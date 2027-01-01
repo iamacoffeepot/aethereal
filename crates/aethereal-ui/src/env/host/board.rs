@@ -1,6 +1,6 @@
 //! Multi-layer offscreen pin table ([`EnvBoard`]) used by [`EnvHost`](super::EnvHost).
 //!
-//! Keeps pinned screens ordered across the three [`PinLayer`] tiers (`Back`, `Board`, `Top`) matching `CorkBoard`,
+//! Keeps pinned screens ordered across the three [`PinLayer`] tiers (`Back`, `Board`, `Top`) matching `Screens`,
 //! assigns monotonic `u64` actor slots so unpinning or hot-reloading never collides on slot keys, and produces the
 //! ordered `DrawList` submitted to `Renderer`.
 

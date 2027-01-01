@@ -572,7 +572,7 @@ pub enum StageBusCommand {
         title: Str,
         min_project: ProjectId,
     },
-    /// Registers a cold-restored `CorkBoard` stage pin if it has not yet reported live state to `StageBus`.
+    /// Registers a cold-restored `Screens` stage pin if it has not yet reported live state to `StageBus`.
     RegisterRestoredStage {
         id: ProjectId,
         title: Str,
@@ -622,7 +622,7 @@ pub enum StageBusCommand {
 /// Host-authoritative binding mapping a live pinned screen's [`ActorPath`] to its durable [`ProjectId`].
 ///
 /// Sent by `Boot`, `BundleTools`, and `QueueBridge` whenever a project stage screen is pinned onto
-/// `CorkBoard`. Not part of [`StageGuest`], so stage guests cannot forge or reassign project identity.
+/// `Screens`. Not part of [`StageGuest`], so stage guests cannot forge or reassign project identity.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.bind_actor")]
 pub struct BindStageActor {
@@ -638,7 +638,7 @@ pub struct AllocateProjectId {
     pub min_project: ProjectId,
 }
 
-/// Native host layout commands forwarded from [`StageBus`] to `StageFrameBridge` / `CorkBoard`.
+/// Native host layout commands forwarded from [`StageBus`] to `StageFrameBridge` / `Screens`.
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.frame_update")]
 pub enum StageFrameUpdate {
@@ -706,7 +706,7 @@ pub struct SubscribeObserver;
 #[kind(name = "bloomery.stage.read_snapshot")]
 pub struct ReadStageSnapshot;
 
-/// Sent by `StageFrameBridge` on startup so it forwards layout updates to `CorkBoard`.
+/// Sent by `StageFrameBridge` on startup so it forwards layout updates to `Screens`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.subscribe_frame_bridge")]
 pub struct SubscribeFrameBridge;
@@ -863,7 +863,7 @@ struct AttachedViewer {
     path: ActorPath,
 }
 
-/// Root pub-sub coordinator connecting `Desk`, hosted stages, and `CorkBoard` framing.
+/// Root pub-sub coordinator connecting `Desk`, hosted stages, and `Screens` framing.
 #[derive(Bound)]
 #[kind(name = "bloomery.stage.bus")]
 pub struct StageBus {

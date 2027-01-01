@@ -1,4 +1,4 @@
-//! What actors and tools ask of the corkboard, `CorkBoard`, what it answers, and what it tells its subscribers: plain
+//! What actors and tools ask of `Screens`, what it answers, and what it tells its subscribers: plain
 //! data, and each tool's spec, built without the `board` feature, so a program that only calls the board's tools names
 //! them here.
 
@@ -7,7 +7,7 @@ use aethereal_actor::protocol;
 use aethereal_data::{ActorPath, KindName, Plain, Str};
 use aethereal_tools::{Done, ToolSpec};
 
-/// The protocol `CorkBoard` speaks to its tools worker and any other controller, regardless of its
+/// The protocol `Screens` speaks to its tools worker and any other controller, regardless of its
 /// default-pin type parameter.
 #[protocol(
     PinScreen(answers = BoardReply),
@@ -159,13 +159,13 @@ pub struct ScreenList {
     pub screens: Vec<PinnedScreen>,
 }
 
-/// Asks `CorkBoard` to tell the sender each [`BoardEvent`]: where its defaults stand at once, then each change to what
+/// Asks `Screens` to tell the sender each [`BoardEvent`]: where its defaults stand at once, then each change to what
 /// is pinned. The sender must handle [`BoardEvent`], and is let go as it ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.board_subscribe")]
 pub struct BoardSubscribe;
 
-/// What `CorkBoard` tells each actor that sent it [`BoardSubscribe`].
+/// What `Screens` tells each actor that sent it [`BoardSubscribe`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.board_event")]
 pub enum BoardEvent {
@@ -185,7 +185,7 @@ pub enum BoardEvent {
     ScreenEnded { name: PinName, kind: KindName, layer: PinLayer, faulted: bool },
 }
 
-/// What `CorkBoard` answers to [`PinScreen`], [`UnpinScreen`], and [`ReorderScreen`].
+/// What `Screens` answers to [`PinScreen`], [`UnpinScreen`], and [`ReorderScreen`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.board_reply")]
 pub enum BoardReply {
@@ -194,7 +194,7 @@ pub enum BoardReply {
     Refused(Str),
 }
 
-/// What `CorkBoard` answers to [`InspectBoardScreen`].
+/// What `Screens` answers to [`InspectBoardScreen`].
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "aether.ui.board_inspect_reply")]
 pub enum BoardInspectReply {
@@ -202,7 +202,7 @@ pub enum BoardInspectReply {
     Refused(Str),
 }
 
-/// What `CorkBoard` answers to [`DriveBoardScreen`].
+/// What `Screens` answers to [`DriveBoardScreen`].
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "aether.ui.board_drive_reply")]
 pub enum BoardDriveReply {

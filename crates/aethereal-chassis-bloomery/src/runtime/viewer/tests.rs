@@ -1,5 +1,5 @@
 //! Unit and actor integration tests for ADR-0007 file viewer inspection, studio-local preferences, 4-tier OS-style
-//! default resolution, and `ViewerBridge` <-> `StageBus` <-> `Files` <-> `CorkBoard` warm-slot lifecycle.
+//! default resolution, and `ViewerBridge` <-> `StageBus` <-> `Files` <-> `Screens` warm-slot lifecycle.
 
 #![allow(clippy::disallowed_methods, reason = "viewer prefs persistence tests read/write temporary files")]
 
@@ -33,7 +33,7 @@ use aethereal_render::Renderer;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Inline, InlineBlocking};
 use aethereal_tools::Tools;
-use aethereal_ui::{CorkBoard, Unpin};
+use aethereal_ui::{Screens, Unpin};
 use aethereal_window::Windows;
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
@@ -535,9 +535,9 @@ fn started(vault: &Arc<dyn Vault>, files: BenchFilesSettings) -> Result<Harness<
         .root::<Reactors>()
         .root::<JournalMount>()
         .root::<StageBus>()
-        .root::<CorkBoard>()
+        .root::<Screens>()
         .root_with::<ViewerBridge<()>>(ViewerBridgeSettings::default())
-        .draws::<(CorkBoard,)>()
+        .draws::<(Screens,)>()
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
@@ -615,7 +615,7 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     run(&mut harness, 8);
 
     // 1. Open wren.sculpt: allocates StageTabId(1), delivers OpenTarget to wren_viewer_1, suspends project Stage, and
-    // routes CorkBoard active pin to stage-tab-1.
+    // routes Screens active pin to stage-tab-1.
     let wren_path = TreePath::parse("wren.sculpt").expect("path");
     let sparrow_path = TreePath::parse("sparrow.sculpt").expect("path");
     harness.tell(
@@ -641,7 +641,7 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     assert_eq!(
         harness.state(frame_probe)?.updates.last(),
         Some(&StageFrameUpdate::SetActiveViewerPin(wren_pin_1.clone())),
-        "StageBus must direct CorkBoard to display the active per-tab viewer pin"
+        "StageBus must direct Screens to display the active per-tab viewer pin"
     );
     assert_eq!(
         harness.state(stage_probe)?.active_events.last(),
@@ -797,7 +797,7 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     assert_eq!(
         harness.state(frame_probe)?.updates.last(),
         Some(&StageFrameUpdate::SetActivePin(stage1)),
-        "DeactivatePane must restore the project stage pin on CorkBoard"
+        "DeactivatePane must restore the project stage pin on Screens"
     );
     assert_eq!(
         harness.state(stage_probe)?.active_events.last(),
@@ -811,7 +811,7 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
 #[test]
 fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_refusal() -> Result<(), Unheard> {
     // Catches an asset.json not routed to its bundle's viewer, one read no further than the prefix of any other file, leaked warm slots after closing the last file tab, or
-    // missing calm fallback to BuiltinViewer when CorkBoard refuses to pin an unavailable viewer kind.
+    // missing calm fallback to BuiltinViewer when Screens refuses to pin an unavailable viewer kind.
     let mut harness = bridged()?;
 
     let bus = harness.root::<StageBus>();
@@ -845,7 +845,7 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
     append(&mut harness, &batch)?;
     run(&mut harness, 8);
 
-    // 1. Register Character viewer without publishing its WASM module in Library -> CorkBoard refuses PinScreen ->
+    // 1. Register Character viewer without publishing its WASM module in Library -> Screens refuses PinScreen ->
     // ViewerBridge falls back calmly to BuiltinViewer::Text with a visible fault_notice.
     let char_spec = character_viewer_spec(ViewerOrigin::Studio);
     let bundle_path = TreePath::parse("characters/wren/asset.json").expect("path");
@@ -1261,7 +1261,7 @@ fn bundled_pong_and_sandbox_wasm_modules_embed_validated_bloomery_stages_section
 fn viewer_bridge_opens_multiple_independent_standalone_stage_tabs_with_isolated_control_and_unpin()
 -> Result<(), Unheard> {
     // Catches broken 1-tab = 1-actor standalone Stage instancing: opening two Pong tabs and one Sandbox tab must
-    // spawn three separate CorkBoard actors from the code ViewerBridge itself published from `ACTIVE_STAGES`, suspend background tabs with SetActive(false), isolate ControlStageTab
+    // spawn three separate Screens actors from the code ViewerBridge itself published from `ACTIVE_STAGES`, suspend background tabs with SetActive(false), isolate ControlStageTab
     // commands to the targeted tab, and unpin only the closed tab on CloseStageTab (Bloomery ADR-0003).
     use aethereal_bloomery_pong::Pong;
     use aethereal_bloomery_sandbox::Sandbox;
@@ -1272,7 +1272,7 @@ fn viewer_bridge_opens_multiple_independent_standalone_stage_tabs_with_isolated_
     let mut harness = bridged()?;
 
     let bus = harness.root::<StageBus>();
-    let board = harness.root::<CorkBoard>();
+    let board = harness.root::<Screens>();
 
     harness.add_root::<FrameProbe>(&(), FrameProbeConfig)?;
     let frame_probe = harness.root::<FrameProbe>();
@@ -1337,7 +1337,7 @@ fn viewer_bridge_opens_multiple_independent_standalone_stage_tabs_with_isolated_
     let Answered::Yes(listed1) = harness.answer(list1)? else {
         panic!("ListScreens must answer");
     };
-    assert_eq!(listed1.screens.len(), 3, "three independent CorkBoard actors must be pinned");
+    assert_eq!(listed1.screens.len(), 3, "three independent Screens actors must be pinned");
 
     harness.tell(
         bus,
@@ -1419,7 +1419,7 @@ fn viewer_bridge_publishes_deployed_stages_as_a_program_restarts_whatever_librar
     // `Library` compiles what `Code` holds before it opens, which reading a short journal outruns.
     let mut harness = started(&vault, BenchFilesSettings { has_code_module: true })?;
     let bus = harness.root::<StageBus>();
-    let board = harness.root::<CorkBoard>();
+    let board = harness.root::<Screens>();
     run(&mut harness, 32);
     let open = StageViewerAction::OpenStage { pane: PaneId::PRIMARY, project: StageId::Void, actor_kind: Pong::NAME };
     harness.tell(bus, &StageBusCommand::Viewer(open))?;
@@ -1492,7 +1492,7 @@ fn bundled_ichor_wasm_embeds_character_and_sculpt_stages_without_internal_helper
 )]
 fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_active_stages() -> Result<(), Unheard> {
     // Catches ViewerBridge failing to discover multi-stage file viewers from `ACTIVE_STAGES` (`bloomery.stages`),
-    // failing to publish their module to `Library`, failing to pin real compiled `CharacterViewer` / `SculptViewer` WASM actors on `CorkBoard`, or failing to
+    // failing to publish their module to `Library`, failing to pin real compiled `CharacterViewer` / `SculptViewer` WASM actors on `Screens`, or failing to
     // round-trip `ProbePin` semantic context through `Stage::on_probe_pin` (ADR-0009 Phase 3).
     use aethereal_bloomery_ichor::{CharacterViewer, SculptViewer};
     use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet};
@@ -1502,7 +1502,7 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
     let mut harness = bridged()?;
 
     let bus = harness.root::<StageBus>();
-    let board = harness.root::<CorkBoard>();
+    let board = harness.root::<Screens>();
 
     harness.tell(
         bus,
@@ -1721,7 +1721,7 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
 
     let mut harness = bridged()?;
     let bus = harness.root::<StageBus>();
-    let board = harness.root::<CorkBoard>();
+    let board = harness.root::<Screens>();
 
     let patch_wasm = bundled_patch_wasm().expect("aethereal-bloomery-patch bundled wasm").to_vec();
     let mut batch = Batch::new();
@@ -1852,7 +1852,7 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
     )?;
     run(&mut harness, 8);
 
-    // 3. Open PatchStage and InboxStage via StageBus -> CorkBoard pins both live wasm stages!
+    // 3. Open PatchStage and InboxStage via StageBus -> Screens pins both live wasm stages!
     harness.tell(
         bus,
         &StageBusCommand::Viewer(StageViewerAction::OpenPatchStage {

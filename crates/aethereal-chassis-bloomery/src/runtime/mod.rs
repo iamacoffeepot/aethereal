@@ -44,12 +44,12 @@
 //! after the library and the driver. `AcpSessions` follows the journal for ACP-backed sessions, launches trusted agent
 //! profiles through `Acp`, and serves each session's scoped tools over `AcpStack` through `Mcp`.
 //!
-//! [`Boot`] stands last of all, after the corkboard and the toolbox: once the board says its defaults are pinned and
+//! [`Boot`] stands last of all, after `Screens` and the toolbox: once the board says its defaults are pinned and
 //! the tools have answered their list, it appends one [`Booted`](aethereal_bloomery_effects::lifecycle::Booted) to the
 //! journal for the launch, so a reactor subscribed to `Event<Booted>` answers each start.
 //!
 //! ```text
-//! CorkBoard ─ Ready ─> Boot ─ ListTools ─> Tools ─ Sheets ─> Boot ─ Append { Booted } ─> Journal ─> Reactors
+//! Screens ─ Ready ─> Boot ─ ListTools ─> Tools ─ Sheets ─> Boot ─ Append { Booted } ─> Journal ─> Reactors
 //! ```
 //!
 //! What they keep lives in Bloomery's data directory, the platform's per-user application data

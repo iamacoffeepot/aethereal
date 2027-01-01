@@ -1,7 +1,7 @@
 //! The console's chat over the engine's link (ADR-0057: The console is the chat): [`ChatRelay`], a root of its own that
 //! a program with a link lists so the overlay depends on no link and a program with none lists no relay.
 //!
-//! Any overlay actor speaking [`ChatSink`] — whether native or running as a WebAssembly guest pinned on `CorkBoard` —
+//! Any overlay actor speaking [`ChatSink`] — whether native or running as a WebAssembly guest pinned on `Screens` —
 //! subscribes by sending [`SubscribeChat`] to [`ChatRelay`]. The relay answers with [`Relays`] (and replays the latest
 //! [`ShowSessions`] if the link has already listed them), forwards incoming session updates to that subscriber, and
 //! forwards [`Chat`] and [`SessionGrant`] from that subscriber alone up to [`Link`].

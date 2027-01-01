@@ -280,7 +280,7 @@ mod tests {
     fn build_hovered_pin_preserves_screen_kind_for_local_desk_and_remote_user_stage() {
         // Catches `Desk::pin_hovered_inspect` hardcoding `bloomery.desk` on `ScreenOf.kind` for remote User Stage
         // actors, which broke crate-relative `file!()` snippet resolution on Turn 1.
-        let local_actor = ActorPath::new("aether.ui.cork_board/bloomery.desk");
+        let local_actor = ActorPath::new("aether.ui.screens/bloomery.desk");
         let local_hovered = hovered_target(local_actor.clone(), "send_btn", None);
         let local_pin = build_hovered_pin(1, Vec2::new(10.0, 20.0), 2.0, &local_hovered, Anchor::Loose);
         let PinTarget::Element(local_element) = &local_pin.pin.target else {
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(local_element.screen.name.as_deref(), Some("desk"));
         assert_eq!(local_element.screen.actor, local_actor);
 
-        let remote_actor = ActorPath::new("aether.ui.cork_board/bloomery.bench_button:3");
+        let remote_actor = ActorPath::new("aether.ui.screens/bloomery.bench_button:3");
         let remote_source =
             SourceLocation { file: text!("{}/lib.rs", "src"), line: 49, style: Some(Str::from_static("bench_cta")) };
         let remote_hovered = hovered_target(remote_actor.clone(), "bench_cta", Some(remote_source));

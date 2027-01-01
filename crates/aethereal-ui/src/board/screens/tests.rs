@@ -1,5 +1,5 @@
-//! Tests for [`PinName`], [`PinLayer`], [`CorkBoardTools`] command-line flags, [`CorkBoard`]'s full pin / layer /
-//! resize / reorder / unpin / crash-cleanup lifecycle, and [`CorkBoard<D>`] bundled [`DefaultPins`] startup via
+//! Tests for [`PinName`], [`PinLayer`], [`ScreensTools`] command-line flags, [`Screens`]'s full pin / layer /
+//! resize / reorder / unpin / crash-cleanup lifecycle, and [`Screens<D>`] bundled [`DefaultPins`] startup via
 //! [`Library`] (`Defaults` + `Code` override precedence), and what it tells each [`BoardSubscribe`]r as [`BoardEvent`].
 
 use super::*;
@@ -40,7 +40,7 @@ struct StubScreen {
     viewports: Vec<Viewport>,
 }
 
-/// Tells [`StubScreen`] to close itself without going through `unpin_screen`, to verify `CorkBoard`'s `#[ended]`.
+/// Tells [`StubScreen`] to close itself without going through `unpin_screen`, to verify `Screens`'s `#[ended]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.test.self_close")]
 struct SelfClose;
@@ -81,14 +81,14 @@ impl StubScreen {
     }
 }
 
-/// Tells [`StubScreen`] to fail its turn, as a screen that traps does, to verify `CorkBoard` tells its subscribers the
+/// Tells [`StubScreen`] to fail its turn, as a screen that traps does, to verify `Screens` tells its subscribers the
 /// screen faulted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.test.trap")]
 struct Trap;
 
 /// A live `#[actor(with(crate::screen))]` pinned screen used to test `inspect_screen` and `drive_screen` end to end
-/// through `CorkBoard` and `Tools`.
+/// through `Screens` and `Tools`.
 #[derive(Bound)]
 #[kind(name = "aether.ui.test.interactive_screen")]
 struct InteractiveScreen {
@@ -158,7 +158,7 @@ impl InteractiveScreen {
 #[kind(name = "aether.ui.test.resubscribe")]
 struct Resubscribe;
 
-/// Tells a listener to close, so `CorkBoard` lets it go.
+/// Tells a listener to close, so `Screens` lets it go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.test.leave")]
 struct Leave;
@@ -180,7 +180,7 @@ struct Heard {
 #[kind(name = "aether.ui.test.listener_config")]
 struct ListenerConfig;
 
-/// A root that subscribes to the board `CorkBoard<D>` as it begins and keeps each [`BoardEvent`] it hears, in order.
+/// A root that subscribes to the board `Screens<D>` as it begins and keeps each [`BoardEvent`] it hears, in order.
 macro_rules! listener {
     ($ty:ident, $kind:literal) => {
         struct $ty<D = ()> {
@@ -233,10 +233,10 @@ macro_rules! listener {
             }
         }
 
-        #[actor(depends(CorkBoard<D>))]
+        #[actor(depends(Screens<D>))]
         impl<D: DefaultPins> $ty<D> {
             fn begin(_: ListenerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-                turn.to(path::<CorkBoard<D>>(())).send(&BoardSubscribe)?;
+                turn.to(path::<Screens<D>>(())).send(&BoardSubscribe)?;
                 Ok(Self { heard: Vec::new(), waiting: Vec::new(), board: PhantomData })
             }
 
@@ -266,7 +266,7 @@ macro_rules! listener {
             #[tell]
             #[allow(clippy::unused_self, reason = "handler takes &mut self")]
             fn resubscribe(&mut self, _: Resubscribe, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-                turn.to(path::<CorkBoard<D>>(())).send(&BoardSubscribe)?;
+                turn.to(path::<Screens<D>>(())).send(&BoardSubscribe)?;
                 Ok(())
             }
 
@@ -549,7 +549,7 @@ fn library_board_harness<D: DefaultPins>(code_files: &[(&str, &[u8])]) -> Result
         .root::<Windows>()
         .root::<Renderer>()
         .root::<Tools>()
-        .root::<CorkBoard<D>>()
+        .root::<Screens<D>>()
         .root::<Listener<D>>();
     let mut harness = Harness::of(program)?;
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))) as Arc<dyn Jobs>);
@@ -629,8 +629,8 @@ fn pin_name_round_trips_as_a_bare_json_string_and_rejects_invalid_keys() {
 #[test]
 fn every_sheet_is_fit_to_offer_and_reads_cli_words() {
     // Catches a flag that fits no field of its input, a list no limit bounds (ADR-0037), or a CLI form that fails to
-    // read `PinName`, `KindName`, `--layer`, or `--at` on `CorkBoardTools`.
-    let sheets: Vec<ToolSheet> = CorkBoardTools::tool_sheets();
+    // read `PinName`, `KindName`, `--layer`, or `--at` on `ScreensTools`.
+    let sheets: Vec<ToolSheet> = ScreensTools::tool_sheets();
     // `list_screens` is bounded by the screens pinned to the board; `inspect_screen` is bounded by the widgets
     // laid out on the single inspected screen (and optionally scoped by `focus_path`).
     assert_eq!(unfit_sheets(&sheets, &["list_screens", "inspect_screen"]), []);
@@ -679,13 +679,13 @@ fn pin_stub(
 }
 
 #[test]
-fn corkboard_pins_resizes_reorders_unpins_repins_and_cleans_up_ended_screens() -> Result<(), Unheard> {
-    // Catches `CorkBoard` failing to spawn by name under `Pinned`, failing to emit `Entry::call_named` with
+fn screens_pins_resizes_reorders_unpins_repins_and_cleans_up_ended_screens() -> Result<(), Unheard> {
+    // Catches `Screens` failing to spawn by name under `Pinned`, failing to emit `Entry::call_named` with
     // `Area::WINDOW` in draw order, failing to forward window `Resize`, burning a `PinName` after unpin (via
     // `KeyTaken`), leaving dead screens in the draw list when they close themselves, or failing to refuse duplicates,
     // unpublished kinds, and bad configs.
     let mut harness = board_harness()?;
-    let board = harness.root::<CorkBoard>();
+    let board = harness.root::<Screens>();
 
     // Starts empty.
     let initial: ScreenList = call_tool(&mut harness, "list_screens", &ListScreens)?.expect("lists");
@@ -771,7 +771,7 @@ fn corkboard_pins_resizes_reorders_unpins_repins_and_cleans_up_ended_screens() -
         }
     );
 
-    // If a pinned screen closes itself without `unpin_screen`, `CorkBoard`'s `#[ended]` removes it.
+    // If a pinned screen closes itself without `unpin_screen`, `Screens`'s `#[ended]` removes it.
     let bg_seated = harness.state(board)?.pins[0].actor.seated();
     harness.tell(ActorRef::<StubScreen>::found(bg_seated), &SelfClose)?;
     harness.settle();
@@ -871,9 +871,9 @@ fn pin_layers_keep_back_beneath_board_and_top_above_unless_explicitly_moved() ->
 }
 
 #[test]
-fn corkboard_with_default_pins_publishes_via_library_and_pins_in_layers() -> Result<(), Unheard> {
-    // Catches `CorkBoard<(BackDefault, TopDefault)>` failing to register defaults via `Library::Defaults`, failing to
-    // auto-pin them into `Back` and `Top`, or `CorkBoardTools` failing to reach a generic `CorkBoard<D>`.
+fn screens_with_default_pins_publishes_via_library_and_pins_in_layers() -> Result<(), Unheard> {
+    // Catches `Screens<(BackDefault, TopDefault)>` failing to register defaults via `Library::Defaults`, failing to
+    // auto-pin them into `Back` and `Top`, or `ScreensTools` failing to reach a generic `Screens<D>`.
     let (mut harness, _) = library_board_harness::<(BackDefault, TopDefault)>(&[("app.wasm", b"stub")])?;
 
     let listed: ScreenList = call_tool(&mut harness, "list_screens", &ListScreens)?.expect("lists");
@@ -907,7 +907,7 @@ fn corkboard_with_default_pins_publishes_via_library_and_pins_in_layers() -> Res
 }
 
 #[test]
-fn corkboard_deduplicates_shared_wasm_bytes_across_default_pins() -> Result<(), Unheard> {
+fn screens_deduplicates_shared_wasm_bytes_across_default_pins() -> Result<(), Unheard> {
     // Catches two `DefaultPin` types exported from one shared `.wasm` bundle being sent twice in `Defaults`, which
     // would trip `Defaulted::Twice` and prevent either default from pinning.
     let (mut harness, _) = library_board_harness::<(SharedA, SharedB)>(&[])?;
@@ -923,7 +923,7 @@ fn corkboard_deduplicates_shared_wasm_bytes_across_default_pins() -> Result<(), 
 
 #[test]
 fn code_override_wins_over_bundled_default_pin_on_startup() -> Result<(), Unheard> {
-    // Catches a bundled default overwriting a newer module already present in `Code`, or `CorkBoard<D>` failing to pin
+    // Catches a bundled default overwriting a newer module already present in `Code`, or `Screens<D>` failing to pin
     // a default when `Library` answers `Defaulted::Taken { published: 0, kept: 1 }`.
     let (mut harness, begun) = library_board_harness::<TopDefault>(&[("override.wasm", OVERRIDE_WASM)])?;
 
@@ -939,7 +939,7 @@ fn code_override_wins_over_bundled_default_pin_on_startup() -> Result<(), Unhear
 
 /// Where the board stands in every test: a root, its path its kind alone.
 fn board_path() -> ActorPath {
-    ActorPath::from_root(&PathSegment::new(CorkBoard::<()>::NAME, &()))
+    ActorPath::from_root(&PathSegment::new(Screens::<()>::NAME, &()))
 }
 
 /// A screen as the board reports it pinned: named `name`, of `kind` in `layer`, its actor keyed beneath the board by
@@ -950,7 +950,7 @@ fn pinned(name: &'static str, kind: KindName, layer: PinLayer, slot: u64) -> Pin
     PinnedScreen { name: PinName::new(name), kind, layer, actor }
 }
 
-/// What the program's [`Listener`] has heard from its board `CorkBoard<D>`.
+/// What the program's [`Listener`] has heard from its board `Screens<D>`.
 fn heard<D: DefaultPins>(harness: &mut Harness<Desk>) -> Result<Vec<BoardEvent>, Unheard> {
     let listener = harness.root::<Listener<D>>();
 
@@ -1020,7 +1020,7 @@ fn a_subscriber_hears_each_screen_pinned_reordered_unpinned_and_ended_and_is_let
     // clamped to, a screen that closed itself told as faulted or one that failed told as clean, a screen unpinned
     // through the tool also told as ended, and a subscriber that ended kept and sent to.
     let mut harness = board_harness()?;
-    let board = harness.root::<CorkBoard>();
+    let board = harness.root::<Screens>();
     let screen = |name: &'static str, slot: u64| pinned(name, StubScreen::NAME, PinLayer::Board, slot);
 
     let _ = pin_stub(&mut harness, "notes", StubScreen::NAME, None)?.expect("pins notes");
@@ -1101,8 +1101,8 @@ fn step_frames(harness: &mut Harness<Desk>, frames: usize) {
 }
 
 #[test]
-fn corkboard_inspect_screen_and_drive_screen_navigate_live_pinned_screens_semantically() -> Result<(), Unheard> {
-    // Catches `inspect_screen` or `drive_screen` failing to forward through `CorkBoard` onto a live pinned `Screen`,
+fn screens_inspect_screen_and_drive_screen_navigate_live_pinned_screens_semantically() -> Result<(), Unheard> {
+    // Catches `inspect_screen` or `drive_screen` failing to forward through `Screens` onto a live pinned `Screen`,
     // missing layout findings, or failing semantic `ClickPath`/`HoverPath`/`ClickLabel`/`TypeText` dispatch without
     // pixel coordinates.
     let mut harness = board_harness()?;
@@ -1178,7 +1178,7 @@ fn corkboard_inspect_screen_and_drive_screen_navigate_live_pinned_screens_semant
 }
 
 #[test]
-fn corkboard_inspect_and_drive_refuse_unknown_non_screen_and_missing_targets() -> Result<(), Unheard> {
+fn screens_inspect_and_drive_refuse_unknown_non_screen_and_missing_targets() -> Result<(), Unheard> {
     // Catches `inspect_screen` or `drive_screen` failing to refuse unknown screen names, non-`Screen` pinned actors,
     // or nonexistent semantic paths and labels.
     let mut harness = board_harness()?;
@@ -1261,7 +1261,7 @@ fn board_layer_pins_receive_inset_viewport_and_expand_when_chrome_collapses() ->
     // Catches `PinLayer::Board` stage screens rendering full-window under top/side chrome instead of receiving the
     // inset rect from `SetBoardViewport` and expanding cleanly when panels close.
     let mut harness = board_harness()?;
-    let board = harness.root::<CorkBoard>();
+    let board = harness.root::<Screens>();
 
     harness.tell(board, &Event::Resized(Surface { width: 1440, height: 900, scale: 1.0 }))?;
     harness.settle();
@@ -1324,7 +1324,7 @@ impl crate::DefaultPin for UnfitDefault {
 
 #[test]
 fn unfit_default_module_notifies_early_and_late_subscribers_with_defaults_failed() -> Result<(), Unheard> {
-    // Catches `CorkBoard` silently staying in `Loading` forever when `Library` rejects a bundled default as `Unfit`.
+    // Catches `Screens` silently staying in `Loading` forever when `Library` rejects a bundled default as `Unfit`.
     let (mut harness, _) = library_board_harness::<UnfitDefault>(&[])?;
     let listener = harness.root::<Listener<UnfitDefault>>();
 

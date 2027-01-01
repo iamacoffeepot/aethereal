@@ -4,10 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The dev overlay: a screen any program hosts natively or bundles as a hot-reloadable WASM guest on CorkBoard (ADR-0053, ADR-0054)"
+description = "The dev overlay: a screen any program hosts natively or bundles as a hot-reloadable WASM guest on Screens (ADR-0053, ADR-0054)"
 
 [features]
-# Compiles and embeds the overlay as a WASM guest module (`DefaultPin` for `Overlay`) so `CorkBoard<(Overlay,)>` boots
+# Compiles and embeds the overlay as a WASM guest module (`DefaultPin` for `Overlay`) so `Screens<(Overlay,)>` boots
 # with it and `publish` hot-reloads it in place (ADR-0054).
 bundled = []
 
@@ -57,7 +57,7 @@ aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] 
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "noop"] }
 
 [[example]]
-name = "corkboard"
+name = "screens"
 required-features = ["bundled"]
 
 [lints]
