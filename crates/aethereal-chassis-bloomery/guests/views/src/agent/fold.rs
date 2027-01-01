@@ -169,6 +169,7 @@ pub fn on_generation_opened(view: &mut AgentView, entry: &Entry, opened: AgentGe
     });
     record.timeline.push(AgentTimelineItem::GenerationHandoff {
         seq: entry.seq,
+        recorded_at_millis: entry.recorded_at_millis,
         from_generation,
         to_generation: opened.generation,
         reason: opened.reason,
@@ -227,6 +228,7 @@ pub fn on_user_prompted(view: &mut AgentView, entry: &Entry, prompted: UserPromp
     record.detail = Str::from_static("Running turn");
     record.timeline.push(AgentTimelineItem::UserTurn {
         seq: entry.seq,
+        recorded_at_millis: entry.recorded_at_millis,
         generation,
         content: prompted.content,
         attachment_count: u32::try_from(prompted.attachments.len()).unwrap_or(u32::MAX),
@@ -254,6 +256,7 @@ pub fn on_tool_settled(view: &mut AgentView, entry: &Entry, settled: ToolCallSet
     );
     record.timeline.push(AgentTimelineItem::ToolStep {
         seq: entry.seq,
+        recorded_at_millis: entry.recorded_at_millis,
         generation,
         tool_use_id: settled.tool_use_id,
         tool_name: settled.tool_name,
@@ -279,6 +282,7 @@ pub fn on_turn_completed(view: &mut AgentView, entry: &Entry, completed: TurnCom
     }
     record.timeline.push(AgentTimelineItem::AssistantTurn {
         seq: entry.seq,
+        recorded_at_millis: entry.recorded_at_millis,
         generation,
         text: completed.assistant_text,
         stop_reason: completed.stop_reason,
@@ -305,6 +309,7 @@ pub fn on_compacted(view: &mut AgentView, entry: &Entry, compacted: SessionCompa
         .unwrap_or_else(|| Str::from_static("Context compacted"));
     record.timeline.push(AgentTimelineItem::CompactionDivider {
         seq: entry.seq,
+        recorded_at_millis: entry.recorded_at_millis,
         generation,
         through_seq: compacted.through_seq,
         summary,
@@ -326,6 +331,7 @@ pub fn on_cancelled(view: &mut AgentView, entry: &Entry, cancelled: SessionCance
     }
     record.timeline.push(AgentTimelineItem::StatusNote {
         seq: entry.seq,
+        recorded_at_millis: entry.recorded_at_millis,
         generation,
         detail: Str::from_static("Session stopped"),
     });
@@ -344,7 +350,12 @@ pub fn on_faulted(view: &mut AgentView, entry: &Entry, faulted: SessionFaulted) 
         record.phase = AgentPhase::Faulted;
         record.detail = faulted.detail.clone();
     }
-    record.timeline.push(AgentTimelineItem::StatusNote { seq: entry.seq, generation, detail: faulted.detail });
+    record.timeline.push(AgentTimelineItem::StatusNote {
+        seq: entry.seq,
+        recorded_at_millis: entry.recorded_at_millis,
+        generation,
+        detail: faulted.detail,
+    });
     record.updated_at_seq = record.updated_at_seq.max(entry.seq);
     true
 }

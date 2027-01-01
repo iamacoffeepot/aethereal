@@ -990,6 +990,7 @@ impl Desk {
         self.wall_now_secs = now_secs;
         self.state.begin_waiting(next.text.clone());
         let _ = self.thread.asked(next.text.clone(), next.attachments.clone(), now_secs);
+        self.sync_chat_clock_timer(turn)?;
         if let ActiveAgent::Draft(draft_id) = self.active_agent {
             let base_content = self.outbound_request_text(&next.text);
             let outbound_prompt = format_markup_prompt(
@@ -1043,6 +1044,7 @@ impl Desk {
             Err(refused) => {
                 self.thread.notice(text!("**This desk cannot open a session:** {refused}"), now_secs);
                 self.state.settle();
+                self.sync_chat_clock_timer(turn)?;
                 return Ok(());
             }
         };

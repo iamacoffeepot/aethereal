@@ -37,12 +37,14 @@ pub struct AgentGeneration {
 pub enum AgentTimelineItem {
     UserTurn {
         seq: Seq,
+        recorded_at_millis: u64,
         generation: u32,
         content: Str,
         attachment_count: u32,
     },
     ToolStep {
         seq: Seq,
+        recorded_at_millis: u64,
         generation: u32,
         tool_use_id: Str,
         tool_name: ToolName,
@@ -52,24 +54,28 @@ pub enum AgentTimelineItem {
     },
     AssistantTurn {
         seq: Seq,
+        recorded_at_millis: u64,
         generation: u32,
         text: Str,
         stop_reason: TurnStopReason,
     },
     CompactionDivider {
         seq: Seq,
+        recorded_at_millis: u64,
         generation: u32,
         through_seq: Seq,
         summary: Str,
     },
     GenerationHandoff {
         seq: Seq,
+        recorded_at_millis: u64,
         from_generation: u32,
         to_generation: u32,
         reason: Str,
     },
     StatusNote {
         seq: Seq,
+        recorded_at_millis: u64,
         generation: u32,
         detail: Str,
     },
@@ -86,6 +92,20 @@ impl AgentTimelineItem {
             | Self::CompactionDivider { seq, .. }
             | Self::GenerationHandoff { seq, .. }
             | Self::StatusNote { seq, .. } => *seq,
+        }
+    }
+
+    /// Wall-clock timestamp in Unix milliseconds from the journal entry that produced this display item, or `0` if
+    /// unrecorded.
+    #[must_use]
+    pub const fn recorded_at_millis(&self) -> u64 {
+        match self {
+            Self::UserTurn { recorded_at_millis, .. }
+            | Self::ToolStep { recorded_at_millis, .. }
+            | Self::AssistantTurn { recorded_at_millis, .. }
+            | Self::CompactionDivider { recorded_at_millis, .. }
+            | Self::GenerationHandoff { recorded_at_millis, .. }
+            | Self::StatusNote { recorded_at_millis, .. } => *recorded_at_millis,
         }
     }
 }

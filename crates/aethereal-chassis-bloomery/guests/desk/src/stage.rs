@@ -959,6 +959,7 @@ impl Desk {
     /// Switches into Direct Mode (full-height docked Studio Dock beside stage, paused by default, prompt focused).
     pub fn enter_direct_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.restore();
+        self.refresh_wall_clock(turn);
         self.sync_stage_rect(turn)?;
         if self.is_on_playable_stage() {
             self.set_stage_paused(true, turn)?;

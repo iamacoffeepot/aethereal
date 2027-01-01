@@ -544,6 +544,7 @@ impl Desk {
             text!("Sandbox echo (isolated, zero live mutations): received `{}`.", requested.text.as_str())
         };
         self.end_turn(reply, now_seconds);
+        self.sync_chat_clock_timer(turn)?;
 
         Ok(())
     }

@@ -96,6 +96,7 @@ impl Desk {
                 self.thread.notice(Str::from_static("*Stopped by user.*"), now_seconds);
             }
             self.end_turn(Str::empty(), now_seconds);
+            self.sync_chat_clock_timer(turn)?;
         }
 
         Ok(())

@@ -383,3 +383,346 @@ fn detached_notice_banner_passes_four_theme_audit_without_clipping_continue() ->
     audit_all_four_themes(&mut harness, desk, "detached notice banner")?;
     Ok(())
 }
+
+#[test]
+fn idle_visible_chat_refreshes_timestamps_via_coalesced_sleep_without_ticking() -> Result<(), Unheard> {
+    // Catches idle chat timestamps freezing at `"just now"` once `Desk` unsubscribes from `Tick`, or leaking timers
+    // after the chat drawer is hidden.
+    use aethereal_actor::{JobId, JobType, Services, Sleep, Time, Timer, WallTime};
+    use aethereal_bloomery_desk::{ColonyCommand, RightPanelNode};
+    use aethereal_data::{KindId, from_bytes};
+    use aethereal_substrate::harness::Steps;
+    use aethereal_substrate::{Inline, Jobs, Taken};
+    use core::task::{Context, Poll, Waker};
+    use core::time::Duration;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    struct ReadyTimer;
+    impl Timer for ReadyTimer {
+        fn now(&self) -> Time {
+            Time::from_nanos(u64::MAX)
+        }
+
+        fn wake_at(&self, _: Time, _: Waker) {}
+    }
+
+    struct PendingSleep {
+        id: JobId,
+        until: Time,
+        of: JobType,
+        job: Taken,
+    }
+
+    struct HeldSleeps {
+        inline: Inline,
+        services: Arc<Services>,
+        pending: Mutex<Vec<PendingSleep>>,
+    }
+
+    impl HeldSleeps {
+        fn new() -> Self {
+            let services = Arc::new(Services::default());
+            Self { inline: Inline::new(Arc::clone(&services)), services, pending: Mutex::default() }
+        }
+
+        fn pending_count(&self) -> usize {
+            self.pending.lock().unwrap_or_else(PoisonError::into_inner).len()
+        }
+
+        fn ring_due(&self, now: Time) -> usize {
+            let mut due = Vec::new();
+            {
+                let mut guard = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut remaining = Vec::with_capacity(guard.len());
+                for item in guard.drain(..) {
+                    if item.until <= now {
+                        due.push(item);
+                    } else {
+                        remaining.push(item);
+                    }
+                }
+                *guard = remaining;
+            }
+            let fired = due.len();
+            for item in due {
+                let Taken { bytes, lent, limit, finish } = item.job;
+                let mut future = item.of.drive(bytes, lent, limit, Arc::new(ReadyTimer), Arc::clone(&self.services));
+                let Poll::Ready(outcome) = future.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+                    panic!("due Sleep job must complete immediately");
+                };
+                finish.done(outcome);
+            }
+            fired
+        }
+    }
+
+    impl Jobs for HeldSleeps {
+        fn start(&self, id: JobId, of: JobType, job: Taken) {
+            if of.kind() != KindId::of::<Sleep>() {
+                self.inline.start(id, of, job);
+                return;
+            }
+            let until =
+                from_bytes::<Sleep>(&job.bytes, &mut Budget::new(job.limit)).map_or(Time::ZERO, |sleep| sleep.until);
+            self.pending.lock().unwrap_or_else(PoisonError::into_inner).push(PendingSleep { id, until, of, job });
+        }
+
+        fn stop(&self, id: JobId) {
+            self.pending.lock().unwrap_or_else(PoisonError::into_inner).retain(|item| item.id != id);
+        }
+
+        fn most(&self) -> usize {
+            usize::MAX
+        }
+    }
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    let sleeps = Arc::new(HeldSleeps::new());
+    Steps::engine(harness.host()).set_jobs(Arc::clone(&sleeps) as Arc<dyn Jobs>);
+
+    let base_seconds = 1_750_000_000_u64;
+    harness.set_wall_time(WallTime::from_millis(base_seconds * 1000));
+    harness.tell(
+        desk,
+        &ColonyCommand::PushPeerMessage {
+            sender: Str::from_static("Reviewer"),
+            body: Str::from_static("Idle timestamp verification message"),
+            patch_refs: Vec::new(),
+            now_seconds: base_seconds,
+        },
+    )?;
+    run(&mut harness, 2);
+
+    let initial = harness.state(desk)?;
+    assert!(!initial.needs_tick(), "idle visible chat must NOT stay subscribed to per-frame Tick");
+    assert!(initial.chat_timestamps_visible(), "chat timestamps must be visible");
+    assert_eq!(initial.chat_items().len(), 1);
+    assert_eq!(initial.chat_items()[0].time_ago.as_str(), "just now");
+    assert_eq!(sleeps.pending_count(), 1, "exactly one coalesced idle clock Sleep timer must be armed");
+
+    // Advance 10 seconds while completely idle: Sleep timer fires, updates wall_now_secs, and re-arms once.
+    harness.set_wall_time(WallTime::from_millis((base_seconds + 10) * 1000));
+    harness.advance(Duration::from_secs(10));
+    let mut virtual_nanos = 10_000_000_000_u64 + 1_000_000_000;
+    assert_eq!(sleeps.ring_due(Time::from_nanos(virtual_nanos)), 1);
+    harness.settle();
+    run(&mut harness, 1);
+
+    let after_ten_seconds = harness.state(desk)?;
+    assert!(!after_ten_seconds.needs_tick(), "needs_tick must remain false after 10s clock refresh");
+    assert_eq!(after_ten_seconds.wall_now_seconds(), base_seconds + 10);
+    assert_eq!(after_ten_seconds.chat_items()[0].time_ago.as_str(), "10s ago");
+    assert_eq!(sleeps.pending_count(), 1, "re-armed timer must stay coalesced at one pending Sleep");
+
+    let report_ten_seconds = inspect(&mut harness, desk)?;
+    assert!(
+        report_ten_seconds.nodes.iter().any(|node| node.text == "10s ago"),
+        "rendered UI tree must reflect updated `10s ago` label while idle"
+    );
+
+    // Advance another 50 seconds in 10s steps -> `"1m ago"` with zero per-frame ticking.
+    for step in 2_u64..=6 {
+        harness.set_wall_time(WallTime::from_millis((base_seconds + step * 10) * 1000));
+        harness.advance(Duration::from_secs(10));
+        virtual_nanos += 10_000_000_000;
+        assert_eq!(sleeps.ring_due(Time::from_nanos(virtual_nanos)), 1);
+        harness.settle();
+    }
+    let after_one_minute = harness.state(desk)?;
+    assert!(!after_one_minute.needs_tick(), "needs_tick must remain false after 60s idle");
+    assert_eq!(after_one_minute.chat_items()[0].time_ago.as_str(), "1m ago");
+    assert_eq!(sleeps.pending_count(), 1);
+
+    // Switching away from Chat to Inbox cancels the armed timer and stops re-arming.
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabQueue))?;
+    assert!(!harness.state(desk)?.chat_timestamps_visible());
+    assert_eq!(sleeps.pending_count(), 0, "hiding chat must cancel pending idle clock timer");
+
+    // Reopening Chat after 2 more minutes immediately refreshes wall_now_secs and re-arms one timer.
+    harness.set_wall_time(WallTime::from_millis((base_seconds + 180) * 1000));
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabChat))?;
+    let reopened = harness.state(desk)?;
+    assert_eq!(reopened.wall_now_seconds(), base_seconds + 180);
+    assert_eq!(reopened.chat_items()[0].time_ago.as_str(), "3m ago");
+    assert_eq!(sleeps.pending_count(), 1, "reopening visible chat must re-arm one coalesced clock timer");
+
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn restoring_agent_timeline_preserves_recorded_timestamps_and_utc_hover_labels() -> Result<(), Unheard> {
+    // Catches `AgentView` dropping `recorded_at_millis` or `Desk::apply_agent_detail` stamping every restored message
+    // with the current wall time so older turns falsely read `"just now"` and show the wrong UTC hover timestamp.
+    use crate::runtime::ACTIVE_REACTORS;
+    use crate::runtime::release::bundled_views_wasm;
+    use crate::tests::program_with_guests;
+    use aethereal_actor::WallTime;
+    use aethereal_bloomery_desk::{ActiveAgent, ColonyCommand};
+    use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, HeadRef, Journal};
+    use aethereal_bloomery_llm::{AgentProfileName, SessionView, TurnCompleted, TurnStopReason, UserPrompted};
+    use aethereal_bloomery_reactor::{QueryView, ReactorSet, Reactors, View as _, ViewQueried, ViewRef};
+    use aethereal_bloomery_views::{
+        AgentAnswer, AgentConfig, AgentCreated, AgentId, AgentModelChoice, AgentQuery, AgentRole, AgentScope,
+        AgentThoughtLevel, AgentView, GenesisView, agent_wire_session_id,
+    };
+    use aethereal_data::{from_bytes, to_bytes};
+    use std::collections::BTreeMap;
+
+    let mut harness = program_with_guests()?;
+    let journal = harness.root::<Journal>();
+    let reactors_actor = harness.root::<Reactors>();
+    let desk = desk_of(&mut harness)?;
+
+    let append_one = |harness: &mut Harness<Bench>, batch: Batch, wall_millis: u64| -> Result<(), Unheard> {
+        harness.set_wall_time(WallTime::from_millis(wall_millis));
+        let head_ask = harness.ask(journal, &GetHead)?;
+        let Answered::Yes(HeadIs { head }) = harness.answer(head_ask)? else {
+            return Err(Unheard::Program(String::from("journal did not return head")));
+        };
+        let handle = harness.put(to_bytes(&batch).expect("encode batch"))?;
+        let ask = harness.ask(journal, &Append { expect_head: head, batch: handle })?;
+        assert!(matches!(harness.answer(ask)?, Answered::Yes(Appended::Committed { .. })));
+        Ok(())
+    };
+
+    // Deploy bundled views including `AgentView`.
+    let views_bytes = bundled_views_wasm().expect("bundled views wasm");
+    let mut setup_batch = Batch::new();
+    let bundle = setup_batch.stage(&Blob(views_bytes.to_vec())).expect("stage views wasm");
+    let mut reactors = ReactorSet::default();
+    for name in [GenesisView::NAME, SessionView::NAME, AgentView::NAME] {
+        reactors.views.insert(name, ViewRef { bundle, name });
+    }
+    let reactors_ref = setup_batch.stage(&reactors).expect("stage ReactorSet");
+    setup_batch.event(&ACTIVE_REACTORS.move_to(reactors_ref).into_event(), Cause::Seed).expect("stage ACTIVE_REACTORS");
+    append_one(&mut harness, setup_batch, 1_750_000_000_000)?;
+
+    let agent_id = AgentId::new(5);
+    let session = agent_wire_session_id(agent_id.session(1)).expect("agent session");
+
+    let mut create_batch = Batch::new();
+    create_batch
+        .event(
+            &AgentCreated {
+                agent_id,
+                session: session.clone(),
+                generation: 1,
+                branch: HeadRef::DeskAgent(agent_id),
+                role: AgentRole::Agent,
+                scope: AgentScope::General,
+                title: Str::from_static("History Check"),
+                config: AgentConfig {
+                    profile: AgentProfileName::parse("agy").expect("profile"),
+                    model: AgentModelChoice::ProviderDefault,
+                    thought_level: AgentThoughtLevel::ProviderDefault,
+                },
+                initial_prompt: None,
+                initial_media: Vec::new(),
+                system_prompt: Str::empty(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage AgentCreated");
+    append_one(&mut harness, create_batch, 1_750_000_050_000)?;
+
+    let first_prompt_seconds = 1_750_000_100_u64;
+    let first_reply_seconds = 1_750_000_280_u64;
+    let second_prompt_seconds = 1_750_000_375_u64;
+    let second_reply_seconds = 1_750_000_395_u64;
+    let restore_now_seconds = 1_750_000_400_u64;
+
+    let mut b1 = Batch::new();
+    b1.event(
+        &UserPrompted { session: session.clone(), content: Str::from_static("Older prompt"), attachments: Vec::new() },
+        Cause::Seed,
+    )
+    .expect("stage first prompt");
+    append_one(&mut harness, b1, first_prompt_seconds * 1000)?;
+
+    let mut b2 = Batch::new();
+    b2.event(
+        &TurnCompleted {
+            session: session.clone(),
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: Str::from_static("Older reply"),
+            slots: BTreeMap::new(),
+        },
+        Cause::Seed,
+    )
+    .expect("stage first reply");
+    append_one(&mut harness, b2, first_reply_seconds * 1000)?;
+
+    let mut b3 = Batch::new();
+    b3.event(
+        &UserPrompted { session: session.clone(), content: Str::from_static("Recent prompt"), attachments: Vec::new() },
+        Cause::Seed,
+    )
+    .expect("stage second prompt");
+    append_one(&mut harness, b3, second_prompt_seconds * 1000)?;
+
+    let mut b4 = Batch::new();
+    b4.event(
+        &TurnCompleted {
+            session,
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: Str::from_static("Recent reply"),
+            slots: BTreeMap::new(),
+        },
+        Cause::Seed,
+    )
+    .expect("stage second reply");
+    append_one(&mut harness, b4, second_reply_seconds * 1000)?;
+
+    // Wait for real WASM `AgentView` to fold all 4 timeline items.
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let query = h.put(to_bytes(&AgentQuery::ById { agent_id, max_timeline: 16 }).expect("encode query"))?;
+        let ask = h.ask(reactors_actor, &QueryView { view: AgentView::NAME, query })?;
+        let Answered::Yes(ViewQueried::Answer { payload, .. }) = h.answer(ask)? else {
+            return Ok(None);
+        };
+        let bytes = h.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
+        let Ok(AgentAnswer::Detail(Some(detail))) = from_bytes::<AgentAnswer>(&bytes, &mut Budget::new(1 << 22)) else {
+            return Ok(None);
+        };
+        Ok((detail.timeline.len() == 4).then_some(()))
+    })?;
+
+    // Switch Desk to the agent at `restore_now_seconds` so Desk queries `AgentView` and restores the thread.
+    harness.set_wall_time(WallTime::from_millis(restore_now_seconds * 1000));
+    harness.tell(desk, &ColonyCommand::SelectAgent(ActiveAgent::Agent(agent_id)))?;
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        run(h, 1);
+        Ok((h.state(desk)?.thread.len() == 4).then_some(()))
+    })?;
+    run(&mut harness, 2);
+
+    let state = harness.state(desk)?;
+    let stamps: Vec<u64> = state.thread.messages().iter().map(|msg| msg.sent_wall_secs).collect();
+    assert_eq!(stamps, vec![first_prompt_seconds, first_reply_seconds, second_prompt_seconds, second_reply_seconds]);
+
+    let items = state.chat_items();
+    let ages: Vec<&str> = items.iter().map(|item| item.time_ago.as_str()).collect();
+    assert_eq!(ages, vec!["5m ago", "2m ago", "25s ago", "just now"]);
+
+    assert_ne!(
+        items[0].exact_time, items[1].exact_time,
+        "restored hover UTC timestamps must reflect each entry's recorded journal time"
+    );
+    assert_ne!(
+        items[0].exact_time, items[3].exact_time,
+        "older restored message must not carry the latest message's UTC hover timestamp"
+    );
+    assert!(!state.needs_tick(), "restoring an idle agent timeline must not leave Desk ticking");
+
+    let report = inspect(&mut harness, desk)?;
+    assert_zero_findings(&report, "restored agent timeline with distinct timestamps");
+    assert!(report.nodes.iter().any(|node| node.text == "5m ago"));
+    assert!(report.nodes.iter().any(|node| node.text == "2m ago"));
+    assert!(report.nodes.iter().any(|node| node.text == "25s ago"));
+
+    Ok(())
+}

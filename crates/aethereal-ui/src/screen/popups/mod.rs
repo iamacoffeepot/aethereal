@@ -52,6 +52,8 @@ pub enum Tipping {
     DormantLayers { epoch: u64 },
     /// A hover-submenu safe-triangle hold or exit-grace expiry armed at `epoch`.
     HoverIntent { epoch: u64 },
+    /// An actor-scheduled [`Sleep`](aethereal_actor::Sleep) wakeup routed back to [`Controls::timer`](crate::Controls::timer).
+    ActorTimer { token: u64 },
 }
 
 /// Where a node of a screen's tree stands as it draws, and whether the pointer and Tab reach what it lists.
@@ -728,6 +730,7 @@ impl Screen {
                 self.hover(&mut orders, effective_now);
                 return orders;
             }
+            Tipping::ActorTimer { .. } => return Orders::default(),
         };
         let mut orders = Orders::default();
         let Slept = match answered {

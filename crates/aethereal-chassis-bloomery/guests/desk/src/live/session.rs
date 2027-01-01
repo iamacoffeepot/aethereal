@@ -145,10 +145,12 @@ impl Desk {
                             }
                             _ => Str::from_static("Session view did not answer."),
                         };
-                        let now_seconds = turn.wall_time().millis() / 1000;
+                        let now_seconds = turn.wall_time().secs();
+                        self.refresh_wall_clock(turn);
                         self.agent_notice = AgentConnectionNotice::Detached { reason: reason.clone() };
                         self.thread.notice(text!("**Session error:** {reason}"), now_seconds);
                         self.end_turn(Str::empty(), now_seconds);
+                        self.sync_chat_clock_timer(turn)?;
                     }
                 }
                 DeskQuery::AgentDetail { .. } | DeskQuery::Branches => {}
@@ -231,6 +233,7 @@ impl Desk {
     /// Synchronizes folded [`SessionState`] into [`Desk`]'s visible chat turns and waiting state.
     fn apply_session_state(&mut self, state: &SessionState, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let now_seconds = turn.wall_time().secs();
+        self.refresh_wall_clock(turn);
         let history = state.messages();
         let status = state.status();
         let turns = state.turns_completed();
@@ -249,6 +252,7 @@ impl Desk {
             if matches!(status, SessionStatus::Idle | SessionStatus::Cancelled { .. } | SessionStatus::Faulted { .. }) {
                 self.state.dock_idle();
             }
+            self.sync_chat_clock_timer(turn)?;
             return Ok(());
         }
 
@@ -264,6 +268,7 @@ impl Desk {
             self.end_turn(committed, now_seconds);
             self.flush_pending_agent_config(turn)?;
             self.dispatch_next_queued(turn)?;
+            self.sync_chat_clock_timer(turn)?;
             return Ok(());
         }
 
@@ -281,6 +286,7 @@ impl Desk {
                 }
                 _ => {}
             }
+            self.sync_chat_clock_timer(turn)?;
         }
 
         Ok(())

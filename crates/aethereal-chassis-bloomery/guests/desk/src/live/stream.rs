@@ -3,14 +3,14 @@
 use crate::desk_state::{AgentConnectionNotice, SessionModelChoice};
 use crate::{Desk, Reported, ToolStatus};
 use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
-use aethereal_actor::Turn;
+use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_acp::{AcpStreamEvent, ReportedModels, StreamEvent};
 use aethereal_data::{Str, text};
 use core::fmt::Write as _;
 
 impl Desk {
     /// Handles a live [`AcpStreamEvent`] streamed from `AcpSessions` outside the journal.
-    pub fn on_stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) {
+    pub fn on_stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match &event.event {
             StreamEvent::SessionConnected { profile, models: ReportedModels::Known { available, .. }, .. } => {
                 let available_models: Vec<Str> = available.iter().map(|model| Str::copy_str(model.as_str())).collect();
@@ -29,9 +29,10 @@ impl Desk {
         let matches_main = self.active_agent.is_main() && self.link.session.follows(&event.session);
         let matches_agent = !self.active_agent.is_main() && self.followed_agent_session.matches(&event.session);
         if !matches_main && !matches_agent {
-            return;
+            return Ok(());
         }
         let now_seconds = turn.wall_time().secs();
+        self.refresh_wall_clock(turn);
         match event.event {
             StreamEvent::Update(SessionUpdate::AgentMessageChunk { text: chunk, .. }) => {
                 if !chunk.is_empty() {
@@ -100,6 +101,7 @@ impl Desk {
             }
             StreamEvent::Update(_) | StreamEvent::StderrLine(_) => {}
         }
+        self.sync_chat_clock_timer(turn)
     }
 }
 

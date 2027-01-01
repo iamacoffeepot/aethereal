@@ -238,6 +238,7 @@ impl Desk {
             StageAgentPhase::Idle => {
                 if prev_running && self.state.waits() {
                     let now_seconds = turn.wall_time().secs();
+                    self.refresh_wall_clock(turn);
                     self.end_turn(Str::empty(), now_seconds);
                     if self.queued_messages.is_empty() {
                         self.query_agent_detail(agent_id, false, turn)?;
@@ -250,11 +251,12 @@ impl Desk {
                 let transitioned = prev_running || (prev_phase.is_some() && prev_phase != Some(agent.phase));
                 if transitioned && self.state.waits() {
                     let now_seconds = turn.wall_time().secs();
+                    self.refresh_wall_clock(turn);
                     self.end_turn(Str::empty(), now_seconds);
                 }
             }
         }
-        Ok(())
+        self.sync_chat_clock_timer(turn)
     }
 
     /// Open tabs shown in the pure Chat Agent Tab Bar for the active project.

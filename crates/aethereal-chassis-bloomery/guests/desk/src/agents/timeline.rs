@@ -75,21 +75,33 @@ pub fn build_stage_timeline_items(detail: &AgentDetail) -> Vec<AgentStageTimelin
         .collect()
 }
 
+/// Resolves one timeline item's wall-clock Unix seconds from its recorded journal milliseconds, falling back to
+/// `fallback_seconds` only when the journal entry recorded `0` (such as synthetic test entries).
+const fn item_wall_seconds(recorded_at_millis: u64, fallback_seconds: u64) -> u64 {
+    if recorded_at_millis == 0 {
+        fallback_seconds
+    } else {
+        recorded_at_millis / 1000
+    }
+}
+
 pub fn restore_thread_from_timeline(
     thread: &mut Thread,
     timeline: &[AgentTimelineItem],
     is_running: bool,
-    now_secs: u64,
+    now_seconds: u64,
     now_nanos: u64,
 ) {
     *thread = Thread::default();
-    let moment = Moment { wall_seconds: now_secs, nanos: now_nanos };
     let mut has_open_tools = false;
+    let mut last_tool_seconds = now_seconds;
     for item in timeline {
+        let item_seconds = item_wall_seconds(item.recorded_at_millis(), now_seconds);
+        let item_moment = Moment { wall_seconds: item_seconds, nanos: now_nanos };
         match item {
             AgentTimelineItem::UserTurn { content, attachment_count, .. } => {
                 if has_open_tools {
-                    thread.end_turn(Str::empty(), moment);
+                    thread.end_turn(Str::empty(), Moment { wall_seconds: last_tool_seconds, nanos: now_nanos });
                     has_open_tools = false;
                 }
                 let badge = if *attachment_count > 0 {
@@ -97,7 +109,7 @@ pub fn restore_thread_from_timeline(
                 } else {
                     Str::empty()
                 };
-                let _ = thread.asked(content.clone(), badge, now_secs);
+                let _ = thread.asked(content.clone(), badge, item_seconds);
             }
             AgentTimelineItem::ToolStep { tool_use_id, tool_name, input, is_error, .. } => {
                 let status = if *is_error {
@@ -114,41 +126,42 @@ pub fn restore_thread_from_timeline(
                 };
                 let reported =
                     Reported { name: Some(Str::copy_str(tool_name.as_str())), title: None, input: parsed_input };
-                thread.tool_began(tool_use_id.clone(), &reported, status, moment);
+                thread.tool_began(tool_use_id.clone(), &reported, status, item_moment);
+                last_tool_seconds = item_seconds;
                 has_open_tools = true;
             }
             AgentTimelineItem::AssistantTurn { text: reply, .. } => {
-                thread.end_turn(reply.clone(), moment);
+                thread.end_turn(reply.clone(), item_moment);
                 has_open_tools = false;
             }
             AgentTimelineItem::CompactionDivider { through_seq, summary, .. } => {
                 if has_open_tools {
-                    thread.end_turn(Str::empty(), moment);
+                    thread.end_turn(Str::empty(), Moment { wall_seconds: last_tool_seconds, nanos: now_nanos });
                     has_open_tools = false;
                 }
-                thread.notice(text!("*Compacted through #{}:* {summary}", through_seq.value()), now_secs);
+                thread.notice(text!("*Compacted through #{}:* {summary}", through_seq.value()), item_seconds);
             }
             AgentTimelineItem::GenerationHandoff { from_generation, to_generation, reason, .. } => {
                 if has_open_tools {
-                    thread.end_turn(Str::empty(), moment);
+                    thread.end_turn(Str::empty(), Moment { wall_seconds: last_tool_seconds, nanos: now_nanos });
                     has_open_tools = false;
                 }
                 thread.notice(
                     text!("*Session handoff (gen {from_generation} → gen {to_generation}):* {reason}"),
-                    now_secs,
+                    item_seconds,
                 );
             }
             AgentTimelineItem::StatusNote { detail, .. } => {
                 if has_open_tools {
-                    thread.end_turn(Str::empty(), moment);
+                    thread.end_turn(Str::empty(), Moment { wall_seconds: last_tool_seconds, nanos: now_nanos });
                     has_open_tools = false;
                 }
-                thread.notice(detail.clone(), now_secs);
+                thread.notice(detail.clone(), item_seconds);
             }
         }
     }
     if !is_running && has_open_tools {
-        thread.end_turn(Str::empty(), moment);
+        thread.end_turn(Str::empty(), Moment { wall_seconds: last_tool_seconds, nanos: now_nanos });
     }
 }
 
@@ -176,4 +189,88 @@ pub fn auto_title_from_prompt(prompt: &str) -> Str {
         .map_or(prefix.as_str(), |idx| &prefix[..idx])
         .trim_end_matches(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '.' | ':' | ';'));
     text!("{clipped}…")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::restore_thread_from_timeline;
+    use crate::items::{format_exact_utc, format_time_ago};
+    use aethereal_bloomery_desk_ui::thread::Thread;
+    use aethereal_bloomery_journal::Seq;
+    use aethereal_bloomery_llm::{ToolCallInput, ToolName, TurnStopReason};
+    use aethereal_bloomery_views::AgentTimelineItem;
+    use aethereal_data::Str;
+
+    #[test]
+    fn restore_thread_from_timeline_preserves_distinct_recorded_timestamps_and_utc_labels() {
+        // Catches restoring a timeline stamping every message with `now_seconds` so all messages read "just now".
+        let now_seconds = 1_750_000_600_u64;
+        let first_prompt_seconds = now_seconds - 300;
+        let tool_seconds = now_seconds - 180;
+        let first_reply_seconds = now_seconds - 120;
+        let second_prompt_seconds = now_seconds - 25;
+        let synthetic_zero_reply_millis = 0_u64;
+
+        let timeline = [
+            AgentTimelineItem::UserTurn {
+                seq: Seq::new(1),
+                recorded_at_millis: first_prompt_seconds * 1000,
+                generation: 1,
+                content: Str::from_static("First prompt"),
+                attachment_count: 0,
+            },
+            AgentTimelineItem::ToolStep {
+                seq: Seq::new(2),
+                recorded_at_millis: tool_seconds * 1000,
+                generation: 1,
+                tool_use_id: Str::from_static("tool_1"),
+                tool_name: ToolName::parse("read_file").expect("tool name"),
+                input: ToolCallInput::Omitted,
+                summary: Str::from_static("Read source"),
+                is_error: false,
+            },
+            AgentTimelineItem::AssistantTurn {
+                seq: Seq::new(3),
+                recorded_at_millis: first_reply_seconds * 1000,
+                generation: 1,
+                text: Str::from_static("First reply"),
+                stop_reason: TurnStopReason::EndTurn,
+            },
+            AgentTimelineItem::UserTurn {
+                seq: Seq::new(4),
+                recorded_at_millis: second_prompt_seconds * 1000,
+                generation: 1,
+                content: Str::from_static("Follow-up prompt"),
+                attachment_count: 0,
+            },
+            AgentTimelineItem::AssistantTurn {
+                seq: Seq::new(5),
+                recorded_at_millis: synthetic_zero_reply_millis,
+                generation: 1,
+                text: Str::from_static("Synthetic reply"),
+                stop_reason: TurnStopReason::EndTurn,
+            },
+        ];
+
+        let mut thread = Thread::default();
+        restore_thread_from_timeline(&mut thread, &timeline, false, now_seconds, 9_000_000_000);
+
+        let stamps: Vec<u64> = thread.messages().iter().map(|msg| msg.sent_wall_secs).collect();
+        assert_eq!(
+            stamps,
+            vec![first_prompt_seconds, tool_seconds, first_reply_seconds, second_prompt_seconds, now_seconds]
+        );
+
+        let labels: Vec<Str> =
+            thread.messages().iter().map(|msg| format_time_ago(msg.sent_wall_secs, now_seconds)).collect();
+        assert_eq!(labels[0].as_str(), "5m ago");
+        assert_eq!(labels[1].as_str(), "3m ago");
+        assert_eq!(labels[2].as_str(), "2m ago");
+        assert_eq!(labels[3].as_str(), "25s ago");
+        assert_eq!(labels[4].as_str(), "just now");
+
+        assert_eq!(format_exact_utc(stamps[0]), format_exact_utc(first_prompt_seconds));
+        assert_ne!(format_exact_utc(stamps[0]), format_exact_utc(now_seconds));
+        assert_eq!(format_exact_utc(stamps[2]), format_exact_utc(first_reply_seconds));
+    }
 }

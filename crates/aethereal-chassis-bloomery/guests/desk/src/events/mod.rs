@@ -79,6 +79,7 @@ impl Desk {
     pub fn select_drawer_chat(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_tab = DrawerTab::Chat;
         self.queue_open = false;
+        self.refresh_wall_clock(turn);
         self.settle_focus();
         self.sync_stage_rect(turn)
     }
