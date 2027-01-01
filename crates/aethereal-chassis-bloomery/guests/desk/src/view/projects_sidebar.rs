@@ -1,4 +1,4 @@
-//! Collapsible left Projects Sidebar subview: quiet 34px `Projects` header with `+`, unified `General` +
+//! Collapsible left Projects Sidebar subview: quiet 34px `Projects` header, unified `General` +
 //! user Projects tree holding Stages and nested Agents, scoped `+` (`Agent | Stage`) creation popover,
 //! collapsed attention bubbling, inline rename, context menus, and quiet searchable `Archive` footer (ADR-0007).
 
@@ -13,13 +13,13 @@ use crate::styles::{
     colony_tree_select_btn, dropdown_caption, dropdown_list, full_width_popup, horizontal_rim, popup_menu_divider,
     project_action_btn, project_group, project_meta_text, project_row_content, project_row_inner, project_row_shell,
     project_select_btn, project_title_text, projects_archived_footer, projects_archived_label, projects_archived_list,
-    projects_archived_toggle, projects_header_add_btn, projects_header_add_text, projects_header_title,
+    projects_archived_toggle, projects_header_add_text, projects_header_title, projects_new_footer_wrap,
     projects_sidebar_body, projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll,
-    projects_sidebar_shell, queue_inline_x_btn, rail_resize_handle, remove_x_text, spacer, status_dot, tiny_glyph_slot,
-    tip_box, tip_text, tree_archetype_col, tree_archetype_desc, tree_archetype_name, tree_archetype_row,
-    tree_create_popover, tree_create_tab_btn, tree_create_tab_row, tree_create_tab_text, tree_disclosure_btn,
-    tree_disclosure_spacer, tree_nested_glyph_slot, tree_project_add_btn, tree_provider_chip, tree_provider_chip_text,
-    tree_provider_row,
+    projects_sidebar_shell, projects_tree_new_btn, projects_tree_new_text, queue_inline_x_btn, rail_resize_handle,
+    remove_x_text, spacer, status_dot, status_mark_tip, tiny_glyph_slot, tip_box, tip_text, tree_archetype_col,
+    tree_archetype_desc, tree_archetype_name, tree_archetype_row, tree_create_popover, tree_create_tab_btn,
+    tree_create_tab_row, tree_create_tab_text, tree_disclosure_btn, tree_disclosure_spacer, tree_nested_glyph_slot,
+    tree_project_add_btn, tree_provider_chip, tree_provider_chip_text, tree_provider_row,
 };
 use aethereal_bloomery_desk_ui::marks::AgentStatusMark;
 use aethereal_lattice::icons::Icon;
@@ -32,18 +32,6 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
         Column { style: projects_sidebar_body,
             Row { style: projects_sidebar_header(self.theme),
                 Text { name: projects_header_title, style: projects_header_title(self.theme), "Projects" }
-                Column { style: spacer }
-                Tooltip { side: Side::Below, delay: self.tip_delay(),
-                    Button {
-                        name: projects_new_btn,
-                        style: projects_header_add_btn(self.theme),
-                        click => self.create_blank_stage(),
-                        Text { style: projects_header_add_text(self.theme), "+" }
-                    }
-                    Column { style: tip_box(self.theme),
-                        Text { style: tip_text(self.theme), "New Project" }
-                    }
-                }
             }
             Column { style: horizontal_rim(self.header_rim()) }
             Scroll { ..,
@@ -236,57 +224,70 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                             show: project.expanded,
                             style: colony_children_list,
                             items: self.colony_children_for(project.id, project.index) as child key child.key,
-                            Popup { ..,
-                                trigger: Trigger::Secondary,
-                                side: Side::Below,
-                                inside: Inside::Closes,
-                                style: full_width_popup,
-                                Row {
-                                    style: colony_tree_row(self.theme, child.selected, child.indent_pixels),
-                                    Column { show: child.show_guide, style: colony_tree_guide(self.theme) }
-                                    Button {
-                                        show: child.has_children,
-                                        style: tree_disclosure_btn,
-                                        click => self.toggle_agent_tree_expanded(child.agent_id),
-                                        Svg { ..,
-                                            style: tree_nested_glyph_slot(self.theme),
-                                            source: self.tree_chevron_icon(child.expanded),
-                                            fit: PictureFit::Contain,
+                            Column { style: project_group,
+                                Popup { ..,
+                                    show: !child.renaming,
+                                    trigger: Trigger::Secondary,
+                                    side: Side::Below,
+                                    inside: Inside::Closes,
+                                    style: full_width_popup,
+                                    Row {
+                                        style: colony_tree_row(self.theme, child.selected, child.indent_pixels),
+                                        Column { show: child.show_guide, style: colony_tree_guide(self.theme) }
+                                        Button {
+                                            show: child.has_children,
+                                            style: tree_disclosure_btn,
+                                            click => self.toggle_agent_tree_expanded(child.agent_id),
+                                            Svg { ..,
+                                                style: tree_nested_glyph_slot(self.theme),
+                                                source: self.tree_chevron_icon(child.expanded),
+                                                fit: PictureFit::Contain,
+                                            }
                                         }
-                                    }
-                                    Column { show: !child.has_children, style: tree_disclosure_spacer }
-                                    AgentStatusMark {
-                                        style: colony_icon_slot(child.icon_colour),
-                                        source: child.icon,
-                                        fit: PictureFit::Contain,
-                                        motion: child.motion,
-                                    }
-                                    Button {
-                                        show: child.is_stage,
-                                        style: colony_tree_select_btn,
-                                        click => self.colony_tree_stage_clicked(child.project_index, child.stage_tab_id),
-                                        Text { style: colony_tree_label(self.theme, child.selected), text: child.title }
-                                    }
-                                    Button {
-                                        show: child.is_agent,
-                                        style: colony_tree_select_btn,
-                                        click => self.colony_tree_agent_clicked(child.agent_id),
-                                        Text { style: colony_tree_label(self.theme, child.selected), text: child.title }
+                                        Column { show: !child.has_children, style: tree_disclosure_spacer }
+                                        Tooltip { side: Side::Above, delay: self.tip_delay(), style: status_mark_tip,
+                                            AgentStatusMark {
+                                                style: colony_icon_slot(child.icon_colour),
+                                                source: child.icon,
+                                                fit: PictureFit::Contain,
+                                                motion: child.motion,
+                                            }
+                                            Column { style: tip_box(self.theme),
+                                                Text { style: tip_text(self.theme), text: child.status_tooltip }
+                                            }
+                                        }
+                                        Button {
+                                            show: child.is_stage,
+                                            style: colony_tree_select_btn,
+                                            click => self.colony_tree_stage_clicked(child.project_index, child.stage_tab_id),
+                                            Text { style: colony_tree_label(self.theme, child.selected), text: child.title }
+                                        }
+                                        Button {
+                                            show: child.is_agent,
+                                            style: colony_tree_select_btn,
+                                            click => self.colony_tree_agent_clicked(child.agent_id),
+                                            Text { style: colony_tree_label(self.theme, child.selected), text: child.title }
+                                        }
+                                        Column {
+                                            show: child.show_attention_dot,
+                                            style: status_dot(child.attention_dot_colour),
+                                        }
+                                        Text { show: child.has_meta, style: colony_tree_meta(self.theme), text: child.meta }
                                     }
                                     Column {
-                                        show: child.show_attention_dot,
-                                        style: status_dot(child.attention_dot_colour),
-                                    }
-                                    Text { show: child.has_meta, style: colony_tree_meta(self.theme), text: child.meta }
-                                }
-                                Column {
-                                    style: agent_dropdown_panel(self.theme),
-                                    Button {
-                                        show: child.is_agent,
-                                        style: agent_dropdown_row(self.theme, false),
-                                        click => self.open_agent_code_stage(child.agent_id),
-                                        Text { style: agent_dropdown_label(self.theme, false), "Open Code" }
-                                    }
+                                        style: agent_dropdown_panel(self.theme),
+                                        Button {
+                                            show: child.is_agent,
+                                            style: agent_dropdown_row(self.theme, false),
+                                            click => self.open_agent_code_stage(child.agent_id),
+                                            Text { style: agent_dropdown_label(self.theme, false), "Open Code" }
+                                        }
+                                        Button {
+                                            show: child.is_agent,
+                                            style: agent_dropdown_row(self.theme, false),
+                                            click => self.start_colony_agent_rename(child.project_index, child.agent_id),
+                                            Text { style: agent_dropdown_label(self.theme, false), "Rename" }
+                                        }
                                     Button {
                                         show: child.is_agent && child.can_keep,
                                         style: agent_dropdown_row(self.theme, false),
@@ -344,16 +345,53 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                         click => self.archive_colony_agent(child.agent_id),
                                         Text { style: agent_dropdown_danger_label(self.theme), "Archive" }
                                     }
+                                        Button {
+                                            show: child.is_stage && child.stage_tab_id != 0,
+                                            style: agent_dropdown_row(self.theme, false),
+                                            click => self.close_stage_tab(child.stage_tab_id),
+                                            Text { style: agent_dropdown_label(self.theme, false), "Close Stage" }
+                                        }
+                                    }
+                                }
+                                Row {
+                                    show: child.renaming,
+                                    style: agent_rename_bar(self.theme),
+                                    TextInput { ..,
+                                        name: tree_agent_rename_input,
+                                        style: agent_rename_input(self.theme),
+                                        text: self.agent_rename_draft(),
+                                        placeholder: self.agent_rename_placeholder(),
+                                        most_lines: 1,
+                                        enter: Enter::Submits,
+                                        change => self.typed_agent_rename(),
+                                        submit => self.submit_agent_rename(),
+                                        blur: Raises::Nothing,
+                                    }
                                     Button {
-                                        show: child.is_stage && child.stage_tab_id != 0,
-                                        style: agent_dropdown_row(self.theme, false),
-                                        click => self.close_stage_tab(child.stage_tab_id),
-                                        Text { style: agent_dropdown_label(self.theme, false), "Close Stage" }
+                                        style: agent_notice_action_btn(self.theme),
+                                        click => self.submit_agent_rename(),
+                                        Text { style: agent_notice_action_text(self.theme, false), "Save" }
+                                    }
+                                    Button {
+                                        style: queue_inline_x_btn {
+                                            hover_background: self.sidebar_hover_bg(),
+                                            press_background: self.sidebar_press_bg(),
+                                        },
+                                        click => self.cancel_agent_rename(),
+                                        Text { style: remove_x_text(self.theme), "×" }
                                     }
                                 }
                             }
                         }
                         Column { show: project.show_divider_after, style: horizontal_rim(self.header_rim()) }
+                    }
+                }
+                Column { style: projects_new_footer_wrap,
+                    Button {
+                        name: projects_new_btn,
+                        style: projects_tree_new_btn(self.theme),
+                        click => self.create_blank_stage(),
+                        Text { style: projects_tree_new_text(self.theme), "+ New Project" }
                     }
                 }
             }

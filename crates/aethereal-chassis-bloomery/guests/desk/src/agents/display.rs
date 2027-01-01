@@ -157,10 +157,41 @@ impl Desk {
         self.agent_rename.is_editing()
     }
 
+    /// Whether the inline rename editor should appear in the Chat pane (hidden there when editing inline in the tree).
+    #[must_use]
+    pub fn show_chat_agent_rename_bar(&self) -> bool {
+        match &self.agent_rename {
+            crate::desk_state::InlineAgentRename::Idle => false,
+            crate::desk_state::InlineAgentRename::EditingDraft { .. } => true,
+            crate::desk_state::InlineAgentRename::Editing { agent_id, .. } => {
+                !self.is_agent_visible_in_projects_sidebar(*agent_id)
+            }
+        }
+    }
+
     /// Current text inside the inline agent rename editor.
     #[must_use]
     pub fn agent_rename_draft(&self) -> String {
         String::from(self.agent_rename.draft())
+    }
+
+    /// Placeholder shown inside the inline agent rename input (the agent's current title).
+    #[must_use]
+    pub fn agent_rename_placeholder(&self) -> Str {
+        match &self.agent_rename {
+            crate::desk_state::InlineAgentRename::Idle => Str::from_static("Rename agent…"),
+            crate::desk_state::InlineAgentRename::Editing { agent_id, .. } => self
+                .stage_hub
+                .agents
+                .iter()
+                .find(|agent| agent.id == *agent_id)
+                .map_or_else(|| Str::from_static("Rename agent…"), |agent| agent.title.clone()),
+            crate::desk_state::InlineAgentRename::EditingDraft { draft_id, .. } => self
+                .draft_agent_tabs
+                .iter()
+                .find(|tab| tab.id == *draft_id)
+                .map_or_else(|| Str::from_static("Rename agent…"), |tab| tab.title.clone()),
+        }
     }
 
     /// Whether the degraded connection banner is visible in the right chat dock.

@@ -17,17 +17,47 @@ aethereal_ui::style! {
         text_flow: Flow::Unbroken,
     }
 
-    /// Borderless icon-only `+` button aligned right inside the 34px `Projects` header.
-    pub projects_header_add_btn(_theme: WorkbenchTheme) {
-        width: Length::Pixels(22.0),
-        height: Length::Pixels(22.0),
+    /// Padded footer wrapper holding the quiet bottom `+ New Project` row inside `projects_sidebar_scroll`.
+    pub projects_new_footer_wrap {
+        width: Length::Share(1.0),
+        padding: pad(6.0, 6.0, 0.0, 6.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+
+    /// Quiet full-width borderless `+ New Project` row anchored at the bottom of the projects tree.
+    pub projects_tree_new_btn(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        height: Length::Pixels(26.0),
         radius: 5.0,
+        padding: pad(8.0, 8.0, 0.0, 0.0),
         background: Colour::CLEAR,
-        hover_background: Colour::CLEAR,
-        press_background: Colour::CLEAR,
+        hover_background: palette.row_hover,
+        press_background: palette.row_selected,
         border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
-        justify_content: Distribute::Center,
+        justify_content: Distribute::Start,
+        shrink: 0.0,
+    }
+
+    /// Quiet `+ New Project` label resting at `ink_muted` and brightening to `ink_primary` on hover.
+    pub projects_tree_new_text(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: palette.ink_muted,
+        hover_colour: palette.ink_primary,
+        press_colour: palette.ink_primary,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Non-shrinking `16x16` hit-target tooltip wrapper centering a `13x13` `AgentStatusMark` icon slot.
+    pub status_mark_tip {
+        width: Length::Pixels(16.0),
+        height: Length::Pixels(16.0),
+        align_items: Alignment::Center,
+        justify_items: Alignment::Center,
         shrink: 0.0,
     }
 
@@ -289,7 +319,7 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
 
-    /// Clickable label span inside a unified tree child row.
+    /// Clickable label span inside a unified tree child row (defers hover/press fill to the outer row).
     pub colony_tree_select_btn {
         grow: 1.0,
         shrink: 1.0,
@@ -297,6 +327,8 @@ aethereal_ui::style! {
         height: Length::Pixels(24.0),
         padding: pad(2.0, 4.0, 0.0, 0.0),
         background: Colour::CLEAR,
+        hover_background: Colour::CLEAR,
+        press_background: Colour::CLEAR,
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
     }
@@ -382,8 +414,9 @@ aethereal_ui::style! {
         background: palette.btn_bg,
         border: Border { width: 1.0, colour: palette.btn_border },
         hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
+        columns: vec![Track::Share(1.0)],
         align_items: Alignment::Center,
-        justify_content: Distribute::Start,
+        justify_items: Alignment::Stretch,
     }
 
     /// Elevated searchable full-colony Agent tree switcher popover panel.

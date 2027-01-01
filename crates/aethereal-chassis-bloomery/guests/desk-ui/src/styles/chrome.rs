@@ -433,7 +433,7 @@ aethereal_ui::style! {
     /// Padded vertical stack of active project entries inside `projects_sidebar_scroll`.
     pub projects_sidebar_list {
         width: Length::Share(1.0),
-        padding: pad(6.0, 6.0, 6.0, 6.0),
+        padding: pad(6.0, 6.0, 6.0, 4.0),
         gap: gap(0.0, 6.0),
         align_items: Alignment::Stretch,
     }
@@ -466,7 +466,7 @@ aethereal_ui::style! {
         gap: gap(2.0, 0.0),
         align_items: Alignment::Center,
     }
-    /// Main clickable project label area filling the middle of `project_row_shell`.
+    /// Main clickable project label area filling the middle of `project_row_shell` (defers hover/press fill to the outer row).
     pub project_select_btn {
         grow: 1.0,
         shrink: 1.0,
@@ -475,6 +475,8 @@ aethereal_ui::style! {
         radius: 4.0,
         padding: pad(4.0, 4.0, 0.0, 0.0),
         background: Colour::CLEAR,
+        hover_background: Colour::CLEAR,
+        press_background: Colour::CLEAR,
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
     }

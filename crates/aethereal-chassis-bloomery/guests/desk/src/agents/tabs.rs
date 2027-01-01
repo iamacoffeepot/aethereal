@@ -346,6 +346,7 @@ impl Desk {
             .agents
             .iter()
             .filter(|agent| agent.roster != StageAgentRoster::Deleted)
+            .filter(|agent| self.agent_belongs_to_live_scope(agent.scope))
             .filter(|agent| match &agent.scope {
                 StageAgentScope::Project(proj) => project == StageId::Project(*proj),
                 StageAgentScope::General => true,

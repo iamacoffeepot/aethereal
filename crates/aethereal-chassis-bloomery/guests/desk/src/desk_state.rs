@@ -520,6 +520,11 @@ impl InlineAgentRename {
     }
 
     #[must_use]
+    pub fn is_editing_agent(&self, target: AgentId) -> bool {
+        matches!(self, Self::Editing { agent_id, .. } if *agent_id == target)
+    }
+
+    #[must_use]
     pub fn draft(&self) -> &str {
         match self {
             Self::Idle => "",
