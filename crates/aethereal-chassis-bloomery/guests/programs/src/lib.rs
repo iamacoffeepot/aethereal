@@ -44,7 +44,7 @@ pub use branch::{
 };
 pub use build::{
     BuildBranch, BuildCrate, BuildCrateOutcome, BuildCrateOutput, BuildCrateTarget, BuildProgram, BuildPublished,
-    BuildQueued, BuildStatus, BuildStatusProgram, BuildTimeout, DeployTarget, PlanCrateGraph, PublishBuild,
+    BuildQueued, BuildStatus, BuildStatusProgram, BuildTimeout, DeployTarget, PlanCrateGraph, PlanMode, PublishBuild,
     RequestBuild, RequestBuildProgram, WaitForBuild, WaitForBuildProgram,
 };
 pub use deploy::{CrateDeployed, DeployCrate, DeployCrateProgram, DeployPin};

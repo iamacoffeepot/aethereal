@@ -213,6 +213,7 @@ fn inspect_and_deploy_reactors_validates_and_updates_live_set_and_release() -> R
         triple: text!("wasm32-unknown-unknown"),
         sysroot_libraries: Vec::new(),
         libraries: Vec::new(),
+        test_harness: aethereal_bloomery_build::TestHarness::Absent,
         artifacts: Vec::new(),
     })?;
     let views_ref = init.stage(&Blob(views_wasm.to_vec()))?;

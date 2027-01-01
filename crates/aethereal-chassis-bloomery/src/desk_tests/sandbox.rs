@@ -336,6 +336,7 @@ fn open_build_ui_sandbox_opens_compiled_sabi_build_locked_without_moving_live_he
             triple: text!("wasm32-unknown-unknown"),
             sysroot_libraries: Vec::new(),
             libraries: Vec::new(),
+            test_harness: aethereal_bloomery_build::TestHarness::Absent,
             artifacts: Vec::new(),
         })
         .expect("stage base");

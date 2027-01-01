@@ -239,7 +239,7 @@ where
     write(store, root, path, Node::File(blob)).map_err(failed)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use crate::samples::{Bundle, character_bundle, character_manifest, detail, form, materials, sculpt, spec};

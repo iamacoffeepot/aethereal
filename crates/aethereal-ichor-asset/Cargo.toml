@@ -26,6 +26,8 @@ aethereal-ichor-sdf = { path = "../aethereal-ichor-sdf" }
 
 [dev-dependencies]
 aethereal-math = { path = "../aethereal-math" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # The tests put a character's blobs in an engine, and read them back.
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 

@@ -39,6 +39,7 @@ fn plan() -> Plan {
         triple: text!("wasm32-unknown-unknown"),
         sysroot_libraries: vec![PrebuiltLibrary { crate_name: text!("core"), set: core.sabi_digest }],
         libraries: Vec::new(),
+        test_harness: crate::TestHarness::Absent,
         artifacts: vec![core],
     };
     let file = |text: &str| vec![(Str::from_static("src/lib.rs"), text.as_bytes().to_vec())];
@@ -292,6 +293,7 @@ fn prebuilt_plan(prebuilt: &[(&'static str, &'static str)]) -> (Result<Plan, Fai
         triple: text!("wasm32-unknown-unknown"),
         sysroot_libraries: vec![PrebuiltLibrary { crate_name: text!("core"), set: Digest::of(&core_set()) }],
         libraries: entries,
+        test_harness: crate::TestHarness::Absent,
         artifacts,
     };
     let file = |text: &str| vec![(Str::from_static("src/lib.rs"), text.as_bytes().to_vec())];
@@ -479,4 +481,138 @@ fn every_prebuilt_set_still_in_the_journal_is_named_to_fetch_at_once() {
     assert!(advanced.ready.is_empty());
     assert_eq!(sets.len(), 5, "`core`, `flate`, two `miniz_oxide`, and `derive_it`");
     assert_eq!(fetched, sets);
+}
+
+#[test]
+fn test_target_requires_test_harness_and_swaps_sysroot_test_and_links_as_command() {
+    // Catches `CrateType::Test` silently compiling against sysroot's `test` crate, leaking the harness into non-test
+    // dependencies, passing `LinkOutput::Component` instead of `LinkOutput::Command`, or missing a clear error when
+    // the base layer carries no test harness.
+    let mut journal = BTreeMap::new();
+    let mut keep = |bytes: Vec<u8>| {
+        let digest = Digest::of(&bytes);
+        journal.insert(digest, bytes);
+        digest
+    };
+    let core_meta = keep(frame(&CrateMetadata(b"core".to_vec())).unwrap_or_default());
+    let core_obj = keep(object(b"core obj"));
+    let mut core_lib = library("core", b"core");
+    core_lib.code = LibraryCode::Objects { objects: vec![Ref::new(to_sabi(core_obj))] };
+    let core_set_bytes = frame(&LibrarySet { libraries: vec![core_lib] }).unwrap_or_default();
+    let core_set_digest = keep(core_set_bytes.clone());
+
+    let _sys_test_meta = keep(frame(&CrateMetadata(b"sysroot-test".to_vec())).unwrap_or_default());
+    let sys_test_lib = library("test", b"sysroot-test");
+    let sys_test_meta_digest = from_sabi(sys_test_lib.metadata.digest());
+    let sys_test_set_bytes = frame(&LibrarySet { libraries: vec![sys_test_lib] }).unwrap_or_default();
+    let sys_test_set_digest = keep(sys_test_set_bytes);
+
+    let _harness_meta = keep(frame(&CrateMetadata(b"bloomery-harness".to_vec())).unwrap_or_default());
+    let harness_obj = keep(object(b"harness obj"));
+    let mut harness_lib = library("test", b"bloomery-harness");
+    harness_lib.code = LibraryCode::Objects { objects: vec![Ref::new(to_sabi(harness_obj))] };
+    let harness_meta_digest = from_sabi(harness_lib.metadata.digest());
+    let harness_set_bytes = frame(&LibrarySet { libraries: vec![harness_lib] }).unwrap_or_default();
+    let harness_set_digest = keep(harness_set_bytes);
+
+    let artifacts: Vec<SabiBlob> = journal.values().map(|bytes| kept(bytes)).collect();
+    let graph = BuildGraph {
+        target: text!("unit_tests"),
+        crates: vec![node("unit_tests", CrateType::Test, &["lib_a"]), node("lib_a", CrateType::Rlib, &[])],
+    };
+    let order = graph.validate().unwrap_or_else(|error| panic!("valid graph: {error}"));
+    let file = |text: &str| vec![(Str::from_static("src/lib.rs"), text.as_bytes().to_vec())];
+    let programs = Programs {
+        analyse: Digest::of(b"analyse.wasm"),
+        emit: Digest::of(b"emit.wasm"),
+        link: Digest::of(b"link.wasm"),
+    };
+
+    let missing_base = BaseLayer {
+        triple: text!("wasm32-unknown-unknown"),
+        sysroot_libraries: vec![
+            PrebuiltLibrary { crate_name: text!("core"), set: core_set_digest },
+            PrebuiltLibrary { crate_name: text!("test"), set: sys_test_set_digest },
+        ],
+        libraries: Vec::new(),
+        test_harness: crate::TestHarness::Absent,
+        artifacts: artifacts.clone(),
+    };
+    let refused = Plan::new(Inputs {
+        graph: graph.clone(),
+        order: order.clone(),
+        base: missing_base.clone(),
+        sources: vec![file("pub fn a() {}"), file("#[test] fn t() {}")],
+        programs,
+    });
+    let Err(failure) = refused else {
+        panic!("expected CrateType::Test without harness to fail cleanly");
+    };
+    assert!(failure.detail.contains("test harness"), "unexpected failure detail: {}", failure.detail);
+
+    let base_with_harness = BaseLayer {
+        test_harness: crate::TestHarness::Present(PrebuiltLibrary {
+            crate_name: text!("test"),
+            set: harness_set_digest,
+        }),
+        ..missing_base
+    };
+    let mut plan = Plan::new(Inputs {
+        graph,
+        order,
+        base: base_with_harness,
+        sources: vec![file("pub fn a() {}"), file("#[test] fn t() {}")],
+        programs,
+    })
+    .unwrap_or_else(|failure| panic!("plan succeeds with harness: {failure:?}"));
+
+    // Dependency `lib_a` (Rlib) must keep sysroot's `test` and NEVER see the custom test harness.
+    let first = advance(&mut plan, &journal);
+    assert_eq!(named(&first.ready), [(BuildStage::Analyse, "lib_a", "lib_a")]);
+    let lib_input = input::<AnalyseInput>(&plan, &first.ready[0]);
+    let lib_set = plan.store().kind(lib_input.libraries).unwrap_or_else(|_| panic!("lib_a library set"));
+    let lib_test_metas: Vec<Digest> = lib_set
+        .libraries
+        .iter()
+        .filter(|lib| lib.crate_name == "test")
+        .map(|lib| from_sabi(lib.metadata.digest()))
+        .collect();
+    assert_eq!(lib_test_metas, [sys_test_meta_digest], "non-test dep must keep sysroot test");
+    assert!(lib_set.libraries.iter().any(|lib| from_sabi(lib.metadata.digest()) == core_meta));
+
+    let lib_analysis = compiled(&mut plan, "lib_a", &[], Vec::new());
+    answer(&mut plan, &first.ready[0], &lib_analysis);
+
+    // Target `unit_tests` (Test) must compile with `options.test = true`, empty `crate_types`, and custom harness.
+    let second = advance(&mut plan, &journal);
+    assert_eq!(named(&second.ready), [(BuildStage::Analyse, "unit_tests", "unit_tests")]);
+    let test_input = input::<AnalyseInput>(&plan, &second.ready[0]);
+    let test_opts = plan.store().kind(test_input.options).unwrap_or_else(|_| panic!("test options"));
+    assert!(test_opts.test);
+    assert!(test_opts.crate_types.is_empty());
+
+    let test_set = plan.store().kind(test_input.libraries).unwrap_or_else(|_| panic!("test library set"));
+    let target_test_metas: Vec<Digest> = test_set
+        .libraries
+        .iter()
+        .filter(|lib| lib.crate_name == "test")
+        .map(|lib| from_sabi(lib.metadata.digest()))
+        .collect();
+    assert_eq!(target_test_metas, [harness_meta_digest], "test target must substitute custom test harness");
+
+    let linked: Vec<u32> = ["core", "lib_a", "test"]
+        .iter()
+        .filter_map(|name| test_set.libraries.iter().position(|lib| lib.crate_name == *name))
+        .filter_map(|pos| u32::try_from(pos).ok())
+        .collect();
+    let test_analysis = compiled(&mut plan, "unit_tests", &[], linked);
+    answer(&mut plan, &second.ready[0], &test_analysis);
+
+    // Link step must use `LinkOutput::Command` and include harness object in closure.
+    let third = advance(&mut plan, &journal);
+    assert_eq!(named(&third.ready), [(BuildStage::Link, "unit_tests", "unit_tests")]);
+    let link_in = input::<sabi_contracts::LinkInput>(&plan, &third.ready[0]);
+    assert_eq!(link_in.output, sabi_contracts::LinkOutput::Command);
+    let read = closure(&mut plan, &journal, third.ready[0].input);
+    assert!(read.contains(&harness_obj), "test link closure must include harness object");
 }

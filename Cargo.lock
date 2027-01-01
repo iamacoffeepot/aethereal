@@ -425,6 +425,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-bloomery-test-harness"
+version = "0.1.0"
+
+[[package]]
 name = "aethereal-bloomery-tree"
 version = "0.1.0"
 dependencies = [

@@ -18,9 +18,9 @@ pub use step::{Failure, Outcome, Programs, Step};
 
 use crate::sabi::{
     Analysed, Emitted, Linked, SabiStore, Unready, analyse_input, frame_sources, from_sabi, link_input, options,
-    read_analysed, read_emitted, read_linked, render, to_sabi,
+    read_analysed, read_emitted, read_linked, render, test_options, to_sabi,
 };
-use crate::{BaseLayer, BuildGraph, BuildStage, CrateType, DepTarget, Order, PrebuiltLibrary, SabiBlob};
+use crate::{BaseLayer, BuildGraph, BuildStage, CrateType, DepTarget, Order, PrebuiltLibrary, SabiBlob, TestHarness};
 use aethereal_data::{Digest, Plain, Str, text};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -69,6 +69,9 @@ pub struct Plan {
     /// The base layer's prebuilt crates no crate the build compiles shadows, in the base layer's order: two versions
     /// of one crate are two of them, each by its own set.
     prebuilt: Vec<PrebuiltLibrary>,
+    /// Optional drop-in `wasm32` `--crate-name test` harness from the base layer, substituted only for
+    /// [`CrateType::Test`] targets.
+    test_harness: TestHarness,
     /// Each crate built, in the order they are, the target last.
     crates: Vec<Crate>,
     /// Every artifact the build knows of.
@@ -116,17 +119,29 @@ impl Plan {
                 detail,
                 diagnostics: Str::default(),
             };
-            let crate_type = match node.crate_type {
-                CrateType::Cdylib if target == Some(index) => "cdylib",
-                CrateType::ProcMacro => "proc-macro",
-                CrateType::Rlib | CrateType::Cdylib => "rlib",
+            let compiled_type = match node.crate_type {
+                CrateType::Cdylib if target == Some(index) => CrateType::Cdylib,
+                CrateType::Test if target == Some(index) => CrateType::Test,
+                CrateType::ProcMacro => CrateType::ProcMacro,
+                CrateType::Rlib | CrateType::Cdylib | CrateType::Test => CrateType::Rlib,
             };
+            if compiled_type == CrateType::Test && base.test_harness == TestHarness::Absent {
+                return Err(failure(text!(
+                    "the base layer holds no wasm32 test harness (`test`): repack the base bundle with `cargo xtask                      pack-sabi-base`"
+                )));
+            }
             let framed = frame_sources(files).map_err(failure)?;
             let source = store.put(framed.tree);
             for (_, blob) in framed.blobs {
                 store.put(blob);
             }
-            let options = options(node, crate_type, &base.triple).map_err(|error| failure(text!("{error}")))?;
+            let options = match compiled_type {
+                CrateType::Test => test_options(node, &base.triple),
+                CrateType::Cdylib => options(node, "cdylib", &base.triple),
+                CrateType::ProcMacro => options(node, "proc-macro", &base.triple),
+                CrateType::Rlib => options(node, "rlib", &base.triple),
+            }
+            .map_err(|error| failure(text!("{error}")))?;
             let options = store.put_kind(&options).map_err(|_| failure(text!("its options do not frame")))?;
 
             let mut deps = Vec::new();
@@ -166,7 +181,7 @@ impl Plan {
                 root_file: Str::copy_str(node.root_file.as_str()),
                 source,
                 options: from_sabi(options.digest()),
-                is_macro: crate_type == "proc-macro",
+                crate_type: compiled_type,
                 deps,
                 prebuilt_deps,
                 reaches,
@@ -178,6 +193,7 @@ impl Plan {
             programs,
             sysroot: base.sysroot_libraries,
             prebuilt,
+            test_harness: base.test_harness,
             crates,
             store,
             next_step: 0,
@@ -296,7 +312,7 @@ impl Plan {
         let is_ready = krate.deps.iter().all(|(dep, _)| {
             let dep = &self.crates[usize::try_from(*dep).unwrap_or(usize::MAX)];
             let is_compiled = dep.stage.compiled().is_some();
-            let is_usable = !dep.is_macro || matches!(dep.stage, CrateStage::Macro { .. });
+            let is_usable = dep.crate_type != CrateType::ProcMacro || matches!(dep.stage, CrateStage::Macro { .. });
             is_compiled && is_usable
         });
         if !is_ready {
@@ -412,7 +428,7 @@ impl Plan {
         };
 
         let is_target = position + 1 == self.crates.len();
-        if !(is_target || self.crates[position].is_macro) {
+        if !(is_target || self.crates[position].crate_type == CrateType::ProcMacro) {
             self.crates[position].stage = CrateStage::Packed { compiled, objects };
             return Ok(true);
         }
@@ -452,7 +468,12 @@ impl Plan {
         let libraries = self.put(position, &libraries)?;
         let objects = objects.iter().map(|object| Ref::new(to_sabi(*object))).collect();
         let options = Ref::new(to_sabi(self.crates[position].options));
-        let input = link_input(LinkOutput::Component, objects, libraries, directives, options);
+        let output = if self.crates[position].crate_type == CrateType::Test {
+            LinkOutput::Command
+        } else {
+            LinkOutput::Component
+        };
+        let input = link_input(output, objects, libraries, directives, options);
         let input = self.put(position, &input)?;
         let unit_name = self.name(position);
         let step = self.hand_out(BuildStage::Link, position, unit_name, from_sabi(input.digest()), advanced);

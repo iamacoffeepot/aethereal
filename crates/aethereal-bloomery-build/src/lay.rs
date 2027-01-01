@@ -5,7 +5,7 @@
 //! alike.
 
 use crate::sabi::{from_sabi, library_set};
-use crate::{BaseLayer, PrebuiltLibrary, SabiBlob};
+use crate::{BaseLayer, PrebuiltLibrary, SabiBlob, TEST_HARNESS_CRATE_NAME, TestHarness};
 use aethereal_bloomery_journal::{Batch, Blob, Ref};
 use aethereal_data::{Digest, Str, text};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -41,10 +41,23 @@ pub fn lay_base(
 ) -> Result<LaidBase, Str> {
     let mut framed: BTreeMap<Digest, Vec<u8>> = BTreeMap::new();
     let sysroot_libraries = pack_each(sysroot, "the sysroot's", &mut lookup, &mut framed)?;
-    let libraries = match libraries {
+    let mut libraries = match libraries {
         Some(set) => pack_each(set, "the prebuilt libraries'", &mut lookup, &mut framed)?,
         None => Vec::new(),
     };
+    let mut test_harness = TestHarness::Absent;
+    let mut regular_libraries = Vec::with_capacity(libraries.len());
+    for library in libraries.drain(..) {
+        if library.crate_name == TEST_HARNESS_CRATE_NAME {
+            if test_harness != TestHarness::Absent {
+                return Err(text!("the prebuilt libraries hold multiple `{TEST_HARNESS_CRATE_NAME}` crates"));
+            }
+            test_harness = TestHarness::Present(library);
+        } else {
+            regular_libraries.push(library);
+        }
+    }
+    let libraries = regular_libraries;
 
     // An explicit work stack, as the closure is as deep as the libraries' citations make it.
     let mut stack: Vec<Digest> = framed.keys().copied().collect();
@@ -68,7 +81,7 @@ pub fn lay_base(
         kept.push(SabiBlob { sabi_digest, blob: blob_ref(&bytes)? });
         artifacts.push(bytes);
     }
-    let base = BaseLayer { triple, sysroot_libraries, libraries, artifacts: kept };
+    let base = BaseLayer { triple, sysroot_libraries, libraries, test_harness, artifacts: kept };
 
     Ok(LaidBase { base, artifacts })
 }
@@ -241,5 +254,32 @@ mod tests {
             artifacts.get(&digest).cloned().ok_or_else(|| text!("no {digest}"))
         });
         assert_eq!(again.map(|laid| laid.base), Ok(base), "laying the same sets again names the same layer");
+    }
+
+    #[test]
+    fn laying_a_libraries_set_with_test_harness_separates_it_from_prebuilt_libraries() {
+        // Catches the drop-in `test` harness leaking into `BaseLayer::libraries` for non-test builds, or its cited
+        // artifacts getting dropped from `BaseLayer::artifacts`.
+        let (sysroot_set, mut artifacts) = sysroot();
+        keep_metadata(&mut artifacts, &[("flate2", b"flate"), (TEST_HARNESS_CRATE_NAME, b"bloomery-test-harness")]);
+        let harness_obj = framed(&Object(b"harness object".to_vec()));
+        let mut harness = library(TEST_HARNESS_CRATE_NAME, b"bloomery-test-harness");
+        harness.code = LibraryCode::Objects { objects: vec![reference::<Object>(&harness_obj)] };
+        let harness_obj_digest = keep(&mut artifacts, harness_obj);
+        let libs_set = keep(&mut artifacts, framed(&library_set(vec![library("flate2", b"flate"), harness])));
+
+        let LaidBase { base, .. } = lay_base(sysroot_set, Some(libs_set), text!("wasm32-unknown-unknown"), |digest| {
+            artifacts.get(&digest).cloned().ok_or_else(|| text!("no {digest}"))
+        })
+        .unwrap_or_else(|error| panic!("lays: {error}"));
+
+        assert_eq!(base.prebuilt_crate_names(), [text!("flate2")], "`test` does not leak into prebuilt crates");
+        let TestHarness::Present(packed_harness) = &base.test_harness else {
+            panic!("expected TestHarness::Present");
+        };
+        assert_eq!(packed_harness.crate_name, TEST_HARNESS_CRATE_NAME);
+        let kept: Vec<Digest> = base.artifacts.iter().map(|artifact| artifact.sabi_digest).collect();
+        assert!(kept.contains(&packed_harness.set), "harness one-library set is laid");
+        assert!(kept.contains(&harness_obj_digest), "harness object artifact is laid");
     }
 }

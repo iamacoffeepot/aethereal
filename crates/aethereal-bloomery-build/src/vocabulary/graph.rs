@@ -18,6 +18,8 @@ pub enum CrateType {
     Cdylib,
     /// A procedural macro, linked as a module the crates that use it run as they are compiled.
     ProcMacro,
+    /// A test binary (`rustc --test`), linked as a command module exporting the test harness ABI.
+    Test,
 }
 
 /// The crate a dependency names.
@@ -97,7 +99,7 @@ impl CrateNode {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build.graph")]
 pub struct BuildGraph {
-    /// The name of the crate the build links: a [`CrateType::Cdylib`].
+    /// The name of the crate the build links: a [`CrateType::Cdylib`] or [`CrateType::Test`].
     pub target: Str,
     /// Every crate, the target among them.
     pub crates: Vec<CrateNode>,
@@ -127,7 +129,8 @@ impl BuildGraph {
     ///
     /// Every crate has a name of its own, rustc's included, and names each extern name once; every crate of the graph a
     /// crate names is in it; no crate depends on itself through any path; and the target is in it, a
-    /// [`CrateType::Cdylib`]. A crate the target does not reach is checked as the rest are, and left out of the order.
+    /// [`CrateType::Cdylib`] or [`CrateType::Test`]. A crate the target does not reach is checked as the rest are, and
+    /// left out of the order.
     ///
     /// # Errors
     ///
@@ -154,8 +157,8 @@ impl BuildGraph {
         let Some(&target) = indexes.get(&self.target) else {
             return Err(GraphError::MissingTarget(self.target.clone()));
         };
-        if self.crates[target].crate_type != CrateType::Cdylib {
-            return Err(GraphError::TargetNotCdylib(self.target.clone()));
+        if !matches!(self.crates[target].crate_type, CrateType::Cdylib | CrateType::Test) {
+            return Err(GraphError::TargetNotLinkable(self.target.clone()));
         }
 
         let sorted = self.sorted(&indexes)?;
@@ -256,8 +259,8 @@ pub enum GraphError {
     DuplicateCrate(Str),
     /// No crate has the target's name.
     MissingTarget(Str),
-    /// The target is not a `cdylib`, and so links no module.
-    TargetNotCdylib(Str),
+    /// The target is neither a `cdylib` nor a `test` target, and so links no module.
+    TargetNotLinkable(Str),
     /// A crate depends on a crate the graph does not hold.
     MissingDep {
         /// The crate that depends on it.
@@ -290,7 +293,7 @@ impl fmt::Display for GraphError {
             Self::InvalidName(name) => write!(f, "`{name}` is not a crate or extern name"),
             Self::DuplicateCrate(name) => write!(f, "two crates are named `{name}`"),
             Self::MissingTarget(name) => write!(f, "the target `{name}` is no crate of the graph"),
-            Self::TargetNotCdylib(name) => write!(f, "the target `{name}` is not a cdylib"),
+            Self::TargetNotLinkable(name) => write!(f, "the target `{name}` is neither a cdylib nor a test target"),
             Self::MissingDep { krate, dep } => write!(f, "`{krate}` depends on `{dep}`, no crate of the graph"),
             Self::DuplicateExtern { krate, extern_name } => {
                 write!(f, "`{krate}` names two dependencies `{extern_name}`")
@@ -366,9 +369,22 @@ mod tests {
     fn a_target_that_links_no_module_or_is_absent_is_refused() {
         // Catches a build that would end with no module to record, or wait on a crate that is not there.
         let library = graph("lib", vec![node("lib", CrateType::Rlib, &[])]);
-        assert_eq!(library.validate(), Err(GraphError::TargetNotCdylib(text!("lib"))));
+        assert_eq!(library.validate(), Err(GraphError::TargetNotLinkable(text!("lib"))));
 
         let absent = graph("app", vec![node("lib", CrateType::Rlib, &[])]);
         assert_eq!(absent.validate(), Err(GraphError::MissingTarget(text!("app"))));
+    }
+
+    #[test]
+    fn a_test_target_validates_with_its_dependencies_first() {
+        // Catches `BuildGraph::validate` rejecting `CrateType::Test` targets or ordering their library deps wrong.
+        let test_graph = graph(
+            "bakes",
+            vec![node("bakes", CrateType::Test, &["ichor_mesh"]), node("ichor_mesh", CrateType::Rlib, &[])],
+        );
+
+        let order = test_graph.validate().unwrap_or_else(|error| panic!("test graph is valid: {error}"));
+
+        assert_eq!(names(&test_graph, &order), [text!("ichor_mesh"), text!("bakes")]);
     }
 }

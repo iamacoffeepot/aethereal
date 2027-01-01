@@ -5,7 +5,7 @@
 //! `engine/main` or `engine/deployed`.
 
 use crate::branch::{CommitWorkspace, ListBranches, WorkspaceCommitted};
-use crate::build::{PlanCrateGraph, RequestBuild, WaitForBuild};
+use crate::build::{PlanCrateGraph, PlanMode, RequestBuild, WaitForBuild};
 use crate::deploy::{DeployPin, cap_diagnostics};
 use crate::sandbox::OpenBuildUiSandbox;
 use aethereal_bloomery_build::BuildStatus;
@@ -389,7 +389,7 @@ async fn run_submit_patch(
     let build = match input.build {
         Some(existing) => existing,
         None => {
-            let plan_req = PlanCrateGraph { tree: committed.tree, crate_dir: crate_dir.clone() };
+            let plan_req = PlanCrateGraph { tree: committed.tree, crate_dir: crate_dir.clone(), mode: PlanMode::Guest };
             let graph = env.call_typed(&plan_req).await?;
             let build_req = RequestBuild { tree: committed.tree, graph };
             env.call_typed(&build_req).await?.build

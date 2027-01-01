@@ -263,6 +263,7 @@ mod tests {
                     triple: Str::from_static("wasm32-unknown-unknown"),
                     sysroot_libraries: Vec::new(),
                     libraries: Vec::new(),
+                    test_harness: crate::TestHarness::Absent,
                     artifacts: Vec::new(),
                 },
             ),

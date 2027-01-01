@@ -1,0 +1,10 @@
+[package]
+name = "aethereal-bloomery-test-harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Zero-dependency drop-in test harness compiled as --crate-name test for Bloomery WASM test execution"
+
+[lints]
+workspace = true

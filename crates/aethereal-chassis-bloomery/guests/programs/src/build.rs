@@ -15,27 +15,41 @@ use aethereal_bloomery_build::{BuildGraph, BuildStatus as SabiBuildStatus};
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Blob, Ref, Seq, Symbol};
 use aethereal_bloomery_program::{FaultError, program};
-use aethereal_bloomery_tree::{Commit, Tree};
+use aethereal_bloomery_tree::{Commit, Name, Tree};
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, OwnedBranch};
 use aethereal_data::{KindName, Plain, Str, text};
 use aethereal_tools::ToolSpec;
 use alloc::vec::Vec;
+
+/// What kind of target `plan_crate_graph` plans for a crate.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_tools.plan_mode")]
+pub enum PlanMode {
+    /// A guest `cdylib` module compiled with `aethereal_guest` and default features.
+    #[default]
+    Guest,
+    /// The crate's library unit tests (`rustc --test` over `[lib].path` / `src/lib.rs`) with target-only `wasm32`
+    /// `[dev-dependencies]`.
+    UnitTests,
+    /// One integration test (`tests/<name>.rs` or `tests/<name>/main.rs`) compiled with `rustc --test` against the
+    /// crate's own library (`rlib`) and target-only `wasm32` `[dev-dependencies]`.
+    IntegrationTest(Name),
+}
 
 /// The input of `plan_crate_graph`: plan the build of the crate at `crate_dir` of `tree`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.build_tools.plan_crate_graph")]
 #[tool(
     output = BuildGraph,
-    doc = "Plans the crate graph that builds the crate at `crate_dir` of `tree` as a guest module, ready to pass to \
-           `request_build` as its `graph`: the crate is the target, a `Cdylib` of its manifest's edition (a \
-           workspace's inherited from the root `Cargo.toml`), its `source_root` the directory, its `root_file` its \
-           `[lib].path` or `src/lib.rs`, compiled with `cfgs` `aethereal_guest` and its default features. Each \
-           dependency a `wasm32-unknown-unknown` build takes is resolved against the base layer: an unmodified crate \
-           of `prebuilt_crates` is `Prebuilt`, while any prebuilt workspace crate modified relative to the base layer \
-           (and its transitive reverse dependents) or any path dependency the base layer does not hold is \
+    doc = "Plans the crate graph that builds the crate at `crate_dir` of `tree` as a guest module (`Guest`), library \
+           unit-test module (`UnitTests`), or integration-test module (`IntegrationTest`), ready to pass to \
+           `request_build` as its `graph`. Each dependency a `wasm32-unknown-unknown` build takes (plus target-only \
+           `wasm32`-compatible `[dev-dependencies]` for test modes) is resolved against the base layer: an unmodified \
+           crate of `prebuilt_crates` is `Prebuilt`, while any prebuilt workspace crate modified relative to the base \
+           layer (and its transitive reverse dependents) or any path dependency the base layer does not hold is \
            automatically compiled from the tree as a `Workspace` crate of the graph, with the features its dependents \
-           turn on, its own dependencies resolved alike. Refused, naming it, for a dependency neither the base layer \
-           nor the tree gives, or one the base layer holds several versions of. Read only.",
+           turn on. Refused, naming it, for a dependency neither the base layer nor the tree gives, or one the base \
+           layer holds several versions of. Read only.",
 )]
 pub struct PlanCrateGraph {
     /// The tree the crate's manifests and sources are read from.
@@ -43,6 +57,8 @@ pub struct PlanCrateGraph {
     /// The crate's directory in the tree, holding its `Cargo.toml`: `crates/aethereal-chassis-bloomery/guests/backdrop`
     /// for `VoidBackdrop`, `crates/aethereal-chassis-bloomery/guests/desk` for `Desk`.
     pub crate_dir: Str,
+    /// What kind of build target to plan (`Guest`, `UnitTests`, or `IntegrationTest(name)`).
+    pub mode: PlanMode,
 }
 
 /// The input of `request_build`: build `graph`'s target from `tree`.
@@ -339,7 +355,7 @@ pub async fn build_crate(input: &BuildCrate, env: &mut Env<_>) -> Result<BuildCr
     };
     let committed: WorkspaceCommitted = env.call_typed(&commit_req).await?;
 
-    let plan_req = PlanCrateGraph { tree: committed.tree, crate_dir: crate_dir.clone() };
+    let plan_req = PlanCrateGraph { tree: committed.tree, crate_dir: crate_dir.clone(), mode: PlanMode::Guest };
     let graph: BuildGraph = env.call_typed(&plan_req).await?;
     let target = graph.target.clone();
 

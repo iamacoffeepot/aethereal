@@ -12,7 +12,7 @@ use aethereal_bloomery_build::{BaseLayer, BuildGraph, BuildStatus, SabiToolchain
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, HeadRef, Journal, ReadArtifact, Ref, Seq,
 };
-use aethereal_bloomery_programs::{BuildQueued, PlanCrateGraph, RequestBuild, WaitForBuild};
+use aethereal_bloomery_programs::{BuildQueued, PlanCrateGraph, PlanMode, RequestBuild, WaitForBuild};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{BindStageActor, StageBus, StageUpgradeNotice, StageUpgradeState};
 use aethereal_bloomery_tree::Tree;
@@ -811,7 +811,7 @@ impl<D: DefaultPins> Boot<D> {
         fallback_graph: Option<BuildGraph>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let req = PlanCrateGraph { tree, crate_dir };
+        let req = PlanCrateGraph { tree, crate_dir, mode: PlanMode::Guest };
         if !Self::call_rebuild_tool(tools_revision, generation, RebuildToolStep::Plan, &req, turn)? {
             return self.fail_rebuild(&rebuild, &Str::from_static("engine blob store full for plan_crate_graph"), turn);
         }

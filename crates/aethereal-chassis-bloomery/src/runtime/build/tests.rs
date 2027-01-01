@@ -24,7 +24,8 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_programs::{
     BranchMerged, BuildPublished, BuildQueued, BuildStatus as ReadBuilds, CommitWorkspace, CreateBranch, DeployTarget,
-    ListBranches, MergeBranch, MergeHow, PlanCrateGraph, PublishBuild, RequestBuild, WaitForBuild, WorkspaceCommitted,
+    ListBranches, MergeBranch, MergeHow, PlanCrateGraph, PlanMode, PublishBuild, RequestBuild, WaitForBuild,
+    WorkspaceCommitted,
 };
 use aethereal_bloomery_reactor::to_bare;
 use aethereal_bloomery_reactor::{ReactorSet, ReactorSettings, View, ViewFoldStep, ViewQueryReply, ViewRef, ViewRun};
@@ -75,6 +76,7 @@ fn request(target: &'static str) -> BuildRequested {
             triple: text!("wasm32-unknown-unknown"),
             sysroot_libraries: Vec::new(),
             libraries: Vec::new(),
+            test_harness: aethereal_bloomery_build::TestHarness::Absent,
             artifacts: Vec::new(),
         }),
         batch.stage(&BuildGraph { target: Str::from_static(target), crates: Vec::new() }),
@@ -1020,14 +1022,14 @@ fn a_planned_graph_is_built_as_request_build_takes_it() -> Result<(), Unheard> {
     batch.event(&scratch().move_to(tree).into_event(), Cause::Seed)?;
     commit(&mut harness, &batch)?;
 
-    let graph = call(&mut harness, &PlanCrateGraph { tree, crate_dir: text!("app") })?
+    let graph = call(&mut harness, &PlanCrateGraph { tree, crate_dir: text!("app"), mode: PlanMode::Guest })?
         .unwrap_or_else(|why| panic!("the app plans: {why}"));
     let target = graph.node("app").unwrap_or_else(|| panic!("the app is the target: {graph:?}"));
     assert_eq!(
         (target.crate_type, target.source_root.as_ref().map(TreePath::as_str)),
         (CrateType::Cdylib, Some("app"))
     );
-    let refused = call(&mut harness, &PlanCrateGraph { tree, crate_dir: text!("missing") })?;
+    let refused = call(&mut harness, &PlanCrateGraph { tree, crate_dir: text!("missing"), mode: PlanMode::Guest })?;
     assert!(refused.is_err_and(|why| why.contains("holds no `missing/Cargo.toml`")));
 
     let (_, status) = built(&mut harness, tree, graph)?;

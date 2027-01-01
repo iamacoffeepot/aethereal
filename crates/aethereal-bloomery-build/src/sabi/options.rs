@@ -19,6 +19,22 @@ use sabi_contracts::{EnvironmentVariable, LintFlag, LintLevel, Options, Unstable
 /// [`FlagError`] when an extra argument is no flag this reads, or lacks its value, or the environment names a variable
 /// twice.
 pub fn options(node: &CrateNode, crate_type: &str, triple: &str) -> Result<Options, FlagError> {
+    build_options(node, alloc::vec![String::from(crate_type)], false, triple)
+}
+
+/// The options `node` is compiled with as a `rustc --test` binary for `triple`: `options.test = true` and empty
+/// `crate_types` so Sabi's `analyse.wasm` resolves `--test` to `["bin"]` and exports the test harness symbols.
+///
+/// # Errors
+///
+/// [`FlagError`] when an extra argument is no flag this reads, or lacks its value, or the environment names a variable
+/// twice.
+pub fn test_options(node: &CrateNode, triple: &str) -> Result<Options, FlagError> {
+    build_options(node, Vec::new(), true, triple)
+}
+
+/// Shared builder behind [`options`] and [`test_options`].
+fn build_options(node: &CrateNode, crate_types: Vec<String>, test: bool, triple: &str) -> Result<Options, FlagError> {
     let mut environment: Vec<EnvironmentVariable> = node
         .env
         .iter()
@@ -32,7 +48,7 @@ pub fn options(node: &CrateNode, crate_type: &str, triple: &str) -> Result<Optio
 
     let mut options = Options {
         crate_name: owned(&node.crate_name()),
-        crate_types: alloc::vec![String::from(crate_type)],
+        crate_types,
         edition: owned(&node.edition),
         target: String::from(triple),
         cfgs: node.cfgs.iter().map(|cfg| owned(cfg)).collect(),
@@ -49,7 +65,7 @@ pub fn options(node: &CrateNode, crate_type: &str, triple: &str) -> Result<Optio
         version: false,
         verbose: false,
         help: false,
-        test: false,
+        test,
         diagnostic_width: None,
         json: Vec::new(),
         color: String::new(),
@@ -193,5 +209,23 @@ mod tests {
         let mut missing = node("app", CrateType::Cdylib, &[]);
         missing.extra_args = vec![text!("-C")];
         assert_eq!(options(&missing, "cdylib", "t"), Err(FlagError::MissingValue(text!("-C"))));
+    }
+
+    #[test]
+    fn test_options_sets_test_flag_with_empty_crate_types() {
+        // Catches `--test` builds passing `--crate-type cdylib` or dropping `options.test = true`, which would break
+        // Sabi's `analyse.wasm` command-module resolution and harness symbol exports.
+        let mut unit = node("aethereal-actor", CrateType::Test, &[]);
+        unit.cfgs = vec![text!("feature=\"std\"")];
+        unit.extra_args = vec![text!("-Cdebuginfo=0")];
+
+        let opts = test_options(&unit, "wasm32-unknown-unknown").unwrap_or_else(|error| panic!("{error}"));
+        assert!(opts.test);
+        assert!(opts.crate_types.is_empty());
+        assert_eq!(opts.crate_name, "aethereal_actor");
+        assert_eq!(opts.cfgs, ["feature=\"std\""]);
+        assert_eq!(opts.codegen, ["debuginfo=0"]);
+
+        assert!(frame(&opts).is_ok());
     }
 }

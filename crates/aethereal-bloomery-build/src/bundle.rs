@@ -4,6 +4,7 @@
 //! Layout: the four-byte magic `WRB1`, the 32-byte BLAKE3 digest of the root `LibrarySet`, a little-endian `u32`
 //! artifact count, then each framed artifact as `(32-byte digest, u32 length, framed bytes)` ordered by digest.
 
+use crate::TEST_HARNESS_CRATE_NAME;
 use crate::sabi::{from_sabi, library_set};
 use aethereal_data::{Digest, Str, text};
 use alloc::collections::BTreeMap;
@@ -127,6 +128,56 @@ impl Bundle {
         };
 
         unframe::<LibrarySet>(framed).map_err(|error| text!("the bundle's set {} does not read: {error:?}", self.set))
+    }
+
+    /// Finds Bloomery's drop-in `wasm32` `--crate-name test` harness library in the bundle, when packed.
+    ///
+    /// # Errors
+    ///
+    /// The bundle's root `LibrarySet` does not read or contains multiple `test` libraries.
+    pub fn find_test_harness(&self) -> Result<Option<Library>, Str> {
+        let existing = self.library_set()?;
+        let mut matches = existing.libraries.into_iter().filter(|lib| lib.crate_name == TEST_HARNESS_CRATE_NAME);
+        match (matches.next(), matches.next()) {
+            (None, _) => Ok(None),
+            (Some(harness), None) => Ok(Some(harness)),
+            (Some(_), Some(_)) => {
+                Err(text!("the bundle holds multiple `{TEST_HARNESS_CRATE_NAME}` test harness libraries"))
+            }
+        }
+    }
+
+    /// Returns a new bundle with `harness` stored as the bundle's `--crate-name test` library, replacing any prior
+    /// `test` entry while preserving all other libraries byte-for-byte.
+    ///
+    /// # Errors
+    ///
+    /// `harness.crate_name` is not `"test"`, the existing set does not read, or a cited artifact is missing from both
+    /// `extra_artifacts` and `self.artifacts`.
+    pub fn with_test_harness(
+        &self,
+        harness: Library,
+        extra_artifacts: &BTreeMap<Digest, Vec<u8>>,
+    ) -> Result<Self, Str> {
+        if harness.crate_name != TEST_HARNESS_CRATE_NAME {
+            return Err(text!(
+                "refused test harness `{}`: expected crate name `{TEST_HARNESS_CRATE_NAME}`",
+                harness.crate_name
+            ));
+        }
+        let existing = self.library_set()?;
+        let mut next_libraries: Vec<Library> =
+            existing.libraries.into_iter().filter(|lib| lib.crate_name != TEST_HARNESS_CRATE_NAME).collect();
+        next_libraries.push(Library { extern_name: None, ..harness });
+
+        let new_set = library_set(next_libraries);
+        Self::of(&new_set, |digest| {
+            extra_artifacts
+                .get(&digest)
+                .or_else(|| self.artifacts.get(&digest))
+                .cloned()
+                .ok_or_else(|| text!("missing artifact {digest} while assembling bundle with test harness"))
+        })
     }
 
     /// Builds a refreshed bundle by replacing each named non-proc-macro library in `replacements` while keeping every
@@ -331,5 +382,35 @@ mod tests {
                 .replace_libraries(&BTreeMap::from([(Str::from_static("missing_crate"), replacement)]), &extra)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn bundle_round_trips_test_harness_and_preserves_it_across_unrelated_replacements() {
+        // Catches `with_test_harness` / `find_test_harness` dropping harness artifacts or `replace_libraries` losing
+        // the packed `test` crate when another workspace crate is repacked.
+        let mut store = BTreeMap::new();
+        let data = framed_lib(&mut store, "aethereal_data", b"data-v1", b"data-obj-v1");
+        let base_set = library_set(vec![data]);
+        let without = Bundle::of(&base_set, |d| store.get(&d).cloned().ok_or_else(|| text!("missing {d}")))
+            .unwrap_or_else(|error| panic!("base bundle: {error}"));
+        assert_eq!(without.find_test_harness(), Ok(None));
+
+        let mut harness_artifacts = BTreeMap::new();
+        let harness = framed_lib(&mut harness_artifacts, TEST_HARNESS_CRATE_NAME, b"test-meta", b"test-obj");
+        let harness_meta = from_sabi(harness.metadata.digest());
+        let with_harness = without
+            .with_test_harness(harness.clone(), &harness_artifacts)
+            .unwrap_or_else(|error| panic!("attaches harness: {error}"));
+        let decoded = Bundle::read(&with_harness.write().unwrap_or_else(|e| panic!("writes: {e}")))
+            .unwrap_or_else(|e| panic!("reads: {e}"));
+        assert_eq!(decoded.find_test_harness(), Ok(Some(harness)));
+
+        let mut extra = BTreeMap::new();
+        let data_v2 = framed_lib(&mut extra, "aethereal_data", b"data-v2", b"data-obj-v2");
+        let repacked = decoded
+            .replace_libraries(&BTreeMap::from([(Str::from_static("aethereal_data"), data_v2)]), &extra)
+            .unwrap_or_else(|error| panic!("repacks: {error}"));
+        let kept = repacked.find_test_harness().unwrap_or_else(|error| panic!("reads harness: {error}"));
+        assert_eq!(kept.map(|lib| from_sabi(lib.metadata.digest())), Some(harness_meta));
     }
 }

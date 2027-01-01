@@ -54,6 +54,7 @@ pub use plan::{Advanced, Compiled, Crate, CrateStage, Failure, Inputs, Outcome, 
 pub use vocabulary::{
     BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, BuildStage, CrateDep, CrateNode, CrateType,
     DepTarget, EnvVar, GraphError, Order, PrebuiltLibrary, SabiBlob, SabiToolchain, StepCompleted, StepFailed,
+    TEST_HARNESS_CRATE_NAME, TestHarness,
 };
 
 use aethereal_bloomery_journal::BYTES_PER_WRITTEN;

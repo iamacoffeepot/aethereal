@@ -7,7 +7,7 @@
 //! third-party `Cargo.lock` entries).
 
 use crate::sabi::{FlagError, from_sabi, library_set, options};
-use crate::{CrateNode, CrateType, EnvVar};
+use crate::{CrateNode, CrateType, EnvVar, TEST_HARNESS_CRATE_NAME};
 use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{Digest, Plain, Str, text};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -462,12 +462,19 @@ pub fn build_compile_library_set(
     let mut libraries = Vec::with_capacity(sysroot.libraries.len() + existing_bundle.libraries.len());
     let mut matched_deps = vec![false; krate.deps.len()];
 
+    let is_building_test_harness = krate.crate_name == TEST_HARNESS_CRATE_NAME;
     for library in &sysroot.libraries {
+        if is_building_test_harness && library.crate_name == TEST_HARNESS_CRATE_NAME {
+            continue;
+        }
         libraries.push(for_compile(library, None));
     }
 
     for library in &existing_bundle.libraries {
         let is_proc_macro = matches!(library.code, LibraryCode::ProcMacro { .. });
+        if !is_proc_macro && library.crate_name == TEST_HARNESS_CRATE_NAME {
+            continue;
+        }
         if !is_proc_macro && dirty_crate_names.contains(library.crate_name.as_str()) {
             continue;
         }
@@ -835,5 +842,45 @@ mod tests {
         let pm = compile_set.libraries.iter().find(|lib| lib.crate_name == "aethereal_data_derive").expect("macro");
         assert_eq!(pm.extern_name.as_deref(), Some("aethereal_data_derive"));
         assert!(matches!(pm.code, LibraryCode::ProcMacro { .. }), "proc-macro program preserved");
+    }
+
+    #[test]
+    fn compile_library_set_isolates_test_harness_from_normal_crates_and_strips_sysroot_test_for_harness() {
+        // Catches incremental self-repack exposing two `test` crates to normal workspace crates or failing to strip
+        // sysroot's `test` when recompiling the drop-in `test` harness itself.
+        let sysroot = library_set(vec![
+            crate::samples::library("core", b"sys-core"),
+            crate::samples::library("test", b"sys-test"),
+        ]);
+        let existing = library_set(vec![
+            crate::samples::library("aethereal_data", b"data-v1"),
+            crate::samples::library("test", b"bloomery-harness"),
+        ]);
+
+        let normal_crate = sample_crate("aethereal_ui", "crates/ui", "m", BuildScriptOutputs::None, vec![]);
+        let normal_set =
+            build_compile_library_set(&normal_crate, &sysroot, &existing, &BTreeSet::new(), &BTreeMap::new())
+                .unwrap_or_else(|error| panic!("normal compile set: {error}"));
+        let normal_test_metas: Vec<_> = normal_set
+            .libraries
+            .iter()
+            .filter(|entry| entry.crate_name == "test")
+            .map(|entry| entry.metadata.digest())
+            .collect();
+        assert_eq!(normal_test_metas.len(), 1, "normal crates see only sysroot test, never duplicate test");
+        assert_eq!(
+            normal_test_metas[0],
+            crate::samples::library("test", b"sys-test").metadata.digest(),
+            "normal crate keeps sysroot test"
+        );
+
+        let harness_crate = sample_crate("test", "crates/harness", "m", BuildScriptOutputs::None, vec![]);
+        let dirty = BTreeSet::from([Str::from_static("test")]);
+        let harness_set = build_compile_library_set(&harness_crate, &sysroot, &existing, &dirty, &BTreeMap::new())
+            .unwrap_or_else(|error| panic!("harness compile set: {error}"));
+        assert!(
+            harness_set.libraries.iter().all(|entry| entry.crate_name != "test"),
+            "compiling the drop-in test harness strips sysroot test"
+        );
     }
 }

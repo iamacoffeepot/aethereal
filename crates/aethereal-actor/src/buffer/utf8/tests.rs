@@ -2,8 +2,36 @@ use super::*;
 use crate::{Maker, Puts, Refused, Spares, pins};
 use core::fmt::Write;
 use core::ptr;
+#[cfg(not(target_arch = "wasm32"))]
+mod clock {
+    use std::time::Instant;
+
+    pub struct Started(Instant);
+
+    #[allow(clippy::disallowed_methods, reason = "test measurement prints elapsed wall time without asserting on it")]
+    pub fn start() -> Started {
+        Started(Instant::now())
+    }
+
+    pub fn elapsed_nanos(started: Started) -> u128 {
+        started.0.elapsed().as_nanos()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod clock {
+    pub struct Started;
+
+    pub fn start() -> Started {
+        Started
+    }
+
+    pub fn elapsed_nanos(_: Started) -> u128 {
+        0
+    }
+}
+
 use std::println;
-use std::time::Instant;
 
 #[test]
 fn a_dropped_buffer_of_text_goes_back_emptied_and_is_handed_out_again() {
@@ -154,7 +182,7 @@ fn text_worked_in_place_in_a_pooled_buffer_allocates_nothing_once_kept() {
     let mut first = None;
     let mut made_new = 0;
     let mut kept_bytes = 0;
-    let started = Instant::now();
+    let started = clock::start();
     for turn in 0..TURNS {
         let mut pool = Pool::kept(&mut spares, usize::MAX);
         let mut text = pool.utf8(8 << 10);
@@ -166,8 +194,8 @@ fn text_worked_in_place_in_a_pooled_buffer_allocates_nothing_once_kept() {
         first.get_or_insert(took);
         kept_bytes += text.len();
     }
-    let pooled_nanos = started.elapsed().as_nanos();
-    let started = Instant::now();
+    let pooled_nanos = clock::elapsed_nanos(started);
+    let started = clock::start();
     let mut fresh_bytes = 0;
     for turn in 0..TURNS {
         let mut text = String::new();
@@ -175,7 +203,7 @@ fn text_worked_in_place_in_a_pooled_buffer_allocates_nothing_once_kept() {
         let lowered = text.trim().to_ascii_lowercase();
         fresh_bytes += lowered.len();
     }
-    let fresh_nanos = started.elapsed().as_nanos();
+    let fresh_nanos = clock::elapsed_nanos(started);
 
     println!("text worked in place across {TURNS} turns: formatted, trimmed, and lowered");
     println!("| mode | allocations after the first turn | wall clock micros |");
@@ -253,7 +281,7 @@ fn a_short_label_made_a_str_from_a_pooled_buffer_allocates_nothing_once_kept() {
     let mut first = None;
     let mut made_new = 0;
     let mut pooled = Vec::with_capacity(TURNS);
-    let started = Instant::now();
+    let started = clock::start();
     for turn in 0..TURNS {
         let mut pool = Pool::kept(&mut spares, usize::MAX);
         let mut text = pool.utf8(Str::INLINE_MAX);
@@ -265,8 +293,8 @@ fn a_short_label_made_a_str_from_a_pooled_buffer_allocates_nothing_once_kept() {
         first.get_or_insert(took);
         pooled.push(text.into_str());
     }
-    let pooled_nanos = started.elapsed().as_nanos();
-    let started = Instant::now();
+    let pooled_nanos = clock::elapsed_nanos(started);
+    let started = clock::start();
     let mut fresh = Vec::with_capacity(TURNS);
     let mut fresh_made = 0;
     for turn in 0..TURNS {
@@ -276,7 +304,7 @@ fn a_short_label_made_a_str_from_a_pooled_buffer_allocates_nothing_once_kept() {
         fresh_made += usize::from(text.capacity() > 0) + usize::from(lowered.capacity() > 0);
         fresh.push(Str::from_owned(lowered));
     }
-    let fresh_nanos = started.elapsed().as_nanos();
+    let fresh_nanos = clock::elapsed_nanos(started);
 
     println!("a short label made a Str across {TURNS} turns: formatted, trimmed, and lowered");
     println!("| mode | buffers allocated | after the first turn | wall clock micros |");

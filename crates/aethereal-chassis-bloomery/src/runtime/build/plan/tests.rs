@@ -6,6 +6,8 @@
 use super::{GUEST_CFG, Planned, Sources, Unread, directory, plan};
 use aethereal_bloomery_build::{BuildGraph, CrateNode, CrateType, DepTarget};
 use aethereal_bloomery_journal::{Blob, Ref};
+use aethereal_bloomery_programs::PlanMode;
+use aethereal_bloomery_tree::Name;
 use aethereal_bloomery_tree::{BlobRead, BlobWrite, MemoryStore, Node, Tree, TreePath, TreeRead, TreeWrite, write};
 use aethereal_data::{Str, text};
 use core::iter;
@@ -39,11 +41,23 @@ fn planned_with_baseline(
     prebuilt: &[&str],
     baseline: Option<Ref<Tree>>,
 ) -> Result<BuildGraph, Str> {
+    planned_in_mode(store, root, crate_dir, &PlanMode::Guest, prebuilt, baseline)
+}
+
+/// What planning `crate_dir` of `root` in `mode` against `prebuilt` and optional `baseline` comes to.
+fn planned_in_mode(
+    store: &MemoryStore,
+    root: Ref<Tree>,
+    crate_dir: &str,
+    mode: &PlanMode,
+    prebuilt: &[&str],
+    baseline: Option<Ref<Tree>>,
+) -> Result<BuildGraph, Str> {
     let prebuilt: Vec<Str> = prebuilt.iter().copied().map(Str::copy_str).collect();
     let crate_dir = directory(crate_dir)?;
     let mut sources = Sources::default();
     loop {
-        match plan(&sources, root, crate_dir.as_ref(), &prebuilt, baseline) {
+        match plan(&sources, root, crate_dir.as_ref(), mode, &prebuilt, baseline) {
             Planned::Graph(graph) => return Ok(graph),
             Planned::Refused(why) => return Err(why),
             Planned::Read(Unread::Tree(tree)) => {
@@ -452,4 +466,202 @@ aethereal-lattice = { path = \"../lattice\" }\n";
         cascade_desk.deps.iter().any(|dep| dep.target == DepTarget::Workspace(text!("aethereal-bloomery-desk-ui")))
     );
     assert!(cascade_desk.deps.iter().any(|dep| dep.target == DepTarget::Workspace(text!("aethereal-lattice"))));
+}
+
+#[test]
+fn unit_tests_mode_plans_test_target_with_wasm32_dev_deps_only_and_skips_host_only_dev_deps() {
+    // Catches `PlanMode::UnitTests` leaking `aethereal_guest` cfg or `-Cstrip=symbols`, forgetting target-only
+    // `[dev-dependencies]`, leaking transitive `[dev-dependencies]` of dependencies, or failing to filter out
+    // `[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]` such as `aethereal-substrate` or `wgpu`.
+    let mut store = MemoryStore::new();
+    let tree = tree_of(
+        &mut store,
+        &[
+            (
+                "crates/dep/Cargo.toml",
+                br#"[package]
+name = "dep"
+version = "0.1.0"
+edition = "2024"
+
+[dev-dependencies]
+should_never_be_walked = "1"
+"#,
+            ),
+            ("crates/dep/src/lib.rs", b"pub fn helper() -> u32 { 7 }"),
+            (
+                "crates/target/Cargo.toml",
+                br#"[package]
+name = "target-crate"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dep = { path = "../dep" }
+
+[dev-dependencies]
+aethereal-math = { path = "../math" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-substrate = { path = "../substrate" }
+wgpu = "24"
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm_only_dev = "1"
+"#,
+            ),
+            ("crates/target/src/lib.rs", b"#[test] fn works() { assert_eq!(dep::helper(), 7); }"),
+        ],
+    );
+
+    let graph = planned_in_mode(
+        &store,
+        tree,
+        "crates/target",
+        &PlanMode::UnitTests,
+        &["aethereal_math", "wasm_only_dev"],
+        None,
+    )
+    .unwrap_or_else(|why| panic!("unit tests plan: {why}"));
+
+    assert_eq!(graph.target, "target-crate");
+    let target = node(&graph, "target-crate");
+    assert_eq!(target.crate_type, CrateType::Test);
+    assert_eq!(target.root_file.as_str(), "src/lib.rs");
+    assert!(!target.cfgs.iter().any(|cfg| cfg.as_str() == GUEST_CFG), "unit tests do not set aethereal_guest");
+    assert!(
+        !target.extra_args.iter().any(|arg| arg.as_str() == "-Cstrip=symbols"),
+        "test targets keep symbols for diagnostics"
+    );
+    assert!(target.deps.iter().any(|dep| dep.target == DepTarget::Workspace(text!("dep"))));
+    assert!(target.deps.iter().any(|dep| dep.target == DepTarget::Prebuilt(text!("aethereal_math"))));
+    assert!(target.deps.iter().any(|dep| dep.target == DepTarget::Prebuilt(text!("wasm_only_dev"))));
+    assert!(!target.deps.iter().any(|dep| dep.extern_name == "aethereal_substrate"));
+    assert!(!target.deps.iter().any(|dep| dep.extern_name == "wgpu"));
+
+    let dep = node(&graph, "dep");
+    assert_eq!(dep.crate_type, CrateType::Rlib);
+    assert!(dep.deps.is_empty(), "transitive dev-dependencies are never walked");
+}
+
+#[test]
+fn integration_test_mode_compiles_tests_file_against_own_rlib_and_dev_deps() {
+    // Catches `PlanMode::IntegrationTest` failing to compile the crate's own library as an `Rlib` dependency,
+    // pointing `root_file` at `src/lib.rs` instead of `tests/<name>.rs`, or missing refusal for an absent test file.
+    let mut store = MemoryStore::new();
+    let tree = tree_of(
+        &mut store,
+        &[
+            (
+                "crates/widget/Cargo.toml",
+                br#"[package]
+name = "aethereal-widget"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+aethereal-data = { path = "../data" }
+
+[dev-dependencies]
+aethereal-math = { path = "../math" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-substrate = { path = "../substrate" }
+"#,
+            ),
+            ("crates/widget/src/lib.rs", b"pub fn area() -> u32 { 4 }"),
+            ("crates/widget/tests/bakes.rs", b"#[test] fn checks_area() { assert_eq!(aethereal_widget::area(), 4); }"),
+        ],
+    );
+
+    let bakes = Name::parse("bakes").unwrap_or_else(|error| panic!("valid name: {error:?}"));
+    let graph = planned_in_mode(
+        &store,
+        tree,
+        "crates/widget",
+        &PlanMode::IntegrationTest(bakes),
+        &["aethereal_data", "aethereal_math"],
+        None,
+    )
+    .unwrap_or_else(|why| panic!("integration test plans: {why}"));
+
+    assert_eq!(graph.target, "bakes");
+    let test_node = node(&graph, "bakes");
+    assert_eq!(test_node.crate_type, CrateType::Test);
+    assert_eq!(test_node.root_file.as_str(), "tests/bakes.rs");
+    assert_eq!(test_node.source_root.as_ref().map(|p| p.as_str()), Some("crates/widget"));
+    assert!(test_node.deps.iter().any(|dep| {
+        dep.extern_name == "aethereal_widget" && dep.target == DepTarget::Workspace(text!("aethereal-widget"))
+    }));
+    assert!(test_node.deps.iter().any(|dep| dep.target == DepTarget::Prebuilt(text!("aethereal_math"))));
+    assert!(!test_node.deps.iter().any(|dep| dep.extern_name == "aethereal_substrate"));
+
+    let lib_node = node(&graph, "aethereal-widget");
+    assert_eq!(lib_node.crate_type, CrateType::Rlib);
+    assert_eq!(lib_node.root_file.as_str(), "src/lib.rs");
+    assert!(lib_node.deps.iter().any(|dep| dep.target == DepTarget::Prebuilt(text!("aethereal_data"))));
+    assert!(
+        !lib_node.deps.iter().any(|dep| dep.target == DepTarget::Prebuilt(text!("aethereal_math"))),
+        "own library rlib must not take dev-dependencies"
+    );
+
+    let missing = Name::parse("nonexistent").unwrap_or_else(|error| panic!("valid name: {error:?}"));
+    let refused = planned_in_mode(
+        &store,
+        tree,
+        "crates/widget",
+        &PlanMode::IntegrationTest(missing),
+        &["aethereal_data", "aethereal_math"],
+        None,
+    );
+    assert!(refused.is_err_and(|why| why.contains("tests/nonexistent.rs")));
+}
+
+#[test]
+fn real_workspace_crates_plan_cleanly_in_unit_tests_mode() {
+    // Catches real manifest quirks (workspace inheritance, cfg-gated host dev-deps like `aethereal-substrate`,
+    // optional features) breaking `PlanMode::UnitTests` for `aethereal-ichor-asset`, `aethereal-ichor-sdf`, and
+    // `aethereal-actor`.
+    let mut store = MemoryStore::new();
+    let files: Vec<(&str, Vec<u8>)> = vec![
+        ("Cargo.toml", repository_file("Cargo.toml")),
+        ("crates/aethereal-ichor-asset/Cargo.toml", repository_file("crates/aethereal-ichor-asset/Cargo.toml")),
+        ("crates/aethereal-ichor-asset/src/lib.rs", b"// stub".to_vec()),
+        ("crates/aethereal-ichor-sdf/Cargo.toml", repository_file("crates/aethereal-ichor-sdf/Cargo.toml")),
+        ("crates/aethereal-ichor-sdf/src/lib.rs", b"// stub".to_vec()),
+        ("crates/aethereal-actor/Cargo.toml", repository_file("crates/aethereal-actor/Cargo.toml")),
+        ("crates/aethereal-actor/src/lib.rs", b"// stub".to_vec()),
+    ];
+    let refs: Vec<(&str, &[u8])> = files.iter().map(|(path, bytes)| (*path, bytes.as_slice())).collect();
+    let tree = tree_of(&mut store, &refs);
+    let prebuilt = [
+        "aethereal_actor",
+        "aethereal_actor_derive",
+        "aethereal_data",
+        "aethereal_data_derive",
+        "aethereal_ichor_mesh",
+        "aethereal_ichor_render",
+        "aethereal_ichor_rig",
+        "aethereal_ichor_sdf",
+        "aethereal_math",
+        "crossbeam_queue",
+        "libm",
+    ];
+
+    for (manifest, crate_name) in [
+        ("crates/aethereal-ichor-asset/Cargo.toml", "aethereal-ichor-asset"),
+        ("crates/aethereal-ichor-sdf/Cargo.toml", "aethereal-ichor-sdf"),
+        ("crates/aethereal-actor/Cargo.toml", "aethereal-actor"),
+    ] {
+        let dir = manifest.strip_suffix("/Cargo.toml").unwrap_or_else(|| panic!("{manifest} is a manifest"));
+        let graph = planned_in_mode(&store, tree, dir, &PlanMode::UnitTests, &prebuilt, None)
+            .unwrap_or_else(|why| panic!("{crate_name} unit tests plan failed: {why}"));
+        assert_eq!(graph.target, crate_name);
+        let target = node(&graph, crate_name);
+        assert_eq!(target.crate_type, CrateType::Test);
+        assert!(
+            !target.deps.iter().any(|dep| dep.extern_name == "aethereal_substrate"),
+            "{crate_name} must skip host-only aethereal-substrate dev-dep on wasm32"
+        );
+    }
 }

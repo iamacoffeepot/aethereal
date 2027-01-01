@@ -135,13 +135,10 @@ fn sculpt(file: Vec<u8>) -> Result<Vec<u8>, AssetError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::samples::{Kept, character_bundle, detail, form, spec};
+    use crate::samples::{Kept, character_bundle, detail, spec};
     use crate::{encode_manifest_json, encode_slot};
-    use aethereal_data::{EnvelopeError, FrameError, Plain, text, to_bytes};
+    use aethereal_data::{EnvelopeError, FrameError, text};
     use aethereal_ichor_mesh::SculptRefused;
-    use aethereal_ichor_sdf::{BoneId, NodeId, SdfNode, Skeleton};
-    use aethereal_substrate::harness::Steps;
-    use alloc::vec;
 
     /// Why the bundle in `kept` is no character. Nothing is put, as every file is read first.
     fn refused(kept: &Kept) -> Option<AssetError> {
@@ -199,6 +196,17 @@ mod tests {
 
         Ok(())
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod substrate_tests {
+    use super::*;
+    use crate::encode_slot;
+    use crate::samples::{Kept, character_bundle, detail, form, spec};
+    use aethereal_data::{Plain, text, to_bytes};
+    use aethereal_ichor_sdf::{BoneId, NodeId, SdfNode, Skeleton};
+    use aethereal_substrate::harness::Steps;
+    use alloc::vec;
 
     #[test]
     fn a_character_migrates_older_slot_envelopes_on_load() -> Result<(), AssetError> {

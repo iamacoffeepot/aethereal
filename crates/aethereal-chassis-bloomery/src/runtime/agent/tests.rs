@@ -1821,6 +1821,7 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
             triple: Str::from_static("wasm32-unknown-unknown"),
             sysroot_libraries: Vec::new(),
             libraries: Vec::new(),
+            test_harness: aethereal_bloomery_build::TestHarness::Absent,
             artifacts: Vec::new(),
         })
         .expect("stage base");
@@ -2307,6 +2308,7 @@ fn locked_human_actor_hotswap_respawns_same_logical_slot_and_rolls_back_on_inval
             triple: Str::from_static("wasm32-unknown-unknown"),
             sysroot_libraries: Vec::new(),
             libraries: Vec::new(),
+            test_harness: aethereal_bloomery_build::TestHarness::Absent,
             artifacts: Vec::new(),
         })
         .expect("base");
@@ -2489,6 +2491,7 @@ fn journal_events_dispatch_to_live_build_medic_at_zero_llm_tokens() -> Result<()
             triple: Str::from_static("wasm32-unknown-unknown"),
             sysroot_libraries: Vec::new(),
             libraries: Vec::new(),
+            test_harness: aethereal_bloomery_build::TestHarness::Absent,
             artifacts: Vec::new(),
         })
         .expect("base");
