@@ -28,10 +28,10 @@ Introduce a new crate **`aethereal-daemons`** providing a single sealed kernel r
 
 `Daemons` is a singleton kernel root (`parent = Top`, `key = ()`) registered via `Bootstrap<H>`.
 
-Dynamic shared actors declare **`parent = Daemons`**:
+Dynamic shared actors declare **`parent = Daemons, replaceable`** (ADR-0076):
 
-- **Singleton daemons (`key = ()`):** addressable anywhere via `path::<MyDaemon>(())` and declared in `#[actor(depends(MyDaemon))]` (or narrowed `depends(MyDaemon: MyProto)` / future `as` syntax, ADR-0059). `Seat::reaching` automatically enforces both existence (`Refused::Missing`) and protocol compatibility (`Refused::Incompatible`) whenever a dependent spawns.
-- **Instanced (keyed) daemons (`key = K`):** addressable via `path::<MyDaemon>(key)`. The instance's identity lives in its key `K` (readable inside `begin` and turns via `turn.key()` and `turn.path()`), rather than being duplicated in `Config`. As with `Windows` → `Window(id)`, keyed paths are resolved dynamically at runtime (`turn.found` / `ask`).
+- **Singleton daemons (`#[actor(parent = Daemons, replaceable)]`, `key = ()`):** addressable anywhere via `path::<MyDaemon>(())` and declared in `#[actor(depends(MyDaemon))]` (or narrowed `depends(MyDaemon: MyProto)` / future `as` syntax, ADR-0059). `Seat::reaching` resolves the logical binding and automatically enforces both existence (`Refused::Missing`) and protocol compatibility (`Refused::Incompatible`) whenever a dependent spawns.
+- **Instanced (keyed) daemons (`#[actor(parent = Daemons, key = K, replaceable)]`):** addressable via `path::<MyDaemon>(key)`. The instance's identity lives in its logical key `K` (readable inside `begin` and turns via `turn.key()`, with the monotonic generation readable via `turn.generation()`), rather than being duplicated in `Config`. As with `Windows` → `Window(id)`, keyed paths are resolved dynamically at runtime (`turn.found` / `ask`).
 
 ```text
 Top
@@ -48,12 +48,11 @@ Top
 
 Every actor supervised by `Daemons` conforms to a minimal 1-message lifecycle protocol, **`Supervised`**:
 
-- **`Stop` (`#[tell]`):** requests graceful shutdown. The daemon flushes any pending work and calls `turn.stop()`.
-- A small `#[daemon]` helper / trait (mirroring `#[stage]`) wires `Stop` → `on_stop(&mut self, turn)` → `turn.stop()` by default so a daemon cannot silently forget to exit after flushing.
+- **`Stop` (`#[tell]`):** requests graceful shutdown. The daemon flushes any pending work and calls `turn.close()` (or the `acknowledge_stop(turn)` helper).
 
 To spawn heterogeneous daemons without forcing a single config or key type across all daemons:
 
-- Extend `aethereal-actor`'s `Declared` / `aethereal.declared` section with `config_schema` (`StateSchema` / `SchemaNodes`), and extend `Spawn` with **`spawn_named_raw`** and **`spawn_named_raw_from`** taking an optional `KeyName` (validated against `Declared::keyed()`) and raw `Plain` config bytes (validated against `Declared::config_schema()` via `SchemaNodes::validate_bytes`).
+- Extend `aethereal-actor`'s `Declared` / `aethereal.declared` section with `config_schema` (`StateSchema` / `SchemaNodes`), and extend `Spawn` with **`spawn_named_raw`** and **`spawn_named_raw_from`** taking an optional `KeyName` (validated against `Declared::keyed()`) and raw `Plain` config bytes (validated against `Declared::config_schema()` via `SchemaNodes::validate_bytes`). Combined with ADR-0076 (`replaceable`), each restart or crash respawn allocates the next monotonic `Generation<K>` concrete path and re-binds the stable logical slot in `Table` while preserving ADR-0008 concrete path permanence.
 - **`DaemonStart` specification:**
   - `kind: KindName` — published in `Library` with `parent = Daemons`.
   - `key: Option<KeyName>` (or decoded from `Option<Json>` when entered via JSON tools) — omitted (`None`) for singleton `key = ()`; `Some(key)` for instanced daemons.
@@ -68,7 +67,7 @@ To spawn heterogeneous daemons without forcing a single config or key type acros
 `Daemons` inspects `Declared::depends()` directly from `Table`'s folded `Library` heads view (`turn.head(&kind)`) with zero mail round-trips to `Library`:
 
 - **`Start(DaemonSpec)` (strict, zero hidden magic):**
-  - Rejects if the kind is unpublished, does not declare `parent = Daemons`, does not speak `Supervised`, or already runs under that `(kind, key)`.
+  - Rejects if the kind is unpublished, does not declare `parent = Daemons`, does not opt into ADR-0076 `replaceable` (`Declared::is_replaceable()`), does not speak `Supervised`, or already runs under that `(kind, key)`.
   - If any singleton `parent = Daemons` dependency in `Declared::depends()` is not currently live, refuses with `StartRefused::MissingDependency(KindName)` rather than silently guessing config for an unrequested daemon.
 - **`StartBatch(Vec<DaemonSpec>)` (topological wave startup):**
   - Builds the dependency DAG across singleton `parent = Daemons` edges (plus any explicit ordering edges for instanced daemons).
@@ -91,7 +90,7 @@ To spawn heterogeneous daemons without forcing a single config or key type acros
 
 `Stop { kind, key, mode }` supports three explicit modes:
 
-1. **`StopMode::Unused`** *(default)* — queries `turn.holders_of(id)` for live actors relying on this daemon. If any exist, refuses with `StopRefused::InUse { holders }` naming each holder's actor path. Otherwise sends `Stop` and starts the grace timer.
+1. **`StopMode::Unused`** *(default)* — queries `turn.holders_of(id)` for live domain actors relying on this daemon's current concrete generation (excluding `Daemons` itself, which holds `Supervised` from spawning, and the engine `Tools` registry, which auto-withdraws a daemon's tools on `Ended`). If any exist, refuses with `StopRefused::InUse { holders }` naming each holder's actor path. Otherwise sends `Stop` and starts the grace timer.
 2. **`StopMode::Cascade`** — computes the reverse topological closure of dependent daemons, sends `Stop` leaf-first and waits for `Ended` at each level so every daemon's `end()` can still talk to its dependencies while flushing.
 3. **`StopMode::Force`** — sends `Stop` immediately regardless of live holders, starting the grace timer.
 
@@ -111,7 +110,7 @@ To spawn heterogeneous daemons without forcing a single config or key type acros
 - **Tools offered by daemons (direct, zero proxy):**
   - Daemons declare `depends(Tools)` and call `Tools::Offer` (or `OfferScoped`) directly — zero proxy hop on tool calls, and `Tools` already auto-withdraws all tools on `Ended`.
   - On `Restart`, `Daemons` always waits for `Ended(old)` in step `N` before spawning `new`, so `Tools` clears `old`'s tools in step `N` and `new`'s `Offer` succeeds in step `N+1` with zero `Offered::Taken` race.
-  - Extend `aethereal-tools` with **`ReplaceOffer`** (atomic same-worker replacement of tool sheets for a `worker: ProtocolRef<Tooling>`) so hot-upgraded daemons can add, edit, or withdraw tools in `take_over` with zero flicker.
+  - Extend `aethereal-tools` with **`ReplaceOffer`** (atomic same-worker replacement of tool sheets for a `worker: ProtocolRef<Tooling>`) so hot-upgraded daemons can add, edit, or withdraw tools after `take_over` with zero flicker.
 - **Control vs. query authority (capability-gated, zero ACL tables):**
   - **`DaemonsQuery`** (`List`, `Subscribe`) is readable at ambient `path::<Daemons>(())` by any actor declaring `depends(Daemons: DaemonsQuery)`.
   - **`DaemonsControl`** (`Start`, `StartBatch`, `Stop`, `Restart`) is capability-gated: `Daemons::bootstrap` returns `Provides = (ProtocolRef<DaemonsControl>,)` (or serves control through a dedicated host-held child controller), so only roots/hosts that explicitly receive `ProtocolRef<DaemonsControl>` (e.g., `Boot`, `ViewerBridge`, `DaemonsTools`) can start, stop, or force-terminate daemons. Arbitrary guest stages cannot kill shared daemons.

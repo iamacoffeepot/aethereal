@@ -611,6 +611,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-daemons"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-chassis-headless",
+ "aethereal-daemons",
+ "aethereal-data",
+ "aethereal-files",
+ "aethereal-guest-build",
+ "aethereal-guest-daemons-sample",
+ "aethereal-library",
+ "aethereal-substrate",
+ "aethereal-tools",
+]
+
+[[package]]
 name = "aethereal-data"
 version = "0.1.0"
 dependencies = [
@@ -665,6 +681,16 @@ name = "aethereal-guest-build"
 version = "0.1.0"
 dependencies = [
  "aethereal-actor",
+]
+
+[[package]]
+name = "aethereal-guest-daemons-sample"
+version = "0.0.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-daemons",
+ "aethereal-data",
+ "aethereal-tools",
 ]
 
 [[package]]
