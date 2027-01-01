@@ -18,6 +18,7 @@ use aethereal_actor::{
 use aethereal_data::{ActorId, ActorPath, Decode, DecodeError, Encode, EncodeError, Kind, KindId, PathSegment};
 use core::any;
 use core::marker::PhantomData;
+use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use crossbeam_queue::SegQueue;
 use std::collections::VecDeque;
@@ -54,26 +55,42 @@ pub trait Steps {
     }
 }
 
-/// A clock that never moves, for an engine whose time the test moves.
-struct Stopped;
+/// The clock a bench's turns are timed by, which moves `turn_nanos` each time it is read: the engine reads it once as a
+/// turn begins and once as it ends, so every turn is measured as that long.
+///
+/// A [`Clock`] is `Sync` and read through `&self`, so the time it moves is an atomic: a bench reads it on the test's
+/// thread alone.
+struct TurnClock {
+    nanos: AtomicU64,
+    turn_nanos: u64,
+}
 
-impl Clock for Stopped {
-    fn nanos(&self) -> u64 {
-        0
+impl TurnClock {
+    /// A clock that never moves, so every turn is measured as taking no time.
+    const fn stopped() -> Self {
+        Self { nanos: AtomicU64::new(0), turn_nanos: 0 }
     }
 }
 
-/// A bare engine, stepped on the test's thread at a time and a wall time the test moves: the harness reads no clock.
+impl Clock for TurnClock {
+    fn nanos(&self) -> u64 {
+        self.nanos.fetch_add(self.turn_nanos, Ordering::Relaxed)
+    }
+}
+
+/// A bare engine, stepped on the test's thread at a time and a wall time the test moves, its turns as long as the test
+/// says: the harness reads no clock.
 pub struct Bench {
     engine: Engine,
     now: Time,
     wall_time: WallTime,
+    turn_clock: TurnClock,
 }
 
 impl Bench {
-    /// A bench over `engine`, at time nought and the Unix epoch.
+    /// A bench over `engine`, at time nought and the Unix epoch, its turns taking no time.
     pub(crate) const fn new(engine: Engine) -> Self {
-        Self { engine, now: Time::ZERO, wall_time: WallTime::ZERO }
+        Self { engine, now: Time::ZERO, wall_time: WallTime::ZERO, turn_clock: TurnClock::stopped() }
     }
 }
 
@@ -86,7 +103,7 @@ impl Steps for Bench {
 
     fn run_step(&mut self) {
         self.engine.bring();
-        self.engine.step(self.now, self.wall_time, &Stopped);
+        self.engine.step(self.now, self.wall_time, &self.turn_clock);
     }
 }
 
@@ -295,6 +312,13 @@ impl<H: Benched> Harness<H> {
     /// first set (ADR-0001).
     pub fn set_wall_time(&mut self, wall_time: WallTime) {
         self.host.bench().wall_time = wall_time;
+    }
+
+    /// Has every turn of every later step measured as taking `length`, until it is set again: no time until it is
+    /// first set. It is what the engine's own figures of how long turns take are made from, such as the stalls it
+    /// records, and moves neither the time nor the wall time a turn reads (ADR-0001, ADR-0011).
+    pub fn set_turn_length(&mut self, length: Duration) {
+        self.host.bench().turn_clock.turn_nanos = u64::try_from(length.as_nanos()).unwrap_or(u64::MAX);
     }
 
     /// Steps until the engine has nothing to run, and answers with every turn that ran, but those of the outside, step

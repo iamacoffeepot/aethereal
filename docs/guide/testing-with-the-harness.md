@@ -14,6 +14,9 @@ recorded turns — all without shared locks, atomics, or sleeps.
   - `harness.set_wall_time(WallTime)` sets the wall time every later step carries (`turn.wall_time()`), the Unix epoch
     until it is set, so what an actor dates is deterministic too. A `Harness::of` test fixes it on its host with
     `harness.host().set_wall_clock(WallClock::Fixed(..))`.
+  - `harness.set_turn_length(Duration)` states how long every turn of a later step is measured to take, no time until it
+    is set, so what the engine makes of slow turns (`turn.recent_stalls()`) is tested without one. Set it between steps
+    to make one step's turns slower than another's.
   - Waiting verbs (`answer`, `heard`, `asked`) step the engine up to a fixed step budget (`Budget::Steps`) and fail
     with `Unheard::Spent` naming what they waited for if nothing arrives.
 - **`Harness::of(program)`** bootstraps a full `Program<Headless, Roots>` on native workers (`Budget::Real`), so tests
