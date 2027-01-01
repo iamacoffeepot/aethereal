@@ -4593,3 +4593,552 @@ fn live_wasm_default_agent_resolves_relative_mail_and_persists_state_across_rest
 
     Ok(())
 }
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "end-to-end verification of live turn status across StageBus, list_agents, and DefaultAgent"
+)]
+fn live_turn_events_update_stage_colony_and_list_agents_thinking_status() -> Result<(), Unheard> {
+    // Catches `AgentBridge` leaving working agents stuck in `AgentStatus::Resting` during active LLM turns across
+    // both `StageBus` (Colony sidebar / chat icons) and `AcpSessions` (`list_agents` / `describe_agent`), as well as
+    // failing to settle back on `TurnCompleted`, `SessionCancelled`, `SessionFaulted`, `AgentGenerationOpened`, or
+    // preserving `AgentStatus::Paused` when paused mid-turn.
+    use aethereal_bloomery_llm::{SessionCancelled, SessionFaulted, TurnCompleted, TurnStopReason, UserPrompted};
+    use aethereal_bloomery_stage::{ReadStageSnapshot, StageBus};
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentGenerationOpened, AgentModelChoice, AgentPrompted, AgentRole, AgentScope,
+        AgentThoughtLevel, agent_wire_session_id,
+    };
+
+    let (mut harness, _dir) = build_wasm_colony_harness("live_turn_thinking_status")?;
+    let bridge = harness.root::<AgentBridge>();
+    let stage_bus = harness.root::<StageBus>();
+
+    let main_id = AgentId::MAIN;
+    let worker_id = AgentId::new(32);
+    let main_session = agent_wire_session_id(main_id.session(1)).expect("main session");
+    let worker_session_g1 = agent_wire_session_id(worker_id.session(1)).expect("worker g1 session");
+    let worker_session_g2 = agent_wire_session_id(worker_id.session(2)).expect("worker g2 session");
+
+    let mut batch = Batch::new();
+    let wasm_ref = batch.stage(&Blob(aethereal_bloomery_agents::wasm().to_vec())).expect("stage agents wasm");
+    let mut bundles = BTreeMap::new();
+    bundles.insert(FixedStr::<64>::try_from_str("starter_agents").expect("key"), wasm_ref);
+    let set_ref = batch.stage(&AgentSet { bundles }).expect("stage AgentSet");
+    batch
+        .event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set_ref.erase() }, Cause::Seed)
+        .expect("stage ACTIVE_AGENTS");
+
+    for (agent_id, session, role, title) in [
+        (main_id, main_session.clone(), AgentRole::Main, Str::from_static("Main")),
+        (worker_id, worker_session_g1.clone(), AgentRole::Agent, Str::from_static("Worker 32")),
+    ] {
+        batch
+            .event(
+                &AgentCreated {
+                    agent_id,
+                    session,
+                    generation: 1,
+                    branch: HeadRef::DeskAgent(agent_id),
+                    role,
+                    scope: AgentScope::General,
+                    title,
+                    config: AgentConfig {
+                        profile: profile("claude"),
+                        model: AgentModelChoice::ProviderDefault,
+                        thought_level: AgentThoughtLevel::ProviderDefault,
+                    },
+                    initial_prompt: None,
+                    initial_media: Vec::new(),
+                    system_prompt: Str::empty(),
+                },
+                Cause::Seed,
+            )
+            .expect("stage AgentCreated");
+    }
+    batch
+        .event(
+            &SessionOpened {
+                session: main_session.clone(),
+                driver: SessionDriver::Acp(AcpDriver {
+                    agent: profile("claude"),
+                    model: None,
+                    mode: None,
+                    external_session_id: None,
+                }),
+                system: Str::from_static("main colony observer session"),
+                tools: Vec::new(),
+                slots: BTreeMap::new(),
+                max_tool_result_bytes: 65_536,
+            },
+            Cause::Seed,
+        )
+        .expect("stage main SessionOpened");
+    let mut head = append_events(&mut harness, Seq::ZERO, &batch)?;
+
+    for tool_name in FIXED_COLONY_TOOL_NAMES {
+        wait_until_mcp_has_tool(&mut harness, &main_session, tool_name, true);
+    }
+
+    let wait_for_status = |harness: &mut Harness<Headless>, expected: AgentStatus| -> Result<(), Unheard> {
+        let mut matched = false;
+        waiting::until(BUDGET, || {
+            harness.settle();
+            let Ok(snap_ask) = harness.ask(stage_bus, &ReadStageSnapshot) else {
+                return false;
+            };
+            harness.settle();
+            let stage_ok = matches!(
+                harness.answer(snap_ask),
+                Ok(Answered::Yes(snap))
+                    if snap.colony.agents.iter().any(|a| a.agent_id == worker_id && a.status == expected)
+            );
+            let Ok(listed_call) = call_fixed_tool(
+                harness,
+                &main_session,
+                &ListAgents { parent_path: None, archetype: None, include_archived: None, limit: None },
+            ) else {
+                return false;
+            };
+            let listed: AgentList = output_of(harness, &listed_call);
+            let acp_ok =
+                listed.agents.iter().any(|entry| entry.path.as_str() == "default_agent:32" && entry.status == expected);
+            if stage_ok && acp_ok {
+                matched = true;
+                return true;
+            }
+            false
+        });
+        assert!(matched, "worker 32 must reach {expected:?} in both StageBus and list_agents");
+        Ok(())
+    };
+
+    wait_for_status(&mut harness, AgentStatus::Resting)?;
+
+    // 1. Live `AgentPrompted` (Desk prompt submission) immediately flips worker 32 to `Thinking`.
+    let mut prompt_batch = Batch::new();
+    prompt_batch
+        .event(
+            &AgentPrompted {
+                agent_id: worker_id,
+                content: Str::from_static("Inspect the colony"),
+                media: Vec::new(),
+                sources: Vec::new(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage AgentPrompted");
+    head = append_events(&mut harness, head, &prompt_batch)?;
+    wait_for_status(&mut harness, AgentStatus::Thinking)?;
+
+    // 2. Live `TurnCompleted` (EndTurn) flips worker 32 back to `Resting` in both `StageBus` and `list_agents`.
+    let mut done_batch = Batch::new();
+    done_batch
+        .event(
+            &TurnCompleted {
+                session: worker_session_g1.clone(),
+                stop_reason: TurnStopReason::EndTurn,
+                assistant_text: Str::from_static("All clear"),
+                slots: BTreeMap::new(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage TurnCompleted EndTurn");
+    head = append_events(&mut harness, head, &done_batch)?;
+    wait_for_status(&mut harness, AgentStatus::Resting)?;
+
+    // 3. Direct live `UserPrompted` -> `Thinking`, then `TurnCompleted(Refusal)` -> `Error`.
+    let mut direct_prompt = Batch::new();
+    direct_prompt
+        .event(
+            &UserPrompted {
+                session: worker_session_g1.clone(),
+                content: Str::from_static("Run second turn"),
+                attachments: Vec::new(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage UserPrompted");
+    head = append_events(&mut harness, head, &direct_prompt)?;
+    wait_for_status(&mut harness, AgentStatus::Thinking)?;
+
+    let mut refused_batch = Batch::new();
+    refused_batch
+        .event(
+            &TurnCompleted {
+                session: worker_session_g1.clone(),
+                stop_reason: TurnStopReason::Refusal,
+                assistant_text: Str::from_static("provider refused"),
+                slots: BTreeMap::new(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage TurnCompleted Refusal");
+    head = append_events(&mut harness, head, &refused_batch)?;
+    wait_for_status(&mut harness, AgentStatus::Error)?;
+
+    // 4. Opening a fresh generation resets `Error` back to `Resting`, then `UserPrompted` -> `SessionCancelled`
+    //    returns cleanly to `Resting`, and `UserPrompted` -> `SessionFaulted` transitions to `Error`.
+    let mut gen2_batch = Batch::new();
+    gen2_batch
+        .event(
+            &AgentGenerationOpened {
+                agent_id: worker_id,
+                session: worker_session_g2.clone(),
+                generation: 2,
+                branch: HeadRef::DeskAgent(worker_id),
+                config: AgentConfig {
+                    profile: profile("claude"),
+                    model: AgentModelChoice::ProviderDefault,
+                    thought_level: AgentThoughtLevel::ProviderDefault,
+                },
+                reason: Str::from_static("Resumed after refusal"),
+            },
+            Cause::Seed,
+        )
+        .expect("stage AgentGenerationOpened");
+    head = append_events(&mut harness, head, &gen2_batch)?;
+    wait_for_status(&mut harness, AgentStatus::Resting)?;
+
+    let mut gen2_prompt = Batch::new();
+    gen2_prompt
+        .event(
+            &UserPrompted {
+                session: worker_session_g2.clone(),
+                content: Str::from_static("Turn to cancel"),
+                attachments: Vec::new(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage gen2 UserPrompted");
+    head = append_events(&mut harness, head, &gen2_prompt)?;
+    wait_for_status(&mut harness, AgentStatus::Thinking)?;
+
+    let mut cancel_batch = Batch::new();
+    cancel_batch
+        .event(
+            &SessionCancelled { session: worker_session_g2.clone(), reason: Str::from_static("stopped by user") },
+            Cause::Seed,
+        )
+        .expect("stage SessionCancelled");
+    head = append_events(&mut harness, head, &cancel_batch)?;
+    wait_for_status(&mut harness, AgentStatus::Resting)?;
+
+    let mut fault_prompt = Batch::new();
+    fault_prompt
+        .event(
+            &UserPrompted {
+                session: worker_session_g2.clone(),
+                content: Str::from_static("Turn to fault"),
+                attachments: Vec::new(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage fault UserPrompted");
+    head = append_events(&mut harness, head, &fault_prompt)?;
+    wait_for_status(&mut harness, AgentStatus::Thinking)?;
+
+    let mut fault_batch = Batch::new();
+    fault_batch
+        .event(
+            &SessionFaulted { session: worker_session_g2.clone(), detail: Str::from_static("upstream disconnect") },
+            Cause::Seed,
+        )
+        .expect("stage SessionFaulted");
+    head = append_events(&mut harness, head, &fault_batch)?;
+    wait_for_status(&mut harness, AgentStatus::Error)?;
+
+    // 5. Pausing mid-turn preserves `Paused` even if a late `TurnCompleted` arrives for that session.
+    let pause_q = harness.ask(
+        bridge,
+        &ControlAgent { agent_id: worker_id, control: AgentControl::Pause, reason: Str::from_static("operator pause") },
+    )?;
+    harness.settle();
+    assert!(matches!(harness.answer(pause_q)?, Answered::Yes(ControlAgentResult::Applied { .. })));
+    wait_for_status(&mut harness, AgentStatus::Paused)?;
+
+    let mut late_done = Batch::new();
+    late_done
+        .event(
+            &TurnCompleted {
+                session: worker_session_g2,
+                stop_reason: TurnStopReason::EndTurn,
+                assistant_text: Str::from_static("late completion"),
+                slots: BTreeMap::new(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage late TurnCompleted");
+    let _head = append_events(&mut harness, head, &late_done)?;
+    harness.settle();
+    wait_for_status(&mut harness, AgentStatus::Paused)?;
+
+    Ok(())
+}
+
+#[test]
+fn cold_restart_replay_never_leaves_historical_or_crashed_turns_stuck_in_thinking() -> Result<(), Unheard> {
+    // Catches journal replay leaving completed or crash-interrupted historical turns stuck in `AgentStatus::Thinking`
+    // after a cold restart when no live LLM turn is running.
+    use aethereal_bloomery_llm::{SessionFaulted, TurnCompleted, TurnStopReason, UserPrompted};
+    use aethereal_bloomery_stage::{ReadStageSnapshot, StageBus, StageBusConfig};
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentModelChoice, AgentRole, AgentScope, AgentThoughtLevel, agent_wire_session_id,
+    };
+
+    let dir = Scratch::new("cold_restart_replay_turn_status");
+    let journal_root = dir.named("journal");
+
+    let completed_id = AgentId::new(10);
+    let crashed_id = AgentId::new(11);
+    let faulted_id = AgentId::new(12);
+    let completed_session = agent_wire_session_id(completed_id.session(1)).expect("completed session");
+    let crashed_session = agent_wire_session_id(crashed_id.session(1)).expect("crashed session");
+    let faulted_session = agent_wire_session_id(faulted_id.session(1)).expect("faulted session");
+
+    // Seed historical journal entries before `AgentBridge` ever boots.
+    {
+        let mut seed_harness =
+            Harness::of(Headless::program().root::<Files>().root_by::<NativeJournal>(JournalSettings {
+                root: journal_root.clone(),
+                ..JournalSettings::default()
+            }))?;
+        seed_harness.settle();
+
+        let mut batch = Batch::new();
+        for (agent_id, session, title, initial_prompt) in [
+            (completed_id, completed_session.clone(), "Completed", Some(Str::from_static("Initial done"))),
+            (crashed_id, crashed_session.clone(), "Crashed Mid-Turn", Some(Str::from_static("Initial crashed"))),
+            (faulted_id, faulted_session.clone(), "Faulted", None),
+        ] {
+            batch
+                .event(
+                    &AgentCreated {
+                        agent_id,
+                        session,
+                        generation: 1,
+                        branch: HeadRef::DeskAgent(agent_id),
+                        role: AgentRole::Agent,
+                        scope: AgentScope::General,
+                        title: Str::from_static(title),
+                        config: AgentConfig {
+                            profile: profile("claude"),
+                            model: AgentModelChoice::ProviderDefault,
+                            thought_level: AgentThoughtLevel::ProviderDefault,
+                        },
+                        initial_prompt,
+                        initial_media: Vec::new(),
+                        system_prompt: Str::empty(),
+                    },
+                    Cause::Seed,
+                )
+                .expect("stage AgentCreated");
+        }
+        batch
+            .event(
+                &UserPrompted {
+                    session: completed_session.clone(),
+                    content: Str::from_static("Historical turn"),
+                    attachments: Vec::new(),
+                },
+                Cause::Seed,
+            )
+            .expect("stage completed UserPrompted");
+        batch
+            .event(
+                &TurnCompleted {
+                    session: completed_session,
+                    stop_reason: TurnStopReason::EndTurn,
+                    assistant_text: Str::from_static("Done"),
+                    slots: BTreeMap::new(),
+                },
+                Cause::Seed,
+            )
+            .expect("stage completed TurnCompleted");
+        batch
+            .event(
+                &UserPrompted {
+                    session: crashed_session,
+                    content: Str::from_static("Interrupted by crash"),
+                    attachments: Vec::new(),
+                },
+                Cause::Seed,
+            )
+            .expect("stage crashed UserPrompted");
+        batch
+            .event(
+                &UserPrompted {
+                    session: faulted_session.clone(),
+                    content: Str::from_static("Faulted historical turn"),
+                    attachments: Vec::new(),
+                },
+                Cause::Seed,
+            )
+            .expect("stage faulted UserPrompted");
+        batch
+            .event(
+                &SessionFaulted { session: faulted_session, detail: Str::from_static("session crashed") },
+                Cause::Seed,
+            )
+            .expect("stage SessionFaulted");
+        let _head = append_events(&mut seed_harness, Seq::ZERO, &batch)?;
+    }
+
+    // Boot a fresh `AgentBridge` + `StageBus` against the persisted journal and verify replay settles accurately.
+    let mut restarted = Harness::of(
+        Headless::program()
+            .with_guests(std::sync::Arc::new(aethereal_chassis_headless::guest::Runtime::default()))
+            .with_engine(EngineSettings { read_limit: 16 << 20, ..EngineSettings::default() })
+            .root::<Files>()
+            .root::<Library>()
+            .root::<aethereal_tools::Tools>()
+            .root::<Tcp>()
+            .root_by::<NativeJournal>(JournalSettings { root: journal_root, ..JournalSettings::default() })
+            .root_by_default::<NativeDriver>()
+            .root::<Processes>()
+            .root_with::<Acp>(AcpSettings::default())
+            .root::<Mcp>()
+            .root_by::<NativeAcpSessions>(AcpSessionsSettings::default())
+            .root_with::<AcpStack>(acp_stack_defaults()),
+    )?;
+    restarted.add_root::<StageBus>(&(), StageBusConfig)?;
+    restarted.add_root::<AgentBus>(&(), AgentBusConfig)?;
+    restarted.add_root::<AgentBridge>(&(), AgentBridgeConfig::default())?;
+    restarted.settle();
+
+    let stage_bus = restarted.root::<StageBus>();
+    let bridge = restarted.root::<AgentBridge>();
+    let mut synced = false;
+    waiting::until(BUDGET, || {
+        restarted.settle();
+        let Ok(snap_ask) = restarted.ask(stage_bus, &ReadStageSnapshot) else {
+            return false;
+        };
+        restarted.settle();
+        if let Ok(Answered::Yes(snap)) = restarted.answer(snap_ask)
+            && snap.colony.agents.len() == 3
+        {
+            synced = true;
+            return true;
+        }
+        false
+    });
+    assert!(synced, "restarted AgentBridge must replay all 3 Desk agents to StageBus");
+
+    let colony = query_colony_state(&mut restarted, bridge)?;
+    let status_in_bridge = |id: AgentId| colony.agents.iter().find(|a| a.agent_id == id).expect("agent").status;
+    assert_eq!(status_in_bridge(completed_id), AgentStatus::Resting);
+    assert_eq!(
+        status_in_bridge(crashed_id),
+        AgentStatus::Resting,
+        "uncompleted historical turn must not leave crashed agent stuck in Thinking after cold restart"
+    );
+    assert_eq!(status_in_bridge(faulted_id), AgentStatus::Error);
+
+    let snap_ask = restarted.ask(stage_bus, &ReadStageSnapshot)?;
+    restarted.settle();
+    let Answered::Yes(stage_snap) = restarted.answer(snap_ask)? else {
+        panic!("ReadStageSnapshot after restart");
+    };
+    let status_in_stage = |id: AgentId| stage_snap.colony.agents.iter().find(|a| a.agent_id == id).expect("row").status;
+    assert_eq!(status_in_stage(completed_id), AgentStatus::Resting);
+    assert_eq!(status_in_stage(crashed_id), AgentStatus::Resting);
+    assert_eq!(status_in_stage(faulted_id), AgentStatus::Error);
+
+    Ok(())
+}
+
+#[test]
+fn actor_cortex_prompt_and_stop_turn_update_thinking_status() -> Result<(), Unheard> {
+    // Catches autonomous `agent::prompt_with` (`AgentBusEvent::PromptRequested` -> `CortexRequest::Prompt`) leaving
+    // `AgentRoster` / `StageBus` in `Resting`, and `ControlAgent::StopTurn` failing to clear `Thinking` back to
+    // `Resting`.
+    use aethereal_bloomery_stage::{ReadStageSnapshot, StageBus};
+
+    let (mut harness, _dir) = build_wasm_colony_harness("actor_cortex_prompt_thinking_status")?;
+    let bridge = harness.root::<AgentBridge>();
+    let stage_bus = harness.root::<StageBus>();
+
+    let mut seed = Batch::new();
+    let wasm_ref = seed.stage(&Blob(aethereal_bloomery_agents::wasm().to_vec())).expect("stage wasm");
+    let mut bundles = BTreeMap::new();
+    bundles.insert(FixedStr::<64>::try_from("starter").expect("key"), wasm_ref);
+    let set_ref = seed.stage(&AgentSet { bundles }).expect("stage set");
+    seed.event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set_ref.erase() }, Cause::Seed)
+        .expect("stage ACTIVE_AGENTS");
+    let _head = append_events(&mut harness, Seq::ZERO, &seed)?;
+    wait_until_human_live(&mut harness, bridge);
+
+    let created = harness.ask(
+        bridge,
+        &CreateRootAgent {
+            spec: RootAgentSpec::persistent_default(Str::from_static("Mail Wakeup"), profile("claude")),
+        },
+    )?;
+    harness.settle();
+    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
+        panic!("expected Created");
+    };
+    let supervisor = query_colony_state(&mut harness, bridge)?.supervisor;
+    let expected_logical =
+        colony_agent_path(&supervisor, aethereal_bloomery_agents::DefaultAgent::NAME, u64::from(agent_id.raw()));
+    let mut ready = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        if matches!(
+            call_actor_worker_directly(
+                &mut harness,
+                expected_logical.clone(),
+                "read_self_state",
+                &aethereal_bloomery_agents::ReadSelfStateIn {},
+                Caller::Owner,
+            ),
+            Ok(Called::Output(_))
+        ) {
+            ready = true;
+            return true;
+        }
+        false
+    });
+    assert!(ready, "live WASM DefaultAgent did not boot");
+
+    // Non-ping mail wakes `DefaultAgent::on_mail` -> `agent::prompt_with` -> `PromptRequested` -> `Thinking`.
+    let human_path = colony_human_path(&supervisor);
+    harness.tell(
+        bridge,
+        &SendHumanMail { target: agent_id, mail: AgentMail::new(human_path, Str::from_static("Please investigate")) },
+    )?;
+    let mut thinking = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(snap_ask) = harness.ask(stage_bus, &ReadStageSnapshot) else {
+            return false;
+        };
+        harness.settle();
+        if let Ok(Answered::Yes(snap)) = harness.answer(snap_ask)
+            && snap.colony.agents.iter().any(|a| a.agent_id == agent_id && a.status == AgentStatus::Thinking)
+        {
+            thinking = true;
+            return true;
+        }
+        false
+    });
+    assert!(thinking, "autonomous agent::prompt_with must flip status to Thinking in StageBus");
+
+    // `ControlAgent::StopTurn` clears `Thinking` back to `Resting`.
+    let stop_q =
+        harness.ask(bridge, &ControlAgent { agent_id, control: AgentControl::StopTurn, reason: Str::empty() })?;
+    harness.settle();
+    assert!(matches!(harness.answer(stop_q)?, Answered::Yes(ControlAgentResult::Applied { .. })));
+
+    let snap_ask = harness.ask(stage_bus, &ReadStageSnapshot)?;
+    harness.settle();
+    let Answered::Yes(after_stop) = harness.answer(snap_ask)? else {
+        panic!("ReadStageSnapshot after StopTurn");
+    };
+    let row = after_stop.colony.agents.iter().find(|a| a.agent_id == agent_id).expect("agent row");
+    assert_eq!(row.status, AgentStatus::Resting);
+
+    Ok(())
+}

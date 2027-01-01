@@ -910,6 +910,9 @@ impl DefaultAgent {
             agent::schedule_after(turn, idle_millis, token)?;
         }
         self.persist_state(turn)?;
+        if self.paused {
+            return Ok(());
+        }
         let status = if done.succeeded() {
             AgentStatus::Resting
         } else {

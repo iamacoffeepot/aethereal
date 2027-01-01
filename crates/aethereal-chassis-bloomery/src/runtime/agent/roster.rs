@@ -675,6 +675,10 @@ impl AgentRoster {
             existing.model = model;
             existing.effort = effort;
             existing.session = CortexSession::Bound(session);
+            if existing.is_active() && matches!(existing.status, AgentStatus::Thinking | AgentStatus::Error) {
+                existing.status = AgentStatus::Resting;
+                existing.status_detail = Str::empty();
+            }
             return;
         }
         self.sync_desk_agent(DeskAgentSpec {
@@ -867,6 +871,61 @@ impl AgentRoster {
         Ok(None)
     }
 
+    /// Marks an active, non-paused agent as [`AgentStatus::Thinking`] when an LLM turn starts.
+    ///
+    /// Returns `true` when the agent's recorded status, detail, or ephemeral timer changed.
+    pub fn mark_turn_started(&mut self, agent_id: AgentId) -> bool {
+        let Some(record) = self.agents.get_mut(&agent_id) else {
+            return false;
+        };
+        if record.is_archived() || record.status == AgentStatus::Paused {
+            return false;
+        }
+        let changed = record.status != AgentStatus::Thinking
+            || !record.status_detail.is_empty()
+            || record.ephemeral_timer != EphemeralTimerState::Inactive;
+        record.status = AgentStatus::Thinking;
+        record.status_detail = Str::empty();
+        record.ephemeral_timer = EphemeralTimerState::Inactive;
+        changed
+    }
+
+    /// Settles an active agent's status after a journaled turn completes or faults, preserving `Paused`, archived
+    /// state, and explicit `Done` transitions when settling back to `Resting`.
+    ///
+    /// Returns `true` when the agent's recorded status or detail changed.
+    pub fn finish_turn(&mut self, agent_id: AgentId, status: AgentStatus, detail: Str) -> bool {
+        let Some(record) = self.agents.get_mut(&agent_id) else {
+            return false;
+        };
+        if record.is_archived() || record.status == AgentStatus::Paused {
+            return false;
+        }
+        if status == AgentStatus::Resting && record.status == AgentStatus::Done {
+            return false;
+        }
+        let changed = record.status != status || record.status_detail != detail;
+        record.status = status;
+        record.status_detail = detail;
+        changed
+    }
+
+    /// Clears [`AgentStatus::Thinking`] back to [`AgentStatus::Resting`] on cancellation, interruption, or hibernation
+    /// without overwriting `Paused`, `Error`, `Done`, or other non-thinking states.
+    ///
+    /// Returns `true` when the agent transitioned out of [`AgentStatus::Thinking`].
+    pub fn clear_thinking(&mut self, agent_id: AgentId) -> bool {
+        let Some(record) = self.agents.get_mut(&agent_id) else {
+            return false;
+        };
+        if record.is_archived() || record.status != AgentStatus::Thinking {
+            return false;
+        }
+        record.status = AgentStatus::Resting;
+        record.status_detail = Str::empty();
+        true
+    }
+
     /// Updates the currently selected agent, resetting and holding any `Done` ephemeral countdown while selected and
     /// restarting a fresh countdown when deselected.
     ///
@@ -984,9 +1043,14 @@ impl AgentRoster {
         Ok(resumed)
     }
 
-    /// Returns `root` and all active descendants that should receive `StopTurn`.
-    pub fn stop_turn_subtree(&self, root: AgentId) -> Result<Vec<AgentId>, RosterError> {
-        self.active_subtree(root)
+    /// Returns `root` and all active descendants that should receive `StopTurn`, transitioning any currently
+    /// [`AgentStatus::Thinking`] agent in the subtree back to [`AgentStatus::Resting`].
+    pub fn stop_turn_subtree(&mut self, root: AgentId) -> Result<Vec<AgentId>, RosterError> {
+        let targets = self.active_subtree(root)?;
+        for &id in &targets {
+            self.clear_thinking(id);
+        }
+        Ok(targets)
     }
 
     /// Marks `root` and its active descendants archived in metadata (live actor teardown is owned by Aethereal's
