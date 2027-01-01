@@ -21,6 +21,7 @@ mod inbox;
 mod items;
 mod layout;
 mod live;
+mod outgoing;
 pub mod pins;
 mod sabi_view;
 mod sandbox;
@@ -67,7 +68,7 @@ pub use items::{
 pub use live::{DeskAppend, DeskArtifactRead, DeskLink, DeskModelQuery, DeskQuery, DeskStageMedia, DeskToolCall};
 pub use pins::HeldPin;
 pub use sandbox::DeskStageSnapshot;
-pub use state::{Activity, DeskState, Placement, Submission, Visibility};
+pub use state::{Activity, DeskState, Placement, Visibility};
 pub use styles::WorkbenchTheme;
 pub use thread::{ChatMessage, ChatPatchRef, ChatRole, MessageSource, Moment, Thread};
 pub use tool_group::{ActivityPill, ActivitySummary, PillTone, Reported, ToolGroup, ToolStatus};

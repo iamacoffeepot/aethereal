@@ -1479,6 +1479,36 @@ fn queued_interrupt_send_and_empty_enter_stop_preserve_queue_cleanly() -> Result
 }
 
 #[test]
+fn a_slash_command_typed_while_a_turn_runs_acts_now_and_is_never_queued() -> Result<(), Unheard> {
+    // Catches a command reaching the model as the next turn's text because a turn was running as it was typed, and
+    // `/hibernate` ending the session a turn is running in.
+    let mut harness = program()?;
+    open_desk_chat(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    type_text(&mut harness, "first turn")?;
+    enter(&mut harness)?;
+    assert!(harness.state(desk)?.is_waiting());
+    let notices = |state: &Desk| -> Vec<String> {
+        state.thread.messages().iter().map(|message| message.text.source().chunks().collect()).collect()
+    };
+
+    type_text(&mut harness, "/deleted-projects")?;
+    enter(&mut harness)?;
+    let listed = harness.state(desk)?;
+    assert!(listed.queued_messages().is_empty());
+    assert!(notices(listed).iter().any(|said| said.contains("No soft-deleted projects")), "{:?}", notices(listed));
+
+    type_text(&mut harness, "/hibernate")?;
+    enter(&mut harness)?;
+    let held = harness.state(desk)?;
+    assert!(held.queued_messages().is_empty());
+    assert!(held.is_waiting(), "the turn goes on");
+    assert_eq!(held.state().draft(), "/hibernate");
+
+    Ok(())
+}
+
+#[test]
 fn per_note_markup_chips_hover_preview_and_individual_dismissal() -> Result<(), Unheard> {
     use aethereal_ui::ItemKey;
 

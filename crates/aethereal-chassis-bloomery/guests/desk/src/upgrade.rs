@@ -3,6 +3,7 @@
 
 use crate::Desk;
 use crate::items::{DrawerTab, QueuedMessage};
+use crate::outgoing::Markup;
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_stage::{HeadRef, ProjectId, StageBusCommand, StageId, StageUpgradeNotice, StageUpgradeState};
@@ -544,7 +545,7 @@ impl Desk {
             self.queued_messages.push(queued);
             return Ok(());
         }
-        self.dispatch_queued_message(queued, turn)
+        self.send(queued, Markup::Taken, turn)
     }
 }
 
