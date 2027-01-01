@@ -409,7 +409,14 @@ impl Server {
                 self.peering = Peering::Failed(error);
                 return;
             }
+            // `rustls` reads no more while it holds plaintext no one has taken.
+            self.take_plain();
         }
+        self.take_plain();
+    }
+
+    /// Takes the plaintext the session has opened, and notes how the client ended it, if it has.
+    fn take_plain(&mut self) {
         match self.session.reader().read_to_end(&mut self.plain) {
             Ok(_) => self.peering = Peering::Notified,
             Err(error) if error.kind() == ErrorKind::WouldBlock => {}
@@ -592,6 +599,38 @@ fn an_https_fetch_agrees_a_post_quantum_key_and_http_1_1_and_reads_its_response_
     };
     assert_eq!(status, 200);
     assert_eq!(harness.read(&body), Some(b"hello, quiet".as_slice()));
+
+    Ok(())
+}
+
+#[test]
+fn a_body_of_several_mebibytes_is_sent_and_answered_whole_over_https() -> Result<(), Unheard> {
+    // Catches a request larger than a TLS connection holds unsent refused as `Full` though the connection holds
+    // nothing, so the fetch fails however often it is tried; one whose ciphertext the TCP connection beneath refuses,
+    // so the connection resets; and records of it lost or out of order.
+    let authority = Authority::new("Aethereal Test Authority");
+    let roots = Roots::of("several-mebibytes", &authority);
+    let (listener, port) = listening();
+    let mut harness = host(&roots, TlsSettings::default(), HttpSettings::default())?;
+    let (client, mut server) = https(&mut harness, &listener, port, authority.serving("localhost", Dates::Current))?;
+    let payload: Vec<u8> = (0..5 << 20_u32).map(|index| u8::try_from(index % 251).unwrap_or(0)).collect();
+
+    let request = outgoing(&mut harness, Method::Post, "/push", &payload)?;
+    let fetching = harness.ask(client, &Fetch::new(request))?;
+    let head = request_head(&mut harness, &mut server);
+    assert!(head.ends_with(&format!("content-length: {}\r\n\r\n", payload.len())), "{head}");
+    run(&mut harness, &mut server, |_, server| server.plain.len() >= payload.len());
+    assert!(server.plain == payload, "every byte is read, in order: {} of {}", server.plain.len(), payload.len());
+
+    let mut response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", payload.len()).into_bytes();
+    response.extend_from_slice(&payload);
+    let mut sent = 0;
+    run(&mut harness, &mut server, |_, server| server.feed(&response, &mut sent) == Written::Took);
+    let fetched = harness.answer(fetching)?;
+    let Answered::Yes(Fetched::Whole(Reply { status: 200, body, .. })) = fetched else {
+        panic!("the response is read whole: {fetched:?}");
+    };
+    assert!(harness.read(&body) == Some(payload.as_slice()), "every byte is answered, in order");
 
     Ok(())
 }

@@ -131,6 +131,31 @@ fn a_write_after_a_finish_is_answered_finished_and_never_reaches_the_peer() -> R
     Ok(())
 }
 
+#[test]
+fn a_write_past_the_limit_is_taken_by_a_connection_that_holds_nothing_and_the_next_is_full() -> Result<(), Unheard> {
+    // Catches a write larger than the connection may hold answered `Full` though nothing is unsent, so its writer asks
+    // it again for ever; and a connection that, having taken one, takes every write behind it, so a peer that does not
+    // read fills its memory.
+    let mut pair = Pair::dial(TcpSettings::default())?;
+    let writing = pair.connection.protocol::<Writing>();
+    // Far more than the kernel holds of a socket whose peer is not reading.
+    let payload: Vec<u8> = (0..16 << 20_u32).map(|index| u8::try_from(index % 251).unwrap_or(0)).collect();
+
+    let large = vec![pair.harness.put(payload.clone())?];
+    let large = pair.harness.ask(writing, &Write { parts: large })?;
+    let small = vec![pair.harness.put(b"behind".to_vec())?];
+    let small = pair.harness.ask(writing, &Write { parts: small })?;
+
+    assert_eq!(pair.harness.answer(small)?, Answered::Yes(Wrote::Full));
+    pair.harness.tell(writing, &Finish)?;
+    let mut read = Vec::new();
+    assert!(pair.read_to_end(&mut read), "the peer reads the end once every byte is written");
+    assert!(read == payload, "every byte is written, in order: {} of {}", read.len(), payload.len());
+    assert_eq!(pair.harness.answer(large)?, Answered::Yes(Wrote::Sent));
+
+    Ok(())
+}
+
 /// How each stream `streamer` read has ended, the harness stepping the host until one has or the wait is spent.
 fn ended(harness: &mut Harness<Headless>, streamer: ActorRef<Streamer>) -> Result<Vec<HungUp>, Unheard> {
     harness.wait_until(|harness| {

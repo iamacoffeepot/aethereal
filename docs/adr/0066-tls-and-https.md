@@ -129,9 +129,10 @@ Once `Phase::Open`, `TlsDialed` owns its `Handle<TlsSession>` `Resource` directl
 
 - **In-turn symmetric record crypto:** Symmetric TLS record encrypt/decrypt (`AES-GCM` / `ChaCha20-Poly1305`) takes ~10–50 µs per 16 KiB record with zero syscalls and zero blocking, so `TlsDialed` runs it directly in its turn (`turn.open(&mut session)`), avoiding job-hop latency on streamed responses (such as SSE token chunks). Post-handshake TLS 1.3 messages (e.g., `NewSessionTicket`, `KeyUpdate`) are processed inline and any reply records flushed to `Dialed`.
 - **Credit-paced backpressure (ADR-0017):** `TlsDialed` takes ciphertext `Frame`s from `Dialed` with `part_held`, decrypts into its framing buffer while the consumer's `Reading` stream has credit, emits whole `Frame`s (`Chunks` or `LengthPrefixed`), and grants credit back to `Dialed` only when more ciphertext is needed to make progress. A slow HTTP reader stalls `TlsDialed`, which stalls `Dialed`, which closes the TCP window end-to-end.
-- **Bounded writes (`Writing` protocol):** On `Write { parts }`, `TlsDialed` checks `most_unsent_bytes` (answering `Wrote::Full` immediately if exceeded), encrypts into TLS records (applying `LengthPrefixed` prefix if configured), and forwards ciphertext `Write`s to `Dialed`, answering the caller `Wrote::Sent` once `Dialed` accepts them.
+- **Bounded writes (`Writing` protocol):** On `Write { parts }`, `TlsDialed` answers `Wrote::Full` immediately if the write would take what it holds unsent past `most_unsent_bytes`, unless it holds nothing, when it takes a write of any size, by the rule a TCP connection keeps (ADR-0033): a request larger than the limit is otherwise never sent. It queues what it takes as the caller's own blobs, uncopied (applying the `LengthPrefixed` prefix if configured), and answers each write `Wrote::Sent` once `Dialed` has written all of it.
+- **One piece of ciphertext at a time:** `TlsDialed` encrypts at most 256 KiB of what is queued in a turn, forwards it to `Dialed` as one `Write`, and encrypts the next piece only once `Dialed` answers that one `Sent`. So a body of many megabytes is never held a second time as ciphertext, no turn encrypts more than 16 records, and `Dialed`, holding nothing else, never answers `Full`, which no TLS stream could recover from. Replies to post-handshake messages wait in the session and go out ahead of the next piece.
 - **Half-close (`Finish`) and truncation protection:**
-  - `Finish` queues a TLS `close_notify` alert after all pending plaintext writes, flushes it to `Dialed`, and sends `Dialed::Finish` (closing the write half while keeping the read half open for the peer's response).
+  - `Finish` queues a TLS `close_notify` alert after all pending plaintext writes, sends it to `Dialed` with the last of them, and sends `Dialed::Finish` (closing the write half while keeping the read half open for the peer's response).
   - A peer that sends a valid TLS `close_notify` ends the consumer's `Reading` stream with `HungUp::Peer`.
   - A peer that closes TCP *without* sending `close_notify` is treated as a truncation error (`UnexpectedEof`) and ends `Reading` with `HungUp::Reset`, never `HungUp::Peer`.
 
@@ -173,7 +174,7 @@ pub struct TlsSettings {
     pub most_connections: u32,       // default: 128
     pub chunk_bytes: u32,            // default: 16384 (ciphertext chunk size read from Tcp)
     pub window: u32,                 // default: 8 (credit window granted to Tcp::Dialed)
-    pub most_unsent_bytes: u32,      // default: 262144 (256 KiB plaintext/ciphertext write cap)
+    pub most_unsent_bytes: u32,      // default: 262144 (256 KiB of plaintext held unsent; one write of any size when none is)
     pub most_handshake_bytes: u32,   // default: 65536 (64 KiB cap on peer handshake records)
     pub handshake_within_millis: u32, // default: 10000 (10 s handshake deadline)
 }

@@ -32,7 +32,8 @@ mod transport;
 
 pub use address::{HOST_NAME_BYTES, HostName, SocketAddress, SocketPath, Unaddressable};
 pub use connection::{
-    Accepted, Connection, ConnectionConfig, Dialed, Finish, Frame, HungUp, Read, Reading, Shut, Write, Writing, Wrote,
+    Accepted, Backlog, Connection, ConnectionConfig, Dialed, Finish, Frame, HungUp, Read, Reading, Shut, Write,
+    Writing, Wrote,
 };
 #[cfg(unix)]
 pub use dialer::UnixDialing;

@@ -17,7 +17,8 @@ pub struct TcpSettings {
     /// The most connections dialed out the root holds, and the most each listener holds of what it accepted.
     #[flag]
     pub most_connections: u32,
-    /// The most bytes a connection holds unsent, past which a write is answered `Full`.
+    /// The most bytes a connection holds unsent, past which a write is answered `Full`. One that holds nothing takes a
+    /// write of any size.
     #[flag]
     pub most_unsent_bytes: u32,
     /// How many threads dial.

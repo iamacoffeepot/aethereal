@@ -98,6 +98,38 @@ fn a_write_past_what_the_connection_holds_unsent_is_answered_full() -> Result<()
 }
 
 #[test]
+fn a_write_past_the_limit_is_sent_whole_by_a_connection_that_holds_nothing() -> Result<(), Unheard> {
+    // Catches a write larger than the connection may hold answered `Full` though nothing is unsent, so its writer asks
+    // it again for ever; a piece of it sealed twice, left out, or out of order; and `close_notify` sent once its first
+    // piece is, so the peer reads the rest as nothing.
+    let mut rig = Rig::scripted()?;
+    let (connection, wire, key) = rig.open(Framing::Chunks { most_bytes: 64 })?;
+    let writing = connection.protocol::<Writing>();
+    let most = usize::try_from(settings().most_unsent_bytes).unwrap_or(usize::MAX);
+    // A pattern no piece's or record's length divides.
+    let payload: Vec<u8> = (0..3 * most).map(|index| u8::try_from(index % 251).unwrap_or(0)).collect();
+
+    let (head, body) = payload.split_at(100);
+    let parts = vec![rig.harness.put(head.to_vec())?, rig.harness.put(body.to_vec())?];
+    let wrote = rig.harness.ask(writing, &Write { parts })?;
+    rig.harness.tell(writing, &Finish)?;
+
+    assert_eq!(rig.harness.answer(wrote)?, Answered::Yes(Wrote::Sent));
+    let mut records = rig.written(wire, key)?;
+    assert_eq!(records.pop(), Some(Record::CloseNotify));
+    let mut sent = Vec::new();
+    for record in records {
+        let Record::Data(bytes) = record else {
+            panic!("only application data is sent before the end: {record:?}");
+        };
+        sent.extend(bytes);
+    }
+    assert!(sent == payload, "every byte is sent, in order: {} of {}", sent.len(), payload.len());
+
+    Ok(())
+}
+
+#[test]
 fn a_finished_connection_sends_close_notify_and_reads_its_peers_reply_to_the_end() -> Result<(), Unheard> {
     // Catches a finish that shuts the TCP connection whole, so the peer's reply is lost; `close_notify` left unsent,
     // or sent before what was written; a write taken after the finish; and a connection that lingers once both sides

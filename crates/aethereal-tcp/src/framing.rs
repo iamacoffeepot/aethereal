@@ -33,8 +33,8 @@ pub enum Framed {
 }
 
 impl Framing {
-    /// The fewest unsent bytes a connection with this framing must hold so a single legal frame fits on an empty
-    /// connection: under `LengthPrefixed`, `most_bytes` plus its 4-byte length prefix.
+    /// The fewest bytes a connection with this framing holds unsent before it answers a write `Full`, however few its
+    /// settings allow: under `LengthPrefixed`, `most_bytes` plus its 4-byte length prefix.
     #[must_use]
     pub fn min_unsent_bytes(self) -> u64 {
         match self {

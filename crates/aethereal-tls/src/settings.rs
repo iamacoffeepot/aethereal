@@ -17,7 +17,8 @@ pub struct TlsSettings {
     /// The chunks of ciphertext a connection is granted ahead by `Tcp`.
     #[flag]
     pub window: u32,
-    /// The most bytes of writes a connection holds unsent, past which a write is answered `Full`.
+    /// The most bytes of writes a connection holds unsent, past which a write is answered `Full`. One that holds
+    /// nothing takes a write of any size.
     #[flag]
     pub most_unsent_bytes: u32,
     /// The most bytes of ciphertext a peer may send before the handshake finishes, past which it fails `TooLarge`.

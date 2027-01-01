@@ -101,6 +101,26 @@ pub enum Wrote {
     Finished,
 }
 
+/// What a connection holds unsent as a write comes, by which it takes the write or answers it [`Full`](Wrote::Full):
+/// the one rule of every actor that serves [`Writing`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Backlog {
+    /// The bytes it holds unsent.
+    pub bytes: u64,
+    /// The most it holds.
+    pub most_bytes: u64,
+}
+
+impl Backlog {
+    /// Whether a write of `length` bytes more is taken: one that keeps to the most, or one of any size when nothing is
+    /// held. A write refused is asked again once what is held is sent, so one refused when nothing is would never be
+    /// taken; and its writer holds its bytes already, so taking it holds no copy of them.
+    #[must_use]
+    pub const fn takes(self, length: u64) -> bool {
+        self.bytes == 0 || self.bytes.saturating_add(length) <= self.most_bytes
+    }
+}
+
 /// Asks a connection to hang up, or a listener to stop listening.
 #[derive(Debug, Plain)]
 #[kind(name = "aether.tcp.shut")]
@@ -239,7 +259,7 @@ impl Connection {
             read: Vec::new(),
             unsent: Vec::new(),
             written: 0,
-            // A length-prefixed connection always holds at least one maximum legal frame plus its 4-byte prefix.
+            // A length-prefixed connection holds at least one maximum legal frame plus its 4-byte prefix.
             most_unsent_bytes: u64::from(config.most_unsent_bytes).max(config.framing.min_unsent_bytes()),
             told_unsent: 0,
             write_half: WriteHalf::Open,
@@ -309,9 +329,8 @@ impl Connection {
         self.hang_up(turn, HungUp::Shut)
     }
 
-    /// Takes `write` to send, and writes what the socket takes of it now; or answers `Full` when it would put the
-    /// connection past what it holds unsent, `Finished` once it was asked to finish, and `HungUp` once its socket
-    /// failed a write.
+    /// Takes `write` to send, and writes what the socket takes of it now; or answers `Full` when bytes held unsent
+    /// leave no room for it, `Finished` once it was asked to finish, and `HungUp` once its socket failed a write.
     pub fn write<A: Receives<Answer<Readied, Interest>>>(
         &mut self,
         turn: &mut Turn<'_, A>,
@@ -325,8 +344,8 @@ impl Connection {
         let parts_length: usize = write.parts.iter().map(|part| turn.read(part).len()).sum();
         let prefix = self.framing.prefix(parts_length);
         let length = (prefix.len() + parts_length) as u64;
-        let fits = self.waiting() + length <= self.most_unsent_bytes;
-        if !fits {
+        let backlog = Backlog { bytes: self.waiting(), most_bytes: self.most_unsent_bytes };
+        if !backlog.takes(length) {
             return Ok(Reply::Now(Wrote::Full));
         }
         let (held, later) = turn.hold();
