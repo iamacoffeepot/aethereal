@@ -11,8 +11,8 @@ use std::path::{Component, Path, PathBuf};
 use std::str;
 
 /// Discovers every local file and source directory that affects the `wasm32` build of the crate at `manifest_dir`:
-/// each reachable crate's `Cargo.toml` and `src/` directory (when present), plus any enclosing workspace `Cargo.toml`
-/// consulted via `workspace = true`.
+/// each reachable crate's `Cargo.toml`, `build.rs` (when present), and `src/` directory (when present), plus any
+/// enclosing workspace `Cargo.toml` consulted via `workspace = true`.
 ///
 /// Returned paths are canonicalized (or normalized if absent), deduplicated, and sorted deterministically.
 #[must_use]
@@ -77,6 +77,11 @@ pub fn collect_transitive_watch_paths(manifest_dir: &Path) -> Vec<PathBuf> {
     let mut watched: BTreeSet<PathBuf> = BTreeSet::new();
     for dir in states.keys() {
         watched.insert(dir.join("Cargo.toml"));
+        let build_script = dir.join("build.rs");
+        if build_script.is_file() {
+            watched.insert(build_script);
+        }
+
         let src = dir.join("src");
         if src.exists() {
             collect_source_tree(&src, &mut watched);
@@ -296,7 +301,7 @@ fn resolve_dep(
 }
 
 #[allow(clippy::disallowed_methods, reason = "build script helper canonicalizes local dependency paths")]
-fn canonicalize_or_normalize(path: &Path) -> PathBuf {
+pub fn canonicalize_or_normalize(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| normalize_path(path))
 }
 
@@ -334,7 +339,7 @@ fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
-fn relative_path(base: &Path, target: &Path) -> Option<PathBuf> {
+pub fn relative_path(base: &Path, target: &Path) -> Option<PathBuf> {
     let base_parts: Vec<Component<'_>> = base.components().collect();
     let target_parts: Vec<Component<'_>> = target.components().collect();
     if base_parts.first() != target_parts.first() {
@@ -1014,5 +1019,36 @@ guest = []
         assert!(watched.contains(&ws.path("crates/aethereal-actor/src")));
         assert!(watched.contains(&ws.path("crates/aethereal-actor/src/records.rs")));
         assert!(watched.contains(&ws.path("crates/aethereal-actor/src/turn/mod.rs")));
+    }
+
+    #[test]
+    fn watches_transitive_build_rs_files_when_present() {
+        // Catches edits to a transitive local dependency's `build.rs` failing to invalidate Cargo or the wasm cache.
+        let ws = TempWorkspace::new("transitive-build-rs");
+        ws.write(
+            "crates/guest/Cargo.toml",
+            r#"
+[package]
+name = "guest"
+version = "0.1.0"
+
+[dependencies]
+with_build = { path = "../with_build" }
+without_build = { path = "../without_build" }
+"#,
+        );
+        ws.write("crates/guest/build.rs", "fn main() {}\n");
+        ws.write("crates/guest/src/lib.rs", "");
+        ws.write("crates/with_build/Cargo.toml", "[package]\nname = \"with_build\"\nversion = \"0.1.0\"\n");
+        ws.write("crates/with_build/build.rs", "fn main() {}\n");
+        ws.write("crates/with_build/src/lib.rs", "");
+        ws.write("crates/without_build/Cargo.toml", "[package]\nname = \"without_build\"\nversion = \"0.1.0\"\n");
+        ws.write("crates/without_build/src/lib.rs", "");
+
+        let watched = collect_transitive_watch_paths(&ws.0.join("crates/guest"));
+
+        assert!(watched.contains(&ws.path("crates/guest/build.rs")));
+        assert!(watched.contains(&ws.path("crates/with_build/build.rs")));
+        assert!(!watched.contains(&ws.path("crates/without_build/build.rs")));
     }
 }

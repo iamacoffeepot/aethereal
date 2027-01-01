@@ -8,6 +8,7 @@ description = "Build-script helper that compiles bundled WebAssembly guest modul
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 aethereal-actor = { path = "../aethereal-actor" }
+blake3.workspace = true
 
 [lints]
 workspace = true

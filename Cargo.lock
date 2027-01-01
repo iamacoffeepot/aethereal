@@ -734,6 +734,7 @@ name = "aethereal-guest-build"
 version = "0.1.0"
 dependencies = [
  "aethereal-actor",
+ "blake3",
 ]
 
 [[package]]
