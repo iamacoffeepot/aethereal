@@ -154,6 +154,9 @@ pub const WASI_FUEL: u64 = 0;
 /// The trusted ACP agent profile Bloomery registers by default (`agy acp`, ADR-0070).
 pub const DEFAULT_ACP_PROFILE: &str = "agy";
 
+/// The trusted Claude Code CLI profile Bloomery registers alongside [`DEFAULT_ACP_PROFILE`] (`claude`, ADR-0070).
+pub const CLAUDE_ACP_PROFILE: &str = "claude";
+
 /// The settings of the embedded roots whose defaults Bloomery sets: where the journal and the view snapshots are kept,
 /// how deep a reaction chain loops, the default ACP agent profile and loopback MCP tool stack, the Sabi build's WASI
 /// root, driver, and seed, and the one directory every executor of WebAssembly keeps what it compiled in.
@@ -168,7 +171,7 @@ pub struct RuntimeSettings {
     /// The program driver's settings: its executor keeps the program modules it compiled in
     /// [`cache_dir`](Self::cache_dir), unless `--driver.cache-dir` names another directory, or none with `""`.
     pub driver: DriverSettings,
-    /// The ACP capability's settings, preloaded with the trusted [`DEFAULT_ACP_PROFILE`] (`agy`).
+    /// The ACP capability's settings, preloaded with the trusted [`DEFAULT_ACP_PROFILE`] (`agy`) and [`CLAUDE_ACP_PROFILE`] (`claude`).
     pub acp: AcpSettings,
     /// The peer ACP session driver's settings: its absolute working directory and permission policy.
     pub acp_sessions: AcpSessionsSettings,
@@ -249,8 +252,10 @@ impl RuntimeSettings {
     /// The settings that keep the journal at `journal`, the view snapshots at `snapshots`, and ACP sessions in
     /// `working_dir`.
     fn kept_at(journal: String, snapshots: String, working_dir: Str) -> Self {
-        let profile =
-            AgentProfileName::parse(Str::copy_str(DEFAULT_ACP_PROFILE)).expect("default ACP profile name is valid");
+        let agy_profile =
+            AgentProfileName::parse(Str::from_static(DEFAULT_ACP_PROFILE)).expect("default ACP profile name is valid");
+        let claude_profile =
+            AgentProfileName::parse(Str::from_static(CLAUDE_ACP_PROFILE)).expect("Claude ACP profile name is valid");
         let cache_dir = wasm_cache_dir();
 
         Self {
@@ -266,7 +271,9 @@ impl RuntimeSettings {
                 ..ReactorSettings::default()
             },
             driver: DriverSettings { cache_dir: cache_dir.clone(), ..DriverSettings::default() },
-            acp: AcpSettings::default().with_profile(profile, bloomery_agy_profile()),
+            acp: AcpSettings::default()
+                .with_profile(agy_profile, bloomery_agy_profile())
+                .with_profile(claude_profile, bloomery_claude_profile()),
             acp_sessions: AcpSessionsSettings {
                 working_dir,
                 idle_hibernation: IdleHibernation::AfterSeconds(300),
@@ -322,6 +329,12 @@ pub fn bloomery_agy_profile() -> AgentProfile {
     profile.args.push(text!("--agent"));
     profile.args.push(Str::from_static(BLOOMERY_ACP_AGENT));
     profile
+}
+
+/// Default `claude` ACP profile configured for Bloomery's MCP-only `stream-json` backend (`--tools ""`).
+#[must_use]
+pub fn bloomery_claude_profile() -> AgentProfile {
+    AgentProfile::claude(None)
 }
 
 /// Resolves a bare-name ACP agent command (`agy`, `claude`, `codex`, ...) by checking `PATH` first and falling back

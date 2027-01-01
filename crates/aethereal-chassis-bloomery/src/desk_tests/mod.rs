@@ -3502,3 +3502,42 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
 
     Ok(())
 }
+
+#[test]
+fn provider_picker_and_create_chips_format_antigravity_and_claude_cleanly() -> Result<(), Unheard> {
+    // Catches Desk failing to format the default Studio `["agy", "claude"]` profiles as `"Antigravity"` and
+    // `"Claude"` across the composer provider picker, `+` creation popover chips, and Settings -> Agents TTL rows.
+    use aethereal_bloomery_stage::{StageBus, StageQueueSync};
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    run(&mut harness, 3);
+
+    harness.tell(
+        bus,
+        &StageQueueSync {
+            available_profiles: vec![Str::from_static("agy"), Str::from_static("claude")],
+            ..Default::default()
+        },
+    )?;
+    run(&mut harness, 3);
+
+    let state = harness.state(desk)?;
+    let picker_items = state.profile_picker_items();
+    let picker: Vec<(&str, &str)> =
+        picker_items.iter().map(|item| (item.label.as_str(), item.subtitle.as_str())).collect();
+    assert_eq!(picker, vec![("Antigravity", "Google"), ("Claude", "Anthropic")]);
+
+    let chip_items = state.project_create_provider_chips();
+    let chips: Vec<&str> = chip_items.iter().map(|chip| chip.label.as_str()).collect();
+    assert_eq!(chips, vec!["Antigravity", "Claude"]);
+
+    let ttl_labels: Vec<Str> = state.settings_model_ttl_items().into_iter().map(|item| item.target_label).collect();
+    assert!(
+        ttl_labels.iter().any(|label| label.as_str().starts_with("Claude · ")),
+        "expected friendly Claude label in Settings -> Agents TTL rules: {ttl_labels:?}"
+    );
+
+    Ok(())
+}
