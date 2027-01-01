@@ -10,7 +10,7 @@ use crate::icons::Icon;
 use crate::palette::{Ink, Palette, Surface};
 use crate::styles::{RADIUS_PANEL_PIXELS, Spacing, body, body_small, gap, popover_surface, surfaced};
 use aethereal_ui::prelude::*;
-use aethereal_ui::widgets::PictureFit;
+use aethereal_ui::widgets::{Flow, PictureFit};
 
 /// Icon size inside an [`InlineAlert`], in logical pixels.
 const ALERT_ICON_PIXELS: f32 = 16.0;
@@ -65,11 +65,13 @@ impl AlertTone {
 aethereal_ui::style! {
     alert_surface(p: &Palette, tone: AlertTone): surfaced(p, Surface::Raised, tone.accent()) {
         width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
         radius: RADIUS_PANEL_PIXELS,
         padding: Spacing::pad_xy(Spacing::Md, Spacing::Sm),
         gap: Spacing::Sm.gap_columns(),
         align_items: Alignment::Center,
         shrink: 0.0,
+        overflow: Overflow::Clip,
     }
     alert_icon(p: &Palette, tone: AlertTone) {
         width: Length::Pixels(ALERT_ICON_PIXELS),
@@ -79,8 +81,18 @@ aethereal_ui::style! {
     }
     alert_copy {
         grow: 1.0,
+        min_width: Length::Pixels(0.0),
         gap: gap(0.0, 2.0),
-        align_items: Alignment::Start,
+        align_items: Alignment::Stretch,
+        overflow: Overflow::Clip,
+    }
+    alert_title(p: &Palette): body(p, Ink::Text) {
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::BreakWord,
+    }
+    alert_detail(p: &Palette): body_small(p, Ink::Dim) {
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::BreakWord,
     }
     hover_card_anchor {
         min_width: Length::Pixels(HOVER_ANCHOR_MIN_PIXELS),
@@ -116,8 +128,8 @@ aethereal_ui::widget! {
     Row { style: alert_surface(&palette, tone),
         Svg { .., style: alert_icon(&palette, tone), source: tone.icon().source(), fit: PictureFit::Contain }
         Column { style: alert_copy,
-            Text { style: body(&palette, Ink::Text), text: title }
-            Text { show: !detail.is_empty(), style: body_small(&palette, Ink::Dim), text: detail }
+            Text { style: alert_title(&palette), text: title }
+            Text { show: !detail.is_empty(), style: alert_detail(&palette), text: detail }
         }
         IconButton {
             show: dismissible,

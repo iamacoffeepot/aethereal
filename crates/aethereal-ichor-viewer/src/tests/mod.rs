@@ -2,4 +2,5 @@
 
 mod booth;
 mod canvas;
+mod notice;
 mod offscreen;

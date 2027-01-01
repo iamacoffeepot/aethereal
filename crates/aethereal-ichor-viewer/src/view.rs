@@ -12,7 +12,9 @@ use aethereal_lattice::controls::{
 };
 use aethereal_lattice::palette::{Ink, Palette, Surface};
 use aethereal_lattice::styles::{RADIUS_CONTROL_PIXELS, Spacing, body_small, mono_small, row_wrap, surfaced};
+use aethereal_render::text::Align;
 use aethereal_ui::prelude::*;
+use aethereal_ui::widgets::Flow;
 
 /// The moods offered, in their order, each with its name.
 const MOODS: [(StorybookMood, &str); 4] = [
@@ -26,7 +28,7 @@ const MOODS: [(StorybookMood, &str); 4] = [
 const NO_SEGMENT: u32 = u32::MAX;
 
 /// Widest a status notice over the canvas grows before wrapping, in logical pixels.
-const MOST_NOTICE_WIDTH_PIXELS: f32 = 360.0;
+pub(crate) const MOST_NOTICE_WIDTH_PIXELS: f32 = 360.0;
 
 /// Severity of a viewport status notice, which picks its quiet hairline outline and title ink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,23 +94,38 @@ aethereal_ui::style! {
         width: fill,
         grow: 1.0,
         basis: px(0.0),
+        min_width: px(0.0),
         min_height: px(0.0),
     }
     canvas(p: &Palette) {
         width: fill,
         height: fill,
+        min_width: px(0.0),
+        min_height: px(0.0),
         colour: p.ink(Ink::Divider),
     }
     notice_card(p: &Palette, tone: NoticeTone): surfaced(p, Surface::Raised, tone.border()) {
         align_self: SelfAlign::Own(Alignment::Center),
         justify_self: SelfAlign::Own(Alignment::Center),
-        align_items: Alignment::Center,
+        align_items: Alignment::Stretch,
+        margin: Edges::all(Length::Pixels(Spacing::Sm.pixels())),
         padding: Spacing::pad_xy(Spacing::Md, Spacing::Sm),
         gap: Spacing::Xs.gap_rows(),
         radius: RADIUS_CONTROL_PIXELS,
+        min_width: px(0.0),
         max_width: px(MOST_NOTICE_WIDTH_PIXELS),
+        overflow: Overflow::Clip,
     }
-    notice_title(p: &Palette, tone: NoticeTone): mono_small(p, tone.title_ink()) {}
+    notice_title(p: &Palette, tone: NoticeTone): mono_small(p, tone.title_ink()) {
+        min_width: px(0.0),
+        text_align: Align::Centre,
+        text_flow: Flow::BreakWord,
+    }
+    notice_detail(p: &Palette): body_small(p, Ink::Dim) {
+        min_width: px(0.0),
+        text_align: Align::Centre,
+        text_flow: Flow::BreakWord,
+    }
     play_slot { width: px(56.0), shrink: 0.0 }
     number_slot { width: px(130.0), shrink: 0.0 }
 }
@@ -127,7 +144,7 @@ aethereal_ui::part! { Viewport, (palette: Palette) -> StageCommand,
             StageCanvas { style: canvas(&palette), texture: self.state.texture(), steer => self.steer() }
             Column { show: self.has_notice(), style: notice_card(&palette, self.notice_tone()),
                 Text { style: notice_title(&palette, self.notice_tone()), text: self.notice_title() }
-                Text { show: self.has_notice_detail(), style: body_small(&palette, Ink::Dim), text: self.notice_detail() }
+                Text { show: self.has_notice_detail(), style: notice_detail(&palette), text: self.notice_detail() }
             }
         }
         Row { style: bar(&palette),

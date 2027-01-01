@@ -23,7 +23,7 @@ mod tests;
 pub use kept::Layouts;
 
 use crate::fonts::{Asker, Measuring};
-use crate::style::{Edges, Parent, flow};
+use crate::style::{Edges, Length, Parent, flow};
 use crate::tree::Flat;
 use crate::widget::{Arrange, Axis, Offer, Offered, anchor};
 use aethereal_math::{Rect2, Vec2};
@@ -279,7 +279,11 @@ impl LayoutPartialTree for Tree<'_, '_> {
         compute_cached_layout(self, node, inputs, |tree, node, inputs| {
             let arrange = tree.node(node).arrange;
             let mut output = match arrange {
-                Arrange::Flex(_) | Arrange::Scroll(_) => compute_flexbox_layout(tree, node, inputs),
+                Arrange::Flex(_) => {
+                    let bounded = bound_available(inputs, tree.node(node));
+                    compute_flexbox_layout(tree, node, bounded)
+                }
+                Arrange::Scroll(_) => compute_flexbox_layout(tree, node, inputs),
                 Arrange::Grid | Arrange::Stack | Arrange::Popup(_) => compute_grid_layout(tree, node, inputs),
                 Arrange::Leaf => {
                     let Tree { nodes, measuring } = tree;
@@ -296,6 +300,47 @@ impl LayoutPartialTree for Tree<'_, '_> {
 
             output
         })
+    }
+}
+
+/// Clamps `inputs.available_space` to a flex container's own `max_width` and `max_height` (respecting `min_width` /
+/// `min_height` precedence), so an auto-sized container with `max_width` wraps its children and sizes its height
+/// against that bound instead of its wider parent.
+fn bound_available(inputs: LayoutInput, laying: &Laying<'_>) -> LayoutInput {
+    let style = laying.flat.node.style();
+    let scale = laying.converting.scale;
+    let available_space = Size {
+        width: clamp_available(
+            inputs.available_space.width,
+            resolved_length(style.min_width, inputs.parent_size.width, scale),
+            resolved_length(style.max_width, inputs.parent_size.width, scale),
+        ),
+        height: clamp_available(
+            inputs.available_space.height,
+            resolved_length(style.min_height, inputs.parent_size.height, scale),
+            resolved_length(style.max_height, inputs.parent_size.height, scale),
+        ),
+    };
+
+    LayoutInput { available_space, ..inputs }
+}
+
+fn resolved_length(length: Length, parent: Option<f32>, scale: f32) -> Option<f32> {
+    match length {
+        Length::Auto => None,
+        Length::Pixels(pixels) => Some(pixels * scale),
+        Length::Share(share) => parent.map(|parent| parent * share),
+    }
+}
+
+fn clamp_available(available: AvailableSpace, min_bound: Option<f32>, max_bound: Option<f32>) -> AvailableSpace {
+    let Some(max_bound) = max_bound else {
+        return available;
+    };
+    let limit = min_bound.map_or(max_bound, |min_bound| max_bound.max(min_bound));
+    match available {
+        AvailableSpace::Definite(extent) => AvailableSpace::Definite(extent.min(limit)),
+        AvailableSpace::MinContent | AvailableSpace::MaxContent => available,
     }
 }
 
