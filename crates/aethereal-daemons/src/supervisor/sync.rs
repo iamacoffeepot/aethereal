@@ -4,14 +4,13 @@
 use super::encode::{PreparedLaunch, is_eligible_singleton_daemon, prepare_launch, singleton_daemon_deps};
 use super::graph::plan_startup_waves;
 use super::lifecycle::daemon_path;
-use crate::root::{Daemons, WaveTick};
-use crate::state::{ActiveOp, AfterCascadeStop, PendingSyncPublish, StartWithDepsOp, SyncPublishOp};
+use crate::root::Daemons;
+use crate::state::{PendingSyncPublish, Starter};
 use crate::{
     ConfigureDaemon, DaemonConfigured, DaemonEvent, DaemonId, DaemonSpec, DaemonState, StartRefused, StartResult,
-    StopMode,
 };
 use aethereal_actor::{Fault, Guard, Held, Reply, Turn};
-use aethereal_data::{ActorPath, KindName, Str, text};
+use aethereal_data::{KindName, text};
 use aethereal_library::{PublishSynced, SyncPublish};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -146,7 +145,6 @@ impl Daemons {
 
         let mut specs: Vec<DaemonSpec> = Vec::with_capacity(start_kinds.len());
         let mut ids: Vec<DaemonId> = Vec::with_capacity(start_kinds.len());
-        let mut prepared_slots: Vec<Option<PreparedLaunch>> = Vec::with_capacity(start_kinds.len());
         let mut graph_nodes: Vec<(DaemonId, Vec<DaemonId>)> = Vec::with_capacity(start_kinds.len());
 
         for kind in start_kinds {
@@ -160,9 +158,8 @@ impl Daemons {
             };
             let deps: Vec<DaemonId> = prepared.singleton_deps.iter().cloned().map(DaemonId::singleton).collect();
             ids.push(prepared.id.clone());
-            graph_nodes.push((prepared.id.clone(), deps));
+            graph_nodes.push((prepared.id, deps));
             specs.push(spec);
-            prepared_slots.push(Some(prepared));
         }
 
         let waves = match plan_startup_waves(&graph_nodes) {
@@ -175,152 +172,8 @@ impl Daemons {
         };
 
         self.sync_in_flight = true;
-        let mut wave_zero_started: Vec<DaemonId> = Vec::new();
-        if let Some(wave_zero) = waves.first() {
-            for &index in wave_zero {
-                let Some(prepared) = prepared_slots[index].take() else {
-                    continue;
-                };
-                match self.spawn_prepared(specs[index].clone(), prepared, turn) {
-                    Ok(_) => wave_zero_started.push(ids[index].clone()),
-                    Err(reason) => {
-                        let started_waves = if wave_zero_started.is_empty() {
-                            Vec::new()
-                        } else {
-                            alloc::vec![wave_zero_started]
-                        };
-                        let failed_kind = ids[index].kind.clone();
-                        return self.fail_sync_publish(held, started_waves, failed_kind, text!("{reason:?}"), turn);
-                    }
-                }
-            }
-        }
 
-        let wave_slots: Vec<Vec<u32>> = waves
-            .into_iter()
-            .map(|wave| wave.into_iter().map(|index| u32::try_from(index).unwrap_or(u32::MAX)).collect())
-            .collect();
-        let op_id = self.take_op_id();
-        self.ops.insert(
-            op_id,
-            ActiveOp::SyncPublish(SyncPublishOp {
-                number,
-                held,
-                specs,
-                ids,
-                waves: wave_slots,
-                next_wave: 1,
-                started_waves: alloc::vec![wave_zero_started],
-            }),
-        );
-        turn.to(turn.me()).send(&WaveTick { op_id })?;
-
-        Ok(())
-    }
-
-    /// Advances an active [`SyncPublishOp`] wave-by-wave and confirms post-final-wave liveness before answering
-    /// `PublishSynced::Ready`.
-    pub(crate) fn advance_sync_publish<G: Guard<Self>>(
-        &mut self,
-        op_id: u64,
-        mut sync: SyncPublishOp,
-        turn: &mut Turn<'_, Self, G>,
-    ) -> Result<(), Fault> {
-        for started_id in sync.started_waves.iter().flatten() {
-            if !self.is_running(started_id) {
-                let failed_kind = started_id.kind.clone();
-                return self.fail_sync_publish(
-                    sync.held,
-                    sync.started_waves,
-                    failed_kind,
-                    text!("daemon exited during publish startup"),
-                    turn,
-                );
-            }
-        }
-
-        let wave_index = sync.next_wave as usize;
-        if let Some(wave) = sync.waves.get(wave_index).cloned() {
-            let mut wave_started = Vec::with_capacity(wave.len());
-            for slot in wave {
-                let index = slot as usize;
-                let spec = sync.specs[index].clone();
-                let prepared = match prepare_launch(&spec, turn) {
-                    Ok(prepared) => prepared,
-                    Err(reason) => {
-                        if !wave_started.is_empty() {
-                            sync.started_waves.push(wave_started);
-                        }
-                        let failed_kind = sync.ids[index].kind.clone();
-                        return self.fail_sync_publish(
-                            sync.held,
-                            sync.started_waves,
-                            failed_kind,
-                            text!("{reason:?}"),
-                            turn,
-                        );
-                    }
-                };
-                match self.spawn_prepared(spec, prepared, turn) {
-                    Ok(_) => wave_started.push(sync.ids[index].clone()),
-                    Err(reason) => {
-                        if !wave_started.is_empty() {
-                            sync.started_waves.push(wave_started);
-                        }
-                        let failed_kind = sync.ids[index].kind.clone();
-                        return self.fail_sync_publish(
-                            sync.held,
-                            sync.started_waves,
-                            failed_kind,
-                            text!("{reason:?}"),
-                            turn,
-                        );
-                    }
-                }
-            }
-            sync.started_waves.push(wave_started);
-            sync.next_wave += 1;
-            self.ops.insert(op_id, ActiveOp::SyncPublish(sync));
-            turn.to(turn.me()).send(&WaveTick { op_id })?;
-            return Ok(());
-        }
-
-        // All waves have spawned and survived the post-final-wave confirmation step, so every daemon is live and
-        // folded into `Table`.
-        self.sync_in_flight = false;
-        self.emit_event(&DaemonEvent::PublishSynced { number: sync.number }, turn)?;
-        turn.answer(sync.held, &PublishSynced::Ready)?;
-        self.drain_pending_syncs(turn)
-    }
-
-    /// Rolls back every partial daemon started in a failed [`SyncPublishOp`] in reverse wave order before answering
-    /// `PublishSynced::Failed`.
-    fn fail_sync_publish<G: Guard<Self>>(
-        &mut self,
-        held: Held<PublishSynced>,
-        mut started_waves: Vec<Vec<DaemonId>>,
-        kind: KindName,
-        why: Str,
-        turn: &mut Turn<'_, Self, G>,
-    ) -> Result<(), Fault> {
-        started_waves.reverse();
-        let levels: Vec<Vec<DaemonId>> = started_waves
-            .into_iter()
-            .map(|wave| wave.into_iter().filter(|id| self.daemons.contains_key(&daemon_path(id))).collect::<Vec<_>>())
-            .filter(|wave| !wave.is_empty())
-            .collect();
-        if levels.is_empty() {
-            self.sync_in_flight = false;
-            turn.answer(held, &PublishSynced::Failed { kind, why })?;
-            return self.drain_pending_syncs(turn);
-        }
-
-        self.begin_cascade_stop(
-            levels,
-            StopMode::Force,
-            AfterCascadeStop::RollbackSyncPublish { held, kind, why },
-            turn,
-        )
+        self.begin_start(Starter::Publish { held, number }, specs, ids, waves, turn)
     }
 
     /// Starts `spec` alongside all of its missing transitive singleton `parent = Daemons` dependencies in topological
@@ -366,23 +219,20 @@ impl Daemons {
         let total = dep_entries.len().saturating_add(1);
         let mut specs: Vec<DaemonSpec> = Vec::with_capacity(total);
         let mut ids: Vec<DaemonId> = Vec::with_capacity(total);
-        let mut prepared_slots: Vec<Option<PreparedLaunch>> = Vec::with_capacity(total);
         let mut graph_nodes: Vec<(DaemonId, Vec<DaemonId>)> = Vec::with_capacity(total);
 
         for (_, (dep_spec, dep_prepared)) in dep_entries {
             let deps: Vec<DaemonId> = dep_prepared.singleton_deps.iter().cloned().map(DaemonId::singleton).collect();
             ids.push(dep_prepared.id.clone());
-            graph_nodes.push((dep_prepared.id.clone(), deps));
+            graph_nodes.push((dep_prepared.id, deps));
             specs.push(dep_spec);
-            prepared_slots.push(Some(dep_prepared));
         }
 
-        let target_index = u32::try_from(specs.len()).unwrap_or(u32::MAX);
+        let target = u32::try_from(specs.len()).unwrap_or(u32::MAX);
         let target_deps: Vec<DaemonId> = prepared.singleton_deps.iter().cloned().map(DaemonId::singleton).collect();
         ids.push(prepared.id.clone());
-        graph_nodes.push((prepared.id.clone(), target_deps));
+        graph_nodes.push((prepared.id, target_deps));
         specs.push(spec);
-        prepared_slots.push(Some(prepared));
 
         let waves = match plan_startup_waves(&graph_nodes) {
             Ok(waves) => waves,
@@ -392,124 +242,9 @@ impl Daemons {
             }
         };
 
-        let mut started_paths: BTreeMap<u32, ActorPath> = BTreeMap::new();
-        if let Some(wave_zero) = waves.first() {
-            for &index in wave_zero {
-                let Some(slot_prepared) = prepared_slots[index].take() else {
-                    continue;
-                };
-                match self.spawn_prepared(specs[index].clone(), slot_prepared, turn) {
-                    Ok(path) => {
-                        let slot = u32::try_from(index).unwrap_or(u32::MAX);
-                        started_paths.insert(slot, path);
-                    }
-                    Err(reason) => return Ok(Reply::Now(StartResult::Refused(reason))),
-                }
-            }
-        }
-
-        if waves.len() <= 1 {
-            return match started_paths.remove(&target_index) {
-                Some(path) => Ok(Reply::Now(StartResult::Started { path })),
-                None => Ok(Reply::Now(StartResult::Refused(StartRefused::SpawnRefused(text!(
-                    "target daemon did not start"
-                ))))),
-            };
-        }
-
         let (held, later) = turn.hold();
-        let wave_slots: Vec<Vec<u32>> = waves
-            .into_iter()
-            .map(|wave| wave.into_iter().map(|index| u32::try_from(index).unwrap_or(u32::MAX)).collect())
-            .collect();
-        let op_id = self.take_op_id();
-        self.ops.insert(
-            op_id,
-            ActiveOp::StartWithDeps(StartWithDepsOp {
-                target_index,
-                held,
-                specs,
-                ids,
-                waves: wave_slots,
-                next_wave: 1,
-                started_paths,
-            }),
-        );
-        turn.to(turn.me()).send(&WaveTick { op_id })?;
+        self.begin_start(Starter::Daemon { held, target }, specs, ids, waves, turn)?;
 
         Ok(Reply::Later(later))
-    }
-
-    /// Advances an active [`StartWithDepsOp`] one wave per step until the requested target daemon spawns.
-    pub(crate) fn advance_start_with_deps<G: Guard<Self>>(
-        &mut self,
-        op_id: u64,
-        mut op: StartWithDepsOp,
-        turn: &mut Turn<'_, Self, G>,
-    ) -> Result<(), Fault> {
-        let wave_index = op.next_wave as usize;
-        let Some(wave) = op.waves.get(wave_index).cloned() else {
-            return match op.started_paths.remove(&op.target_index) {
-                Some(path) => {
-                    turn.answer(op.held, &StartResult::Started { path })?;
-                    Ok(())
-                }
-                None => {
-                    turn.answer(
-                        op.held,
-                        &StartResult::Refused(StartRefused::SpawnRefused(text!("target daemon did not start"))),
-                    )?;
-                    Ok(())
-                }
-            };
-        };
-
-        for &index in op.started_paths.keys() {
-            let prev_id = &op.ids[index as usize];
-            if !self.is_running(prev_id) {
-                turn.answer(
-                    op.held,
-                    &StartResult::Refused(StartRefused::BeginFailed(text!(
-                        "dependency daemon exited before dependent wave began"
-                    ))),
-                )?;
-                return Ok(());
-            }
-        }
-
-        for slot in wave {
-            let index = slot as usize;
-            let spec = op.specs[index].clone();
-            let prepared = match prepare_launch(&spec, turn) {
-                Ok(prepared) => prepared,
-                Err(reason) => {
-                    turn.answer(op.held, &StartResult::Refused(reason))?;
-                    return Ok(());
-                }
-            };
-            match self.spawn_prepared(spec, prepared, turn) {
-                Ok(path) => {
-                    op.started_paths.insert(slot, path);
-                }
-                Err(reason) => {
-                    turn.answer(op.held, &StartResult::Refused(reason))?;
-                    return Ok(());
-                }
-            }
-        }
-
-        op.next_wave += 1;
-        if (op.next_wave as usize) < op.waves.len() {
-            self.ops.insert(op_id, ActiveOp::StartWithDeps(op));
-            turn.to(turn.me()).send(&WaveTick { op_id })?;
-        } else {
-            let reply = match op.started_paths.remove(&op.target_index) {
-                Some(path) => StartResult::Started { path },
-                None => StartResult::Refused(StartRefused::SpawnRefused(text!("target daemon did not start"))),
-            };
-            turn.answer(op.held, &reply)?;
-        }
-
-        Ok(())
     }
 }
