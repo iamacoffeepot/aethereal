@@ -348,13 +348,13 @@ fn bloomery_with_its_optional_link_runs_with_no_hub_token_and_stops_when_asked()
 pub mod booting {
     use super::engine;
     use crate::runtime::{
-        ACTIVE_REACTORS, Boot, BootSettings, MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion, SabiSeed, SourceTools,
-        Stage, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
+        ACTIVE_REACTORS, Boot, BootSettings, DeployedScreenTried, MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion,
+        SabiSeed, SourceTools, Stage, TREE_PROGRAMS_KEY, TrialOutcome, UPSTREAM_SOURCE, ViewerBridge,
     };
     use crate::tests::{Bench, run};
     use crate::{Desk, VoidBackdrop};
     use aethereal_acp::Acp;
-    use aethereal_actor::{Answered, Prepare, Render, Services, Tick, WallTime};
+    use aethereal_actor::{Answered, Entry as LogEntry, Level, Prepare, Render, Services, Tick, WallTime};
     use aethereal_bloomery_acp::AcpSessions;
     use aethereal_bloomery_effects::https::HttpsEffects;
     use aethereal_bloomery_effects::library::LibraryEffects;
@@ -478,6 +478,7 @@ pub mod booting {
             .root::<crate::StageBus>()
             .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, SourceTools, ScreensTools), Tools>>()
+            .root::<ViewerBridge<Board>>()
             .root_with::<Boot<Board>>(boot_settings)
             .draws::<(Screens<Board>,)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
@@ -1333,6 +1334,371 @@ pub mod booting {
         Ok(())
     }
 
+    /// `wasm` with a custom section naming it `version`: the same kinds and code, and another module.
+    fn versioned(wasm: &[u8], version: &str) -> Vec<u8> {
+        let name = u8::try_from(version.len()).expect("a short name");
+        let mut module = wasm.to_vec();
+        module.extend_from_slice(&[0, name + 1, name]);
+        module.extend_from_slice(version.as_bytes());
+
+        module
+    }
+
+    /// Calls the engine's tool `T`.
+    fn call<T>(harness: &mut Harness<Bench>, input: &T) -> Result<Result<T::Output, Str>, Unheard>
+    where
+        T: aethereal_tools::ToolSpec<Input = T> + Plain,
+        T::Output: Plain,
+    {
+        use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets};
+
+        let tools = harness.root::<Tools>();
+        let asked = harness.ask(tools, &ListTools)?;
+        let Answered::Yes(Sheets { revision, .. }) = harness.answer(asked)? else {
+            panic!("the tools list");
+        };
+        let input = harness.put(to_bytes(input)?)?;
+        let asked = harness
+            .ask(tools, &CallTool { tool: Str::from_static(T::NAME), revision, input, caller: Caller::Owner })?;
+        match harness.answer(asked)? {
+            Answered::Yes(Called::Output(output)) => {
+                let bytes = harness.read(&output).map(<[u8]>::to_vec).unwrap_or_default();
+                Ok(Ok(from_bytes::<T::Output>(&bytes, &mut Budget::new(1 << 20))?))
+            }
+            Answered::Yes(Called::Refused(why)) => Ok(Err(why)),
+            other => panic!("the tool answers a value or a refusal, not {other:?}"),
+        }
+    }
+
+    /// A build journaled, and not deployed.
+    struct Built {
+        commit: Ref<aethereal_bloomery_tree::Commit>,
+        tree: Ref<aethereal_bloomery_tree::Tree>,
+        build: Seq,
+        wasm: Ref<Blob>,
+    }
+
+    /// Journals a build of `target` that came to `module`.
+    fn journal_build(harness: &mut Harness<Bench>, target: &'static str, module: Vec<u8>) -> Result<Built, Unheard> {
+        use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildGraph, BuildRequested, SabiToolchain};
+        use aethereal_bloomery_journal::{Cause, Head, Symbol};
+        use aethereal_bloomery_tree::{Commit, Name, Node, Tree};
+        use aethereal_data::text;
+
+        let mut batch = Batch::new();
+        let source = batch.stage(&Blob(module.clone()))?;
+        let source_name = Name::parse("source").expect("a name");
+        let tree = batch.stage(&Tree::new(BTreeMap::from([(source_name, Node::File(source))])))?;
+        let commit = batch.stage(&Commit { tree, parents: Vec::new(), message: text!("a change"), author: None })?;
+        let program = batch.stage(&Blob(Vec::new()))?;
+        let toolchain = batch.stage(&SabiToolchain { analyse: program, emit: program, link: program })?;
+        let base = batch.stage(&BaseLayer {
+            triple: text!("wasm32-unknown-unknown"),
+            sysroot_libraries: Vec::new(),
+            libraries: Vec::new(),
+            artifacts: Vec::new(),
+            test_harness: aethereal_bloomery_build::TestHarness::Absent,
+        })?;
+        let target = Str::from_static(target);
+        let graph = batch.stage(&BuildGraph { target: target.clone(), crates: Vec::new() })?;
+        let moved = Head::<Commit>::new(Symbol::new("branch/user")).move_to(commit).into_event();
+        batch.event(&moved, Cause::Seed)?;
+        batch.event(&BuildRequested { target: target.clone(), tree, toolchain, base, graph }, Cause::Seed)?;
+        append(harness, &batch)?;
+        let build = log(harness)?
+            .iter()
+            .rev()
+            .find(|entry| entry.kind_key == BuildRequested::KEY)
+            .map(|entry| entry.seq)
+            .expect("the request is journaled");
+
+        let mut batch = Batch::new();
+        let wasm = batch.stage(&Blob(module))?;
+        let completed =
+            BuildCompleted { build, target, wasm, diagnostics: Str::empty(), cached_steps: 0, ran_steps: 1 };
+        batch.event(&completed, Cause::Entry(build))?;
+        append(harness, &batch)?;
+
+        Ok(Built { commit, tree, build, wasm })
+    }
+
+    /// Journals a build of `target` that came to `module`, and its deploy, as a session whose library published it would.
+    fn journal_deploy(
+        harness: &mut Harness<Bench>,
+        target: &'static str,
+        module: Vec<u8>,
+        kinds: &[aethereal_data::KindName],
+    ) -> Result<(), Unheard> {
+        use aethereal_bloomery_journal::Cause;
+        use aethereal_bloomery_views::BuildDeployed;
+
+        let Built { commit, tree, build, wasm } = journal_build(harness, target, module)?;
+        let deployed = BuildDeployed {
+            commit,
+            tree,
+            builds: vec![build],
+            modules: vec![wasm],
+            publish: 1,
+            kinds: kinds.to_vec(),
+            promoted: false,
+        };
+        let mut batch = Batch::new();
+        batch.event(&deployed, Cause::Seed)?;
+
+        append(harness, &batch)
+    }
+
+    /// Journals a build of `target` that came to `module`, and deploys it through the engine's `publish_build`, as a merge
+    /// of a patch does. Answers the module.
+    fn deploy_module(
+        harness: &mut Harness<Bench>,
+        target: &'static str,
+        module: Vec<u8>,
+    ) -> Result<Ref<Blob>, Unheard> {
+        use aethereal_bloomery_programs::{DeployTarget, PublishBuild};
+
+        let Built { commit, build, wasm, .. } = journal_build(harness, target, module)?;
+        // Refused until `BuildView` has folded the build.
+        let mut refused = Str::empty();
+        let published = harness.wait_until(|harness| {
+            run(harness, 1);
+            let request = PublishBuild { target: DeployTarget::Commit(commit), builds: vec![build], promote: false };
+            match call(harness, &request)? {
+                Ok(published) => Ok(Some(published)),
+                Err(why) => {
+                    refused = why;
+                    Ok(None)
+                }
+            }
+        });
+        let Ok(published) = published else {
+            panic!("the build deploys: {refused}");
+        };
+        assert_eq!(published.modules, [wasm]);
+        harness.settle();
+
+        Ok(wasm)
+    }
+
+    /// A first launch over an empty journal, or one over the journal `vault` holds, of this one binary, booted.
+    fn launched(vault: &Arc<Memory>, started_millis: u64) -> Result<Harness<Bench>, Unheard> {
+        let settings = BootSettings { seed_empty_genesis: true, ..BootSettings::default() };
+        let mut harness = launch_with_boot(Arc::clone(vault), started_millis, settings)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        harness.settle();
+
+        Ok(harness)
+    }
+
+    #[test]
+    fn a_change_deployed_without_a_pin_is_live_after_a_relaunch() -> Result<(), Unheard> {
+        // Catches a restart publishing the module a project was pinned at, or the bundled stage that makes the same
+        // kind, over the change deployed last: both `Boot` and `ViewerBridge` publish as a launch starts.
+        use aethereal_bloomery_journal::{Cause, ProjectId};
+        use aethereal_bloomery_views::{StagePinLayer, StagePinned};
+        use aethereal_data::{Digest, KindName};
+
+        let kind = KindName::new("bloomery.pong");
+        let live = |harness: &mut Harness<Bench>| {
+            let engine = Steps::engine(harness.host());
+            engine.head(&kind).and_then(|head| engine.blob(head.blob())).map(Digest::of)
+        };
+        let [first, second] = ["first", "second"].map(|version| versioned(crate::Pong::WASM, version));
+        let changed = Some(Digest::of(&second));
+
+        let vault = Arc::new(Memory::default());
+        let mut harness = launched(&vault, 1_000)?;
+        let module = deploy_module(&mut harness, "user-screen", first)?;
+        let pinned = StagePinned {
+            stage: ProjectId::new(1),
+            kind: kind.clone(),
+            layer: StagePinLayer::Board,
+            at: None,
+            modules: vec![module],
+        };
+        let mut batch = Batch::new();
+        batch.event(&pinned, Cause::Seed)?;
+        append(&mut harness, &batch)?;
+        deploy_module(&mut harness, "user-screen", second)?;
+        assert!(live(&mut harness) == changed, "the change is live as it is deployed");
+        drop(harness);
+
+        let mut harness = launched(&vault, 2_000)?;
+        assert!(live(&mut harness) == changed, "the change is live after a relaunch");
+
+        Ok(())
+    }
+
+    /// The unsigned number a module's bytes hold at `at`, in LEB128, which is left past it.
+    fn leb(wasm: &[u8], at: &mut usize) -> usize {
+        let (mut value, mut shift) = (0, 0);
+        loop {
+            let byte = wasm[*at];
+            *at += 1;
+            value |= usize::from(byte & 0x7f) << shift;
+            shift += 7;
+            if byte & 0x80 == 0 {
+                return value;
+            }
+        }
+    }
+
+    /// Where the contents of each section `id` of `wasm` start.
+    fn section(wasm: &[u8], id: u8) -> usize {
+        let mut at = 8;
+        loop {
+            let found = wasm[at];
+            at += 1;
+            let size = leb(wasm, &mut at);
+            if found == id {
+                return at;
+            }
+            at += size;
+        }
+    }
+
+    /// The module `wasm`, every turn of whose actors traps: the body of the export a host runs turns with is an
+    /// `unreachable`.
+    fn trapping(wasm: &[u8]) -> Vec<u8> {
+        let mut at = section(wasm, 2);
+        let mut imported = 0;
+        for _ in 0..leb(wasm, &mut at) {
+            for _ in 0..2 {
+                let name = leb(wasm, &mut at);
+                at += name;
+            }
+            assert_eq!(wasm[at], 0, "a guest imports functions alone");
+            at += 1;
+            leb(wasm, &mut at);
+            imported += 1;
+        }
+
+        let mut at = section(wasm, 7);
+        let exports = leb(wasm, &mut at);
+        let turns = (0..exports).find_map(|_| {
+            let length = leb(wasm, &mut at);
+            let name = &wasm[at..at + length];
+            at += length + 1;
+            let index = leb(wasm, &mut at);
+            (name == b"aethereal_turns").then_some(index)
+        });
+        let turns = turns.expect("a guest exports its turns") - imported;
+
+        let mut at = section(wasm, 10);
+        leb(wasm, &mut at);
+        for _ in 0..turns {
+            let size = leb(wasm, &mut at);
+            at += size;
+        }
+        let size = leb(wasm, &mut at);
+        let mut module = wasm.to_vec();
+        let body = &mut module[at..at + size];
+        // No locals, `unreachable`, `nop`s to the body's length, and `end`.
+        body.fill(0x01);
+        body[..2].copy_from_slice(&[0x00, 0x00]);
+        body[size - 1] = 0x0b;
+
+        module
+    }
+
+    /// The module at the head of the desk's kind.
+    fn desk_module(harness: &mut Harness<Bench>) -> Option<aethereal_data::Digest> {
+        let engine = Steps::engine(harness.host());
+        engine.head(&Desk::NAME).and_then(|head| engine.blob(head.blob())).map(aethereal_data::Digest::of)
+    }
+
+    /// The outcome of each trial `harness`'s journal holds, in order.
+    fn trials(harness: &mut Harness<Bench>) -> Result<Vec<TrialOutcome>, Unheard> {
+        let entries = log(harness)?;
+        let tried = entries.iter().filter(|entry| entry.kind_key == DeployedScreenTried::KEY);
+
+        Ok(tried.filter_map(|entry| decode::<DeployedScreenTried>(&entry.payload).ok()).map(|it| it.outcome).collect())
+    }
+
+    /// Steps `harness` until its journal holds as many trials as `outcomes`, which they are.
+    fn until_tried(harness: &mut Harness<Bench>, outcomes: &[TrialOutcome]) -> Result<(), Unheard> {
+        let _ = harness.wait_until(|harness| {
+            run(harness, 1);
+            Ok((trials(harness)?.len() >= outcomes.len()).then_some(()))
+        });
+        assert_eq!(trials(harness)?, outcomes);
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_deployed_desk_is_tried_at_each_launch_and_set_aside_by_one_asked_for_the_shipped_guests() -> Result<(), Unheard>
+    {
+        // Catches a desk that works left out as one that does not stand, and a launch asked for what Bloomery ships that
+        // restores the deploy, or that forgets it.
+        let vault = Arc::new(Memory::default());
+        let mut harness = launched(&vault, 1_000)?;
+        let bundled = desk_module(&mut harness);
+        let changed = versioned(<Desk as DefaultPin>::WASM, "changed");
+        deploy_module(&mut harness, "aethereal-bloomery-desk", changed.clone())?;
+        until_tried(&mut harness, &[TrialOutcome::Ready])?;
+        let changed = Some(aethereal_data::Digest::of(&changed));
+        drop(harness);
+
+        let mut harness = launched(&vault, 2_000)?;
+        until_tried(&mut harness, &[TrialOutcome::Ready, TrialOutcome::Begun, TrialOutcome::Ready])?;
+        assert!(desk_module(&mut harness) == changed);
+        drop(harness);
+
+        let shipped = BootSettings { shipped_guests: true, ..BootSettings::default() };
+        let mut harness = launch_with_boot(Arc::clone(&vault), 3_000, shipped)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        harness.settle();
+        assert!(desk_module(&mut harness) == bundled, "the desk Bloomery ships");
+        assert_eq!(trials(&mut harness)?.len(), 3, "nothing is tried");
+        drop(harness);
+
+        let mut harness = launched(&vault, 4_000)?;
+        assert!(desk_module(&mut harness) == changed, "the deploy stands");
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_deployed_desk_that_faults_is_left_by_the_next_launch() -> Result<(), Unheard> {
+        // Catches a desk that faults restored at every launch, which leaves no desk to undo it with: as its session
+        // deploys it, and as a launch restores one no session ran.
+        for is_run_first in [true, false] {
+            let vault = Arc::new(Memory::default());
+            let mut harness = launched(&vault, 1_000)?;
+            let bundled = desk_module(&mut harness);
+            let broken = trapping(<Desk as DefaultPin>::WASM);
+            let desk = PinName::new("desk");
+            if is_run_first {
+                deploy_module(&mut harness, "aethereal-bloomery-desk", broken)?;
+                until_tried(&mut harness, &[TrialOutcome::Faulted])?;
+                assert!(!pinned_names(&mut harness)?.contains(&desk), "the desk is gone");
+                drop(harness);
+            } else {
+                journal_deploy(&mut harness, "aethereal-bloomery-desk", broken, &[Desk::NAME])?;
+                drop(harness);
+                let mut harness = launch(Arc::clone(&vault), 2_000)?;
+                until_tried(&mut harness, &[TrialOutcome::Begun, TrialOutcome::Faulted])?;
+                assert!(!pinned_names(&mut harness)?.contains(&desk), "the desk is gone");
+            }
+
+            let tried = 1 + usize::from(!is_run_first);
+            for launch in [3_000, 4_000] {
+                let mut harness = launched(&vault, launch)?;
+                assert!(desk_module(&mut harness) == bundled, "the desk Bloomery ships stands in");
+                assert!(pinned_names(&mut harness)?.contains(&desk));
+                assert_eq!(trials(&mut harness)?.len(), tried, "the deploy is not tried again");
+                let boot = harness.root::<Boot<Board>>();
+                let told = Steps::engine(harness.host()).log(boot.seated()).any(|entry| {
+                    matches!(entry, LogEntry::Line { level: Level::Warn, text } if text.contains("bloomery.desk"))
+                });
+                assert_eq!(told, launch == 3_000, "the next launch says so, once");
+            }
+        }
+
+        Ok(())
+    }
+
     #[test]
     fn boot_restores_deployed_user_stage_and_normalizes_back_layer_on_cold_restart() -> Result<(), Unheard> {
         use super::super::release::DEPLOYED_SOURCE;
@@ -2024,6 +2390,7 @@ pub mod booting {
         if let Some(mode) = stub_mode {
             let built = program
                 .root::<RebuildToolsStub>()
+                .root::<ViewerBridge<Board>>()
                 .root_with::<Boot<Board>>(boot_settings)
                 .draws::<(Screens<Board>,)>()
                 .build()
@@ -2038,6 +2405,7 @@ pub mod booting {
             return Ok(harness);
         }
         let built = program
+            .root::<ViewerBridge<Board>>()
             .root_with::<Boot<Board>>(boot_settings)
             .draws::<(Screens<Board>,)>()
             .build()
@@ -2064,6 +2432,19 @@ pub mod booting {
         stale_wasm: Vec<u8>,
         seed_sabi_heads: bool,
     ) -> Result<SeededStaleStage, Unheard> {
+        let settings = BootSettings { seed_empty_genesis: true, ..BootSettings::default() };
+        let mut harness = launch_with_boot(Arc::clone(vault), 1_000, settings)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+
+        seed_stale_stage(harness, stale_wasm, seed_sabi_heads)
+    }
+
+    /// Journals a build of a stage that came to `stale_wasm` and its pin, over what `harness`'s journal holds.
+    fn seed_stale_stage(
+        mut harness: Harness<Bench>,
+        stale_wasm: Vec<u8>,
+        seed_sabi_heads: bool,
+    ) -> Result<SeededStaleStage, Unheard> {
         use aethereal_bloomery_build::{
             BaseLayer, BuildCompleted, BuildGraph, BuildRequested, CrateNode, CrateType, SabiToolchain,
         };
@@ -2073,10 +2454,6 @@ pub mod booting {
         use aethereal_bloomery_tree::{Tree, TreePath};
         use aethereal_bloomery_views::{BASE_LAYER, SABI_TOOLCHAIN, StagePinLayer, StagePinned};
         use aethereal_data::{KindName, text};
-
-        let settings = BootSettings { seed_empty_genesis: true, ..BootSettings::default() };
-        let mut harness = launch_with_boot(Arc::clone(vault), 1_000, settings)?;
-        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
 
         let fresh_pong = crate::Pong::WASM.to_vec();
         let journal = harness.root::<Journal>();
@@ -2252,13 +2629,26 @@ pub mod booting {
     fn boot_auto_rebuilds_when_pin_screen_refuses_compatibility_mismatch() -> Result<(), Unheard> {
         // Catches a stale `.wasm` that passes Library::PublishBytes but fails Screens::PinScreen with a compatibility
         // refusal (NoHead / Missing / Nonconforming / Config) emitting Detached instead of queuing a Sabi rebuild.
+        use super::super::release::bundled_views_wasm;
+        use aethereal_bloomery_journal::Cause;
+        use aethereal_bloomery_reactor::{ReactorSet, View as _, ViewRef};
+        use aethereal_bloomery_views::BuildView;
         use aethereal_data::KindName;
         use aethereal_ui::{ListScreens, PinLayer, ScreenList};
 
         let vault = Arc::new(Memory::default());
         // Sandbox::WASM publishes into Library cleanly, but does not export `bloomery.pong`, so PinScreen refuses
-        // with `Refused::NoHead` ("no code is published for `bloomery.pong`"), exercising handle_restore_pinned.
-        let seeded = seed_journal_with_stale_stage(&vault, crate::Sandbox::WASM.to_vec(), true)?;
+        // with `Refused::NoHead` ("no code is published for `bloomery.pong`"), exercising handle_restore_pinned. The
+        // journal has no genesis, whose stages include a Pong, only the view a rebuild asks.
+        let mut harness = launch(Arc::clone(&vault), 1_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let mut batch = Batch::new();
+        let bundle = batch.stage(&Blob(bundled_views_wasm().expect("bundled views").to_vec()))?;
+        let views = BTreeMap::from([(BuildView::NAME, ViewRef { bundle, name: BuildView::NAME })]);
+        let set = batch.stage(&ReactorSet { views, ..ReactorSet::default() })?;
+        batch.event(&ACTIVE_REACTORS.move_to(set).into_event(), Cause::Seed)?;
+        append(&mut harness, &batch)?;
+        let seeded = seed_stale_stage(harness, crate::Sandbox::WASM.to_vec(), true)?;
 
         let mode = StubRebuildMode::Succeed {
             wasm: seeded.fresh_pong_ref,
@@ -2801,6 +3191,7 @@ pub mod booting {
             .root::<crate::StageBus>()
             .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, ScreensTools), Tools>>()
+            .root::<ViewerBridge<Board>>()
             .root_with::<Boot<Board>>(BootSettings::default())
             .draws::<(Screens<Board>, BootSplash)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
@@ -2859,7 +3250,6 @@ pub mod booting {
         // bundle instead of halting on a fatal diagnostic splash screen and logging `Level::Error`.
         use super::super::build::{HOST_ABI, SabiSeedSettings, seed_tests};
         use crate::splash::{BootSplash, SplashLifecycle};
-        use aethereal_actor::{Entry as LogEntry, Level};
         use aethereal_chassis_headless::scratch::Scratch;
         use aethereal_ui::InspectScreen;
         use core::time::Duration;
@@ -2912,6 +3302,7 @@ pub mod booting {
             .root::<crate::StageBus>()
             .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, ScreensTools), Tools>>()
+            .root::<ViewerBridge<Board>>()
             .root_with::<Boot<Board>>(BootSettings::default())
             .draws::<(Screens<Board>, BootSplash)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;

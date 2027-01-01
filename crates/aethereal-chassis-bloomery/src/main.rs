@@ -57,7 +57,7 @@ mod native {
     use aethereal_chassis_headless::Exit;
     use aethereal_chassis_headless::native::{Invocation, Invoked, Launched, NativeLayers};
     use aethereal_daemons::{Daemons, DaemonsTools};
-    use aethereal_data::config::RootSettings;
+    use aethereal_data::config::{Overlay, RootSettings};
     use aethereal_data::{Plain, Str};
     use aethereal_files::{Files, ListMountsTool, ReadTool};
     use aethereal_http::Http;
@@ -255,6 +255,7 @@ mod native {
                 Tools,
             >>()
             .root::<HostWriteTool>()
+            .root::<ViewerBridge<StudioPins>>()
             .root_with::<Boot<StudioPins>>(runtime.boot)
             .draws::<(StudioBoard, BootSplash)>()
             .flags(|flags| {
@@ -273,11 +274,11 @@ mod native {
                 let sabi = SabiSeedSettings::take(&mut config, "sabi")?;
                 let storage = StorageBridgeSettings::from_resolved(&journal, &wasi, &reactors, &sabi);
                 let viewer = ViewerBridgeSettings::from_journal(&journal);
+                let mut beside_journal = Overlay::new("beside the journal");
+                beside_journal.set(&ready.parts()?, &format!("viewer.prefs_path={}", viewer.prefs_path))?;
                 let mount = JournalMountSettings::from_journal(&journal);
-                let program = ready
-                    .root_with::<JournalMount>(mount)
-                    .root_with::<StorageBridge>(storage)
-                    .root_with::<ViewerBridge<StudioPins>>(viewer);
+                let program =
+                    ready.layer(beside_journal).root_with::<JournalMount>(mount).root_with::<StorageBridge>(storage);
                 Launched::Ran(program.run()?)
             }
             Invoked::Help(text) | Invoked::Describe(text) => {

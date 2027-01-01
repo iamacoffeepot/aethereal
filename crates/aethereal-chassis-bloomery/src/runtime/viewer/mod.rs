@@ -29,7 +29,9 @@ pub use prefs::{
 pub use registry::{ViewerRegistry, ViewerResolution};
 
 use super::vfs::BranchMount;
-use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, ProtocolRef, Turn, actor, path};
+use aethereal_actor::{
+    ActorRef, Answered, Beginning, Bytes, Fault, Held, Level, ProtocolRef, Reply, Turn, actor, path,
+};
 use aethereal_bloomery_agent::{HumanInbox, InboxEntryKind, Patch, is_human_actor_path};
 use aethereal_bloomery_journal::{
     Advanced, ArtifactRead, Blob, EntriesRead, Entry, HeadMoved, HeadRef, Journal, JournalSettings, Listen,
@@ -174,13 +176,35 @@ struct UnpublishedStageModule {
     wasm: Bytes,
 }
 
-/// Whether the modules of a [`StageSet`] are being published. No other set is loaded meanwhile, so an older set's module
-/// never becomes a kind's head after a newer one's.
+/// Where the load of a [`StageSet`] stands. No other set is loaded while one's modules are being published, so an older
+/// set's module never becomes a kind's head after a newer one's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.viewer_bridge.stage_publishing")]
-enum StagePublishing {
+#[kind(name = "bloomery.viewer_bridge.stage_loading")]
+enum StageLoading {
     Idle,
-    Underway,
+    Reading,
+    Publishing,
+}
+
+/// Asks [`ViewerBridge`] to answer once it has published the [`StageSet`] the journal held at `through`, or given up on
+/// it: until then a module of the set may still become its kinds' head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.await_stage_set")]
+pub struct AwaitStageSet {
+    pub through: Seq,
+}
+
+/// The answer to [`AwaitStageSet`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.stage_set_settled")]
+pub struct StageSetSettled;
+
+/// One [`AwaitStageSet`] not answered yet.
+#[derive(Debug, Bound)]
+#[kind(name = "bloomery.viewer_bridge.stage_set_waiter")]
+struct StageSetWaiter {
+    held: Held<StageSetSettled>,
+    through: Seq,
 }
 
 /// Ask context for `Screens` pin/unpin operations.
@@ -440,7 +464,8 @@ struct ViewerBridgeState {
     pending_stage_bundles_remaining: u32,
     pending_stage_bundles: Vec<LoadedStageBundle>,
     unpublished_stage_modules: Vec<UnpublishedStageModule>,
-    stage_publishing: StagePublishing,
+    stage_loading: StageLoading,
+    stage_set_waiters: Vec<StageSetWaiter>,
     /// The module last published for each bundle, so a set that changes one bundle publishes that one alone.
     published_stage_modules: BTreeMap<FixedStr<64>, Ref<Blob>>,
     deployed_stages: Vec<StageManifest>,
@@ -1561,7 +1586,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
     /// Loads the [`StageSet`] last deployed, unless it is loaded, or another's modules are being published: it is then
     /// loaded once they are.
     fn maybe_load_stage_set(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.state.stage_publishing == StagePublishing::Underway {
+        if self.state.stage_loading == StageLoading::Publishing {
             return Ok(());
         }
         let Some(target) = self.state.latest_stage_set else {
@@ -1571,6 +1596,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
             return Ok(());
         }
         self.state.loaded_stage_set = Some(target);
+        self.state.stage_loading = StageLoading::Reading;
         self.state.stage_set_generation = self.state.stage_set_generation.saturating_add(1);
         let generation = self.state.stage_set_generation;
         self.state.pending_stage_bundles_remaining = 0;
@@ -1612,10 +1638,11 @@ impl<D: DefaultPins> ViewerBridge<D> {
     /// already holds a set can outrun. It holds [`Defaults`] until then, so asking for none is answered once it is open.
     fn publish_stage_set(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.state.unpublished_stage_modules.is_empty() {
-            return self.finish_stage_set_load(turn);
+            self.finish_stage_set_load(turn)?;
+            return self.settle_stage_set(turn);
         }
         self.state.unpublished_stage_modules.sort_by_key(|unpublished| unpublished.key);
-        self.state.stage_publishing = StagePublishing::Underway;
+        self.state.stage_loading = StageLoading::Publishing;
         turn.to(path::<Library>(())).ask(&Defaults { modules: Vec::new() }, &OpeningLibrary)?;
         Ok(())
     }
@@ -1627,16 +1654,31 @@ impl<D: DefaultPins> ViewerBridge<D> {
     /// it is the one [`Self::finish_stage_set_load`] offers.
     fn publish_next_stage_module(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(UnpublishedStageModule { key, module, wasm }) = self.state.unpublished_stage_modules.pop() else {
-            self.state.stage_publishing = StagePublishing::Idle;
             self.finish_stage_set_load(turn)?;
-            return self.maybe_load_stage_set(turn);
+            self.maybe_load_stage_set(turn)?;
+            return self.settle_stage_set(turn);
         };
         let publish = PublishBytes { modules: vec![wasm] };
         turn.to(path::<Library>(())).ask(&publish, &PublishingStageModule { key, module })?;
         Ok(())
     }
 
+    /// Answers each [`AwaitStageSet`] once the journal is scanned and no set is loading. One that asked for an entry the
+    /// scan has not reached is answered all the same: the scan goes on by itself while it can.
+    fn settle_stage_set(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let is_loading = self.state.stage_loading != StageLoading::Idle;
+        if self.state.scanning_heads || is_loading {
+            return Ok(());
+        }
+        for waiter in mem::take(&mut self.state.stage_set_waiters) {
+            turn.answer(waiter.held, &StageSetSettled)?;
+        }
+
+        Ok(())
+    }
+
     fn finish_stage_set_load(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.state.stage_loading = StageLoading::Idle;
         self.state.pending_stage_bundles.sort_by(|a, b| a.key.as_str().cmp(b.key.as_str()));
         let mut deployed_stages = Vec::new();
         let mut viewer_specs = Vec::new();
@@ -1709,7 +1751,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 pending_stage_bundles_remaining: 0,
                 pending_stage_bundles: Vec::new(),
                 unpublished_stage_modules: Vec::new(),
-                stage_publishing: StagePublishing::Idle,
+                stage_loading: StageLoading::Idle,
+                stage_set_waiters: Vec::new(),
                 published_stage_modules: BTreeMap::new(),
                 deployed_stages: Vec::new(),
                 queued_opens: Vec::new(),
@@ -1998,7 +2041,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
             for job in queued {
                 self.begin_inspect(job, turn)?;
             }
-            return Ok(());
+            return self.settle_stage_set(turn);
         };
 
         let mut budget = Budget::new(JOURNAL_DECODE_BUDGET_BYTES);
@@ -2020,7 +2063,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
             });
         }
 
-        if self.state.scanned_seq < head && !entries.is_empty() {
+        let asked_for = self.state.stage_set_waiters.iter().map(|waiter| waiter.through).fold(head, Seq::max);
+        if self.state.scanned_seq < asked_for && !entries.is_empty() {
             return self.start_head_scan(turn);
         }
 
@@ -2052,7 +2096,24 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 self.begin_inspect(job, turn)?;
             }
         }
-        Ok(())
+        self.settle_stage_set(turn)
+    }
+
+    /// Holds who asks until the set the journal held at `through` is published, scanning up to it first.
+    #[request]
+    fn await_stage_set(
+        &mut self,
+        AwaitStageSet { through }: AwaitStageSet,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<StageSetSettled>, Fault> {
+        let (held, later) = turn.hold();
+        self.state.stage_set_waiters.push(StageSetWaiter { held, through });
+        if self.state.scanned_seq < through {
+            self.start_head_scan(turn)?;
+        }
+        self.settle_stage_set(turn)?;
+
+        Ok(Reply::Later(later))
     }
 
     /// The first bytes of an opened file, or the descriptor of an opened bundle directory. A path no file is at may be a directory,
@@ -2139,14 +2200,17 @@ impl<D: DefaultPins> ViewerBridge<D> {
                     return Ok(());
                 }
                 let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
-                    return Ok(());
+                    self.state.stage_loading = StageLoading::Idle;
+                    return self.settle_stage_set(turn);
                 };
                 let mut budget = Budget::new(JOURNAL_DECODE_BUDGET_BYTES);
                 let Ok(stage_set) = from_bytes::<StageSet>(turn.read(&payload), &mut budget) else {
-                    return Ok(());
+                    self.state.stage_loading = StageLoading::Idle;
+                    return self.settle_stage_set(turn);
                 };
                 if stage_set.bundles.is_empty() {
-                    return self.finish_stage_set_load(turn);
+                    self.finish_stage_set_load(turn)?;
+                    return self.settle_stage_set(turn);
                 }
                 self.state.pending_stage_bundles_remaining = u32::try_from(stage_set.bundles.len()).unwrap_or(u32::MAX);
                 self.state.pending_stage_bundles.clear();

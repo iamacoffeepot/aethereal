@@ -189,6 +189,28 @@
       ]
     },
     {
+      "kind_name": "bloomery.deploys_kept",
+      "layouts": [
+        {
+          "kind_id_hex": "a1dfafce1dac8c6e",
+          "note": "current",
+          "schema_base64": "AQAAAAkAAAALAAAARGVwbG95c0tlcHQAAAAA",
+          "sample_payload_base64": ""
+        }
+      ]
+    },
+    {
+      "kind_name": "bloomery.deployed_screen_tried",
+      "layouts": [
+        {
+          "kind_id_hex": "debf327f7cc9b03c",
+          "note": "current",
+          "schema_base64": "AwAAAAMAAAALAAAADAAAAFRyaWFsT3V0Y29tZQQAAAAFAAAAQmVndW4AAAAAAQAAAAAAAAAFAAAAUmVhZHkBAAAAAQAAAAAAAAALAAAAVW5wdWJsaXNoZWQCAAAAAQAAAAAAAAAHAAAARmF1bHRlZAMAAAABAAAAAAAAAAkAAAATAAAARGVwbG95ZWRTY3JlZW5UcmllZAIAAAAEAAAAa2luZAAAAAAHAAAAb3V0Y29tZQEAAAA=",
+          "sample_payload_base64": "DQAAAGJsb29tZXJ5LmRlc2sAAAAA"
+        }
+      ]
+    },
+    {
       "kind_name": "bloomery.desk_prewarm",
       "layouts": [
         {

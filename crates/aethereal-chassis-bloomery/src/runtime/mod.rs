@@ -44,9 +44,10 @@
 //! after the library and the driver. `AcpSessions` follows the journal for ACP-backed sessions, launches trusted agent
 //! profiles through `Acp`, and serves each session's scoped tools over `AcpStack` through `Mcp`.
 //!
-//! [`Boot`] stands last of all, after `Screens` and the toolbox: once the board says its defaults are pinned and
+//! [`Boot`] stands after `Screens`, the toolbox, and [`ViewerBridge`]: once the board says its defaults are pinned and
 //! the tools have answered their list, it appends one [`Booted`](aethereal_bloomery_effects::lifecycle::Booted) to the
-//! journal for the launch, so a reactor subscribed to `Event<Booted>` answers each start.
+//! journal for the launch, so a reactor subscribed to `Event<Booted>` answers each start. It restores what was deployed
+//! once `ViewerBridge` has published the stages of `stages/active`, so what was deployed last is what is live.
 //!
 //! ```text
 //! Screens ─ Ready ─> Boot ─ ListTools ─> Tools ─ Sheets ─> Boot ─ Append { Booted } ─> Journal ─> Reactors
@@ -88,7 +89,10 @@ pub mod vfs;
 pub mod viewer;
 
 pub use agent::{AgentBridge, AgentBridgeConfig, AgentBridgeSettings};
-pub use boot::{Appending, Boot, BootConfig, BootSettings, Listing, Preparing, Reading, Stage, Staging};
+pub use boot::{
+    Appending, Boot, BootConfig, BootSettings, DeployedScreenTried, DeploysKept, Listing, Preparing, Reading, Stage,
+    Staging, TrialOutcome,
+};
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
 pub use daemons::{DaemonsBridge, DaemonsBridgeConfig};
 pub use data::Platform;

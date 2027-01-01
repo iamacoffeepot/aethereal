@@ -1455,6 +1455,37 @@ fn viewer_bridge_publishes_deployed_stages_as_a_program_restarts_whatever_librar
 }
 
 #[test]
+fn who_awaits_the_stage_set_is_answered_once_its_stages_have_code() -> Result<(), Unheard> {
+    // Catches `Boot` restoring a deployed screen while the bridge has yet to publish a module that makes its kind, which
+    // then takes the kind's head, and `Boot` waiting without end over a journal that holds no set.
+    use aethereal_bloomery_pong::Pong;
+    use aethereal_ui::DefaultPin;
+
+    let vault: Arc<dyn Vault> = Arc::new(Memory::default());
+    {
+        let mut harness = started(&vault, BenchFilesSettings::default())?;
+        let bridge = harness.root::<ViewerBridge<()>>();
+        let asked = harness.ask(bridge, &AwaitStageSet { through: Seq::ZERO })?;
+        assert_eq!(harness.answer(asked)?, Answered::Yes(StageSetSettled));
+
+        let mut batch = Batch::new();
+        let pong = batch.stage(&Blob(<Pong as DefaultPin>::WASM.to_vec()))?;
+        let key = FixedStr::<64>::try_from(crate::runtime::release::PONG_STAGE_KEY).expect("pong key");
+        let stages = batch.stage(&StageSet { bundles: BTreeMap::from([(key, pong)]) })?;
+        batch.event(&ACTIVE_STAGES.move_to(stages).into_event(), Cause::Seed)?;
+        append(&mut harness, &batch)?;
+    }
+
+    let mut harness = started(&vault, BenchFilesSettings { has_code_module: true })?;
+    let bridge = harness.root::<ViewerBridge<()>>();
+    let asked = harness.ask(bridge, &AwaitStageSet { through: Seq::new(1) })?;
+    assert_eq!(harness.answer(asked)?, Answered::Yes(StageSetSettled));
+    assert!(Steps::engine(harness.host()).head(&Pong::NAME).is_some(), "the set's stage has its code");
+
+    Ok(())
+}
+
+#[test]
 fn bundled_ichor_wasm_embeds_character_and_sculpt_stages_without_internal_helpers() {
     // Catches multi-stage `stages!(CharacterViewer, SculptViewer; helpers: ...)` failing to emit both file-backed
     // stages in `bloomery.stages`, drifting from `SculptContents::NAME` / `CharacterManifest::NAME`, or leaking
