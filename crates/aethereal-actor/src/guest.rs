@@ -282,6 +282,11 @@ pub struct Calls {
     pub child_binding: extern "C" fn(u64) -> u64,
     /// The next monotonic generation number for a replaceable child at logical slot `slot` (ADR-0076).
     pub next_generation: extern "C" fn(u64) -> u64,
+    /// The parent actor id of the live actor `id`, or `u64::MAX` when it is a root or not live (ADR-0075).
+    pub parent_of: extern "C" fn(u64) -> u64,
+    /// Whether a live actor of the key stands at the path (or logical binding when `replaceable == 1`) keeping every
+    /// [`Relying`] written at the relying span: `0` for `Ok`, `1` for `Missing`, `2` for `Incompatible` (ADR-0022).
+    pub holds_protocol: extern "C" fn(u32, u32, u64, u32, u32, u32) -> u32,
     /// Whether the actor of the id is live: one when it is.
     pub is_live: extern "C" fn(u64) -> u32,
     /// Whether the type of the actor of the id lists every kind of the ids written at the address, of the length:
@@ -349,6 +354,9 @@ pub struct Calls {
     /// blob's engine and bits are written at the third address, as 12 bytes, and a pin on it is offered to the call
     /// (ADR-0054).
     pub head: extern "C" fn(u32, u32, u32) -> u32,
+    /// Prepares the encoded [`section::Made`] for `kind` in code blob `(engine, bits)` in the host's reply buffer and
+    /// answers its byte length (ADR-0015, ADR-0059): zero when unknown or not made.
+    pub named_len: extern "C" fn(u32, u64, u32, u32) -> u32,
     /// Prepares the encoded [`RecentWire`] from `since` on in the host's reply buffer and answers its byte length
     /// (ADR-0053): zero when unread.
     pub recent_len: extern "C" fn(u64) -> u32,
@@ -434,7 +442,20 @@ std::thread_local! {
     static ELSEWHERE: RefCell<Vec<SeatNumber>> = const { RefCell::new(Vec::new()) };
     /// Which of the call under way's turns is running, counted from zero.
     static TURN: Cell<u32> = const { Cell::new(0) };
+    /// Bounded move-to-front cache of dynamic `spawn_named*` target declarations keyed by immutable `(BlobId,
+    /// KindName)`, paired with pre-encoded `section::of` bytes to avoid repeated host crossings and schema decoding.
+    static NAMED_CACHE: RefCell<Vec<CachedNamed>> = const { RefCell::new(Vec::new()) };
+}
 
+/// Maximum entries retained in [`NAMED_CACHE`] per guest instance.
+const NAMED_CACHE_CAPACITY: usize = 32;
+
+/// One cached target declaration for dynamic `spawn_named*` inside a guest instance.
+struct CachedNamed {
+    blob: BlobId,
+    kind: KindName,
+    made: Arc<BlobType>,
+    section_of: Vec<u8>,
 }
 
 /// The most bytes of buffers a guest keeps for its actors, the engine's default for each native actor (ADR-0042,
@@ -813,7 +834,11 @@ impl Guest {
         }
         let is_calling = self.instances.is_guest();
         if !is_calling {
-            self.instances = Instances::of_guest(Arc::new(Calling { calls }), calls.made, self.read_limit);
+            self.instances = Instances::of_guest(
+                Arc::new(Calling { calls, read_limit: self.read_limit }),
+                calls.made,
+                self.read_limit,
+            );
         }
         let (_, puts, _) = self.asked.lent();
         let puts_hosted = puts.is_of_host();
@@ -1294,6 +1319,7 @@ fn write_claims(out: &mut Vec<u8>, asked: &Asked) {
             What::Unsubscribe(kind) => Staging::Unsubscribe(*kind),
             What::Quit => Staging::Quit,
             What::Unsent { bytes, most } => Staging::Unsent { bytes: saturated(*bytes), most: saturated(*most) },
+            What::Terminate { child } => Staging::Terminate(*child),
             _ => continue,
         };
         out.extend_from_slice(&StageRecord { by: effect.seated(), asked: staging }.to_bytes());
@@ -1554,7 +1580,9 @@ fn write_ends(out: &mut Vec<u8>, asked: &Asked, (turn, unread): (u32, &mut Vec<U
             What::Spawn { .. } | What::SpawnInstanced { .. } => ends.spawns += 1,
             What::Watch { .. } => ends.watches += 1,
             What::Close => *closes = true,
-            What::Subscribe(_) | What::Unsubscribe(_) | What::Quit | What::Unsent { .. } => ends.stages += 1,
+            What::Subscribe(_) | What::Unsubscribe(_) | What::Quit | What::Unsent { .. } | What::Terminate { .. } => {
+                ends.stages += 1
+            }
             What::Unread(reason) => unread.push(UnreadRecord { turn, reason: *reason }),
             _ => {}
         }
@@ -1594,6 +1622,15 @@ fn count(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
+/// Decodes the status code returned by `aethereal_holds_protocol` into `Result<(), Unreached>`.
+const fn decode_unreached(code: u32) -> Result<(), crate::Unreached> {
+    match code {
+        0 => Ok(()),
+        2 => Err(crate::Unreached::Incompatible),
+        _ => Err(crate::Unreached::Missing),
+    }
+}
+
 /// The number `bytes` hold, in ADR-0002's order: nothing when they are not eight.
 fn u64_of(bytes: &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.try_into().ok()?))
@@ -1621,6 +1658,7 @@ pub fn given_seat(given: u64) -> SeatNumber {
 /// blob's in a call out, and holds it (ADR-0015).
 struct Calling {
     calls: &'static Calls,
+    read_limit: usize,
 }
 
 impl Guests for Calling {
@@ -1642,10 +1680,48 @@ impl Guests for Calling {
         Some(Arc::new(BlobType { blob: code, declared: DeclaredRef::from_static(declared) }))
     }
 
-    /// Nothing: a guest takes in no code, so it reads no blob's types it does not hold. Its host does not spawn a child
-    /// by name for it, and it opens no publisher to publish any blob with.
-    fn named(&self, _: BlobId, _: &KindName) -> Option<Arc<BlobType>> {
-        None
+    /// Reads the [`section::Made`] declaration for `kind` in code blob `code` from the host (or the per-instance
+    /// immutable `(BlobId, KindName)` cache) so dynamic `spawn_named*` can validate placement, keying, protocol
+    /// conformance, config schema, and dependencies (ADR-0015, ADR-0059).
+    fn named(&self, code: BlobId, kind: &KindName) -> Option<Arc<BlobType>> {
+        let cached = NAMED_CACHE.with_borrow_mut(|cache| {
+            let pos = cache.iter().position(|entry| entry.blob == code && &entry.kind == kind)?;
+            if pos > 0 {
+                cache[..=pos].rotate_right(1);
+            }
+
+            Some(Arc::clone(&cache[0].made))
+        });
+        if cached.is_some() {
+            return cached;
+        }
+
+        let kind_bytes = to_bytes(kind).ok()?;
+        let len =
+            (self.calls.named_len)(code.engine(), code.bits(), address(kind_bytes.as_ptr()), count(kind_bytes.len()))
+                as usize;
+        if len == 0 {
+            return None;
+        }
+
+        let mut bytes = alloc::vec![0u8; len];
+        (self.calls.reply_read)(address(bytes.as_mut_ptr()));
+
+        let read_limit = self.read_limit.max(len.saturating_mul(8)).max(1 << 16);
+        let mut budget = Budget::new(read_limit);
+        let made = from_bytes::<section::Made>(&bytes, &mut budget).ok()?;
+        let declared = made.to_declared();
+        let section_of = section::of(&declared);
+        let blob_type = Arc::new(BlobType { blob: code, declared });
+
+        NAMED_CACHE.with_borrow_mut(|cache| {
+            if cache.len() >= NAMED_CACHE_CAPACITY {
+                cache.pop();
+            }
+            cache.insert(0, CachedNamed { blob: code, kind: kind.clone(), made: Arc::clone(&blob_type), section_of });
+        });
+
+        Some(blob_type)
     }
 
     fn begin(
@@ -1656,6 +1732,18 @@ impl Guests for Calling {
         birth: Birth<'_>,
     ) -> Result<Box<dyn Runs>, Refused> {
         let from = Other::Blob { engine: made.blob.engine(), bits: made.blob.bits() };
+
+        self.spawn(from, made.declared.clone(), config, &birth)
+    }
+
+    fn begin_locked(
+        &self,
+        _: &Bytes,
+        made: &Arc<BlobType>,
+        config: &[u8],
+        birth: Birth<'_>,
+    ) -> Result<Box<dyn Runs>, Refused> {
+        let from = Other::Locked { engine: made.blob.engine(), bits: made.blob.bits() };
 
         self.spawn(from, made.declared.clone(), config, &birth)
     }
@@ -1684,6 +1772,7 @@ impl Calling {
             Above::Actor(by, _) | Above::Elsewhere(by) => by,
             Above::Chassis => return Err(Refused::NotMade),
         };
+        let declared_bytes = cached_section_of(from, declared.name()).unwrap_or_else(|| section::of(&declared));
         let spawning = Spawning {
             turn: TURN.get(),
             by: by.id.bits(),
@@ -1693,7 +1782,7 @@ impl Calling {
             path: birth.path.clone(),
             from,
             kind: declared.name().clone(),
-            declared: section::of(&declared),
+            declared: declared_bytes,
             config: config.to_vec(),
             refs: birth.refers.iter().map(|(at, _)| *at).collect(),
             carried: birth.carried.to_vec(),
@@ -1709,6 +1798,18 @@ impl Calling {
 
         Ok(Box::new(Begun { declared }))
     }
+}
+
+/// Returns cached `section::of` bytes for a blob-backed target kind when already populated by [`Calling::named`].
+fn cached_section_of(from: Other, kind: &KindName) -> Option<Vec<u8>> {
+    let blob = match from {
+        Other::Linked => return None,
+        Other::Blob { engine, bits } | Other::Locked { engine, bits } => BlobId::new(engine, bits),
+    };
+
+    NAMED_CACHE.with_borrow(|cache| {
+        cache.iter().find(|entry| entry.blob == blob && &entry.kind == kind).map(|entry| entry.section_of.clone())
+    })
 }
 
 /// A child of other code that the guest's host began, as the guest's turn holds it: the guest keeps nothing of it,
@@ -1764,6 +1865,44 @@ impl Host {
     /// refuses, as the instance holds no pin on it and none was offered to the call. The copy is checked once, as it
     /// is copied in, and kept as text when it is UTF-8, so the call's reads of it as text check nothing again: no safe
     /// code takes bytes as text unchecked, and a copy does not say what it was put as (ADR-0062).
+    /// Checks whether a live actor matching `key` stands at `path` (or logical binding when `replaceable` is true) and
+    /// keeps every reliance in `relying`, without leaking an actor reference or restricting roots to this guest's own
+    /// `depends` (ADR-0022, ADR-0059).
+    fn check_holds_protocol(
+        &self,
+        path: &ActorPath,
+        key: KindKey,
+        relying: &[Relying],
+        replaceable: bool,
+    ) -> Result<(), crate::Unreached> {
+        let Ok(path_bytes) = to_bytes(path) else {
+            return Err(crate::Unreached::Missing);
+        };
+        let key_bits = u64::from_le_bytes(key.plain_bytes());
+        let rep = u32::from(replaceable);
+        if relying.is_empty() {
+            let code =
+                (self.calls.holds_protocol)(address(path_bytes.as_ptr()), count(path_bytes.len()), key_bits, 0, 0, rep);
+            return decode_unreached(code);
+        }
+
+        for chunk in relying.chunks(64) {
+            let mut written = [MaybeUninit::uninit(); Relying::ROOM];
+            let len = Relying::write_all(chunk, &mut written);
+            let code = (self.calls.holds_protocol)(
+                address(path_bytes.as_ptr()),
+                count(path_bytes.len()),
+                key_bits,
+                address(written.as_ptr().cast()),
+                count(len),
+                rep,
+            );
+            decode_unreached(code)?;
+        }
+
+        Ok(())
+    }
+
     fn stored(&self, blob: BlobId) -> Option<&Stored> {
         let mut at = &self.read;
         while let Some(read) = at.get() {
@@ -1900,6 +2039,26 @@ impl Table for Host {
     /// The next monotonic generation number for a replaceable child at logical slot `slot`, asked of the host (ADR-0076).
     fn next_generation(&self, slot: ActorId) -> u64 {
         (self.calls.next_generation)(slot.bits())
+    }
+
+    /// The direct live parent of `id`, asked of the host (ADR-0075).
+    fn parent_of(&self, id: ActorId) -> Option<ActorId> {
+        let parent = (self.calls.parent_of)(id.bits());
+
+        (parent != u64::MAX).then_some(ActorId::new(parent))
+    }
+
+    fn holds_protocol(&self, path: &ActorPath, key: KindKey, relying: &[Relying]) -> Result<(), crate::Unreached> {
+        self.check_holds_protocol(path, key, relying, false)
+    }
+
+    fn holds_protocol_binding(
+        &self,
+        path: &ActorPath,
+        key: KindKey,
+        relying: &[Relying],
+    ) -> Result<(), crate::Unreached> {
+        self.check_holds_protocol(path, key, relying, true)
     }
 
     /// The child's id, asked of the host, which alone computes one.
@@ -2142,6 +2301,15 @@ macro_rules! guest {
                 safe fn aethereal_reach_child_binding(parent: u64, naming: u32, len: u32, key: u64, seated: u32) -> u32;
                 safe fn aethereal_child_binding(slot: u64) -> u64;
                 safe fn aethereal_next_generation(slot: u64) -> u64;
+                safe fn aethereal_parent_of(id: u64) -> u64;
+                safe fn aethereal_holds_protocol(
+                    path: u32,
+                    len: u32,
+                    key: u64,
+                    relying: u32,
+                    relying_len: u32,
+                    replaceable: u32,
+                ) -> u32;
                 safe fn aethereal_is_live(id: u64) -> u32;
                 safe fn aethereal_lists(id: u64, kinds: u32, len: u32) -> u32;
                 safe fn aethereal_keeps(id: u64, relying: u32, len: u32) -> u32;
@@ -2164,6 +2332,7 @@ macro_rules! guest {
                 safe fn aethereal_wall_time() -> u64;
                 safe fn aethereal_runs_stage(stage: u64) -> u32;
                 safe fn aethereal_head(kind: u32, len: u32, blob: u32) -> u32;
+                safe fn aethereal_named_len(engine: u32, bits: u64, kind: u32, len: u32) -> u32;
                 safe fn aethereal_recent_len(since: u64) -> u32;
                 safe fn aethereal_engine_stats_len() -> u32;
                 safe fn aethereal_reply_read(at: u32);
@@ -2198,6 +2367,8 @@ macro_rules! guest {
                 reach_child_binding: aethereal_reach_child_binding,
                 child_binding: aethereal_child_binding,
                 next_generation: aethereal_next_generation,
+                parent_of: aethereal_parent_of,
+                holds_protocol: aethereal_holds_protocol,
                 is_live: aethereal_is_live,
                 lists: aethereal_lists,
                 keeps: aethereal_keeps,
@@ -2220,6 +2391,7 @@ macro_rules! guest {
                 wall_time: aethereal_wall_time,
                 runs_stage: aethereal_runs_stage,
                 head: aethereal_head,
+                named_len: aethereal_named_len,
                 recent_len: aethereal_recent_len,
                 engine_stats_len: aethereal_engine_stats_len,
                 reply_read: aethereal_reply_read,

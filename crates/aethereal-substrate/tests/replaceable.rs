@@ -880,6 +880,7 @@ fn guest_declared<A: Actor>() -> DeclaredRef {
         },
         depends: Vec::new(),
         spawns: declared.spawns().to_vec(),
+        spawns_protocols: Vec::new(),
         handlers: declared
             .handlers()
             .iter()

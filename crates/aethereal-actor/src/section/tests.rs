@@ -76,6 +76,7 @@ fn section_of_a_point(state: SchemaNodes) -> Vec<u8> {
         spawner: Spawned::Anyone,
         depends: vec![],
         spawns: vec![],
+        spawns_protocols: vec![],
         handlers: vec![],
         turns: Turns::InSteps,
         state,
@@ -224,6 +225,7 @@ fn a_section_with_a_forged_key_is_refused() {
         spawner: Spawned::Anyone,
         depends: vec![],
         spawns: vec![],
+        spawns_protocols: vec![],
         handlers: vec![],
         turns: Turns::InSteps,
         state: SchemaNodes::of(&Point::SHAPE),
@@ -421,4 +423,109 @@ fn replaceable_flag_round_trips_through_declared_section_and_depends() {
     assert!(dep.replaceable);
     assert_eq!(*read[0].to_declared(), *Declared::of::<Rep>());
     assert_eq!(*read[1].to_declared(), *Declared::of::<User>());
+}
+
+#[test]
+fn spawns_protocols_round_trip_through_declared_section_and_to_made() {
+    // Catches `spawns(Protocol)` losing its protocol reliances during `section::bytes`, `section::read`,
+    // `to_declared`, `to_made`, or `section::of`, or mis-evaluating `Declared::spawns_target`.
+    #[derive(Plain)]
+    #[kind(name = "aether.test.section.work_ask")]
+    struct WorkAsk;
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.section.work_reply")]
+    struct WorkReply;
+
+    #[crate::protocol(WorkAsk(answers = WorkReply))]
+    struct WorkProto;
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.section.boss")]
+    struct Boss;
+
+    #[actor(parent = crate::Top, spawns(WorkProto))]
+    impl Boss {
+        fn begin(config: Self) -> Result<Self, Fault> {
+            Ok(config)
+        }
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.section.good_worker")]
+    struct GoodWorker;
+
+    #[actor(parent = crate::Anywhere)]
+    impl GoodWorker {
+        fn begin(config: Self) -> Result<Self, Fault> {
+            Ok(config)
+        }
+
+        #[request]
+        fn work(&mut self, _: WorkAsk) -> Result<WorkReply, Fault> {
+            Ok(WorkReply)
+        }
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.section.bad_worker")]
+    struct BadWorker;
+
+    #[actor(parent = crate::Anywhere)]
+    impl BadWorker {
+        fn begin(config: Self) -> Result<Self, Fault> {
+            Ok(config)
+        }
+    }
+
+    const TYPES: &[&Declared] = &[Declared::of::<Boss>(), Declared::of::<GoodWorker>(), Declared::of::<BadWorker>()];
+    const ROOM: usize = room(TYPES);
+    const LEN: usize = len::<ROOM>(TYPES);
+    const WRITTEN: [u8; LEN] = bytes::<LEN, ROOM>(TYPES);
+
+    let Ok(decoded) = read(&WRITTEN, &mut Budget::new(1 << 16)) else {
+        panic!("spawns_protocols section decodes");
+    };
+    let boss = decoded[0].to_declared();
+    let good = decoded[1].to_declared();
+    let bad = decoded[2].to_declared();
+
+    assert_eq!(*boss, *Declared::of::<Boss>());
+    assert_eq!(boss.spawns_protocols().len(), 1);
+    assert!(boss.spawns_target(&good));
+    assert!(!boss.spawns_target(&bad));
+
+    let round_tripped = to_made(&boss).to_declared();
+
+    assert_eq!(*round_tripped, *boss);
+    assert_eq!(of(&round_tripped), of(&boss));
+}
+
+#[test]
+fn forged_empty_spawned_protocol_is_refused_by_section_read() {
+    // Catches a forged guest module declaring an empty `spawns_protocols` entry that would vacuously match every
+    // target actor type.
+    let forged = Made {
+        name: Point::NAME,
+        id: KindId::of::<Point>(),
+        key: Point::KEY,
+        config: KindId::of::<Point>(),
+        keyed: Key::Singleton,
+        replaceable: false,
+        spawner: Spawned::Anyone,
+        depends: vec![],
+        spawns: vec![],
+        spawns_protocols: vec![SpawnedProtocol { relying: vec![] }],
+        handlers: vec![],
+        turns: Turns::InSteps,
+        state: SchemaNodes::of(&Point::SHAPE),
+        config_schema: SchemaNodes::of(&Point::SHAPE),
+    };
+    let Ok(written) = to_bytes(&vec![forged]) else {
+        panic!("forged section encodes");
+    };
+
+    let mut budget = Budget::new(1 << 16);
+
+    assert_eq!(read(&written, &mut budget).err(), Some(Unfit::Undeclared));
 }

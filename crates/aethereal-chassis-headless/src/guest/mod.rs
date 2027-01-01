@@ -41,7 +41,7 @@ use aethereal_data::{Budget, KindId, KindName, SchemaNode, SchemaNodes, Str, to_
 use std::collections::HashMap;
 use std::mem;
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError, RwLock, Weak};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock, Weak};
 use wasmtime::{InstancePre, ProfilingStrategy};
 
 /// What runs guests' code with wasmtime: one compiler, for every blob, and the blobs it has compiled, by their ids,
@@ -87,6 +87,12 @@ struct Compiled {
     key: u64,
     module: InstancePre<Lending>,
     made: Arc<[DeclaredRef]>,
+    /// Lazily encoded `section::Made` bytes per type for `aethereal_named_len`: `OnceLock` because `Compiled` is
+    /// shared across worker threads via `Arc` and each entry initializes at most once.
+    encoded_made: Arc<[OnceLock<Box<[u8]>>]>,
+    /// Lazily encoded `section::of` bytes per type for `Answering::begin`: `OnceLock` because `Compiled` is shared
+    /// across worker threads via `Arc` and each entry initializes at most once.
+    section_of: Arc<[OnceLock<Box<[u8]>>]>,
 }
 
 /// A module compiled off-thread by [`Runtime::compile_bytes`], awaiting [`Runtime::commit_compiled`] under a blob id.
@@ -111,6 +117,10 @@ struct Code {
     /// The module, with the calls out it imports linked in.
     module: InstancePre<Lending>,
     made: Arc<[DeclaredRef]>,
+    /// Lazily encoded `section::Made` bytes per type shared from [`Compiled`].
+    encoded_made: Arc<[OnceLock<Box<[u8]>>]>,
+    /// Lazily encoded `section::of` bytes per type shared from [`Compiled`].
+    section_of: Arc<[OnceLock<Box<[u8]>>]>,
 }
 
 /// Code an actor runs on, and the pin on its blob that keeps the blob while the actor runs (ADR-0009): a clone of
@@ -191,15 +201,16 @@ impl Runtime {
         };
         // Nothing done under the lock panics, so one poisoned holds what it held.
         let mut compiles = self.compiled.write().unwrap_or_else(PoisonError::into_inner);
-        let Compiled { key, module, made } = compiles.by_hash.get(&hash).cloned().unwrap_or_else(|| {
-            let made = made.unwrap_or_else(|fresh| fresh.iter().map(Made::to_declared).collect());
-            compiles.keep(hash, module, made)
-        });
+        let Compiled { key, module, made, encoded_made, section_of } =
+            compiles.by_hash.get(&hash).cloned().unwrap_or_else(|| {
+                let made = made.unwrap_or_else(|fresh| fresh.iter().map(Made::to_declared).collect());
+                compiles.keep(hash, module, made)
+            });
         drop(compiles);
 
         let types = made.iter().map(|declared| Arc::new(BlobType { blob, declared: declared.clone() })).collect();
 
-        Code { types, codes: Arc::downgrade(&self.codes), key, module, made }
+        Code { types, codes: Arc::downgrade(&self.codes), key, module, made, encoded_made, section_of }
     }
 
     /// Compiles `bytes` as guest code, and reads what it makes: refused when it is not fit to run.
@@ -233,7 +244,10 @@ impl Compiles {
     /// Keeps `module`, the code of the bytes whose hash is `hash`, which makes `made`, under a key no code compiled
     /// before took.
     fn keep(&mut self, hash: Digest, module: InstancePre<Lending>, made: Arc<[DeclaredRef]>) -> Compiled {
-        let compiled = Compiled { key: self.count, module, made };
+        let count = made.len();
+        let encoded_made: Arc<[OnceLock<Box<[u8]>>]> = (0..count).map(|_| OnceLock::new()).collect();
+        let section_of: Arc<[OnceLock<Box<[u8]>>]> = (0..count).map(|_| OnceLock::new()).collect();
+        let compiled = Compiled { key: self.count, module, made, encoded_made, section_of };
         self.count += 1;
         self.by_hash.insert(hash, compiled.clone());
 
@@ -245,6 +259,23 @@ impl Code {
     /// The type it makes of the kind `kind`.
     fn of_kind(&self, kind: &KindName) -> Option<Arc<BlobType>> {
         self.types.iter().find(|made| made.declared.name() == kind).cloned()
+    }
+
+    /// The type it makes of the kind `kind` and its lazily cached `section::of` bytes.
+    fn of_kind_with_section(&self, kind: &KindName) -> Option<(Arc<BlobType>, &[u8])> {
+        let index = self.types.iter().position(|made| made.declared.name() == kind)?;
+        let declared_bytes = self.section_of[index].get_or_init(|| section::of(&self.made[index]).into_boxed_slice());
+
+        Some((Arc::clone(&self.types[index]), declared_bytes))
+    }
+
+    /// Lazily cached encoded `section::Made` bytes for `kind` in this compiled module.
+    fn encoded_made_of_kind(&self, kind: &KindName) -> Option<&[u8]> {
+        let index = self.types.iter().position(|made| made.declared.name() == kind)?;
+        let encoded = self.encoded_made[index]
+            .get_or_init(|| to_bytes(&section::to_made(&self.made[index])).unwrap_or_default().into_boxed_slice());
+
+        (!encoded.is_empty()).then_some(encoded)
     }
 
     /// Which of the types it makes is the one of id `kind`, and what it declares.

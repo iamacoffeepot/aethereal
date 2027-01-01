@@ -37,6 +37,8 @@ pub struct Made {
     pub depends: Vec<Depended>,
     /// The kind of each type it spawns (ADR-0059).
     pub spawns: Vec<KindId>,
+    /// Each named protocol it spawns dynamically by kind name (ADR-0059).
+    pub spawns_protocols: Vec<SpawnedProtocol>,
     pub handlers: Vec<Handled>,
     /// Where an actor of it runs its turns: inside the steps, or apart from them, as a blocking actor (ADR-0072).
     pub turns: Turns,
@@ -96,6 +98,12 @@ pub struct Segment {
 pub struct Expected {
     pub kind: KindId,
     pub answers: Answers,
+}
+
+/// One named protocol an actor type declares spawning dynamically, as a section holds it (ADR-0059).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub struct SpawnedProtocol {
+    pub relying: Vec<Expected>,
 }
 
 /// What a handler handles, as a section holds it: for mail of a kind, with what it answers with (ADR-0059), and for
@@ -250,6 +258,7 @@ const fn declared_type(out: &mut [u8], at: usize, declared: &Declared) -> usize 
     let mut at = declared_type_header(out, at, declared);
     at = depends(out, at, declared.built_depends());
     at = kinds(out, at, declared.built_spawns());
+    at = spawns_protocols(out, at, declared.built_spawns_protocols());
     at = handlers(out, at, declared.built_handlers());
 
     turns(out, at, declared)
@@ -260,6 +269,7 @@ fn declared_type_any(out: &mut [u8], at: usize, declared: &Declared) -> usize {
     let mut at = declared_type_header(out, at, declared);
     at = depends_any(out, at, declared.depends());
     at = kinds(out, at, declared.spawns());
+    at = spawns_protocols_any(out, at, declared.spawns_protocols());
     at = handlers(out, at, declared.handlers());
 
     turns(out, at, declared)
@@ -399,6 +409,28 @@ const fn kinds(out: &mut [u8], at: usize, kinds: &[KindId]) -> usize {
     at
 }
 
+/// Writes each spawned protocol's reliances, as [`Made::spawns_protocols`] reads them.
+const fn spawns_protocols(out: &mut [u8], at: usize, protocols: &[&[Relying]]) -> usize {
+    let mut at = count(out, at, protocols.len());
+    let mut index = 0;
+    while index < protocols.len() {
+        at = relying(out, at, protocols[index]);
+        index += 1;
+    }
+
+    at
+}
+
+/// Writes each spawned protocol's reliances of any native or runtime guest declaration.
+fn spawns_protocols_any(out: &mut [u8], at: usize, protocols: crate::SpawnedProtocolsIter<'_>) -> usize {
+    let mut at = count(out, at, protocols.len());
+    for entries in protocols {
+        at = relying(out, at, entries);
+    }
+
+    at
+}
+
 /// Writes what a handler answers with, nothing or one kind, as [`Answers`] reads it.
 const fn answer(out: &mut [u8], at: usize, answer: AnsweredWith) -> usize {
     match answer.id() {
@@ -487,8 +519,12 @@ impl Made {
             Handled::Ended | Handled::Others | Handled::Answer { .. } | Handled::Stage { .. } => true,
         });
         let depends_ok = self.depends.iter().all(|dep| dep.relying.iter().all(|exp| valid(exp.answers)));
+        let spawns_ok = self
+            .spawns_protocols
+            .iter()
+            .all(|protocol| !protocol.relying.is_empty() && protocol.relying.iter().all(|exp| valid(exp.answers)));
 
-        handlers_ok && depends_ok
+        handlers_ok && depends_ok && spawns_ok
     }
 
     /// What the type declares, as the engine reads it, owned in a reference-counted handle freed once its blob and
@@ -525,6 +561,20 @@ impl Made {
         };
         let depends: Box<[TypeSegment]> = self.depends.iter().map(build_path).collect();
         let spawns: Box<[KindId]> = self.spawns.clone().into_boxed_slice();
+        let spawns_protocols: Box<[Box<[Relying]>]> = self
+            .spawns_protocols
+            .iter()
+            .map(|protocol| {
+                protocol
+                    .relying
+                    .iter()
+                    .map(|expected| match expected.answers {
+                        Answers::Nothing => Relying::told(expected.kind),
+                        Answers::Kind { id } => Relying { kind: expected.kind, answer: AnsweredWith::kind(id) },
+                    })
+                    .collect()
+            })
+            .collect();
         let state = StateSchema::Read(Box::new(self.state.clone()));
         let config_schema = StateSchema::Read(Box::new(self.config_schema.clone()));
         let (blocking, deadline_nanos) = match self.turns {
@@ -545,9 +595,110 @@ impl Made {
             handlers,
         )
         .running(blocking, deadline_nanos)
+        .spawns_under_owned(spawns_protocols)
         .replaceable(self.replaceable);
 
         DeclaredRef::shared(declared)
+    }
+}
+
+/// Converts any compile-time or runtime [`Declared`] into its [`Made`] section representation so a host can hand a
+/// target type's full declaration (including config schema) to a guest during dynamic `spawn_named` (ADR-0015, ADR-0059).
+#[must_use]
+pub fn to_made(declared: &Declared) -> Made {
+    let keyed = match declared.keyed() {
+        Keyed::Singleton => Key::Singleton,
+        Keyed::Instanced => Key::Instanced,
+    };
+    let spawner = match declared.spawner() {
+        Spawner::Nobody => Spawned::Nobody,
+        Spawner::Anyone => Spawned::Anyone,
+        Spawner::Own => Spawned::Own,
+        Spawner::Type(id) => Spawned::Type { id },
+    };
+    let depends = declared.depends().map(to_depended).collect();
+    let spawns = declared.spawns().to_vec();
+    let spawns_protocols = declared
+        .spawns_protocols()
+        .map(|entries| SpawnedProtocol { relying: entries.iter().copied().map(to_expected).collect() })
+        .collect();
+    let handlers = declared.handlers().iter().map(to_handled).collect();
+    let turns = if declared.is_blocking() {
+        Turns::Apart { deadline_nanos: declared.deadline_nanos() }
+    } else {
+        Turns::InSteps
+    };
+    let state = declared.state().nodes().into_owned();
+    let config_schema = declared.config_schema().nodes().into_owned();
+
+    Made {
+        name: declared.name().clone(),
+        id: declared.id(),
+        key: declared.key(),
+        config: declared.config(),
+        keyed,
+        replaceable: declared.is_replaceable(),
+        spawner,
+        depends,
+        spawns,
+        spawns_protocols,
+        handlers,
+        turns,
+        state,
+        config_schema,
+    }
+}
+
+/// Converts a single [`Relying`] into its section [`Expected`] representation.
+fn to_expected(relying: Relying) -> Expected {
+    let answers = match relying.answer.id() {
+        None => Answers::Nothing,
+        Some(id) => Answers::Kind { id },
+    };
+
+    Expected { kind: relying.kind, answers }
+}
+
+/// Converts a [`TypeSegment`] chain into a section [`Depended`].
+fn to_depended(last: &TypeSegment) -> Depended {
+    let mut above = Vec::new();
+    let mut cursor = last;
+    while let Some(parent) = cursor.beneath.as_segment() {
+        above.push(to_segment(parent));
+        cursor = parent;
+    }
+    let relying = last.relying.as_slice().iter().copied().map(to_expected).collect();
+
+    Depended { last: to_segment(last), above, relying }
+}
+
+/// Converts one [`TypeSegment`] into a section [`Segment`].
+fn to_segment(segment: &TypeSegment) -> Segment {
+    let keyed = match segment.keyed {
+        Keyed::Singleton => Key::Singleton,
+        Keyed::Instanced => Key::Instanced,
+    };
+
+    Segment { name: segment.name.clone(), key: segment.key, keyed, replaceable: segment.replaceable }
+}
+
+/// Converts a [`Handler`] into a section [`Handled`].
+fn to_handled(handler: &Handler) -> Handled {
+    match handler {
+        Handler::Kind { kind, name, answer } => {
+            let answers = match answer.id() {
+                None => Answers::Nothing,
+                Some(id) => Answers::Kind { id },
+            };
+
+            Handled::Kind { kind: *kind, name: name.clone(), answers }
+        }
+        Handler::Ended => Handled::Ended,
+        Handler::Others => Handled::Others,
+        Handler::Answer { kind, name, context } => {
+            Handled::Answer { kind: *kind, name: name.clone(), context: *context }
+        }
+        Handler::Stage { kind, name } => Handled::Stage { kind: *kind, name: name.clone() },
     }
 }
 

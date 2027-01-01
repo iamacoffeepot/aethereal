@@ -367,12 +367,9 @@ impl Seat<'_> {
     }
 
     /// Forcibly terminates `child`, a direct live child of this actor, and its live subtree, without running their
-    /// closing turns (ADR-0075). Returns `false` and asks nothing in a guest or when `child` is not a direct live child
-    /// of this actor.
+    /// closing turns (ADR-0075). Returns `false` and asks nothing when `child` is not a direct live child of this
+    /// actor.
     pub(super) fn terminate_child(&mut self, child: ErasedActorRef) -> bool {
-        if matches!(self.keeps, Reach::Claimed) {
-            return false;
-        }
         let child_id = child.id();
         let is_table_child = self.table.parent_of(child_id) == Some(self.me.id);
         let is_made_live = self.made.has_made(child_id) && self.table.is_live(child_id);
@@ -1129,7 +1126,11 @@ impl Seat<'_> {
         };
 
         let child = self.spawn_other(instances, id, &segment, path, from, &config, replacing, |config, birth| {
-            guests.begin(code, &made, config, birth)
+            if is_locked {
+                guests.begin_locked(code, &made, config, birth)
+            } else {
+                guests.begin(code, &made, config, birth)
+            }
         })?;
 
         Ok(ActorRef::new(child))
@@ -1278,7 +1279,11 @@ impl Seat<'_> {
         };
 
         let child = self.spawn_other(instances, id, &segment, path, from, &config, replacing, |config, birth| {
-            guests.begin(code, &made, config, birth)
+            if is_locked {
+                guests.begin_locked(code, &made, config, birth)
+            } else {
+                guests.begin(code, &made, config, birth)
+            }
         })?;
         if !is_locked {
             self.rely(child.id, P::PROVING, declared);

@@ -330,6 +330,30 @@ impl<'a> Answering<'a> {
         Some(id)
     }
 
+    /// Copies the lazily cached [`section::Made`] bytes for `kind` in `blob` into `self.reply` when this guest holds
+    /// or was offered `blob` and `blob` defines `kind`, returning the byte length (ADR-0015, ADR-0059).
+    pub fn prepare_named(&mut self, blob: BlobId, kind: &KindName) -> u32 {
+        self.reply.clear();
+        let Some(pin) = self.knows(blob) else {
+            return 0;
+        };
+        let Some(codes) = self.codes.upgrade() else {
+            return 0;
+        };
+        let Ok(codes) = codes.read() else {
+            return 0;
+        };
+        let Some(encoded) = codes.get(&pin.id()).and_then(|code| code.encoded_made_of_kind(kind)) else {
+            return 0;
+        };
+        let Ok(len) = u32::try_from(encoded.len()) else {
+            return 0;
+        };
+        self.reply.extend_from_slice(encoded);
+
+        len
+    }
+
     /// Puts `bytes` as a blob made by the actor whose call it is, into the worker's puts, and offers it to the call:
     /// answers with its id.
     pub(super) fn put(&mut self, bytes: Vec<u8>) -> Result<BlobId, Refused> {
@@ -464,6 +488,13 @@ impl<'a> Answering<'a> {
                 if !is_same {
                     return Err(Refused::NotMade);
                 }
+                if let Some(by_declared) = table.declared(spawning.by().id) {
+                    let stands = link.declared.admits(by_declared.id());
+                    let listed = by_declared.spawns_target(link.declared);
+                    if !(stands && listed) {
+                        return Err(Refused::Unplaced);
+                    }
+                }
                 let instances = &mut *self.instances;
                 let defers = &mut Deferring { turn: spawning.turn, given: &mut *self.given };
                 let birth =
@@ -471,16 +502,30 @@ impl<'a> Answering<'a> {
 
                 Ok((aethereal_actor::Code::Linked(link.declared), (link.begin)(&spawning.config, birth)?))
             }
-            Other::Blob { engine, bits } => {
+            Other::Blob { engine, bits } | Other::Locked { engine, bits } => {
+                let is_locked = matches!(spawning.from, Other::Locked { .. });
                 // The guest spawns only from code it holds a reference to, as a native turn does.
                 let pin = self.knows(BlobId::new(engine, bits)).ok_or(Refused::NotMade)?;
                 let blob = pin.id();
                 let codes = self.codes.upgrade().ok_or(Refused::NotMade)?;
-                let made = codes.read().ok().and_then(|codes| codes.get(&blob)?.of_kind(&spawning.kind));
-                let made = made.ok_or(Refused::NotMade)?;
-                let is_same = section::of(&made.declared) == spawning.declared;
+                let (made, is_same) = codes
+                    .read()
+                    .ok()
+                    .and_then(|codes| {
+                        let (made, expected) = codes.get(&blob)?.of_kind_with_section(&spawning.kind)?;
+
+                        Some((made, expected == spawning.declared.as_slice()))
+                    })
+                    .ok_or(Refused::NotMade)?;
                 if !is_same {
                     return Err(Refused::NotMade);
+                }
+                if let Some(by_declared) = table.declared(spawning.by().id) {
+                    let stands = made.declared.admits(by_declared.id());
+                    let listed = by_declared.spawns_target(&made.declared);
+                    if !(stands && listed) {
+                        return Err(Refused::Unplaced);
+                    }
                 }
                 let guests = self.instances.guests();
                 let instances = &mut *self.instances;
@@ -489,7 +534,13 @@ impl<'a> Answering<'a> {
                     Birth { me, path, above: &above, table, asked, instances, refers, keeping, carried, defers };
 
                 let begun = guests.begin(&pin, &made, &spawning.config, birth)?;
-                Ok((aethereal_actor::Code::Blob(made), begun))
+                let code = if is_locked {
+                    aethereal_actor::Code::Locked(made)
+                } else {
+                    aethereal_actor::Code::Blob(made)
+                };
+
+                Ok((code, begun))
             }
         }
     }

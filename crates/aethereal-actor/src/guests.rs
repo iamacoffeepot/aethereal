@@ -149,6 +149,28 @@ pub trait Guests: Send + Sync {
         birth: Birth<'_>,
     ) -> Result<Box<dyn Runs>, Refused>;
 
+    /// Begins `birth`'s child on a locked code blob (excluded from head-upgrade sweeps), defaulting to
+    /// [`Self::begin`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::begin`].
+    fn begin_locked(
+        &self,
+        #[cfg(feature = "std")] code: &crate::Bytes,
+        made: &Arc<BlobType>,
+        config: &[u8],
+        birth: Birth<'_>,
+    ) -> Result<Box<dyn Runs>, Refused> {
+        self.begin(
+            #[cfg(feature = "std")]
+            code,
+            made,
+            config,
+            birth,
+        )
+    }
+
     /// Begins `birth`'s child, of the native type `declared`, which the code that spawns it does not hold, from its
     /// config's bytes `config`: for a guest, whose host begins it from the types its program keeps by name
     /// (ADR-0009, ADR-0015). Code that holds every type it spawns, as a native program does, never asks, and is

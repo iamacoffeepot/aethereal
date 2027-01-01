@@ -805,7 +805,7 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F, SyncTurn> {
     /// turns (ADR-0075).
     ///
     /// Answers `true` when `child` is a direct live child of this actor and its termination was asked, or `false`
-    /// (asking nothing) in a guest or when `child` is not a direct live child (for example a root, another actor's
+    /// (asking nothing) when `child` is not a direct live child (for example a root, another actor's
     /// child, or already ended). Between steps, pending asks owed by each terminated actor are answered
     /// [`Unanswered::Ended`](crate::Unanswered::Ended), its blobs, resources, jobs, and reliances are released, and its
     /// watchers receive [`Ended`](crate::Ended) with [`Terminated`](crate::Terminated).
