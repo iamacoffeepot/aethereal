@@ -7,10 +7,11 @@
 //! effort: nothing it fails to read, write, or prune fails a compile.
 #![allow(clippy::disallowed_methods, reason = "the native host's executors own their cache directory on disk")]
 
+use crate::whole_file;
 use std::env;
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -155,15 +156,10 @@ impl DiskCache {
         fs::create_dir_all(&self.dir)?;
         let suffix = NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed);
         let temporary = path.with_extension(format!("{}.{suffix}.tmp", process::id()));
-        let written = File::create_new(&temporary)
-            .and_then(|mut file| file.write_all(&serialized).and_then(|()| file.sync_all()))
-            .and_then(|()| fs::rename(&temporary, path));
-        if written.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
 
-        written
+        whole_file::replace(path, &temporary, &serialized)
     }
+
     /// Removes the `.cwasm` files used longest ago past [`MOST_CACHED_MODULES`]; any it cannot read or remove it
     /// leaves.
     fn prune(&self) {

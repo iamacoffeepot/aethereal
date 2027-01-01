@@ -9,11 +9,11 @@
 
 use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, Seq};
 use aethereal_bloomery_reactor::{SnapshotLoading, SnapshotSaving, StoredViewSnapshot, ViewRef, ViewSnapshotStore};
-use aethereal_chassis_headless::{BlockingPool, Errand};
+use aethereal_chassis_headless::{BlockingPool, Errand, whole_file};
 use aethereal_data::{Budget, Digest, Plain, Str, from_bytes, text, to_bytes};
 use std::cmp::Reverse;
-use std::fs::{self, File};
-use std::io::{self, ErrorKind, Write};
+use std::fs;
+use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -187,21 +187,8 @@ fn save_to_disk(root: &Path, view: ViewRef, snapshot: StoredViewSnapshot, temp_i
     let temp_path = dir.join(format!("{final_name}.{temp_id}.tmp"));
     let final_path = dir.join(final_name);
 
-    let write_result = (|| -> io::Result<()> {
-        let mut file = File::create(&temp_path)?;
-        file.write_all(&encoded)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(error) = write_result {
-        let _ = fs::remove_file(&temp_path);
-        return Err(text!("could not write snapshot file: {error}"));
-    }
-
-    if let Err(error) = fs::rename(&temp_path, &final_path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(text!("could not commit snapshot file: {error}"));
-    }
+    whole_file::replace(&final_path, &temp_path, &encoded)
+        .map_err(|error| text!("could not write snapshot file: {error}"))?;
 
     // Best-effort prune of older snapshots for this view version so disk usage stays bounded.
     if let Ok(entries) = fs::read_dir(&dir) {

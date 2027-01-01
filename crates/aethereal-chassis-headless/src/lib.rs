@@ -42,6 +42,7 @@ pub mod wasm;
 // A test of this crate, or one that steps it through the harness, waits on the host's threads through it.
 #[cfg(any(test, feature = "harness"))]
 pub mod waiting;
+pub mod whole_file;
 
 pub use blocking::{BlockingPool, Deliver, Errand, Lost, Oneshot};
 pub use clock::{Monotonic, WallClock};

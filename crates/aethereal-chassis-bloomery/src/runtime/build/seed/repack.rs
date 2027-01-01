@@ -27,6 +27,7 @@ use aethereal_bloomery_build::sabi::{
 use aethereal_bloomery_build::sidecar::{BaseSidecar, SidecarAbi, SidecarRecipe, parse_lock_packages, render_sidecar};
 use aethereal_bloomery_tree::MemoryStore;
 use aethereal_bloomery_tree::archive::{ArchiveEntry, default_workspace_filter, import_archive, snapshot_directory};
+use aethereal_chassis_headless::whole_file;
 use aethereal_data::{Bound, Digest, Plain, Str, text};
 use aethereal_wasi::{RunWasi, StoreEntry, Wasi, WasiRan};
 use sabi_contracts::{
@@ -35,8 +36,7 @@ use sabi_contracts::{
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::Write as _;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -982,33 +982,18 @@ fn file_digest(path: &Path) -> Option<Str> {
     Some(Str::copy_str(&Digest::of(&bytes).to_string()))
 }
 
-/// Atomically writes `bytes` to `path` by writing to a sibling temporary file in the same directory, syncing, and
-/// renaming over `path`.
+/// Replaces the file at `path` whole with `bytes`, making the directory it is in.
 ///
 /// # Errors
 ///
-/// Creating the parent directory, writing/syncing the temporary file, or renaming fails.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Str> {
+/// Creating the parent directory, or replacing the file, fails.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Str> {
     if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|error| text!("failed to create {}: {error}", parent.display()))?;
     }
-    let tmp = temp_sibling_path(path);
-    let write_step = (|| -> std::io::Result<()> {
-        let mut file = File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(error) = write_step {
-        let _ = fs::remove_file(&tmp);
-        return Err(text!("failed to write temporary file {}: {error}", tmp.display()));
-    }
-    if let Err(error) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(text!("failed to atomically replace {}: {error}", path.display()));
-    }
 
-    Ok(())
+    whole_file::replace(path, &temp_sibling_path(path), bytes)
+        .map_err(|error| text!("failed to replace {}: {error}", path.display()))
 }
 
 /// Constructs a sibling temporary path in the same directory as `path` for atomic rename.

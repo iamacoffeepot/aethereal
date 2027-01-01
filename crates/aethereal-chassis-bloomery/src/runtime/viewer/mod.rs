@@ -31,7 +31,7 @@ pub use registry::{ViewerRegistry, ViewerResolution};
 
 use super::vfs::BranchMount;
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Bytes, Fault, Held, Level, ProtocolRef, Reply, Turn, actor, path,
+    ActorRef, Answered, Beginning, Bytes, Fault, Held, Level, ProtocolRef, Reply, Spawn, Turn, actor, path,
 };
 use aethereal_bloomery_agent::{HumanInbox, InboxEntryKind, Patch, is_human_actor_path};
 use aethereal_bloomery_journal::{
@@ -52,7 +52,7 @@ use aethereal_bloomery_stage::{
 use aethereal_bloomery_tree::{BranchLink, Commit, LinkTarget, Node, Tree, TreePath};
 use aethereal_data::{
     ActorPath, Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, FilePath, FixedStr, Kind, KindName,
-    Plain, Reader, Schema, Shape, Str, Writer, from_bytes,
+    Plain, Reader, Schema, Shape, Str, Writer, from_bytes, text,
 };
 use aethereal_files::{EntriesListed, Files, ListEntries, Mount, RangeRead, ReadRange};
 use aethereal_library::{BytesPublished, Defaulted, Defaults, Library, PublishBytes};
@@ -64,6 +64,7 @@ use aethereal_ui::{
 use core::marker::PhantomData;
 use core::mem;
 use core::time::Duration;
+use prefs::{PrefsWriter, PrefsWriterConfig, SavePrefs, set_aside};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use watch::{ReloadPhase, WatchScope, WatchedDigest, node_digest, watch_scope_for};
@@ -483,12 +484,22 @@ impl ViewportState {
     }
 }
 
+/// Whether the viewer preferences outlast the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.viewer_bridge.prefs_file")]
+enum PrefsFile {
+    /// They are kept in memory alone.
+    Unkept,
+    /// This child saves each change to their file.
+    KeptBy(ActorRef<PrefsWriter>),
+}
+
 /// All internal state of [`ViewerBridge`], grouped so generic `ViewerBridge<D>` delegates `Schema`/`Encode`/`Decode`
 /// cleanly.
 #[derive(Bound)]
 #[kind(name = "bloomery.viewer_bridge.state")]
 struct ViewerBridgeState {
-    prefs_path: Option<Str>,
+    prefs_file: PrefsFile,
     registry: ViewerRegistry,
     prefs: ViewerPrefsStore,
     revision: u64,
@@ -689,10 +700,62 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for ViewerBridge<D> {
 }
 
 impl<D: DefaultPins> ViewerBridge<D> {
-    fn persist_prefs(&self) {
-        if let Some(path) = &self.state.prefs_path {
-            let _ = self.state.prefs.save_atomic(Path::new(path.as_str()));
+    /// The preferences kept at `path` and who saves them there; none at no path. A file there that does not read is set
+    /// aside, as the next save would write over it, and one that cannot be is left alone: nothing is saved this run.
+    fn open_prefs(path: Option<Str>, turn: &mut Beginning<'_, Self>) -> (ViewerPrefsStore, PrefsFile) {
+        let Some(path) = path else {
+            return (ViewerPrefsStore::new(), PrefsFile::Unkept);
+        };
+        let file = Path::new(path.as_str());
+        let prefs = ViewerPrefsStore::load(file).or_else(|unread| {
+            let aside = set_aside(file).map_err(|error| text!("{unread}; and it was not set aside: {error}"))?;
+            turn.log(
+                Level::Warn,
+                format_args!(
+                    "viewer preferences at {path} begin anew, as the file does not read: {unread}. It is kept as {}",
+                    aside.display()
+                ),
+            );
+
+            Ok::<_, Str>(ViewerPrefsStore::new())
+        });
+        let prefs = match prefs {
+            Ok(prefs) => prefs,
+            Err(why) => {
+                let left = format_args!("viewer preferences are not saved in this run, as {path} does not read: {why}");
+                turn.log(Level::Error, left);
+                return (ViewerPrefsStore::new(), PrefsFile::Unkept);
+            }
+        };
+
+        match turn.spawn::<PrefsWriter>(&(), PrefsWriterConfig { path }) {
+            Ok(writer) => (prefs, PrefsFile::KeptBy(writer)),
+            Err(refused) => {
+                turn.log(Level::Error, format_args!("viewer preferences are not saved in this run: {refused}"));
+                (prefs, PrefsFile::Unkept)
+            }
         }
+    }
+
+    /// Has the preferences saved as they now are, when a file keeps them.
+    fn persist_prefs(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let PrefsFile::KeptBy(writer) = self.state.prefs_file else {
+            return Ok(());
+        };
+        let Some(json) = self.state.prefs.to_json_string() else {
+            turn.log(Level::Warn, "viewer preferences were not saved: they do not write as JSON");
+            return Ok(());
+        };
+        let json = match turn.put(json) {
+            Ok(json) => json,
+            Err(refused) => {
+                turn.log(Level::Warn, format_args!("viewer preferences were not saved: {refused}"));
+                return Ok(());
+            }
+        };
+        turn.to(writer).send(&SavePrefs { json })?;
+
+        Ok(())
     }
 
     fn start_head_scan(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -1505,7 +1568,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 }
                 let prev = self.state.get_open_file(&key).map(|entry| (entry.tab_id, entry.selected.clone()));
                 self.state.prefs.set_file_choice(stage, path, viewer.clone());
-                self.persist_prefs();
+                self.persist_prefs(turn)?;
 
                 let switched = prev.as_ref().is_some_and(|(_, old)| *old != viewer);
                 let new_tab_id = if switched {
@@ -1533,12 +1596,12 @@ impl<D: DefaultPins> ViewerBridge<D> {
             }
             StageViewerAction::SetDefault { scope, matcher, viewer } => {
                 self.state.prefs.set_default(scope, matcher, viewer);
-                self.persist_prefs();
+                self.persist_prefs(turn)?;
                 self.publish_snapshot(turn)?;
             }
             StageViewerAction::ClearDefault { scope, matcher } => {
                 if self.state.prefs.clear_default(scope, &matcher) {
-                    self.persist_prefs();
+                    self.persist_prefs(turn)?;
                     self.publish_snapshot(turn)?;
                 }
             }
@@ -1666,10 +1729,15 @@ impl<D: DefaultPins> ViewerBridge<D> {
         Ok(())
     }
 
-    fn handle_save_state(&mut self, actor_path: &ActorPath, save: &SaveViewerState, turn: &mut Turn<'_, Self>) {
+    fn handle_save_state(
+        &mut self,
+        actor_path: &ActorPath,
+        save: &SaveViewerState,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
         let raw_bytes = turn.read(&save.state);
         if raw_bytes.len() > MAX_VIEWER_STATE_BYTES {
-            return;
+            return Ok(());
         }
         let owner = self.state.warm_slots.iter().find_map(|slot| {
             let slot_path = match &slot.phase {
@@ -1690,14 +1758,16 @@ impl<D: DefaultPins> ViewerBridge<D> {
             }
         });
         let Some((stage, actor_kind)) = owner else {
-            return;
+            return Ok(());
         };
         let Ok(saved_path) = TreePath::parse(save.path.as_str()) else {
-            return;
+            return Ok(());
         };
         if self.state.prefs.put_saved_state(stage, saved_path, actor_kind, raw_bytes) {
-            self.persist_prefs();
+            self.persist_prefs(turn)?;
         }
+
+        Ok(())
     }
 
     fn build_snapshot(&self) -> StageViewerSnapshot {
@@ -1922,13 +1992,10 @@ impl<D: DefaultPins> ViewerBridge<D> {
     }
 }
 
-#[actor(depends(Journal, Files, Library, StageBus, Screens<D>))]
+#[actor(depends(Journal, Files, Library, StageBus, Screens<D>), spawns(PrefsWriter))]
 impl<D: DefaultPins> ViewerBridge<D> {
     fn begin(config: ViewerBridgeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        let prefs = config
-            .prefs_path
-            .as_ref()
-            .map_or_else(ViewerPrefsStore::new, |path| ViewerPrefsStore::load_or_default(Path::new(path.as_str())));
+        let (prefs, prefs_file) = Self::open_prefs(config.prefs_path, turn);
         let mut registry = ViewerRegistry::new();
         registry.register_all(config.initial_specs);
 
@@ -1940,7 +2007,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
 
         let bridge = Self {
             state: ViewerBridgeState {
-                prefs_path: config.prefs_path,
+                prefs_file,
                 registry,
                 prefs,
                 revision: 1,
@@ -2011,7 +2078,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 Ok(())
             }
             StageViewerEvent::SaveState { actor_path, state } => {
-                self.handle_save_state(&actor_path, &state, turn);
+                self.handle_save_state(&actor_path, &state, turn)?;
                 Ok(())
             }
             StageViewerEvent::Offered { specs, .. } => {

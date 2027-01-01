@@ -2,6 +2,7 @@
 //! done.
 
 use crate::clock::wall_time_of;
+use crate::whole_file;
 use aethereal_actor::{Pool, WallTime};
 use aethereal_data::FilePath;
 use aethereal_files::{ByteRange, Code, FileEntry, FileStat};
@@ -136,30 +137,12 @@ pub fn read_capped(reader: impl io::Read, buffer: &mut Vec<u8>, most_bytes: usiz
     Ok(())
 }
 
-/// Writes `bytes` as the whole of `file`: makes the directories it is in, writes `sibling` and syncs it, and renames it
-/// over `file`. A sibling that was not renamed is removed.
+/// Writes `bytes` as the whole of `file`, by way of `sibling`: makes the directories it is in, and replaces it whole.
 pub fn write_whole(file: &Path, sibling: &Path, bytes: &[u8]) -> io::Result<()> {
     let directory = file.parent().ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?;
     fs::create_dir_all(directory)?;
-    let written = write_synced(sibling, bytes).and_then(|()| fs::rename(sibling, file));
-    if written.is_err() {
-        // The sibling may not have been made; either way, nothing of it is left.
-        let _ = fs::remove_file(sibling);
-    }
-    written?;
-    // The directory is synced too, so the rename outlasts a crash; a host that is not Unix keeps it with the file.
-    #[cfg(unix)]
-    File::open(directory)?.sync_all()?;
 
-    Ok(())
-}
-
-/// Writes `bytes` as a new file at `file`, and syncs it to the disk before it is renamed into place.
-fn write_synced(file: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut made = File::options().write(true).create_new(true).open(file)?;
-    made.write_all(bytes)?;
-
-    made.sync_all()
+    whole_file::replace(file, sibling, bytes)
 }
 
 /// Makes `staging`, a new and empty file, and the directories it is in.
@@ -179,19 +162,7 @@ pub fn append_staging(staging: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Syncs `staging` and renames it over `file`, and syncs the directory, as a write whole does. A sibling that was not
 /// renamed is removed.
 pub fn commit_staging(file: &Path, staging: &Path) -> io::Result<()> {
-    let committed = File::open(staging).and_then(|opened| opened.sync_all()).and_then(|()| fs::rename(staging, file));
-    if committed.is_err() {
-        // The sibling may be gone already; either way, nothing of it is left.
-        let _ = fs::remove_file(staging);
-    }
-    committed?;
-    // The directory is synced too, so the rename outlasts a crash; a host that is not Unix keeps it with the file.
-    #[cfg(unix)]
-    if let Some(directory) = file.parent() {
-        File::open(directory)?.sync_all()?;
-    }
-
-    Ok(())
+    whole_file::place(file, staging, || File::open(staging)?.sync_all())
 }
 
 /// Removes `staging`: one already gone is removed already.
@@ -207,14 +178,12 @@ pub fn remove_staging(staging: &Path) -> io::Result<()> {
 pub fn append_synced(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let directory = file.parent().ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?;
     fs::create_dir_all(directory)?;
-    #[cfg(unix)]
     let is_new = !file.exists();
     let mut opened = File::options().create(true).append(true).open(file)?;
     opened.write_all(bytes)?;
     opened.sync_data()?;
-    #[cfg(unix)]
     if is_new {
-        File::open(directory)?.sync_all()?;
+        whole_file::sync_directory(directory)?;
     }
 
     Ok(())
@@ -229,14 +198,10 @@ pub fn remove_synced(file: &Path) -> Result<(), Refused> {
         return Err(Refused::Missing);
     }
     fs::remove_file(file)?;
-    // The directory is synced too, so the removal outlasts a crash; a host that is not Unix keeps it with the file.
-    #[cfg(unix)]
-    {
-        let directory = file.parent().ok_or(Refused::Failed)?;
-        File::open(directory).and_then(|opened| opened.sync_all()).map_err(|_| Refused::Failed)?;
-    }
+    // The directory is synced too, so the removal outlasts a crash.
+    let directory = file.parent().ok_or(Refused::Failed)?;
 
-    Ok(())
+    whole_file::sync_directory(directory).map_err(|_| Refused::Failed)
 }
 
 /// The modules directly in `directory`, that of `Code` ([`Code::modules`]). Each is a file, or a link to one; a name no
