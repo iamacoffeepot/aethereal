@@ -12,7 +12,7 @@ use aethereal_bloomery_programs::{
     PlanCrateGraph, PlanMode, PublishBuild, RequestBuild, WaitForBuild,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
-use aethereal_bloomery_stage::{BindStageActor, MergeStatus, StageBus, StageQueueAction, StageRuntimeFault};
+use aethereal_bloomery_stage::{BindStageActor, StageBus, StageQueueAction, StageRuntimeFault};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     BuildQuery, BuildSnapshot, BuildView, MAIN_SOURCE, StagePinLayer, StagePinned, UPSTREAM_SOURCE,
@@ -100,9 +100,9 @@ pub enum MergePhase {
     PlanningRebuild { merged_commit: Ref<Commit>, merged_tree: Ref<Tree> },
     RequestingRebuild { merged_commit: Ref<Commit> },
     WaitingRebuild { merged_commit: Ref<Commit>, build: Seq },
-    Publishing { merged_commit: Ref<Commit> },
-    CheckingPin { merged_commit: Ref<Commit>, published_kinds: Vec<KindName>, published_modules: Vec<Ref<Blob>> },
-    Pinning { merged_commit: Ref<Commit>, stage_pin: StagePinned },
+    Publishing,
+    CheckingPin { published_kinds: Vec<KindName>, published_modules: Vec<Ref<Blob>> },
+    Pinning { stage_pin: StagePinned },
 }
 
 /// Review action waiting for `ListTools` to supply the current `Tools` revision.
@@ -757,12 +757,7 @@ fn after_merge_into_main(
 
     let reason = tool_refusal_reason(&answered);
     let Some(merged) = decode_tool_output::<BranchMerged>(answered, turn) else {
-        if let Some(record) = bridge.patches.iter_mut().find(|r| r.patch.id == ctx.patch_id) {
-            record.patch.merge_status = MergeStatus::Overlaps;
-            record.patch.merge_error = reason;
-        }
-        bridge.sync_stage_bus(turn)?;
-        return finish_action(bridge, turn);
+        return fail_merge_patch(bridge, ctx.patch_id, reason, turn);
     };
 
     let merged_commit = merged.into.commit;
@@ -772,7 +767,7 @@ fn after_merge_into_main(
     let crate_dir = ctx.crate_dir.clone();
 
     if merged_tree == branch_tree {
-        bridge.action_state = ctx.into_running_state(MergePhase::Publishing { merged_commit });
+        bridge.action_state = ctx.into_running_state(MergePhase::Publishing);
         let req =
             PublishBuild { target: DeployTarget::Commit(merged_commit), builds: vec![branch_build], promote: false };
         return call_tool(bridge, &req, ActionStep::PublishMerged, turn);
@@ -852,7 +847,7 @@ fn after_wait_merge_rebuild(
         return fail_merge_patch(bridge, ctx.patch_id, Str::from_static("Merge rebuild did not complete"), turn);
     }
 
-    bridge.action_state = ctx.into_running_state(MergePhase::Publishing { merged_commit });
+    bridge.action_state = ctx.into_running_state(MergePhase::Publishing);
     let req = PublishBuild { target: DeployTarget::Commit(merged_commit), builds: vec![build], promote: false };
     call_tool(bridge, &req, ActionStep::PublishMerged, turn)
 }
@@ -876,23 +871,20 @@ fn after_publish_merged(
         return finish_action(bridge, turn);
     };
 
-    let MergePhase::Publishing { merged_commit } = ctx.phase else {
+    if ctx.phase != MergePhase::Publishing {
         return finish_action(bridge, turn);
-    };
+    }
 
     if let Some(pin_spec) = &ctx.pin {
         if resolve_pin_kind(pin_spec, &published.kinds).is_some() {
-            let phase = MergePhase::CheckingPin {
-                merged_commit,
-                published_kinds: published.kinds,
-                published_modules: published.modules,
-            };
+            let phase =
+                MergePhase::CheckingPin { published_kinds: published.kinds, published_modules: published.modules };
             bridge.action_state = ctx.into_running_state(phase);
             return call_tool(bridge, &ListScreens, ActionStep::ListScreensForMerge, turn);
         }
     }
 
-    complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn)
+    complete_merged_patch(bridge, ctx.patch_id, turn)
 }
 
 fn after_list_screens_for_merge(
@@ -908,12 +900,12 @@ fn after_list_screens_for_merge(
         return finish_action(bridge, turn);
     };
 
-    let MergePhase::CheckingPin { merged_commit, published_kinds, published_modules } = ctx.phase.clone() else {
+    let MergePhase::CheckingPin { published_kinds, published_modules } = ctx.phase.clone() else {
         return finish_action(bridge, turn);
     };
 
     let Some(kind) = resolve_pin_kind(&pin_spec, &published_kinds) else {
-        return complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn);
+        return complete_merged_patch(bridge, ctx.patch_id, turn);
     };
 
     let layer = resolve_stage_pin_layer(&pin_spec.name, pin_spec.layer);
@@ -941,11 +933,11 @@ fn after_list_screens_for_merge(
             let _ = turn.to(path::<StageBus>(())).send(&BindStageActor { actor: screen.actor, stage });
         }
         record_stage_pinned(bridge, persisted, turn)?;
-        return complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn);
+        return complete_merged_patch(bridge, ctx.patch_id, turn);
     }
 
     let req = PinScreen { name: pin_spec.name, kind, layer, at: pin_spec.at };
-    bridge.action_state = ctx.into_running_state(MergePhase::Pinning { merged_commit, stage_pin: persisted });
+    bridge.action_state = ctx.into_running_state(MergePhase::Pinning { stage_pin: persisted });
     call_tool(bridge, &req, ActionStep::PinForMerge, turn)
 }
 
@@ -958,7 +950,7 @@ fn after_pin_for_merge(
         return finish_action(bridge, turn);
     };
 
-    let MergePhase::Pinning { merged_commit, stage_pin } = ctx.phase.clone() else {
+    let MergePhase::Pinning { stage_pin } = ctx.phase.clone() else {
         return finish_action(bridge, turn);
     };
 
@@ -982,7 +974,7 @@ fn after_pin_for_merge(
     }
 
     record_stage_pinned(bridge, stage_pin, turn)?;
-    complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn)
+    complete_merged_patch(bridge, ctx.patch_id, turn)
 }
 
 fn record_stage_pinned(
@@ -1005,7 +997,6 @@ const fn to_stage_pin_layer(layer: PinLayer) -> StagePinLayer {
 fn complete_merged_patch(
     bridge: &mut QueueBridge,
     patch_id: u64,
-    merged_commit: Ref<Commit>,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     bridge.preview_state = PreviewState::Inactive;
@@ -1020,7 +1011,6 @@ fn complete_merged_patch(
         record.patch.previewing = false;
     }
 
-    let _ = bridge.recheck_patches_against_main(merged_commit);
     bridge.sync_stage_bus(turn)?;
 
     finish_action(bridge, turn)

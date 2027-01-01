@@ -53,6 +53,21 @@ impl Cache {
         self.commits.get(&commit)
     }
 
+    /// The parents it does not hold of the commits of `walk`, each once: the next generation to read of their history.
+    #[must_use]
+    pub fn unread_parents(&self, walk: &[Ref<Commit>]) -> Vec<Ref<Commit>> {
+        let mut parents: Vec<Ref<Commit>> = walk
+            .iter()
+            .filter_map(|commit| self.commit(*commit))
+            .flat_map(|commit| commit.parents.iter().copied())
+            .filter(|parent| !self.has_commit(*parent))
+            .collect();
+        parents.sort_unstable();
+        parents.dedup();
+
+        parents
+    }
+
     /// Keeps the commit read as `commit`.
     pub fn keep_commit(&mut self, reference: Ref<Commit>, commit: Commit) {
         self.commits.insert(reference, commit);

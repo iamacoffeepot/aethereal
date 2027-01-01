@@ -10,9 +10,9 @@ use crate::items::{
 use crate::sabi_view::{override_count_label, queue_patch_sabi_meta};
 use crate::{DeskNode, FileStageNode, FilesPaneNode};
 use aethereal_actor::{Fault, Turn};
-use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::review::count_changes;
 use aethereal_bloomery_desk_ui::syntax;
+use aethereal_bloomery_desk_ui::{PillTone, marks};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_stage::{
     BinaryKindBadge, MergeStatus, QueuedPatch, StageInputKind, StageManifest, SteeringCadence, WorkerPhase,
@@ -1536,7 +1536,11 @@ impl Desk {
             .filtered_patches()
             .into_iter()
             .map(|patch: &QueuedPatch| {
-                let clean = patch.merge_status == MergeStatus::Clean && patch.merge_error.is_empty();
+                let (merge_tone, merge_label) = if patch.merge_error.is_empty() {
+                    merge_mark(patch.merge_status)
+                } else {
+                    (PillTone::Warning, text!("Merge failed"))
+                };
                 let reviewing = self
                     .stage_hub
                     .viewer
@@ -1564,14 +1568,8 @@ impl Desk {
                     stage_label: stage_display_name(patch.stage, &self.stage_hub.stages),
                     title: patch.title.clone(),
                     files_touched: patch.files_touched.clone(),
-                    clean,
-                    merge_label: Str::from_static(if !patch.merge_error.is_empty() {
-                        "Merge failed"
-                    } else if clean {
-                        "Clean"
-                    } else {
-                        "Overlaps"
-                    }),
+                    merge_tone,
+                    merge_label,
                     added_label: text!("+{added}"),
                     removed_label: text!("-{removed}"),
                     has_diff_stats: added > 0 || removed > 0,
@@ -1606,13 +1604,15 @@ impl Desk {
             } else {
                 loaded.patch.summary.clone()
             };
+            // What the colony holds of a patch does not say whether it merges.
+            let (merge_tone, merge_label) = merge_mark(MergeStatus::Unknown);
             items.push(PatchItem {
                 id: pid,
                 stage_label: stage_display_name(owner_project, &self.stage_hub.stages),
                 title,
                 files_touched: text!("{}", loaded.patch.source_branch),
-                clean: true,
-                merge_label: Str::from_static("Clean"),
+                merge_tone,
+                merge_label,
                 added_label: text!("+{added}"),
                 removed_label: text!("-{removed}"),
                 has_diff_stats: added > 0 || removed > 0,
@@ -1626,6 +1626,16 @@ impl Desk {
             });
         }
         items
+    }
+}
+
+/// How a patch card marks `status`: a tone that claims neither way until the merge was made, and its words.
+fn merge_mark(status: MergeStatus) -> (PillTone, Str) {
+    match status {
+        MergeStatus::Unknown => (PillTone::Neutral, text!("Merge unknown")),
+        MergeStatus::Checking => (PillTone::Neutral, text!("Checking merge")),
+        MergeStatus::Clean => (PillTone::Success, text!("Clean")),
+        MergeStatus::Overlaps => (PillTone::Warning, text!("Overlaps")),
     }
 }
 

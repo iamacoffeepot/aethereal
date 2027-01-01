@@ -340,7 +340,8 @@ pub struct PatchItem {
     pub stage_label: Str,
     pub title: Str,
     pub files_touched: Str,
-    pub clean: bool,
+    /// The tone its merge mark is drawn in: neutral when nothing is claimed of whether it merges.
+    pub merge_tone: PillTone,
     pub merge_label: Str,
     pub added_label: Str,
     pub removed_label: Str,

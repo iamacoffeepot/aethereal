@@ -191,7 +191,8 @@ fn enqueue_sample_patch(
     tree: Ref<Tree>,
 ) -> Result<u64, Unheard> {
     use aethereal_bloomery_stage::{
-        AttentionSummary, CostSummary, PatchCommitRef, PatchTreeRef, VerifiedPatchPin, VerifiedPatchRegistration,
+        AttentionSummary, CostSummary, MergeStatus, PatchCommitRef, PatchTreeRef, VerifiedPatchPin,
+        VerifiedPatchRegistration,
     };
     let bus = harness.root::<StageBus>();
     let observer = harness.root::<ReviewObserver>();
@@ -203,7 +204,6 @@ fn enqueue_sample_patch(
         branch: aethereal_bloomery_journal::HeadRef::Branch(Str::from_static(branch)),
         crate_dir: Str::from_static("crates/guests/pong"),
         commit: PatchCommitRef::At(commit),
-        parents: Vec::new(),
         base_commit: PatchCommitRef::Absent,
         base_tree: PatchTreeRef::Absent,
         tree,
@@ -218,7 +218,7 @@ fn enqueue_sample_patch(
             Str::from_static("@@ -1,2 +1,3 @@"),
             Str::from_static("+let rim = 0.25;"),
         ],
-        merge_clean: true,
+        merge_status: MergeStatus::Clean,
         cost: CostSummary::default(),
         attention: AttentionSummary::default(),
         attention_report_json: Str::empty(),

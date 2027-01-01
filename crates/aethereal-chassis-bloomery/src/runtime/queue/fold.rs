@@ -3,12 +3,12 @@
 use super::artifacts::BuildAnalyseStep;
 use super::{MAX_RECENT_STEPS, MainCommitHead, QueueBridge, WorkerOrigin, WorkerRecord, review};
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted, StepFailed};
-use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, ProjectId, Ref, StageId};
+use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, ProjectId, StageId};
 use aethereal_bloomery_llm::{
     SessionCancelled, SessionFaulted, ToolCallInput, ToolCallSettled, ToolWaveDispatched, TurnCompleted, UserPrompted,
 };
 use aethereal_bloomery_reactor::{ReactorFault, ViewFault};
-use aethereal_bloomery_stage::{DomainReviewAttached, MergeStatus, StageRuntimeFault, WorkerJob, WorkerPhase};
+use aethereal_bloomery_stage::{DomainReviewAttached, StageRuntimeFault, WorkerJob, WorkerPhase};
 use aethereal_bloomery_tree::Commit;
 use aethereal_bloomery_views::{AgentCreated, AgentScope, MAIN_SOURCE, StagePinned};
 use aethereal_data::{KindId, SchemaNodes, Str, text};
@@ -313,24 +313,12 @@ impl QueueBridge {
         let Some(new_main) = moved.to.typed::<Commit>() else {
             return false;
         };
-        self.main_commit = MainCommitHead::At(new_main);
-        self.recheck_patches_against_main(new_main)
-    }
-
-    pub fn recheck_patches_against_main(&mut self, main_commit: Ref<Commit>) -> bool {
-        let mut changed = false;
-        for record in &mut self.patches {
-            let next = if record.commit == main_commit || record.parents.contains(&main_commit) {
-                MergeStatus::Clean
-            } else {
-                MergeStatus::Overlaps
-            };
-            if record.patch.merge_status != next {
-                record.patch.merge_status = next;
-                changed = true;
-            }
+        if self.main_commit == MainCommitHead::At(new_main) {
+            return false;
         }
-        changed
+        self.main_commit = MainCommitHead::At(new_main);
+
+        self.doubt_merges()
     }
 }
 
