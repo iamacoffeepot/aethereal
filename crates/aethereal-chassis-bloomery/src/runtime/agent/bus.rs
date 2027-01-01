@@ -1658,6 +1658,7 @@ impl AgentBridge {
                 }
                 self.publish_colony_snapshot(turn)
             }
+            AgentBusEvent::PathMailSent { .. } => Ok(()),
             AgentBusEvent::MailSent { actor, sender_id, recipient, mail } => {
                 let resolved_sender = match sender_id {
                     AgentBinding::Bound(id) => AgentBinding::Bound(id),

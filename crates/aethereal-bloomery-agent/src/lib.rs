@@ -4,9 +4,11 @@
 //! Mirroring `aethereal-bloomery-stage` (Bloomery ADR-0003), every programmable Bloomery agent is a standard
 //! Aethereal actor taking `&mut Turn<'_, Self>` rather than a custom wrapper context:
 //! - Stack `#[agent(label = "...", prompt = "...", on = [...])]` directly above `#[actor(...)]` (and optionally
-//!   `#[tools]` from `aethereal-tools` on the same `impl` block).
-//! - Address peer agents and the first-class `Human` actor through typed [`AgentId`] and [`Recipient`] values
-//!   re-exported from `aethereal-bloomery-journal`.
+//!   `#[tools]` from `aethereal-tools` on the same `impl` block). `#[agent]` automatically injects `replaceable`,
+//!   `spawns(AgentActor)`, and `with(aethereal_bloomery_agent::agent)`.
+//! - Address peer agents and the first-class `Human` actor through typed [`ActorPath`](aethereal_data::ActorPath)
+//!   values (with concise colony-relative rendering via [`format_relative_path`] and [`parse_relative_path`] strictly
+//!   at prompt/wire boundaries) alongside secondary [`AgentId`] metadata.
 //! - Compile guest bundles with `--cfg aethereal_guest` to emit both `aethereal.declared` and `bloomery.agents`
 //!   automatically via [`agents!`], verified on the host with [`read_agent_manifest`].
 
@@ -22,22 +24,25 @@ pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId
 pub use aethereal_tools::{ToolSheet, ToolSpec, Tooling, tools};
 pub use agent::{
     Agent, AgentActor, AgentBinding, AgentBus, AgentBusConfig, AgentBusEvent, AgentGuest, AgentToolsSnapshot,
-    BindAgentActor, CompactSelf, DefaultAgent, DefaultAgentConfig, DeliverControl, DeliverIdentity, DeliverMail,
-    DeliverTimer, DeliverTurnDone, HibernateSelf, InterruptSelf, MAX_AGENT_TOOLS_PER_AGENT, OfferAgentTools,
-    PromptSelf, RESERVED_AGENT_TOOL_NAMES, ReadAgentTools, ReadHumanInbox, RegisterAgent, ReportStatus, ScheduleSelf,
-    SendMail, SetCodeSource, SpawnChild, SubscribeColonyBridge, ToolsEndpoint, WithdrawAgentTools,
+    BindAgentActor, BroadcastEvent, CompactSelf, DefaultAgent, DefaultAgentConfig, DeliverControl, DeliverEvent,
+    DeliverIdentity, DeliverMail, DeliverPathMail, DeliverTimer, DeliverTurnDone, HibernateSelf, InterruptSelf,
+    MAX_AGENT_TOOLS_PER_AGENT, OfferAgentTools, PromptSelf, RESERVED_AGENT_TOOL_NAMES, ReadAgentTools,
+    ReadAgentToolsByPath, ReadHumanInbox, RegisterAgent, ReportStatus, ScheduleSelf, SendMail, SendPathMail,
+    SetCodeSource, SpawnChild, SubscribeColonyBridge, ToolsEndpoint, WithdrawAgentTools, resolve_logical_path,
 };
 pub use inbox::{
     HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm, PatchReviewCard,
 };
 pub use mail::{
-    AgentControl, AgentIdentity, AgentLifetime, AgentMail, AgentStatus, AgentTimer, CodeSource, DataLink,
-    DataLinkPatch, InitialPrompt, MailAttachment, PromptRequest, Recipient, SessionScope, SpawnAgentSpec,
-    SupervisionScope, TimerToken, TurnDone,
+    AgentControl, AgentEvent, AgentIdentity, AgentKeyed, AgentLifetime, AgentMail, AgentStatus, AgentTimer, CodeSource,
+    DataLink, DataLinkPatch, InitialPrompt, MailAttachment, PromptRequest, Recipient, RelativePathError,
+    STARTER_AGENT_NAMESPACE, SessionScope, SpawnAgentSpec, SupervisionScope, TimerToken, TurnDone,
+    format_relative_path, parse_relative_path, strip_generation_segment,
 };
 pub use manifest::{
     ACTIVE_AGENTS, AGENT_SECTION_NAME, AgentBundleManifest, AgentManifest, AgentManifestError, AgentSet,
-    MAX_AGENT_LABEL_BYTES, MAX_AGENT_PROMPT_BYTES, declared_offers_tooling, read_agent_manifest,
+    MAX_AGENT_CRATE_NAME_BYTES, MAX_AGENT_LABEL_BYTES, MAX_AGENT_PROMPT_BYTES, MAX_AGENT_SOURCE_FILE_BYTES,
+    declared_is_replaceable, declared_offers_tooling, declared_spawns_agent_actor, read_agent_manifest,
 };
 
 /// Items named by [`agents!`], `#[agent]`, `agent::handles!`, and `agent::depends!` so agent crates need not import
@@ -49,7 +54,8 @@ pub mod __private {
     pub use aethereal_data::{Kind, KindKey};
 }
 
-/// An agent's `Handles`: [`AgentMail`], [`TurnDone`], [`AgentTimer`], and [`AgentControl`], followed by each of `$own`.
+/// An agent's `Handles`: [`AgentMail`], [`AgentEvent`], [`TurnDone`], [`AgentTimer`], [`AgentControl`], and
+/// [`AgentIdentity`], followed by each of `$own`.
 ///
 /// Re-exported as `aethereal_bloomery_agent::agent::handles!` for `#[actor(..., with(aethereal_bloomery_agent::agent))]`.
 #[doc(hidden)]
@@ -58,6 +64,7 @@ macro_rules! agent_handles {
     ($($own:ty),* $(,)?) => {
         (
             $crate::AgentMail,
+            $crate::AgentEvent,
             $crate::TurnDone,
             $crate::AgentTimer,
             $crate::AgentControl,
@@ -78,8 +85,9 @@ macro_rules! agent_depends {
     };
 }
 
-/// Implements [`AgentMail`], [`TurnDone`], [`AgentTimer`], and [`AgentControl`] actor handlers for each listed
-/// [`Agent`] type without emitting `guest!` or `bloomery.agents` (used internally by [`agents!`] and library stubs).
+/// Implements [`AgentMail`], [`AgentEvent`], [`TurnDone`], [`AgentTimer`], [`AgentControl`], and [`AgentIdentity`]
+/// actor handlers for each listed [`Agent`] type without emitting `guest!` or `bloomery.agents` (used internally by
+/// [`agents!`] and library stubs).
 #[doc(hidden)]
 #[macro_export]
 macro_rules! impl_agent_handlers {
@@ -102,6 +110,26 @@ macro_rules! impl_agent_handlers {
                     turn: &mut $crate::__private::Turn<'_, Self>,
                 ) -> ::core::result::Result<(), $crate::__private::Fault> {
                     $crate::agent::__handle_mail(self, mail, turn)
+                }
+            }
+
+            impl $crate::__private::Takes<$crate::AgentEvent> for $agent {
+                type From = $crate::__private::Anyone;
+            }
+
+            impl $crate::__private::Carries<$crate::AgentEvent> for $agent {
+                type Answers = ();
+            }
+
+            impl $crate::__private::Handles<$crate::AgentEvent> for $agent {
+                type Returns = ();
+
+                fn handle(
+                    &mut self,
+                    event: $crate::AgentEvent,
+                    turn: &mut $crate::__private::Turn<'_, Self>,
+                ) -> ::core::result::Result<(), $crate::__private::Fault> {
+                    $crate::agent::__handle_event(self, event, turn)
                 }
             }
 
@@ -210,7 +238,8 @@ macro_rules! agents {
             );
             assert!(
                 $crate::__private::section::valid(AGENTS),
-                "an agent module's agents must declare non-empty labels, bounded prompts, and distinct subscriptions"
+                "an agent module's agents must declare non-empty labels, bounded prompts and source paths, and \
+                 distinct subscriptions"
             );
         };
 

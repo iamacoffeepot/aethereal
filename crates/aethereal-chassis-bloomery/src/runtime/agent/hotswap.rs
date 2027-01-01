@@ -677,10 +677,10 @@ fn spawn_agent_actor(
         let actor = turn.spawn_named_from::<AgentActor>(
             origin,
             actor_kind,
-            &slot,
+            &(),
             &aethereal_bloomery_agents::HumanActorConfig::default(),
         )?;
-        return Ok((actor, segment));
+        return Ok((actor, PathSegment::new(actor_kind.clone(), &())));
     }
     if *actor_kind == aethereal_bloomery_agent::DefaultAgent::NAME {
         let actor = turn.spawn_named_from::<AgentActor>(

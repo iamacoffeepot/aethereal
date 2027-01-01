@@ -610,6 +610,10 @@ pub fn refusal(refused: &Refused) -> u64 {
     }
 }
 
+/// Special `aethereal_begin` return code indicating the requested blob is the calling guest's own module, so the guest
+/// must run `begin` in-process inside its currently lent instance rather than re-entering through the host (ADR-0015).
+pub const BEGIN_LOCAL: u64 = 17;
+
 /// How a spawn whose host answered `answer`, as [`refusal`] writes it, ended: the fault of a `begin` that failed read
 /// with `fault`, handed the length it is written in, as [`write_fault`] writes it.
 ///
@@ -1352,7 +1356,7 @@ pub fn guest_abi_hash(section: Option<&[u8]>) -> Option<u64> {
 /// The FNV-1a hash of the bytes each record, and each code that crosses as a number, is written in, for the samples the
 /// tests below hold: what no list of names says, where each field lies and which number each case takes. A test holds
 /// it to what is written, so a field that moves within a record changes [`GUEST_ABI_HASH`] too.
-const ENCODED: u64 = 0xe85c_bdae_e545_baa0;
+const ENCODED: u64 = 0xe8d8_a103_4719_23a1;
 
 /// All that [`GUEST_ABI_HASH`] is made from.
 #[derive(Clone, Copy)]
@@ -1737,6 +1741,7 @@ mod tests {
             Refused::Dependents(Vec::new()),
         ];
         out.extend(refusals.iter().flat_map(|refused| refusal(refused).to_le_bytes()));
+        out.extend(BEGIN_LOCAL.to_le_bytes());
         out.extend([Why::Closed, Why::Faulted].into_iter().flat_map(|why| why_code(why).to_le_bytes()));
         out.extend([Proof::Kept, Proof::Unkept, Proof::Ended].into_iter().flat_map(|proof| proof.code().to_le_bytes()));
 

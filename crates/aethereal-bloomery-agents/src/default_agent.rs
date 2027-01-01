@@ -1,17 +1,19 @@
-//! Editable baseline `#[agent]` actor (`DefaultAgent`, Bloomery ADR-0005 §2.8).
+//! Editable baseline `#[agent]` actor (`DefaultAgent`, Bloomery ADR-0005 §2.9).
 //!
 //! Fresh chat agents start on [`DefaultAgent`] instead of a non-WASM wrapper so any agent can immediately read its
-//! own source file, add deterministic `0`-token reflexes (`on_mail`, `on_timer`, `on_build_event`), durable state, or
-//! typed `#[tool]` actions, compile on its `codeBranch` via `build`, and switch its live code source via its own
-//! `Caller`-guarded `set_code_source` tool.
+//! own source file, add deterministic `0`-token reflexes (`on_mail`, `on_event`, `on_timer`, `on_build_event`),
+//! durable state, or typed `#[tool]` actions, spawn and terminate child `#[agent]` actors directly beneath itself via
+//! native Aethereal `turn.spawn_named::<AgentActor>` and `turn.terminate_child`, compile on its `codeBranch` via
+//! `build`, and switch its live code source via its own `Caller`-guarded `set_code_source` tool.
 
+use crate::medic::{BuildMedic, BuildMedicConfig};
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Turn, Upgrades, actor};
 use aethereal_bloomery_agent::{
-    AgentControl, AgentIdentity, AgentMail, AgentStatus, CodeSource, HeadRef, PromptRequest, TimerToken, TurnDone,
-    agent,
+    AgentActor, AgentControl, AgentEvent, AgentIdentity, AgentMail, AgentStatus, CodeSource, HeadRef, MailAttachment,
+    PromptRequest, Recipient, TimerToken, TurnDone, agent,
 };
 use aethereal_bloomery_journal::Seq;
-use aethereal_data::{Plain, Str, text};
+use aethereal_data::{ActorPath, Kind, KindName, PathSegment, Plain, Str, text};
 use aethereal_tools::{Caller, ToolError, ToolSpec, tools};
 
 /// Startup configuration for [`DefaultAgent`].
@@ -44,7 +46,8 @@ pub struct DefaultBuildEvent {
 #[tool(
     name = "read_self_state",
     output = ReadSelfStateOut,
-    doc = "Reads this agent's durable counters, note, code source, and 0-token reflex settings without waking its LLM cortex.",
+    doc = "Reads this agent's durable counters, note, code source, and 0-token reflex settings without waking \
+           its LLM cortex.",
 )]
 pub struct ReadSelfStateIn {}
 
@@ -58,6 +61,8 @@ pub struct ReadSelfStateOut {
     pub reflex_count: u32,
     /// Delayed non-blocking timer wakeups observed through `on_timer`.
     pub timer_count: u32,
+    /// Subscribed [`AgentEvent`] notifications observed through `on_event`.
+    pub event_count: u32,
     /// Durable scratch note stored in actor state.
     pub last_note: Str,
     /// Whether the built-in `0`-token `"ping"` -> `"pong"` reflex is currently active.
@@ -125,7 +130,8 @@ pub struct SetSelfNoteOut {
 #[tool(
     name = "set_code_source",
     output = SetCodeSourceOut,
-    doc = "Switches this agent's live `#[agent]` WASM code source to `\"Inherit\"` (nearest ancestor / `ACTIVE_AGENTS`) \
+    doc = "Switches this agent's live `#[agent]` WASM code source to `\"Inherit\"` (nearest ancestor or \
+           `ACTIVE_AGENTS`) \
            or `{\"Branch\": <HeadRef>}` (for example `{\"Branch\":{\"DeskAgent\":1}}` or \
            `{\"Branch\":{\"Branch\":\"my-branch\"}}`). Authorized strictly for the host owner, this agent's own ACP \
            session, or its direct supervising parent.",
@@ -143,16 +149,115 @@ pub struct SetCodeSourceOut {
     pub source: CodeSource,
 }
 
-/// Real editable baseline `#[agent]` WASM actor for general Bloomery chat agents (Bloomery ADR-0005 §2.8).
+/// Input payload for [`DefaultAgent`]'s session-local, `Caller`-guarded `send_mail` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
+#[kind(name = "bloomery.agents.send_mail_in")]
+#[tool(
+    name = "send_mail",
+    output = SendMailOut,
+    doc = "Sends asynchronous colony mail uniformly to a target logical or concrete `ActorPath` (peer, parent, child, \
+           `.../human`, or self). Authorized strictly for the host owner, this agent's own ACP session, or its direct \
+           supervising parent.",
+)]
+pub struct SendMailIn {
+    /// Target logical or concrete [`ActorPath`].
+    pub to: ActorPath,
+    /// Concise prose message body.
+    pub body: Str,
+    /// Optional typed ADR-0063 data links attached to this message.
+    pub attachments: Vec<MailAttachment>,
+}
+
+/// Output payload returned by [`DefaultAgent`]'s `send_mail` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.send_mail_out")]
+pub struct SendMailOut {
+    /// Target [`ActorPath`] the mail was sent to over `AgentGuest::SendPathMail`.
+    pub to: ActorPath,
+}
+
+/// Startup configuration selector for [`DefaultAgent`]'s `spawn_child` tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.child_spawn_config")]
+pub enum ChildSpawnConfig {
+    /// Default startup configuration for the requested starter archetype (or empty plain bytes for custom unit-config
+    /// archetypes).
+    #[default]
+    Default,
+    /// Explicit startup configuration when spawning a child [`DefaultAgent`].
+    DefaultAgent(DefaultAgentConfig),
+    /// Explicit startup configuration when spawning a child [`BuildMedic`].
+    BuildMedic(BuildMedicConfig),
+}
+
+/// Input payload for [`DefaultAgent`]'s session-local, `Caller`-guarded `spawn_child` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
+#[kind(name = "bloomery.agents.spawn_child_in")]
+#[tool(
+    name = "spawn_child",
+    output = SpawnChildOut,
+    doc = "Spawns a replaceable child `#[agent]` actor directly beneath this agent via native Aethereal \
+           `turn.spawn_named::<AgentActor>` at logical slot `key`. Authorized strictly for the host owner, this \
+           agent's own ACP session, or its direct supervising parent.",
+)]
+pub struct SpawnChildIn {
+    /// Qualified Aethereal actor kind name of the published `#[agent]` archetype to spawn.
+    pub archetype: KindName,
+    /// Logical child key (`u64`) beneath this agent's `ActorPath`.
+    pub key: u64,
+    /// Startup configuration for the spawned child.
+    pub config: ChildSpawnConfig,
+}
+
+/// Output payload returned by [`DefaultAgent`]'s `spawn_child` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.spawn_child_out")]
+pub struct SpawnChildOut {
+    /// Child logical path beneath this agent's concrete path (`<self>/<archetype>:<key>`).
+    pub child_path: ActorPath,
+    /// Qualified archetype spawned.
+    pub archetype: KindName,
+    /// Logical child key allocated beneath this agent.
+    pub key: u64,
+}
+
+/// Input payload for [`DefaultAgent`]'s session-local, `Caller`-guarded `terminate_child` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
+#[kind(name = "bloomery.agents.terminate_child_in")]
+#[tool(
+    name = "terminate_child",
+    output = TerminateChildOut,
+    doc = "Forcefully terminates a direct child `#[agent]` actor (and its entire subtree) at `(archetype, key)` via \
+           native Aethereal `turn.terminate_child`, automatically unbinding the logical slot for respawn. Authorized \
+           strictly for the host owner, this agent's own ACP session, or its direct supervising parent.",
+)]
+pub struct TerminateChildIn {
+    /// Qualified actor kind of the direct child to terminate.
+    pub archetype: KindName,
+    /// Logical child key (`u64`) beneath this agent.
+    pub key: u64,
+}
+
+/// Output payload returned by [`DefaultAgent`]'s `terminate_child` tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.terminate_child_out")]
+pub struct TerminateChildOut {
+    /// Whether a live direct child existed at `(archetype, key)` and termination was staged.
+    pub terminated: bool,
+}
+
+/// Real editable baseline `#[agent]` WASM actor for general Bloomery chat agents (Bloomery ADR-0005 §2.9).
 ///
 /// Edit this file on your `codeBranch` to specialize reflexes, timers, durable state, or offered `#[tool]` methods,
-/// compile via `build`, and switch your live code source via `call_agent_tool` (`tool: "set_code_source"`).
+/// compile via `build`, and switch your live code source via your session-local `set_code_source` tool.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Portability, Upgrades)]
 #[kind(name = "bloomery.agents.default_agent")]
 pub struct DefaultAgent {
     turn_count: u32,
     reflex_count: u32,
     timer_count: u32,
+    #[upgrade(default = 0)]
+    event_count: u32,
     last_note: Str,
     auto_reply_enabled: bool,
     paused: bool,
@@ -177,6 +282,12 @@ impl DefaultAgent {
     #[must_use]
     pub const fn timer_count(&self) -> u32 {
         self.timer_count
+    }
+
+    /// Number of subscribed journal [`AgentEvent`] notifications handled by `on_event`.
+    #[must_use]
+    pub const fn event_count(&self) -> u32 {
+        self.event_count
     }
 
     /// Current durable scratch note stored in actor state.
@@ -219,6 +330,13 @@ impl DefaultAgent {
             Caller::Session { .. } => false,
         }
     }
+
+    fn sender_recipient(&self) -> Recipient {
+        match self.identity {
+            IdentityBinding::Bound(identity) => Recipient::Agent(identity.agent_id),
+            IdentityBinding::Unbound => Recipient::Human,
+        }
+    }
 }
 
 #[aethereal_bloomery_agent::agent(
@@ -239,6 +357,7 @@ impl DefaultAgent {
             turn_count: 0,
             reflex_count: 0,
             timer_count: 0,
+            event_count: 0,
             last_note: config.note,
             auto_reply_enabled: config.auto_reply_enabled,
             paused: false,
@@ -254,6 +373,7 @@ impl DefaultAgent {
             turn_count: self.turn_count,
             reflex_count: self.reflex_count,
             timer_count: self.timer_count,
+            event_count: self.event_count,
             last_note: self.last_note.clone(),
             auto_reply_enabled: self.auto_reply_enabled,
             paused: self.paused,
@@ -299,6 +419,119 @@ impl DefaultAgent {
         Ok(SetCodeSourceOut { source: input.source })
     }
 
+    /// Sends asynchronous colony mail uniformly to a logical or concrete [`ActorPath`] over `AgentGuest::SendPathMail`,
+    /// strictly allowing only `Caller::Owner`, this agent's own ACP session, or its direct supervising parent.
+    #[tool(spec)]
+    fn send_mail(
+        &mut self,
+        input: SendMailIn,
+        caller: Caller,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<SendMailOut, ToolError> {
+        if !self.is_authorized_caller(caller) {
+            return Err(ToolError::refused(Str::from_static(
+                "unauthorized caller: only the host owner, this agent's own session, or its direct parent may call \
+                 `send_mail`",
+            )));
+        }
+        let mut mail = AgentMail::new(self.sender_recipient(), input.body);
+        mail.attachments = input.attachments;
+        agent::send_mail_to(turn, input.to.clone(), mail)?;
+        self.reflex_count = self.reflex_count.saturating_add(1);
+        Ok(SendMailOut { to: input.to })
+    }
+
+    /// Spawns a replaceable child `#[agent]` directly beneath this agent via native Aethereal
+    /// `turn.spawn_named::<AgentActor>`, strictly allowing only `Caller::Owner`, this agent's own ACP session, or its
+    /// direct supervising parent.
+    #[tool(spec)]
+    fn spawn_child(
+        &mut self,
+        input: SpawnChildIn,
+        caller: Caller,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<SpawnChildOut, ToolError> {
+        if !self.is_authorized_caller(caller) {
+            return Err(ToolError::refused(Str::from_static(
+                "unauthorized caller: only the host owner, this agent's own session, or its direct parent may call \
+                 `spawn_child`",
+            )));
+        }
+
+        let spawn_result = if input.archetype == BuildMedic::NAME {
+            let cfg = match input.config {
+                ChildSpawnConfig::Default => BuildMedicConfig::default(),
+                ChildSpawnConfig::BuildMedic(cfg) => cfg,
+                ChildSpawnConfig::DefaultAgent(_) => {
+                    return Err(ToolError::refused(Str::from_static(
+                        "DefaultAgentConfig cannot be used to spawn BuildMedic",
+                    )));
+                }
+            };
+            turn.spawn_named::<AgentActor>(&input.archetype, &input.key, &cfg)
+        } else if input.archetype == Self::NAME {
+            let cfg = match input.config {
+                ChildSpawnConfig::Default => DefaultAgentConfig::default(),
+                ChildSpawnConfig::DefaultAgent(cfg) => cfg,
+                ChildSpawnConfig::BuildMedic(_) => {
+                    return Err(ToolError::refused(Str::from_static(
+                        "BuildMedicConfig cannot be used to spawn DefaultAgent",
+                    )));
+                }
+            };
+            turn.spawn_named::<AgentActor>(&input.archetype, &input.key, &cfg)
+        } else {
+            if !matches!(input.config, ChildSpawnConfig::Default) {
+                return Err(ToolError::refused(Str::from_static(
+                    "custom archetypes must use ChildSpawnConfig::Default",
+                )));
+            }
+            let segment = PathSegment::new(input.archetype.clone(), &input.key);
+            turn.spawn_named_raw::<AgentActor>(&input.archetype, segment.key(), &[])
+        };
+
+        if let Err(refused) = spawn_result {
+            return Err(ToolError::refused(text!("spawn_child refused for `{}`: {refused:?}", input.archetype)));
+        }
+
+        let segment = PathSegment::new(input.archetype.clone(), &input.key);
+        let Ok(child_path) = turn.path().child(&segment) else {
+            return Err(ToolError::refused(Str::from_static("child actor path exceeds max depth")));
+        };
+        self.reflex_count = self.reflex_count.saturating_add(1);
+        Ok(SpawnChildOut { child_path, archetype: input.archetype, key: input.key })
+    }
+
+    /// Forcefully terminates a direct child `#[agent]` (and its entire subtree) at `(archetype, key)` via native
+    /// Aethereal `turn.terminate_child`, automatically unbinding the logical slot for immediate respawn.
+    #[tool(spec)]
+    fn terminate_child(
+        &mut self,
+        input: TerminateChildIn,
+        caller: Caller,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<TerminateChildOut, ToolError> {
+        if !self.is_authorized_caller(caller) {
+            return Err(ToolError::refused(Str::from_static(
+                "unauthorized caller: only the host owner, this agent's own session, or its direct parent may call \
+                 `terminate_child`",
+            )));
+        }
+
+        let segment = PathSegment::new(input.archetype, &input.key);
+        let Ok(logical) = turn.path().child(&segment) else {
+            return Ok(TerminateChildOut { terminated: false });
+        };
+        let Some(child) = turn.resolve(&logical) else {
+            return Ok(TerminateChildOut { terminated: false });
+        };
+        let terminated = agent::terminate_child(turn, child);
+        if terminated {
+            self.reflex_count = self.reflex_count.saturating_add(1);
+        }
+        Ok(TerminateChildOut { terminated })
+    }
+
     /// Handles a build notification at `0` LLM tokens, recording status without waking the cortex.
     #[tell]
     fn on_build_event(&mut self, event: DefaultBuildEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -331,6 +564,20 @@ impl DefaultAgent {
             return agent::send_mail(turn, mail.sender, reply);
         }
         agent::prompt_with(turn, PromptRequest { text: mail.body, attachments: mail.attachments })
+    }
+
+    #[agent]
+    fn on_event(&mut self, event: AgentEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.event_count = self.event_count.saturating_add(1);
+        self.reflex_count = self.reflex_count.saturating_add(1);
+        if self.paused {
+            return Ok(());
+        }
+        agent::report_status(
+            turn,
+            AgentStatus::Reflex,
+            text!("event seq {} (#{})", event.seq.value(), self.event_count),
+        )
     }
 
     #[agent]

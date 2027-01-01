@@ -544,6 +544,9 @@ fn lodge<A: Upgrades>(runs: Box<dyn Runs>) -> Option<Box<dyn Lodged>> {
 /// `types` makes no such type. The turn holds it as any actor, as it begins a child of the guest's own type as a
 /// native program does, so it is held as what it is here, once, as it comes to the guest to keep.
 fn lodged(types: &[Type], runs: Box<dyn Runs>) -> Option<Box<dyn Lodged>> {
+    if (&*runs as &dyn Any).is::<LocalBegun>() {
+        return (runs as Box<dyn Any>).downcast::<LocalBegun>().ok().map(|local| local.lodged);
+    }
     let id = runs.declared().id();
     let made = types.iter().find(|made| made.declared.id() == id)?;
 
@@ -574,14 +577,14 @@ pub fn out() -> u64 {
 /// a [`Born`] saying where it stands, its length first, and then its config. Its handle, or `u32::MAX` when its
 /// `begin` failed.
 #[must_use]
-pub fn begin_at(types: &[Type], calls: &'static Calls, of: u32, me: u64, seat: u64, len: u32) -> u32 {
+pub fn begin_at(types: &'static [Type], calls: &'static Calls, of: u32, me: u64, seat: u64, len: u32) -> u32 {
     GUEST.with_borrow_mut(|guest| {
         let me = Seated { id: ActorId::new(me), seat: SeatNumber::new(seat) };
         let Some(made) = types.get(of as usize) else {
             return NO_HANDLE;
         };
         // What the last call asked for has been read by now, so its buffers are emptied for this one.
-        guest.open(calls);
+        guest.open(calls, types);
         let inbox = mem::take(&mut guest.inbox);
         let len = (len as usize).min(inbox.len());
         let began = standing(&inbox[..len], guest.read_limit).map_err(Fault::from).and_then(|(standing, config)| {
@@ -660,11 +663,11 @@ pub fn take_out_at(handle: u32) -> u64 {
 /// pieces of mail and jobs before the first, which its turns count on from, as the engine counts them, so a job's id is
 /// the one its host files it under (ADR-0018). Answers where what the turns asked for lies, as [`out`] does.
 #[must_use]
-pub fn turns(types: &[Type], calls: &'static Calls, handle: u32, items: u32, len: u32, sent: u64) -> u64 {
+pub fn turns(types: &'static [Type], calls: &'static Calls, handle: u32, items: u32, len: u32, sent: u64) -> u64 {
     GUEST.with_borrow_mut(|guest| {
         // What the last call asked for has been read by now, so its buffers are emptied for this batch, whose turns
         // all add to them.
-        guest.open(calls);
+        guest.open(calls, types);
         room_for_head(&mut guest.out);
         let host = Host::new(calls);
         let Guest { actors, inbox, asked, out, instances, read_limit, unread, spares, .. } = &mut *guest;
@@ -826,7 +829,7 @@ enum Held {
 impl Guest {
     /// Opens a call: what the last one asked for has been read by its host, so it is emptied, and the seats children
     /// are given are asked of the host through `calls`.
-    fn open(&mut self, calls: &'static Calls) {
+    fn open(&mut self, calls: &'static Calls, types: &'static [Type]) {
         self.asked.empty();
         let is_hosted = self.asked.seats_mut().is_of_host();
         if !is_hosted {
@@ -835,7 +838,7 @@ impl Guest {
         let is_calling = self.instances.is_guest();
         if !is_calling {
             self.instances = Instances::of_guest(
-                Arc::new(Calling { calls, read_limit: self.read_limit }),
+                Arc::new(Calling { calls, types, read_limit: self.read_limit }),
                 calls.made,
                 self.read_limit,
             );
@@ -1407,7 +1410,7 @@ pub fn end_at(types: &[Type], calls: &'static Calls, handle: u32, why: u32) -> u
         };
         guest.free.push(handle);
         // What the last call asked for has been read by now, so its buffers are emptied for this one.
-        guest.open(calls);
+        guest.open(calls, &[]);
         room_for_head(&mut guest.out);
         let host = Host::new(calls);
         let Guest { asked, instances, out, unread, spares, .. } = &mut *guest;
@@ -1658,6 +1661,7 @@ pub fn given_seat(given: u64) -> SeatNumber {
 /// blob's in a call out, and holds it (ADR-0015).
 struct Calling {
     calls: &'static Calls,
+    types: &'static [Type],
     read_limit: usize,
 }
 
@@ -1733,7 +1737,10 @@ impl Guests for Calling {
     ) -> Result<Box<dyn Runs>, Refused> {
         let from = Other::Blob { engine: made.blob.engine(), bits: made.blob.bits() };
 
-        self.spawn(from, made.declared.clone(), config, &birth)
+        match self.spawn(from, made.declared.clone(), config, &birth)? {
+            Spawned::Foreign(runs) => Ok(runs),
+            Spawned::Local => self.begin_local(&made.declared, config, birth),
+        }
     }
 
     fn begin_locked(
@@ -1745,7 +1752,10 @@ impl Guests for Calling {
     ) -> Result<Box<dyn Runs>, Refused> {
         let from = Other::Locked { engine: made.blob.engine(), bits: made.blob.bits() };
 
-        self.spawn(from, made.declared.clone(), config, &birth)
+        match self.spawn(from, made.declared.clone(), config, &birth)? {
+            Spawned::Foreign(runs) => Ok(runs),
+            Spawned::Local => Err(Refused::Waiting),
+        }
     }
 
     fn begin_linked(
@@ -1754,20 +1764,17 @@ impl Guests for Calling {
         config: &[u8],
         birth: Birth<'_>,
     ) -> Result<Box<dyn Runs>, Refused> {
-        self.spawn(Other::Linked, DeclaredRef::from_static(declared), config, &birth)
+        match self.spawn(Other::Linked, DeclaredRef::from_static(declared), config, &birth)? {
+            Spawned::Foreign(runs) => Ok(runs),
+            Spawned::Local => Err(Refused::Waiting),
+        }
     }
 }
 
 impl Calling {
     /// Asks the host to begin `birth`'s child, of the type `declared` of the code `from`, from `config`: answers with
     /// what the guest holds of it, which it keeps nothing of, once it began.
-    fn spawn(
-        &self,
-        from: Other,
-        declared: DeclaredRef,
-        config: &[u8],
-        birth: &Birth<'_>,
-    ) -> Result<Box<dyn Runs>, Refused> {
+    fn spawn(&self, from: Other, declared: DeclaredRef, config: &[u8], birth: &Birth<'_>) -> Result<Spawned, Refused> {
         let by = match birth.above {
             Above::Actor(by, _) | Above::Elsewhere(by) => by,
             Above::Chassis => return Err(Refused::NotMade),
@@ -1789,6 +1796,9 @@ impl Calling {
         };
         let bytes = to_bytes(&spawning).map_err(|_| Refused::NotMade)?;
         let answer = (self.calls.spawn)(address(bytes.as_ptr()), count(bytes.len()));
+        if answer == records::BEGIN_LOCAL {
+            return Ok(Spawned::Local);
+        }
         records::refused(answer, |len| {
             let mut fault = alloc::vec![0; len];
             (self.calls.refusal)(address(fault.as_mut_ptr()));
@@ -1796,7 +1806,7 @@ impl Calling {
             records::fault_at(&fault)
         })?;
 
-        Ok(Box::new(Begun { declared }))
+        Ok(Spawned::Foreign(Box::new(Begun { declared })))
     }
 }
 
@@ -1814,6 +1824,66 @@ fn cached_section_of(from: Other, kind: &KindName) -> Option<Vec<u8>> {
 
 /// A child of other code that the guest's host began, as the guest's turn holds it: the guest keeps nothing of it,
 /// and its host hands it to the engine (ADR-0015).
+/// Outcome of asking the host to begin a child via `aethereal_spawn`.
+enum Spawned {
+    Foreign(Box<dyn Runs>),
+    Local,
+}
+
+impl Calling {
+    /// Begins a child of a type made by this same guest module in-process when `aethereal_spawn` returned
+    /// [`records::BEGIN_LOCAL`] because the target blob is this guest's own module (ADR-0015, ADR-0059).
+    fn begin_local(&self, declared: &DeclaredRef, config: &[u8], birth: Birth<'_>) -> Result<Box<dyn Runs>, Refused> {
+        let Some(local) = self.types.iter().find(|made| made.declared.id() == declared.id()) else {
+            return Err(Refused::Waiting);
+        };
+        if !birth.carried.is_empty() {
+            return Err(Refused::Waiting);
+        }
+        let standing = Standing { path: birth.path.clone(), above: birth.above.clone() };
+        let mut spares = Spares::new();
+        let lodged = (local.begin)(
+            config,
+            birth.me,
+            &standing,
+            &Host::new(self.calls),
+            birth.asked,
+            birth.instances,
+            &mut spares,
+        )
+        .map_err(Refused::Began)?;
+
+        Ok(Box::new(LocalBegun { declared: DeclaredRef::from_static(local.declared), lodged }))
+    }
+}
+
+/// A child of this same guest module begun dynamically through `spawn_named*`, wrapped so `Guest::keep` seats it
+/// directly inside this instance (ADR-0015, ADR-0059).
+struct LocalBegun {
+    declared: DeclaredRef,
+    lodged: Box<dyn Lodged>,
+}
+
+impl Runs for LocalBegun {
+    fn declared(&self) -> DeclaredRef {
+        self.declared.clone()
+    }
+
+    fn prepares(&self) -> bool {
+        false
+    }
+
+    fn prepare(&mut self, _: Preparing<'_>) {}
+
+    fn turn(&mut self, _: Item<'_>, _: Turning<'_>) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    fn end(self: Box<Self>, _: Closing<'_>) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
 struct Begun {
     declared: DeclaredRef,
 }

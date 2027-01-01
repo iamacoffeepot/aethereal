@@ -24,6 +24,7 @@ aethereal-data = { path = "../aethereal-data" }
 aethereal-tools = { path = "../aethereal-tools", default-features = false, features = ["mail"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 
 [lints]
