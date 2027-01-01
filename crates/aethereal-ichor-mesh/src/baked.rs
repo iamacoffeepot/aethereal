@@ -190,6 +190,22 @@ pub struct BakedForm {
     pub parts: Vec<BakedPart>,
 }
 
+impl BakedForm {
+    /// Total byte length of every blob this baked form pins: vertices, indices, and morph deltas.
+    #[must_use]
+    pub fn byte_len(&self, mut blob_bytes: impl FnMut(&Bytes) -> usize) -> u64 {
+        self.parts.iter().fold(0_u64, |total, part| {
+            let vertices = u64::try_from(blob_bytes(&part.vertices)).unwrap_or(u64::MAX);
+            let indices = u64::try_from(blob_bytes(&part.indices)).unwrap_or(u64::MAX);
+            let deltas = match &part.morphs {
+                Morphs::Still => 0,
+                Morphs::Moves { deltas, .. } => u64::try_from(blob_bytes(deltas)).unwrap_or(u64::MAX),
+            };
+            total.saturating_add(vertices).saturating_add(indices).saturating_add(deltas)
+        })
+    }
+}
+
 /// What [`Bake`](crate::Bake) and [`BakeGround`](crate::BakeGround) are answered with.
 #[derive(Debug, Clone, PartialEq, Bound)]
 #[kind(name = "ichor.mesh.baked")]

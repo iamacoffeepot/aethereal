@@ -1,7 +1,7 @@
 //! The baker on the pumped harness: each slab runs when the test pumps it, or inline as in a browser (ADR-0072).
 
 use super::worker::BakeSlab;
-use super::{Bake, BakeGround, BakeWorker, Baker, BakerConfig, Baking, Close, Pace};
+use super::{Bake, BakeGround, BakeWorker, Baker, BakerConfig, Close, DEFAULT_CACHE_BYTES, InFlight, Pace};
 use crate::{
     BakeRefused, Baked, Detail, FormBake, Layer, Level, MeshPart, NO_FLOW, Piece, Progress, Sculpt, SculptRefused,
     SculptVertex, pack_direction,
@@ -54,7 +54,7 @@ fn cycling(blob_bytes: usize) -> Result<Harness<Bench>, Unheard> {
 /// A baker of slabs of `slab_cells`.
 fn baking(pace: Pace, slab_cells: u32) -> Result<(Harness<Bench>, ActorRef<Baker>), Unheard> {
     let mut harness = cycling(1 << 24)?;
-    harness.add_root::<Baker>(&(), BakerConfig { pace, slab_cells })?;
+    harness.add_root::<Baker>(&(), BakerConfig { pace, slab_cells, cache_bytes: DEFAULT_CACHE_BYTES })?;
     harness.settle();
     let baker = harness.root::<Baker>();
     Ok((harness, baker))
@@ -198,7 +198,7 @@ fn a_slab_that_is_told_to_stop_says_so_within_it() -> Result<(), Unheard> {
     let (mut harness, baker) = baking(Pace::EachTick, 512)?;
     let old = ask(&mut harness, baker, &ball(0.1))?;
     harness.settle();
-    let Baking { worker, document, .. } = &harness.state(baker)?.baking[0];
+    let InFlight { worker, document, .. } = &harness.state(baker)?.baking[0];
     let (worker, document) = (*worker, document.clone());
     let slab = harness.ask(worker, &BakeSlab { document })?;
     harness.settle();
@@ -395,7 +395,10 @@ fn a_baker_that_is_a_child_ends_with_its_parent() -> Result<(), Unheard> {
     // at, and one that takes its parent for ended as both begin in one step.
     for depart in [Depart::Closing, Depart::Failing] {
         let mut harness = cycling(1 << 24)?;
-        harness.add_root::<Street>(&(), BakerConfig { pace: Pace::EachTick, slab_cells: 512 })?;
+        harness.add_root::<Street>(
+            &(),
+            BakerConfig { pace: Pace::EachTick, slab_cells: 512, cache_bytes: DEFAULT_CACHE_BYTES },
+        )?;
         harness.settle();
         let street = harness.root::<Street>();
         let landlord = harness.state(street)?.landlord;
@@ -536,8 +539,277 @@ fn a_mesh_with_no_room_among_the_blobs_is_refused() -> Result<(), Unheard> {
 fn a_baker_of_empty_slabs_does_not_begin() -> Result<(), Unheard> {
     // Catches a bake that never ends, as each of its slabs does nothing.
     let mut harness = cycling(1 << 20)?;
-    let begun = harness.add_root::<Baker>(&(), BakerConfig { pace: Pace::Eager, slab_cells: 0 });
+    let begun = harness
+        .add_root::<Baker>(&(), BakerConfig { pace: Pace::Eager, slab_cells: 0, cache_bytes: DEFAULT_CACHE_BYTES });
 
     assert!(matches!(begun, Err(Unheard::Refused(Refused::Began(_)))), "{begun:?}");
+    Ok(())
+}
+
+/// A keyed test caller that forwards `Bake` requests to any baker speaking `Baking` and records each answer.
+#[derive(Bound)]
+#[kind(name = "aether.test.ichor.caller")]
+struct Caller {
+    answers: Vec<Baked>,
+}
+
+#[derive(Debug, Clone, PartialEq, Bound)]
+#[kind(name = "aether.test.ichor.caller_ask")]
+struct CallerAsk {
+    baker: aethereal_actor::ProtocolRef<super::Baking>,
+    bake: Bake,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.test.ichor.caller_ctx")]
+struct CallerCtx;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.test.ichor.caller_config")]
+struct CallerConfig;
+
+#[actor(key = u64)]
+impl Caller {
+    fn begin(_: CallerConfig, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self { answers: Vec::new() })
+    }
+
+    #[tell]
+    fn ask(&mut self, asked: CallerAsk, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(asked.baker).ask(&asked.bake, &CallerCtx)?;
+        Ok(())
+    }
+
+    #[tell]
+    fn leave(&mut self, _: Leave, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+        Ok(())
+    }
+
+    #[answer]
+    fn baked(&mut self, (answered, _): (Answered<Baked>, CallerCtx)) -> Result<(), Fault> {
+        if let Answered::Yes(baked) = answered {
+            self.answers.push(baked);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn cache_hit_skips_worker_and_edit_or_disabled_cache_rebakes() -> Result<(), Unheard> {
+    // Catches a cache that re-spawns a worker on hit, misses byte-budget accounting, caches refusals, or fails to
+    // re-bake when the form blob changes or `cache_bytes` is 0.
+    let (mut harness, baker) = baking(Pace::Eager, 4096)?;
+
+    // First bake populates the cache with exact blob byte accounting.
+    let first = ask(&mut harness, baker, &ball(0.1))?;
+    harness.settle_blocking();
+    let Answered::Yes(Baked::Made(first_form)) = harness.answer(first)? else {
+        panic!("first bake succeeds");
+    };
+    let expected_bytes = first_form.byte_len(|blob| harness.read(blob).map_or(0, <[u8]>::len));
+    assert!(expected_bytes > 0);
+    assert_eq!(harness.state(baker)?.next, 1);
+    assert_eq!(harness.state(baker)?.cache.len(), 1);
+    assert_eq!(harness.state(baker)?.cache.used_bytes(), expected_bytes);
+
+    // Second identical bake hits cache immediately with 0 slabs and 0 new workers.
+    let second = ask(&mut harness, baker, &ball(0.1))?;
+    harness.settle();
+    assert!(!harness.pump_one_blocking(), "cache hit spawns no blocking work");
+    let Answered::Yes(Baked::Made(second_form)) = harness.answer(second)? else {
+        panic!("cached bake succeeds");
+    };
+    assert_eq!(harness.state(baker)?.next, 1, "no second BakeWorker was spawned");
+    assert_eq!(second_form.key, first_form.key);
+
+    // Editing the form produces a different digest and triggers a fresh bake.
+    let edited = ask(&mut harness, baker, &ball(0.12))?;
+    harness.settle_blocking();
+    let Answered::Yes(Baked::Made(edited_form)) = harness.answer(edited)? else {
+        panic!("edited bake succeeds");
+    };
+    assert_eq!(harness.state(baker)?.next, 2);
+    assert_eq!(harness.state(baker)?.cache.len(), 2);
+    assert_ne!(edited_form.key, first_form.key);
+
+    // Refused bakes are never cached.
+    let refused_first = ask(&mut harness, baker, &ball(f32::NAN))?;
+    harness.settle_blocking();
+    assert!(refusal(&harness.answer(refused_first)?).is_some());
+    assert_eq!(harness.state(baker)?.cache.len(), 2);
+    let refused_second = ask(&mut harness, baker, &ball(f32::NAN))?;
+    harness.settle_blocking();
+    assert!(refusal(&harness.answer(refused_second)?).is_some());
+    assert_eq!(harness.state(baker)?.next, 4, "refusal is not cached and re-runs a worker");
+
+    // `cache_bytes = 0` disables caching completely.
+    let mut uncached = cycling(1 << 24)?;
+    uncached.add_root::<Baker>(&(), BakerConfig { pace: Pace::Eager, slab_cells: 4096, cache_bytes: 0 })?;
+    uncached.settle();
+    let uncached_baker = uncached.root::<Baker>();
+    let a = ask(&mut uncached, uncached_baker, &ball(0.1))?;
+    uncached.settle_blocking();
+    assert_eq!(refusal(&uncached.answer(a)?), None);
+    let b = ask(&mut uncached, uncached_baker, &ball(0.1))?;
+    uncached.settle_blocking();
+    assert_eq!(refusal(&uncached.answer(b)?), None);
+    assert_eq!(uncached.state(uncached_baker)?.next, 2, "disabled cache re-bakes every request");
+    assert!(uncached.state(uncached_baker)?.cache.is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn concurrent_askers_coalesce_onto_one_worker_and_both_receive_made() -> Result<(), Unheard> {
+    // Catches duplicate BakeWorkers spawned when multiple askers request the same uncached form concurrently.
+    let (mut harness, baker) = baking(Pace::EachTick, 512)?;
+    harness.add_root::<Caller>(&1, CallerConfig)?;
+    harness.add_root::<Caller>(&2, CallerConfig)?;
+    harness.settle();
+    let table = Steps::engine(harness.host()).table();
+    let first_caller = ActorRef::<Caller>::found(
+        aethereal_actor::Table::resolve(table, &aethereal_data::ActorPath::new("aether.test.ichor.caller:1"))
+            .expect("caller 1 live"),
+    );
+    let second_caller = ActorRef::<Caller>::found(
+        aethereal_actor::Table::resolve(table, &aethereal_data::ActorPath::new("aether.test.ichor.caller:2"))
+            .expect("caller 2 live"),
+    );
+
+    let form_a = harness.put(to_bytes(&ball(0.1))?)?;
+    let form_b = harness.put(to_bytes(&ball(0.1))?)?;
+    let proto = baker.protocol::<super::Baking>();
+    harness.tell(
+        first_caller,
+        &CallerAsk { baker: proto, bake: Bake { form: form_a, sculpts: Vec::new(), detail: DETAIL } },
+    )?;
+    harness.tell(
+        second_caller,
+        &CallerAsk { baker: proto, bake: Bake { form: form_b, sculpts: Vec::new(), detail: DETAIL } },
+    )?;
+    harness.settle();
+
+    assert_eq!(harness.state(baker)?.baking.len(), 1, "coalesced into one in-flight entry");
+    assert_eq!(harness.state(baker)?.baking[0].waiters.len(), 2, "both callers wait on the same worker");
+    assert_eq!(harness.state(baker)?.next, 1, "only one BakeWorker spawned");
+
+    while !harness.state(baker)?.baking.is_empty() {
+        harness.advance(Duration::from_millis(8));
+        harness.settle_blocking();
+    }
+
+    let first_answers = harness.state(first_caller)?.answers.clone();
+    let second_answers = harness.state(second_caller)?.answers.clone();
+    assert_eq!(first_answers.len(), 1);
+    assert_eq!(second_answers.len(), 1);
+    let (Baked::Made(first_made), Baked::Made(second_made)) = (&first_answers[0], &second_answers[0]) else {
+        panic!("both coalesced callers must receive Baked::Made");
+    };
+    assert_eq!(first_made.key, second_made.key);
+    assert_eq!(harness.state(baker)?.next, 1, "still only one BakeWorker ever spawned");
+
+    Ok(())
+}
+
+#[test]
+fn coalesced_waiter_superseding_or_ending_preserves_other_waiter_and_last_ending_stops_worker() -> Result<(), Unheard> {
+    // Catches one coalesced caller superseding or closing prematurely killing the shared worker for remaining waiters,
+    // or failing to interrupt the worker once the final waiter leaves.
+    // Case 1: Caller 1 supersedes its request while Caller 2 stays on the original worker.
+    {
+        let (mut harness, baker) = baking(Pace::EachTick, 512)?;
+        harness.add_root::<Caller>(&1, CallerConfig)?;
+        harness.add_root::<Caller>(&2, CallerConfig)?;
+        harness.settle();
+        let table = Steps::engine(harness.host()).table();
+        let caller_1 = ActorRef::<Caller>::found(
+            aethereal_actor::Table::resolve(table, &aethereal_data::ActorPath::new("aether.test.ichor.caller:1"))
+                .expect("caller 1"),
+        );
+        let caller_2 = ActorRef::<Caller>::found(
+            aethereal_actor::Table::resolve(table, &aethereal_data::ActorPath::new("aether.test.ichor.caller:2"))
+                .expect("caller 2"),
+        );
+        let proto = baker.protocol::<super::Baking>();
+
+        let shared_a = harness.put(to_bytes(&ball(0.1))?)?;
+        let shared_b = harness.put(to_bytes(&ball(0.1))?)?;
+        harness.tell(
+            caller_1,
+            &CallerAsk { baker: proto, bake: Bake { form: shared_a, sculpts: Vec::new(), detail: DETAIL } },
+        )?;
+        harness.tell(
+            caller_2,
+            &CallerAsk { baker: proto, bake: Bake { form: shared_b, sculpts: Vec::new(), detail: DETAIL } },
+        )?;
+        harness.settle();
+        let shared_worker = harness.state(baker)?.baking[0].worker;
+
+        let newer = harness.put(to_bytes(&ball(0.05))?)?;
+        harness.tell(
+            caller_1,
+            &CallerAsk { baker: proto, bake: Bake { form: newer, sculpts: Vec::new(), detail: DETAIL } },
+        )?;
+        harness.settle();
+
+        assert!(harness.state(shared_worker).is_ok(), "shared worker stays live for caller 2");
+        assert_eq!(harness.state(baker)?.baking.len(), 2, "original bake continues alongside caller 1's new bake");
+        assert_eq!(harness.state(baker)?.baking[0].waiters.len(), 1);
+        assert_eq!(harness.state(caller_1)?.answers, vec![Baked::Refused(BakeRefused::Interrupted)]);
+
+        while !harness.state(baker)?.baking.is_empty() {
+            harness.advance(Duration::from_millis(8));
+            harness.settle_blocking();
+        }
+        assert!(matches!(harness.state(caller_2)?.answers.as_slice(), [Baked::Made(_)]));
+        assert!(matches!(
+            harness.state(caller_1)?.answers.as_slice(),
+            [Baked::Refused(BakeRefused::Interrupted), Baked::Made(_)]
+        ));
+    }
+
+    // Case 2: Caller 1 ends while Caller 2 stays -> worker stays live; then Caller 2 ends -> worker stops.
+    {
+        let (mut harness, baker) = baking(Pace::EachTick, 512)?;
+        harness.add_root::<Caller>(&1, CallerConfig)?;
+        harness.add_root::<Caller>(&2, CallerConfig)?;
+        harness.settle();
+        let table = Steps::engine(harness.host()).table();
+        let caller_1 = ActorRef::<Caller>::found(
+            aethereal_actor::Table::resolve(table, &aethereal_data::ActorPath::new("aether.test.ichor.caller:1"))
+                .expect("caller 1"),
+        );
+        let caller_2 = ActorRef::<Caller>::found(
+            aethereal_actor::Table::resolve(table, &aethereal_data::ActorPath::new("aether.test.ichor.caller:2"))
+                .expect("caller 2"),
+        );
+        let proto = baker.protocol::<super::Baking>();
+
+        let shared_a = harness.put(to_bytes(&ball(0.1))?)?;
+        let shared_b = harness.put(to_bytes(&ball(0.1))?)?;
+        harness.tell(
+            caller_1,
+            &CallerAsk { baker: proto, bake: Bake { form: shared_a, sculpts: Vec::new(), detail: DETAIL } },
+        )?;
+        harness.tell(
+            caller_2,
+            &CallerAsk { baker: proto, bake: Bake { form: shared_b, sculpts: Vec::new(), detail: DETAIL } },
+        )?;
+        harness.settle();
+        let shared_worker = harness.state(baker)?.baking[0].worker;
+
+        harness.tell(caller_1, &Leave)?;
+        harness.settle();
+        assert_eq!(harness.state(baker)?.baking.len(), 1);
+        assert_eq!(harness.state(baker)?.baking[0].waiters.len(), 1);
+        assert!(harness.state(shared_worker).is_ok(), "worker stays live while caller 2 waits");
+
+        harness.tell(caller_2, &Leave)?;
+        harness.settle_blocking();
+        assert!(harness.state(baker)?.baking.is_empty(), "in-flight entry removed after last waiter ends");
+        assert!(harness.state(shared_worker).is_err(), "worker stopped once last waiter ended");
+    }
+
     Ok(())
 }

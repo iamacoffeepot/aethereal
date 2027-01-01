@@ -17,7 +17,7 @@ use super::state::{
     Act, Asker, Clock, Company, Gating, Laying, Made, Order, Owed, Resizing, Scene, Showing, Standing, Step, Studio,
 };
 use super::target::Screen;
-use super::{Awaiting, BakerSource, Fixture, Output, Stage, StageConfig, StageTarget, WatchParent};
+use super::{Awaiting, BakerSource, Fixture, Output, SetBaker, Stage, StageConfig, StageTarget, WatchParent};
 use crate::performer::{
     Advance, Costume, Exit, Floor, Footprint, GroundLaid, MOST_ADVANCED_NANOS, Perform, Performed, PerformerConfig,
     Role, Vantage,
@@ -28,10 +28,10 @@ use crate::{
     shaders,
 };
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Fault, Held, Level, Prepare, Reply, Spawn, Tick, Turn, child, path,
+    ActorRef, Answered, Beginning, Fault, Held, Level, Prepare, ProtocolRef, Reply, Spawn, Tick, Turn, child, path,
 };
 use aethereal_data::{Plain, Str, text};
-use aethereal_ichor_mesh::{self as mesh, Baker};
+use aethereal_ichor_mesh::{self as mesh, Baker, Baking};
 use aethereal_ichor_rig::{Gaze, Intent};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{Area, DrawList, Entry};
@@ -78,14 +78,14 @@ impl Asker {
 
 impl BakerSource {
     /// The baker it says, stood up beneath the stage where it is to be the stage's own.
-    fn stand(self, turn: &mut Beginning<'_, Stage>) -> Result<ActorRef<Baker>, Fault> {
+    fn stand(self, turn: &mut Beginning<'_, Stage>) -> Result<ProtocolRef<Baking>, Fault> {
         let config = match self {
             Self::At(baker) => return Ok(baker),
             Self::Owned(config) => config,
         };
 
         match turn.spawn::<Baker>(&(), config) {
-            Ok(baker) => Ok(baker),
+            Ok(baker) => Ok(baker.protocol()),
             Err(refused) => Err(Fault::new(&NoBaker { why: text!("{refused}") })?),
         }
     }
@@ -376,8 +376,27 @@ impl Stage {
     /// Who bakes for it.
     #[cfg(test)]
     #[must_use]
-    pub const fn baker(&self) -> ActorRef<Baker> {
+    pub const fn baker(&self) -> ProtocolRef<Baking> {
         self.baker
+    }
+
+    /// Switches which baker bakes future forms and grounds, forwarding to every active performer and closing an owned
+    /// child baker when no longer used.
+    pub fn handle_set_baker(&mut self, set: SetBaker, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.baker = set.baker;
+        if let Act::Standing(company) = &mut self.act {
+            company.baker = set.baker;
+            for (_, performer) in company.performers() {
+                turn.to(performer).send(&set)?;
+            }
+        }
+        if let Some(own) = turn.child::<Baker>(turn.me(), &()) {
+            if own.id() != set.baker.id() {
+                turn.to(own).send(&mesh::Close)?;
+            }
+        }
+
+        Ok(())
     }
 
     /// Closes, with all that it stood up beneath itself: an actor's end is its own, and none of them would hear of this

@@ -5,7 +5,7 @@ use aethereal_actor::{ActorRef, Answered, Prepare, Render, Tick};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{text, to_bytes};
 use aethereal_guest_ichor_stage::{Depart, FindStage, Showman, StageFound};
-use aethereal_ichor_mesh::{Bake, BakeRefused, Baked, Baker, BakerConfig, Detail, Pace};
+use aethereal_ichor_mesh::{Bake, BakeRefused, Baked, Baker, BakerConfig, DEFAULT_CACHE_BYTES, Detail, Pace};
 use aethereal_ichor_render::desk::{Easel, HEIGHT, Picture, Studio, WIDTH, draws};
 use aethereal_ichor_render::{
     BakerSource, Close, Enter, Entered, EntityId, Look, Material, Medium, OutputTexture, Replace, Replaced, Stage,
@@ -51,7 +51,11 @@ fn shown() -> Result<(Studio, ActorRef<Stage>), Unheard> {
         target: StageTarget::Texture { size: SIZE, format: TextureFormat::Rgba8Srgb },
         mood: StorybookMood::default(),
         look: Look::default(),
-        baker: BakerSource::Owned(BakerConfig { pace: Pace::EachTick, slab_cells: 1 << 16 }),
+        baker: BakerSource::Owned(BakerConfig {
+            pace: Pace::EachTick,
+            slab_cells: 1 << 16,
+            cache_bytes: DEFAULT_CACHE_BYTES,
+        }),
     };
     let engine = Steps::engine(studio.harness.host());
     let Ok(code) = engine.put_code(GUEST.to_vec()) else {
@@ -70,8 +74,12 @@ fn shown() -> Result<(Studio, ActorRef<Stage>), Unheard> {
 
 /// An egg of one material and half a metre, that stands where a figure's chest would.
 fn egg() -> Form {
+    egg_wide(0.3)
+}
+
+fn egg_wide(width_meters: f32) -> Form {
     let at = RigidPose { translation: Vec3::Y, ..RigidPose::IDENTITY };
-    let shape = Shape::Ellipsoid { at, radii_meters: Vec3::new(0.3, 0.5, 0.3) };
+    let shape = Shape::Ellipsoid { at, radii_meters: Vec3::new(width_meters, 0.5, width_meters) };
     let paint = Paint { material: MaterialId(0), pigment: [0; 4], ink: 0.8 };
     Form {
         skeleton: Skeleton {
@@ -172,12 +180,13 @@ fn living(studio: &mut Studio, turns: &[Turned]) -> BTreeSet<String> {
 /// worker of its own, and none of them is left.
 fn baked_twice() -> Result<(Studio, ActorRef<Stage>, Vec<Turned>), Unheard> {
     let (mut studio, stage) = shown()?;
-    let character = studio.character(&egg(), &still(), &[STONE])?;
-    let entered = Enter { entity: EntityId(1), at: RigidPose::IDENTITY, character: character.clone() };
+    let first = studio.character(&egg(), &still(), &[STONE])?;
+    let entered = Enter { entity: EntityId(1), at: RigidPose::IDENTITY, character: first };
     let asked = studio.harness.ask(stage, &entered)?;
     (0..BAKING_FRAMES).for_each(|_| studio.pass(FRAME));
     assert_eq!(studio.harness.answer(asked)?, Answered::Yes(Entered::Entered(EntityId(1))));
-    let asked = studio.harness.ask(stage, &Replace { entity: EntityId(1), character })?;
+    let second = studio.character(&egg_wide(0.35), &still(), &[STONE])?;
+    let asked = studio.harness.ask(stage, &Replace { entity: EntityId(1), character: second })?;
     (0..BAKING_FRAMES).for_each(|_| studio.pass(FRAME));
     assert_eq!(studio.harness.answer(asked)?, Answered::Yes(Replaced::Replaced(EntityId(1))));
 
@@ -237,7 +246,11 @@ fn a_guests_baker_told_to_bake_anew_interrupts_its_worker_and_bakes_on() -> Resu
     let Ok(code) = engine.put_code(GUEST.to_vec()) else {
         panic!("the guest is fit to run");
     };
-    engine.add_root_from::<Baker>(&code, &(), &BakerConfig { pace: Pace::Eager, slab_cells: 512 })?;
+    engine.add_root_from::<Baker>(
+        &code,
+        &(),
+        &BakerConfig { pace: Pace::Eager, slab_cells: 512, cache_bytes: DEFAULT_CACHE_BYTES },
+    )?;
     let mut harness = Harness::bare(engine)?;
     let baker = harness.root::<Baker>();
 

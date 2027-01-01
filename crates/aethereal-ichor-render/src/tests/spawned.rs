@@ -8,7 +8,7 @@ use crate::{
 };
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Refused, Render, Tick, Turn, actor};
 use aethereal_data::{Bound, Plain, Str, text};
-use aethereal_ichor_mesh::{BakerConfig, Pace};
+use aethereal_ichor_mesh::{BakerConfig, DEFAULT_CACHE_BYTES, Pace};
 use aethereal_ichor_rig::Intent;
 use aethereal_ichor_sdf::RigidPose;
 use aethereal_math::Vec3;
@@ -27,7 +27,8 @@ pub const TARGET: StageTarget =
     StageTarget::Texture { size: Size { width: WIDTH, height: HEIGHT }, format: TextureFormat::Rgba8Srgb };
 
 /// A baker of the stage's own, whose slab a tick is a whole figure of these tests.
-pub const OWNED: BakerSource = BakerSource::Owned(BakerConfig { pace: Pace::EachTick, slab_cells: 1 << 22 });
+pub const OWNED: BakerSource =
+    BakerSource::Owned(BakerConfig { pace: Pace::EachTick, slab_cells: 1 << 22, cache_bytes: DEFAULT_CACHE_BYTES });
 
 /// The fault of a gallery or a room whose child was refused.
 #[derive(Plain)]

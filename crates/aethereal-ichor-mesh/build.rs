@@ -10,6 +10,7 @@ fn main() {
             "guests/bake/src",
             "src",
             "../aethereal-actor/src",
+            "../aethereal-daemons/src",
             "../aethereal-data/src",
             "../aethereal-ichor-sdf/src",
             "../aethereal-math/src",

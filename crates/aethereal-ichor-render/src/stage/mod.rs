@@ -18,10 +18,10 @@ use crate::{
     SetMood, SetSuspended, SetTimeScale, SetWind, Share, Shared, StepStage, StorybookMood,
 };
 use aethereal_actor::{
-    ActorRef, Answered, Anywhere, Beginning, Ended, Fault, Portability, Prepare, Reply, Tick, Turn, Upgrades, actor,
+    Answered, Anywhere, Beginning, Ended, Fault, Portability, Prepare, ProtocolRef, Reply, Tick, Turn, Upgrades, actor,
 };
 use aethereal_data::{Bound, Plain};
-use aethereal_ichor_mesh::{Baker, BakerConfig};
+use aethereal_ichor_mesh::{Baker, BakerConfig, Baking};
 use aethereal_render::Renderer;
 use aethereal_render::effect::Effected;
 use aethereal_render::frame::{Framed, Shaped, Size};
@@ -54,13 +54,22 @@ pub enum BakerSource {
     /// [`Pace::EachTick`](aethereal_ichor_mesh::Pace::EachTick).
     Owned(BakerConfig),
     /// One that stands already, such as a program's root or one that several stages share.
-    At(ActorRef<Baker>),
+    At(ProtocolRef<Baking>),
 }
 
 impl Default for BakerSource {
     fn default() -> Self {
         Self::Owned(BakerConfig::default())
     }
+}
+
+/// Told to [`Stage`] (and forwarded to its performers): switches which baker bakes future forms and grounds without
+/// tearing down the stage, its camera, or its performers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
+#[kind(name = "ichor.render.set_baker")]
+pub struct SetBaker {
+    /// The new baker speaking [`Baking`].
+    pub baker: ProtocolRef<Baking>,
 }
 
 /// Told to [`Stage`]: closes it, with every performer and the baker it stood up for itself. One that it was handed
@@ -90,7 +99,7 @@ pub struct Stage {
     #[upgrade(required)]
     target: StageTarget,
     #[upgrade(required)]
-    baker: ActorRef<Baker>,
+    baker: ProtocolRef<Baking>,
     #[upgrade(required)]
     pub scene: Scene,
     #[upgrade(required)]
@@ -260,6 +269,11 @@ impl Stage {
     #[tell]
     fn set_suspended(&mut self, set: SetSuspended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_set_suspended(set, turn)
+    }
+
+    #[tell]
+    fn set_baker(&mut self, set: SetBaker, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_set_baker(set, turn)
     }
 
     #[tell]

@@ -8,9 +8,9 @@ use crate::{
     Direct, Enter, Entered, EntityId, EntityLights, Grounded, Leave, Left, Look, Mount, Performer, Replace, Replaced,
     SetGround, Shared, StorybookMood,
 };
-use aethereal_actor::{ActorRef, Held};
+use aethereal_actor::{ActorRef, Held, ProtocolRef};
 use aethereal_data::{Bound, Plain};
-use aethereal_ichor_mesh::Baker;
+use aethereal_ichor_mesh::Baking;
 use aethereal_ichor_rig::{Air, Wake, Wind};
 use aethereal_render::effect::MadeEffect;
 use aethereal_render::frame::Size;
@@ -47,7 +47,7 @@ pub enum Order {
 #[derive(Bound)]
 pub struct Company {
     pub studio: Studio,
-    pub baker: ActorRef<Baker>,
+    pub baker: ProtocolRef<Baking>,
     /// What the main frame is made of, to make it again at another size.
     pub rigging: Rigging,
     pub resizing: Resizing,
