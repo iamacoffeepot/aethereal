@@ -1,0 +1,37 @@
+[package]
+name = "aethereal-daemons"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Dynamic shared user-space WASM daemon supervision, protocols, and management tools (ADR-0075)"
+
+[features]
+default = ["host"]
+# The `Daemons` supervisor actor, its bootstrap on any host, and the `DaemonsTools` worker. Without it the crate
+# exposes only `no_std` protocol, spec, and marker types so WASM guests can declare `parent = Daemons` and
+# `depends(Daemons: DaemonsQuery)` without linking host runtime code (ADR-0001, ADR-0006, ADR-0075).
+host = ["dep:aethereal-substrate", "aethereal-tools/host"]
+# Compiles the sample WASM daemon guest crate (v1 and v2) for native integration tests.
+test-guest = []
+
+[build-dependencies]
+aethereal-guest-build = { path = "../aethereal-guest-build" }
+
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor" }
+aethereal-data = { path = "../aethereal-data", features = ["json"] }
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
+aethereal-tools = { path = "../aethereal-tools", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
+aethereal-daemons = { path = ".", features = ["test-guest"] }
+aethereal-files = { path = "../aethereal-files" }
+aethereal-guest-daemons-sample = { path = "guests/sample" }
+aethereal-library = { path = "../aethereal-library" }
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+aethereal-tools = { path = "../aethereal-tools" }
+
+[lints]
+workspace = true
