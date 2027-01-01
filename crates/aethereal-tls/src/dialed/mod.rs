@@ -3,6 +3,10 @@
 //! plaintext it reads as a [`Reading`] stream and taking writes as [`Writing`], exactly as a dialed TCP connection
 //! does, so its holder cannot tell the two apart but by what they carry.
 //!
+//! What it is asked to write waits as plaintext: it seals a piece at a time, the next once the TCP connection has
+//! written the one before, so however large a write is, no more than a piece is held sealed beside it, and the TCP
+//! connection, holding nothing else, takes every piece.
+//!
 //! Its reader's credit paces it: it feeds its session the next chunk of ciphertext only when the session has no
 //! plaintext left and its reader has credit, and grants `Tcp` credit only when it needs more ciphertext, so a reader
 //! that falls behind holds the TCP window shut. Its halves end apart, as a TCP connection's do: finished, it sends
@@ -20,14 +24,19 @@ use aethereal_actor::{
     Number, Open, Part, Reply, Serving, Sleep, Slept, Speaks, StreamKey, Streams, Taken, Turn, Unsent, actor,
 };
 use aethereal_data::{Bound, Plain};
-use aethereal_tcp::{Finish, Frame, Framed, Framing, HostName, HungUp, Read, Reading, Shut, Transport, Write, Wrote};
-use core::mem;
+use aethereal_tcp::{
+    Backlog, Finish, Frame, Framed, Framing, HostName, HungUp, Read, Reading, Shut, Transport, Write, Wrote,
+};
 use core::num::NonZeroU32;
 use core::time::Duration;
-use std::collections::BTreeMap;
+use core::{iter, mem};
 
 /// The most bytes of plaintext a connection reads from its session in one call.
 const PLAINTEXT_READ_BYTES: usize = 64 * 1024;
+
+/// The most bytes of plaintext a connection seals in one turn, and so holds sealed until its TCP connection writes
+/// them: sixteen whole records, whose sealing takes under a millisecond.
+const SEAL_BYTES: usize = 256 * 1024;
 
 /// What a connection is made from: its key beneath the root, the TCP connection it runs over, the host whose
 /// certificate it checks, the application protocols it offers, how it frames the plaintext it reads, and its limits.
@@ -60,12 +69,10 @@ pub struct Stepping;
 /// What a connection keeps for ciphertext it asked its TCP connection to write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.tls.ciphertext")]
-pub enum Ciphertext {
-    /// Its holder's write, sealed: which write.
-    Sealed { number: u64 },
-    /// The session's own: a handshake's message, an alert, `close_notify`, or a reply to a message after the
-    /// handshake.
-    Own,
+pub struct Ciphertext {
+    /// The bytes of its holder's writes sealed in it: none when it is all the session's own, as a handshake's message,
+    /// an alert, `close_notify`, or a reply to a message after the handshake is.
+    plaintext_bytes: u64,
 }
 
 /// Where a connection's session stands.
@@ -108,15 +115,31 @@ enum ReadHalf {
 enum WriteHalf {
     /// It takes writes.
     Open,
+    /// It was asked to finish with writes unsent: it writes them, then sends `close_notify`. A write is answered
+    /// `Finished`.
+    Finishing,
     /// It sent `close_notify` and finished its TCP connection's write half: a write is answered `Finished`.
     Finished,
 }
 
-/// A holder's write sealed and asked of the TCP connection, and the bytes of plaintext it counts unsent until then.
+/// A holder's write waiting to be sent, and the request it answers once the TCP connection has written all of it.
 #[derive(Bound)]
-struct Sealed {
+struct Pending {
+    /// What the framing writes before the parts: under `LengthPrefixed`, their length.
+    prefix: Vec<u8>,
+    parts: Vec<Bytes>,
+    /// How many bytes the prefix and the parts hold together: never none.
+    length: u64,
     held: Held<Wrote>,
-    bytes: u64,
+}
+
+impl Pending {
+    /// Its prefix and the bytes of each of its parts, in the order they are sealed.
+    fn pieces<'p, A>(&'p self, turn: &'p Turn<'_, A>) -> impl Iterator<Item = &'p [u8]> {
+        let parts = self.parts.iter().map(|part| turn.read(part));
+
+        iter::once(&self.prefix[..]).chain(parts)
+    }
 }
 
 /// A TLS connection beneath the root, keyed by the root's count: read through a [`Reading`] stream, written with
@@ -148,10 +171,14 @@ pub struct TlsDialed {
     serving: Serving<Reading>,
     read_half: ReadHalf,
     write_half: WriteHalf,
-    sealed: BTreeMap<u64, Sealed>,
-    /// The bytes of the holder's writes sealed and not yet written.
-    unsent_bytes: u64,
-    next_write: u64,
+    /// The holder's writes the TCP connection has not written whole, in order.
+    unsent: Vec<Pending>,
+    /// How many bytes of the first unsent write the TCP connection has written.
+    written: u64,
+    /// The bytes it last told the engine it holds unsent, so it tells again only when they change (ADR-0053).
+    told_unsent: u64,
+    /// The writes of ciphertext the TCP connection has not answered: once open, one at a time.
+    wire_writes: u32,
 }
 
 #[actor(key = u64, parent = Tls)]
@@ -171,7 +198,7 @@ impl TlsDialed {
             key,
             transport,
             framing,
-            // A length-prefixed connection always takes at least one frame of the most bytes its framing allows.
+            // A length-prefixed connection holds at least one frame of the most bytes its framing allows.
             most_unsent_bytes: u64::from(settings.most_unsent_bytes).max(framing.min_unsent_bytes()),
             most_handshake_bytes: u64::from(settings.most_handshake_bytes),
             wire,
@@ -185,9 +212,10 @@ impl TlsDialed {
             serving: Serving::new(),
             read_half: ReadHalf::Waiting,
             write_half: WriteHalf::Open,
-            sealed: BTreeMap::new(),
-            unsent_bytes: 0,
-            next_write: 0,
+            unsent: Vec::new(),
+            written: 0,
+            told_unsent: 0,
+            wire_writes: 0,
         })
     }
 
@@ -204,7 +232,7 @@ impl TlsDialed {
         match answered {
             Answered::Yes(Opened::Ready { session, hello }) => {
                 let session = turn.take(session)?;
-                self.write_wire(turn, hello)?;
+                self.write_wire(turn, hello, 0)?;
                 self.phase = Phase::Handshaking { session, deadline };
                 self.step(turn)
             }
@@ -227,20 +255,20 @@ impl TlsDialed {
         match answered {
             Answered::Yes(Stepped::Handshaking { session, outbound }) => {
                 let session = turn.take(session)?;
-                self.write_wire(turn, outbound)?;
+                self.write_wire(turn, outbound, 0)?;
                 self.phase = Phase::Handshaking { session, deadline };
                 self.step(turn)
             }
             Answered::Yes(Stepped::Ready { session, outbound, alpn }) => {
                 let session = turn.take(session)?;
-                self.write_wire(turn, outbound)?;
+                self.write_wire(turn, outbound, 0)?;
                 turn.cancel(deadline);
                 self.phase = Phase::Open { session };
                 turn.to(turn.parent()).send(&HandshakeReady { key: self.key, alpn })?;
                 self.pump(turn)
             }
             Answered::Yes(Stepped::Failed { outbound, why }) => {
-                self.write_wire(turn, outbound)?;
+                self.write_wire(turn, outbound, 0)?;
                 self.fail_handshake(turn, why)
             }
             Answered::No(_) => self.fail_handshake(turn, TlsFailure::ProtocolError),
@@ -368,61 +396,48 @@ impl TlsDialed {
         self.hang_up(turn, HungUp::Shut)
     }
 
-    /// Seals `write` into records and asks the TCP connection to write them, answering once it has; or answers `Full`
-    /// when it would put the connection past what it holds unsent, `Finished` once it was asked to finish, and
-    /// `HungUp` when its session is not open.
+    /// Takes `write` to seal and send, a piece at a time, answering once the TCP connection has written all of it; or
+    /// answers `Full` when bytes held unsent leave no room for it, `Finished` once it was asked to finish, and
+    /// `HungUp` when its session is not open. A write of nothing is sent as it comes.
     #[request]
     fn write(&mut self, write: Write, turn: &mut Turn<'_, Self>) -> Result<Reply<Wrote>, Fault> {
         let Phase::Open { .. } = self.phase else {
             return Ok(Reply::Now(Wrote::HungUp));
         };
-        if self.write_half == WriteHalf::Finished {
+        if self.write_half != WriteHalf::Open {
             return Ok(Reply::Now(Wrote::Finished));
         }
         let parts_length: usize = write.parts.iter().map(|part| turn.read(part).len()).sum();
-        let mut plaintext = self.framing.prefix(parts_length);
-        let length = (plaintext.len() + parts_length) as u64;
-        if self.unsent_bytes + length > self.most_unsent_bytes {
+        let prefix = self.framing.prefix(parts_length);
+        let length = (prefix.len() + parts_length) as u64;
+        if length == 0 {
+            return Ok(Reply::Now(Wrote::Sent));
+        }
+        let backlog = Backlog { bytes: self.waiting(), most_bytes: self.most_unsent_bytes };
+        if !backlog.takes(length) {
             return Ok(Reply::Now(Wrote::Full));
         }
-        for part in &write.parts {
-            plaintext.extend_from_slice(turn.read(part));
-        }
-        let Some(ciphertext) = self.seal(turn, &plaintext)? else {
-            self.hang_up(turn, HungUp::Reset)?;
-            return Ok(Reply::Now(Wrote::HungUp));
-        };
-        let Ok(ciphertext) = turn.put(ciphertext) else {
-            self.hang_up(turn, HungUp::NoRoom)?;
-            return Ok(Reply::Now(Wrote::HungUp));
-        };
-        let number = self.next_write;
-        self.next_write += 1;
-        turn.to(self.transport.writing).ask(&Write { parts: vec![ciphertext] }, &Ciphertext::Sealed { number })?;
         let (held, later) = turn.hold();
-        self.sealed.insert(number, Sealed { held, bytes: length });
-        self.unsent_bytes += length;
+        self.unsent.push(Pending { prefix, parts: write.parts, length, held });
+        self.write_on(turn)?;
+        self.tell_unsent(turn);
 
         Ok(Reply::Later(later))
     }
 
-    /// Asked to finish writing: `close_notify` follows every write sealed before it, and the TCP connection's write
-    /// half is finished after it, while the connection reads on until its peer's `close_notify`. A second ask changes
+    /// Asked to finish writing: `close_notify` follows every write taken before it, and the TCP connection's write half
+    /// is finished after it, while the connection reads on until its peer's `close_notify`. A second ask changes
     /// nothing.
     #[tell]
     fn finish(&mut self, _: Finish, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Phase::Open { session } = &mut self.phase else {
+        let Phase::Open { .. } = self.phase else {
             return Ok(());
         };
-        if self.write_half == WriteHalf::Finished {
+        if self.write_half != WriteHalf::Open {
             return Ok(());
         }
-        self.write_half = WriteHalf::Finished;
-        turn.open(session)?.send_close_notify();
-        if !self.flush(turn)? {
-            return self.hang_up(turn, HungUp::NoRoom);
-        }
-        turn.to(self.transport.writing).send(&Finish)?;
+        self.write_half = WriteHalf::Finishing;
+        self.write_on(turn)?;
 
         self.close_when_done(turn);
 
@@ -435,31 +450,25 @@ impl TlsDialed {
         self.hang_up(turn, HungUp::Shut)
     }
 
-    /// Ciphertext is written, or the TCP connection would not take it: a TLS stream with a record missing cannot go on,
-    /// so the connection then hangs up. A holder's write is answered as its ciphertext was.
+    /// Ciphertext is written: each of its holder's writes it ended is answered `Sent`, and the next is sealed. Or the
+    /// TCP connection would not take it: a TLS stream with a record missing cannot go on, so the connection hangs up.
     #[answer]
     fn wrote(
         &mut self,
         (answered, ciphertext): (Answered<Wrote>, Ciphertext),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let is_sent = answered == Answered::Yes(Wrote::Sent);
-        let Ciphertext::Sealed { number } = ciphertext else {
-            let is_open = matches!(self.phase, Phase::Open { .. });
-            if is_sent || !is_open {
-                return Ok(());
-            }
-            return self.hang_up(turn, HungUp::Reset);
-        };
-        let Some(Sealed { held, bytes }) = self.sealed.remove(&number) else {
+        self.wire_writes -= 1;
+        let Phase::Open { .. } = self.phase else {
             return Ok(());
         };
-        self.unsent_bytes -= bytes;
-        if !is_sent {
-            turn.answer(held, &Wrote::HungUp)?;
+        if answered != Answered::Yes(Wrote::Sent) {
             return self.hang_up(turn, HungUp::Reset);
         }
-        turn.answer(held, &Wrote::Sent)?;
+
+        self.sent(turn, ciphertext.plaintext_bytes)?;
+        self.write_on(turn)?;
+        self.tell_unsent(turn);
 
         self.close_when_done(turn);
 
@@ -538,9 +547,7 @@ impl TlsDialed {
             if fed.is_err() {
                 return self.fail_open(turn);
             }
-            if !self.flush(turn)? {
-                return self.hang_up(turn, HungUp::NoRoom);
-            }
+            self.write_on(turn)?;
         }
     }
 
@@ -602,7 +609,7 @@ impl TlsDialed {
 
     /// The open session failed: the alert it left is sent, and the connection hangs up, its reader told `Reset`.
     fn fail_open(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.flush(turn)?;
+        self.write_alert(turn)?;
 
         self.hang_up(turn, HungUp::Reset)
     }
@@ -610,50 +617,121 @@ impl TlsDialed {
     /// The handshake failed, as `why` says: the alert a session at home has left is sent, the root is told, and the
     /// connection hangs up.
     fn fail_handshake(&mut self, turn: &mut Turn<'_, Self>, why: TlsFailure) -> Result<(), Fault> {
-        if let Phase::Handshaking { session, .. } = &mut self.phase {
-            let mut alert = Vec::new();
-            let drained = turn.open(session)?.drain_ciphertext(&mut alert);
-            let has_alert = drained.is_ok() && !alert.is_empty();
-            if has_alert && let Ok(alert) = turn.put(alert) {
-                turn.to(self.transport.writing).ask(&Write { parts: vec![alert] }, &Ciphertext::Own)?;
-            }
-        }
+        self.write_alert(turn)?;
         turn.to(turn.parent()).send(&HandshakeFailed { key: self.key, reason: why })?;
 
         self.hang_up(turn, HungUp::Reset)
     }
 
-    /// Asks the TCP connection to write `ciphertext`, a step's or the session's own, unless it is empty.
-    fn write_wire(&mut self, turn: &mut Turn<'_, Self>, ciphertext: Bytes) -> Result<(), Fault> {
+    /// Asks the TCP connection to write `ciphertext`, which seals `plaintext_bytes` of its holder's writes, unless it is
+    /// empty.
+    fn write_wire(&mut self, turn: &mut Turn<'_, Self>, ciphertext: Bytes, plaintext_bytes: u64) -> Result<(), Fault> {
         if turn.read(&ciphertext).is_empty() {
             return Ok(());
         }
-        turn.to(self.transport.writing).ask(&Write { parts: vec![ciphertext] }, &Ciphertext::Own)?;
+        turn.to(self.transport.writing).ask(&Write { parts: vec![ciphertext] }, &Ciphertext { plaintext_bytes })?;
+        self.wire_writes += 1;
 
         Ok(())
     }
 
-    /// Sends the TCP connection the ciphertext the open session has left to send, and answers whether the engine had
-    /// room for it.
-    fn flush(&mut self, turn: &mut Turn<'_, Self>) -> Result<bool, Fault> {
-        let Phase::Open { session } = &mut self.phase else {
-            return Ok(true);
+    /// Sends the alert a failed session at home has left, as the connection is about to hang up.
+    fn write_alert(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let (Phase::Handshaking { session, .. } | Phase::Open { session }) = &mut self.phase else {
+            return Ok(());
         };
-        let mut out = Vec::new();
-        if turn.open(session)?.drain_ciphertext(&mut out).is_err() || out.is_empty() {
-            return Ok(true);
+        let mut alert = Vec::new();
+        if turn.open(session)?.drain_ciphertext(&mut alert).is_err() {
+            return Ok(());
         }
-        let Ok(out) = turn.put(out) else {
-            return Ok(false);
+        let Ok(alert) = turn.put(alert) else {
+            return Ok(());
         };
-        turn.to(self.transport.writing).ask(&Write { parts: vec![out] }, &Ciphertext::Own)?;
 
-        Ok(true)
+        self.write_wire(turn, alert, 0)
     }
 
-    /// Seals `plaintext` into records with the open session, and answers the ciphertext they make: none when the
-    /// session failed.
-    fn seal(&mut self, turn: &mut Turn<'_, Self>, plaintext: &[u8]) -> Result<Option<Vec<u8>>, Fault> {
+    /// Writes on, once the TCP connection has written all it was asked: what the open session has left to send, as a
+    /// reply to a key update, then the next of its holder's writes, sealed; and with the last of them, when it was
+    /// asked to finish, `close_notify`, after which the TCP connection's write half is finished.
+    fn write_on(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let is_open = matches!(self.phase, Phase::Open { .. });
+        let writes = self.write_half != WriteHalf::Finished;
+        let is_written = self.wire_writes == 0;
+        if !(is_open && writes && is_written) {
+            return Ok(());
+        }
+
+        let plaintext = self.next_plaintext(turn);
+        let plaintext_bytes = plaintext.len() as u64;
+        let is_last = plaintext_bytes == self.waiting();
+        let ends = is_last && self.write_half == WriteHalf::Finishing;
+        let Some(ciphertext) = self.seal(turn, &plaintext, ends)? else {
+            return self.hang_up(turn, HungUp::Reset);
+        };
+        if !ciphertext.is_empty() {
+            let Ok(ciphertext) = turn.put(ciphertext) else {
+                return self.hang_up(turn, HungUp::NoRoom);
+            };
+            self.write_wire(turn, ciphertext, plaintext_bytes)?;
+        }
+        if ends {
+            self.write_half = WriteHalf::Finished;
+            turn.to(self.transport.writing).send(&Finish)?;
+        }
+
+        Ok(())
+    }
+
+    /// The bytes of its holder's writes the TCP connection has not written yet.
+    fn waiting(&self) -> u64 {
+        self.unsent.iter().map(|unsent| unsent.length).sum::<u64>() - self.written
+    }
+
+    /// The bytes of its holder's writes that come next, at most [`SEAL_BYTES`] of them, with no write out.
+    fn next_plaintext(&self, turn: &Turn<'_, Self>) -> Vec<u8> {
+        let most = usize::try_from(self.waiting()).unwrap_or(usize::MAX).min(SEAL_BYTES);
+        let mut plaintext = Vec::with_capacity(most);
+        let mut written = usize::try_from(self.written).unwrap_or(usize::MAX);
+        for piece in self.unsent.iter().flat_map(|unsent| unsent.pieces(turn)) {
+            if plaintext.len() == most {
+                break;
+            }
+            let start = piece.len().min(written);
+            written -= start;
+            let end = piece.len().min(start + most - plaintext.len());
+            plaintext.extend_from_slice(&piece[start..end]);
+        }
+
+        plaintext
+    }
+
+    /// The TCP connection has written `bytes` more of its holder's writes: each now written whole is answered `Sent`.
+    fn sent(&mut self, turn: &mut Turn<'_, Self>, bytes: u64) -> Result<(), Fault> {
+        self.written += bytes;
+        while let Some(first) = self.unsent.first() {
+            if first.length > self.written {
+                break;
+            }
+            self.written -= first.length;
+            turn.answer(self.unsent.remove(0).held, &Wrote::Sent)?;
+        }
+
+        Ok(())
+    }
+
+    /// Tells the engine the bytes it holds unsent, when they have changed since it last told it (ADR-0053).
+    fn tell_unsent(&mut self, turn: &mut Turn<'_, Self>) {
+        let waiting = self.waiting();
+        if waiting != self.told_unsent {
+            turn.holds_unsent(waiting, self.most_unsent_bytes);
+            self.told_unsent = waiting;
+        }
+    }
+
+    /// Seals `plaintext` into records with the open session, then `close_notify` when it `ends` what is written, and
+    /// answers the ciphertext they make, behind what the session had left to send: none when the session failed.
+    fn seal(&mut self, turn: &mut Turn<'_, Self>, plaintext: &[u8], ends: bool) -> Result<Option<Vec<u8>>, Fault> {
         let Phase::Open { session } = &mut self.phase else {
             return Ok(None);
         };
@@ -672,6 +750,9 @@ impl TlsDialed {
                 return Ok(None);
             }
             left = &left[taken..];
+        }
+        if ends {
+            session.send_close_notify();
         }
         if session.drain_ciphertext(&mut ciphertext).is_err() {
             return Ok(None);
@@ -692,19 +773,19 @@ impl TlsDialed {
         Ok(())
     }
 
-    /// Closes once both halves have ended, and every write sealed is answered: the TCP connection, finished and its
-    /// reader gone, hangs up then.
+    /// Closes once both halves have ended, and every write is answered: the TCP connection, finished and its reader
+    /// gone, hangs up then.
     fn close_when_done(&mut self, turn: &mut Turn<'_, Self>) {
         let is_read = matches!(self.read_half, ReadHalf::Ended { .. });
-        let is_written = self.write_half == WriteHalf::Finished && self.sealed.is_empty();
+        let is_written = self.write_half == WriteHalf::Finished && self.unsent.is_empty();
         if is_read && is_written {
             self.phase = Phase::Closed;
             turn.close();
         }
     }
 
-    /// Ends the reader's stream with `why`, answers every write sealed and not written `HungUp`, stops the handshake's
-    /// deadline, shuts the TCP connection, and closes.
+    /// Ends the reader's stream with `why`, answers every write not written `HungUp`, stops the handshake's deadline,
+    /// shuts the TCP connection, and closes.
     fn hang_up(&mut self, turn: &mut Turn<'_, Self>, why: HungUp) -> Result<(), Fault> {
         if let ReadHalf::Reading { stream, .. } = self.read_half
             && let Some(stream) = self.serving.take(stream)
@@ -712,10 +793,10 @@ impl TlsDialed {
             stream.finish(turn, &why)?;
         }
         self.read_half = ReadHalf::Waiting;
-        for (_, sealed) in mem::take(&mut self.sealed) {
-            turn.answer(sealed.held, &Wrote::HungUp)?;
+        for unsent in self.unsent.drain(..) {
+            turn.answer(unsent.held, &Wrote::HungUp)?;
         }
-        self.unsent_bytes = 0;
+        self.written = 0;
         match mem::replace(&mut self.phase, Phase::Closed) {
             Phase::Opening { deadline } | Phase::Stepping { deadline } | Phase::Handshaking { deadline, .. } => {
                 turn.cancel(deadline);

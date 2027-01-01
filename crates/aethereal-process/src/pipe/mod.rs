@@ -10,7 +10,7 @@ use aethereal_actor::{
     Part, ProtocolRef, Receives, Reply, Serving, Speaks, StreamKey, Turn, Unsent, actor,
 };
 use aethereal_data::{Bound, KeyName, Plain, TypedKey};
-use aethereal_tcp::{Finish, Frame, HungUp, Interest, Read, Readied, Reading, Shut, Write, Wrote};
+use aethereal_tcp::{Backlog, Finish, Frame, HungUp, Interest, Read, Readied, Reading, Shut, Write, Wrote};
 use std::io::{ErrorKind, IoSlice};
 use std::mem;
 
@@ -19,7 +19,7 @@ use std::mem;
 const CHUNK: usize = 64 * 1024;
 
 /// The most bytes a pipe holds unsent to the program's stdin before a write is answered `Full`: 1 MiB, as a connection
-/// holds by default (ADR-0033).
+/// holds by default (ADR-0033). One that holds nothing takes a write of any size, as a connection does.
 const MOST_UNSENT_BYTES: u64 = 1 << 20;
 
 /// Which of a program's pipes a [`Pipe`] serves.
@@ -256,9 +256,9 @@ impl Pipe {
         self.hang_up(turn, HungUp::Shut)
     }
 
-    /// Takes `write` to send, and writes what the program's stdin takes of it now; or answers `Full` when it would put
-    /// the pipe past what it holds unsent, `Finished` once it was asked to finish or when its start connected no
-    /// stdin, and `HungUp` once the stdin failed a write.
+    /// Takes `write` to send, and writes what the program's stdin takes of it now; or answers `Full` when bytes held
+    /// unsent leave no room for it, `Finished` once it was asked to finish or when its start connected no stdin, and
+    /// `HungUp` once the stdin failed a write.
     #[request]
     fn write(&mut self, write: Write, turn: &mut Turn<'_, Self>) -> Result<Reply<Wrote>, Fault> {
         match self.write_half {
@@ -269,7 +269,8 @@ impl Pipe {
             WriteHalf::Failed => return Ok(Reply::Now(Wrote::HungUp)),
         }
         let length: u64 = write.parts.iter().map(|part| turn.read(part).len() as u64).sum();
-        if self.waiting() + length > MOST_UNSENT_BYTES {
+        let backlog = Backlog { bytes: self.waiting(), most_bytes: MOST_UNSENT_BYTES };
+        if !backlog.takes(length) {
             return Ok(Reply::Now(Wrote::Full));
         }
         let (held, later) = turn.hold();

@@ -190,6 +190,9 @@ impl Follower {
     }
 }
 
+/// The most bytes of a request's body [`Echo`] gathers.
+const MOST_ECHOED_BYTES: u32 = 8 << 20;
+
 /// [`Echo`]'s settings: none.
 #[derive(Debug, Default, Plain)]
 #[kind(name = "aether.test.http_client.echo_settings")]
@@ -233,7 +236,7 @@ impl Echo {
         let host = String::from(request.header("host").unwrap_or_default());
         self.asked.push(Asked { host, peer: request.peer });
         let (held, later) = turn.hold();
-        turn.to(request.body.gatherer).ask(&request.body.whole(1024), &Echoing { held })?;
+        turn.to(request.body.gatherer).ask(&request.body.whole(MOST_ECHOED_BYTES), &Echoing { held })?;
 
         Ok(later)
     }
@@ -361,11 +364,8 @@ fn heard(harness: &mut Harness<Headless>, mut done: impl FnMut(&Follower) -> boo
     harness.state(follower)
 }
 
-#[test]
-fn a_response_is_read_whole_by_its_length_and_the_connection_is_kept_for_the_next() -> Result<(), Unheard> {
-    // Catches a request written without `Host` or its body's length, so the server waits for a body or refuses it; a
-    // response's body cut short of its `Content-Length` or run into the next; and a connection closed or opened again
-    // between requests: both come from one peer address, so they came on one connection.
+/// A host running a stack that echoes, and `Http`, each of its default settings; and the port the stack listens on.
+fn echoing() -> Result<(Harness<Headless>, u16), Unheard> {
     let http = HttpSettings::default();
     let stack = StackSettings::default();
     let read_limit = http.most_read_bytes().max(stack.most_read_bytes());
@@ -378,6 +378,35 @@ fn a_response_is_read_whole_by_its_length_and_the_connection_is_kept_for_the_nex
         .root_with::<EchoStack>(stack);
     let mut harness = Harness::of(program)?;
     let port = bound(&mut harness, |stack: &EchoStack| stack.serving.port());
+
+    Ok((harness, port))
+}
+
+#[test]
+fn a_body_of_several_mebibytes_is_sent_and_answered_whole() -> Result<(), Unheard> {
+    // Catches a request, or a response, larger than a connection holds unsent refused as `Full` though the connection
+    // holds nothing: the fetch fails however often it is tried, or the stack closes the connection unanswered.
+    let (mut harness, port) = echoing()?;
+    let client = connect(&mut harness, Peer::Tcp { host: bounded!("127.0.0.1"), port })?;
+    let body: Vec<u8> = (0..5 << 20_u32).map(|index| u8::try_from(index % 251).unwrap_or(0)).collect();
+
+    let request = outgoing(&mut harness, Method::Post, "/echo", &body)?;
+    let fetched = fetched(&mut harness, client, request)?;
+
+    let Answered::Yes(Fetched::Whole(Reply { status: 200, body: echoed, .. })) = fetched else {
+        panic!("the body is echoed: {fetched:?}");
+    };
+    assert!(harness.read(&echoed) == Some(body.as_slice()), "every byte is echoed, in order");
+
+    Ok(())
+}
+
+#[test]
+fn a_response_is_read_whole_by_its_length_and_the_connection_is_kept_for_the_next() -> Result<(), Unheard> {
+    // Catches a request written without `Host` or its body's length, so the server waits for a body or refuses it; a
+    // response's body cut short of its `Content-Length` or run into the next; and a connection closed or opened again
+    // between requests: both come from one peer address, so they came on one connection.
+    let (mut harness, port) = echoing()?;
     let client = connect(&mut harness, Peer::Tcp { host: bounded!("127.0.0.1"), port })?;
 
     for body in [b"hello".as_slice(), b"again, longer"] {

@@ -475,6 +475,30 @@ fn bytes_written_to_cat_come_back_and_finish_ends_its_stdin_before_the_pipe_is_r
 }
 
 #[test]
+fn a_write_larger_than_a_pipe_holds_unsent_reaches_its_program_whole() -> Result<(), Unheard> {
+    // Catches a write larger than the pipe may hold answered `Full` though nothing is unsent, so its writer asks it
+    // again for ever; and the stdin closed with the write's last bytes unsent.
+    let mut harness = piping()?;
+    let starter = harness.protocol::<Exits>();
+    let start =
+        Start { stdin: Stdio::Connected, stdout: Stdio::Connected, ..closed(text!("/bin/cat"), Vec::new(), starter) };
+    let (_, pipe) = piped(&mut harness, &start)?;
+    let reader = harness.root::<Reader>();
+    harness.tell(reader, &Follow(pipe))?;
+    let payload: Vec<u8> = (0..3 << 20_u32).map(|index| u8::try_from(index % 251).unwrap_or(0)).collect();
+
+    let parts = vec![harness.put(payload.clone())?];
+    let wrote = harness.ask(pipe.protocol::<Writing>(), &Write { parts })?;
+    harness.tell(pipe.protocol::<Writing>(), &Finish)?;
+
+    assert_eq!(harness.answer(wrote)?, Answered::Yes(Wrote::Sent));
+    let (bytes, _) = read_to_the_end(&mut harness)?;
+    assert!(bytes == payload, "every byte comes back, in order: {} of {}", bytes.len(), payload.len());
+
+    Ok(())
+}
+
+#[test]
 fn an_environment_of_only_given_variables_leaves_out_the_hosts_own() -> Result<(), Unheard> {
     // Catches `Only` that adds its variables to the host's rather than replacing them, one whose variables are never
     // set, and `Inherited` that passes the host's environment on no longer, as every engine the hub spawns needs it.

@@ -454,9 +454,10 @@ where
 
     /// A write of the streamed response on the connection numbered `number` is answered, carrying `parts` of what was
     /// queued, or its head when none: once sent, what it carried is granted back to the source and what is queued is
-    /// written. Nothing of a write the connection is too full to take was taken, so it is written again, its first
-    /// part alone; the connection holds nothing else of the response unsent, so a part that alone does not fit never
-    /// will, and the connection closes. A write the connection hung up on closes it, and its source is stopped.
+    /// written. A connection is too full only while it holds bytes of a response before this one, as one that holds
+    /// nothing takes a write of any size. Nothing of the write was then taken, so it is written again, its first part
+    /// alone; and when that does not fit either, the connection closes. A write the connection hung up on closes it,
+    /// and its source is stopped.
     pub(super) fn flowed<Js>(
         &mut self,
         number: u64,
