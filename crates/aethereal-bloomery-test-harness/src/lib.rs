@@ -154,6 +154,16 @@ pub fn test_main_env_args_abort(tests: &[&'static TestDescAndFn]) -> ExitCode {
     test_main_env_args(tests)
 }
 
+/// Static entrypoint emitted by `rustc 1.97` `--test` when building tests without `env::args`.
+pub fn test_main_static(tests: &[&'static TestDescAndFn]) {
+    let _ = test_main_env_args(tests);
+}
+
+/// `panic = "abort"` static entrypoint emitted by `rustc 1.97` `--test` on `wasm32-unknown-unknown`.
+pub fn test_main_static_abort(tests: &[&'static TestDescAndFn]) {
+    let _ = test_main_env_args(tests);
+}
+
 /// Returns the currently registered static test slice, if [`test_main_env_args`] has run.
 #[must_use]
 pub fn registered_tests() -> Option<&'static [&'static TestDescAndFn]> {

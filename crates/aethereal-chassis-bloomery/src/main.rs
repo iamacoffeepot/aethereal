@@ -42,8 +42,11 @@ mod native {
     use aethereal_bloomery_journal::JournalSettings;
     use aethereal_bloomery_reactor::ReactorSettings;
     use aethereal_bloomery_stage::{StageFrameUpdate, StageId, SubscribeFrameBridge};
+    use aethereal_bloomery_test::TestTools;
     use aethereal_bloomery_tree::git::remote::GitRemote;
-    use aethereal_chassis_bloomery::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
+    use aethereal_chassis_bloomery::host::{
+        NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors, NativeTestRunner,
+    };
     use aethereal_chassis_bloomery::runtime::{
         AgentBridge, Boot, BuildSandboxTool, BuildTools, DaemonsBridge, GitBridge, HostWriteTool, JournalMount,
         JournalMountSettings, MOST_BLOB_BYTES, ProofTools, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed,
@@ -222,6 +225,7 @@ mod native {
             .root_with::<Wasi>(runtime.wasi)
             .root_with::<BuildDriver>(runtime.build)
             .root_with::<SabiSeed>(runtime.sabi)
+            .root_by::<NativeTestRunner>(runtime.test_runner)
             .root_by::<NativeDriver>(runtime.driver)
             .root_by::<NativeReactors>(runtime.reactors)
             .root::<HttpsEffects>()
@@ -246,7 +250,7 @@ mod native {
                     (CaptureTool, RecordTool, TargetTool, StatsTool, BuildSandboxTool),
                     (BuildTools, SourceTools, ProofTools, QueueBridge, EngineStatsTool),
                     (RecentStallsTool, GitBridge, ReactorTools, ReadTool, ListMountsTool),
-                    (DaemonsTools, ScreensTools),
+                    (DaemonsTools, ScreensTools, TestTools),
                 ),
                 Tools,
             >>()

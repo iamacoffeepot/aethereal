@@ -12,6 +12,8 @@ description = "What Bloomery's guests are built against, named in one manifest: 
 aethereal-bloomery-desk = { path = "../aethereal-chassis-bloomery/guests/desk" }
 # Prover-agnostic per-tree Proof Ledger vocabulary and fold state.
 aethereal-bloomery-proof = { path = "../aethereal-bloomery-proof" }
+# WASM test runner protocol and evidence report types (no_std, without host runtime).
+aethereal-bloomery-test = { path = "../aethereal-bloomery-test", default-features = false }
 # What a guest describes, moves, and enters a character with, finds and loads one with, and shows one in a screen with
 # (ICDR-0001, ICDR-0009, ICDR-0010).
 aethereal-ichor-asset = { path = "../aethereal-ichor-asset", default-features = false, features = ["bloomery"] }

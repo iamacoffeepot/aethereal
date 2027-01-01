@@ -119,6 +119,7 @@ use aethereal_bloomery_build::BuildDriverSettings;
 use aethereal_bloomery_journal::JournalSettings;
 use aethereal_bloomery_program::DriverSettings;
 use aethereal_bloomery_reactor::ReactorSettings;
+use aethereal_bloomery_test::TestRunnerSettings;
 use aethereal_chassis_headless::default_wasm_cache_dir;
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{Str, text};
@@ -182,6 +183,8 @@ pub struct RuntimeSettings {
     pub wasi: WasiSettings,
     /// The build driver's settings.
     pub build: BuildDriverSettings,
+    /// Pooled WASM test runner settings.
+    pub test_runner: TestRunnerSettings,
     /// Where [`SabiSeed`] seeds Sabi's toolchain and the base layer from: nowhere unless `--sabi.…` names it.
     pub sabi: SabiSeedSettings,
     /// The directory every executor of WebAssembly keeps the modules it compiled in, each under its own engine's key,
@@ -273,6 +276,7 @@ impl RuntimeSettings {
             boot: BootSettings { seed_empty_genesis: cfg!(feature = "bundled"), ..BootSettings::default() },
             wasi: WasiSettings { most_fuel: WASI_FUEL, cache_dir: cache_dir.clone(), ..WasiSettings::default() },
             build: BuildDriverSettings::default(),
+            test_runner: TestRunnerSettings { cache_dir: cache_dir.clone(), ..TestRunnerSettings::default() },
             sabi: SabiSeedSettings::default(),
             cache_dir,
         }

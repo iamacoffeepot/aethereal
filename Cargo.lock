@@ -324,7 +324,9 @@ dependencies = [
  "aethereal-bloomery-journal",
  "aethereal-bloomery-llm",
  "aethereal-bloomery-program",
+ "aethereal-bloomery-proof",
  "aethereal-bloomery-reactor",
+ "aethereal-bloomery-test",
  "aethereal-bloomery-tree",
  "aethereal-bloomery-views",
  "aethereal-data",
@@ -385,6 +387,7 @@ version = "0.1.0"
 dependencies = [
  "aethereal-bloomery-desk",
  "aethereal-bloomery-proof",
+ "aethereal-bloomery-test",
  "aethereal-ichor-asset",
  "aethereal-ichor-mesh",
  "aethereal-ichor-render",
@@ -422,6 +425,18 @@ dependencies = [
  "aethereal-substrate",
  "aethereal-tools",
  "aethereal-ui",
+]
+
+[[package]]
+name = "aethereal-bloomery-test"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-test-harness",
+ "aethereal-data",
+ "aethereal-substrate",
+ "aethereal-tools",
 ]
 
 [[package]]
@@ -491,6 +506,8 @@ dependencies = [
  "aethereal-bloomery-sabi-base",
  "aethereal-bloomery-sandbox",
  "aethereal-bloomery-stage",
+ "aethereal-bloomery-test",
+ "aethereal-bloomery-test-harness",
  "aethereal-bloomery-tree",
  "aethereal-bloomery-views",
  "aethereal-chassis-desktop",

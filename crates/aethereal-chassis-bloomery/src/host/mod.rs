@@ -6,8 +6,10 @@ pub mod acp;
 pub mod driver;
 pub mod journal;
 pub mod reactors;
+pub mod test;
 
 pub use acp::{NativeAcpSessions, bootstrap_acp_sessions};
 pub use driver::{NativeDriver, WasmExecutor, bootstrap_driver};
 pub use journal::{JournalDirectory, NativeJournal, bootstrap_journal};
 pub use reactors::{NativeReactors, ViewSnapshotDirectory, WasmReactorExecutor, WasmViewExecutor, bootstrap_reactors};
+pub use test::{NativeTestRunner, WasmTestExecutor, bootstrap_test_runner};
