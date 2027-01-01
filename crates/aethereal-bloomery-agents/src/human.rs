@@ -257,6 +257,7 @@ impl HumanActor {
     }
 
     /// Lists entries currently stored in `Human`'s mailbox, optionally including resolved items.
+    #[agent(shared)]
     #[tool(spec)]
     fn list_inbox(&mut self, input: ListInboxIn) -> ListInboxOut {
         let entries =
@@ -265,6 +266,7 @@ impl HumanActor {
     }
 
     /// Marks one inbox entry as read and resolved by its typed [`InboxEntryId`].
+    #[agent(shared)]
     #[tool(spec)]
     fn mark_resolved(&mut self, input: MarkResolvedIn) -> MarkResolvedOut {
         let resolved = self.inbox.resolve(input.entry_id);
@@ -272,6 +274,7 @@ impl HumanActor {
     }
 
     /// Updates [`HumanActor`]'s deterministic `0`-token auto-triage policy for incoming items.
+    #[agent(shared)]
     #[tool(spec)]
     fn set_auto_triage(&mut self, input: SetAutoTriageIn) -> SetAutoTriageOut {
         let previous = self.auto_triage;

@@ -282,6 +282,12 @@ impl AcpSession {
         self.is_static_tool(name) || FIXED_STAGE_TOOL_NAMES.contains(&name) || FIXED_COLONY_TOOL_NAMES.contains(&name)
     }
 
+    /// Whether `name` collides with a built-in, fixed, or live stage tool on this session, so a session-local agent
+    /// tool of that name must not shadow it.
+    pub(super) fn hides_local_agent_tool(&self, name: &str) -> bool {
+        self.hides(name) || self.offered_stage_tools.iter().any(|stage_tool| stage_tool.as_str() == name)
+    }
+
     fn is_static_tool(&self, name: &str) -> bool {
         self.opened.tools.iter().any(|offer| offer.tool_name.as_str() == name)
     }

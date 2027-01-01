@@ -151,6 +151,7 @@ fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
         "read_file",
         "edit_file",
         "diff_trees",
+        "build",
         "submit_patch",
         "inspect_screen",
         "test_screen",
@@ -162,7 +163,7 @@ fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
         "manage_git_links",
     ];
     let offered_names: Vec<&str> = opened.tools.iter().map(|t| t.tool_name.as_str()).collect();
-    assert_eq!(offered_names, expected_main, "Main session must expose the exact 14 verb-first tools");
+    assert_eq!(offered_names, expected_main, "Main session must expose the exact 15 verb-first tools");
 
     let workspace = SlotName::parse(WORKSPACE_SLOT).unwrap_or_else(|error| panic!("a slot: {error:?}"));
     for (name, program) in [
@@ -180,6 +181,7 @@ fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
 
     for (name, program) in [
         ("search_tree", SearchTreeProgram::NAME),
+        ("build", aethereal_bloomery_programs::BuildProgram::NAME),
         ("submit_patch", SubmitPatchProgram::NAME),
         ("manage_git_links", ManageGitLinksProgram::NAME),
         ("describe_sabi_base", DescribeSabiBaseProgram::NAME),
@@ -189,6 +191,7 @@ fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
         let tree_slot = bound.input_bindings.iter().find(|(field, _)| field.as_str() == "tree").map(|(_, slot)| slot);
         assert_eq!(tree_slot, Some(&workspace), "{name} reads the workspace");
     }
+    assert!(offer(opened, "build").output_binding.is_some(), "build writes new_tree back to workspace");
     assert!(offer(opened, "submit_patch").output_binding.is_some(), "submit_patch writes new_tree back to workspace");
 
     let branch = desk_branch(&id).unwrap_or_else(|error| panic!("a branch: {error}"));
@@ -1157,8 +1160,19 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         emitted::<SessionOpened>(step).remove(0)
     };
 
-    let verb_prefixes =
-        ["list_", "search_", "read_", "edit_", "diff_", "submit_", "inspect_", "test_", "manage_", "describe_"];
+    let verb_prefixes = [
+        "list_",
+        "search_",
+        "read_",
+        "edit_",
+        "diff_",
+        "build",
+        "submit_",
+        "inspect_",
+        "test_",
+        "manage_",
+        "describe_",
+    ];
 
     let opened = open_session(1, &agent_created);
     let names: Vec<&str> = opened.tools.iter().map(|t| t.tool_name.as_str()).collect();
@@ -1168,6 +1182,7 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         "read_file",
         "edit_file",
         "diff_trees",
+        "build",
         "submit_patch",
         "inspect_screen",
         "test_screen",
@@ -1175,8 +1190,8 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         "read_history",
         "describe_sabi_base",
     ];
-    assert_eq!(names.len(), 11, "isolated agent sessions must receive exactly 11 tools");
-    assert_eq!(names, expected_core, "isolated project agents must receive the 11-tool verb-first core");
+    assert_eq!(names.len(), 12, "isolated agent sessions must receive exactly 12 tools");
+    assert_eq!(names, expected_core, "isolated project agents must receive the 12-tool verb-first core");
     for name in &names {
         assert!(verb_prefixes.iter().any(|p| name.starts_with(p)), "tool `{name}` must start with a verb");
     }
@@ -1211,6 +1226,7 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         "read_file",
         "edit_file",
         "diff_trees",
+        "build",
         "submit_patch",
         "inspect_screen",
         "test_screen",
@@ -1221,8 +1237,8 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         "manage_agents",
         "manage_git_links",
     ];
-    assert_eq!(main_names.len(), 14, "Main sessions must receive exactly 14 tools");
-    assert_eq!(main_names, expected_main, "Main session must expose the exact 11+3 verb-first toolset");
+    assert_eq!(main_names.len(), 15, "Main sessions must receive exactly 15 tools");
+    assert_eq!(main_names, expected_main, "Main session must expose the exact 12+3 verb-first toolset");
     for name in &main_names {
         assert!(verb_prefixes.iter().any(|p| name.starts_with(p)), "tool `{name}` must start with a verb");
     }
@@ -2728,7 +2744,7 @@ fn agent_session_seeds_from_project_head_binds_hidden_owned_branch_and_blocks_fo
     );
     assert!(opened.slots.contains_key(&owned_slot), "SessionOpened must declare hidden owned_branch slot");
     let owned_field = FieldName::parse("owned_branch").expect("field");
-    for tool_name in ["submit_patch", "manage_git_links"] {
+    for tool_name in ["build", "submit_patch", "manage_git_links"] {
         let offer = opened
             .tools
             .iter()
@@ -2885,12 +2901,13 @@ fn agent_system_prompt_comes_strictly_from_agent_card_not_project_folder() {
     );
     for required in [
         "#[agent]",
-        "codeBranch",
-        "on_message",
-        "on_tick",
+        "on_mail",
+        "on_turn_done",
+        "on_timer",
         "on_build_event",
         "#[tool]",
-        "hot-swap",
+        "build",
+        "set_code_source",
         "list_agents",
         "describe_agent",
         "call_agent_tool",
@@ -2898,10 +2915,162 @@ fn agent_system_prompt_comes_strictly_from_agent_card_not_project_folder() {
         "spawn_agent",
         "Inbox",
         "Patch",
+        concat!(
+            "[Self: agent_id=9, archetype=bloomery.agents.default_agent, ",
+            "crate=crates/aethereal-bloomery-agents, ",
+            "file=crates/aethereal-bloomery-agents/src/default_agent.rs, ",
+            "code_branch=branch/desk-agent-9]"
+        ),
     ] {
         assert!(
             sys.contains(required),
             "SessionOpened.system must include self-editing & colony guidance `{required}`: {sys}"
         );
+    }
+}
+
+#[test]
+fn build_program_returns_cached_hit_for_unchanged_or_reverted_tree_without_recompiling() {
+    // Catches `BuildProgram` missing `(tree_hash, crate)` Journal cache hits via `BuildQuery::CompletedForTree` or
+    // emitting redundant `request_build` calls when building an unchanged or reverted tree.
+    use aethereal_bloomery_build::{BuildGraph, BuildStatus as SabiBuildStatus};
+    use aethereal_bloomery_effects::tools::{CallToolRequest, ToolOutcome};
+    use aethereal_bloomery_programs::{
+        BuildBranch, BuildCrate, BuildCrateOutcome, BuildCrateOutput, BuildCrateTarget, BuildProgram, BuildQueued,
+        BuildStatus, BuildTimeout, CommitWorkspace, PlanCrateGraph, RequestBuild, WaitForBuild, WorkspaceCommitted,
+    };
+    use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, OwnedBranch};
+    use std::cell::Cell;
+
+    let tree_a = tree("agent-tree-a");
+    let commit_a = Commit { tree: tree_a, parents: Vec::new(), message: text!("commit a"), author: None };
+    let commit_a_ref = staged(&commit_a);
+    let wasm_a = staged(&Blob(b"compiled-wasm-a".to_vec()));
+
+    let mut artifacts: BTreeMap<aethereal_data::Digest, Vec<u8>> = BTreeMap::new();
+    let owned = OwnedBranch::new(Symbol::new("branch/desk-agent-9"), Symbol::new("engine/main"));
+    let owned_ref = staged(&owned);
+    artifacts.insert(owned_ref.digest(), to_bytes(&owned).expect("encode owned"));
+
+    let request_count = Cell::new(0u32);
+    let cache_primed = Cell::new(false);
+
+    let run_once = |branch: BuildBranch| -> BuildCrateOutput {
+        let input = BuildCrate {
+            tree: tree_a,
+            owned_branch: owned_ref,
+            branch,
+            crate_dir: BuildCrateTarget::CrateDir(text!("{}", aethereal_bloomery_agents::STARTER_AGENTS_CRATE_DIR)),
+            edits: Vec::new(),
+            timeout: BuildTimeout::Millis(15_000),
+        };
+        let input_bytes = to_bytes(&input).expect("encode BuildCrate");
+        let mut run = Run::new();
+        let mut step = run.start::<BuildProgram>(staged(&input).erase(), &input_bytes);
+        loop {
+            match step {
+                Step::Read(refs) => {
+                    let found = refs.into_iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
+                    step = run.resume(ResumeInput::Artifacts(found));
+                }
+                Step::Effect(request) => {
+                    let req: CallToolRequest =
+                        from_bytes(&request.payload, &mut Budget::new(1 << 20)).expect("CallToolRequest");
+                    let outcome: ToolOutcome = match req.tool.as_str() {
+                        "commit_workspace" => {
+                            let cw: CommitWorkspace = decode_input(&req.input);
+                            assert_eq!(cw.branch.as_str(), "branch/desk-agent-9");
+                            tool_ok(&WorkspaceCommitted {
+                                head: Symbol::new("branch/desk-agent-9"),
+                                commit: commit_a_ref,
+                                tree: tree_a,
+                                changed: !cache_primed.get(),
+                            })
+                        }
+                        "plan_crate_graph" => {
+                            let plan: PlanCrateGraph = decode_input(&req.input);
+                            assert_eq!(plan.tree, tree_a);
+                            tool_ok(&BuildGraph { target: text!("aethereal-bloomery-agents"), crates: Vec::new() })
+                        }
+                        "build_status" => {
+                            let bs: BuildStatus = decode_input(&req.input);
+                            assert_eq!(
+                                bs.query,
+                                BuildQuery::CompletedForTree {
+                                    tree: tree_a,
+                                    target: text!("aethereal-bloomery-agents"),
+                                }
+                            );
+                            if cache_primed.get() {
+                                let status = SabiBuildStatus::Completed {
+                                    wasm: wasm_a,
+                                    cached_steps: 1,
+                                    ran_steps: 2,
+                                    diagnostics: Str::empty(),
+                                };
+                                tool_ok(&snapshot_for(Seq::new(77), tree_a, status))
+                            } else {
+                                tool_ok(&BuildSnapshot::default())
+                            }
+                        }
+                        "request_build" => {
+                            let rb: RequestBuild = decode_input(&req.input);
+                            assert_eq!(rb.tree, tree_a);
+                            request_count.set(request_count.get() + 1);
+                            tool_ok(&BuildQueued { build: Seq::new(77) })
+                        }
+                        "wait_for_build" => {
+                            let wb: WaitForBuild = decode_input(&req.input);
+                            assert_eq!(wb.build, Seq::new(77));
+                            cache_primed.set(true);
+                            let status = SabiBuildStatus::Completed {
+                                wasm: wasm_a,
+                                cached_steps: 0,
+                                ran_steps: 3,
+                                diagnostics: Str::empty(),
+                            };
+                            tool_ok(&snapshot_for(Seq::new(77), tree_a, status))
+                        }
+                        other => panic!("unexpected tool called by BuildProgram: {other}"),
+                    };
+                    let payload = to_bytes(&outcome).expect("encode ToolOutcome");
+                    step = run.resume(ResumeInput::EffectReply(EffectResult {
+                        kind_key: ToolOutcome::KEY,
+                        kind_id: KindId::of::<ToolOutcome>(),
+                        payload,
+                    }));
+                }
+                Step::Done { result, batch } => {
+                    let bytes = batch
+                        .artifacts()
+                        .iter()
+                        .find(|artifact| artifact.reference().digest() == result.digest())
+                        .expect("result artifact staged in batch")
+                        .payload();
+                    return decode::<BuildCrateOutput>(bytes).expect("decode BuildCrateOutput");
+                }
+                Step::Fault(fault) => panic!("BuildProgram faulted unexpectedly: {fault}"),
+            }
+        }
+    };
+
+    // 1. Cold build (branch omitted -> defaults to owned.branch): compiles once via request_build + wait_for_build.
+    let first = run_once(BuildBranch::Owned);
+    assert_eq!(request_count.get(), 1);
+    match first.outcome {
+        BuildCrateOutcome::Completed { build, tree, wasm, cached, .. } => {
+            assert_eq!((build, tree, wasm, cached), (Seq::new(77), tree_a, wasm_a, false));
+        }
+        other => panic!("expected Completed on cold build, got {other:?}"),
+    }
+
+    // 2. Second build on the same (or reverted) tree: immediate cached hit without calling request_build again!
+    let second = run_once(BuildBranch::Named(text!("branch/desk-agent-9")));
+    assert_eq!(request_count.get(), 1, "cached hit must not emit another BuildRequested");
+    match second.outcome {
+        BuildCrateOutcome::Completed { build, tree, wasm, cached, .. } => {
+            assert_eq!((build, tree, wasm, cached), (Seq::new(77), tree_a, wasm_a, true));
+        }
+        other => panic!("expected Completed cache hit, got {other:?}"),
     }
 }

@@ -2,25 +2,26 @@
 //! self-edit compile failures (Bloomery ADR-0005 §2.6–2.7, ADR-0006 §2.2).
 
 use super::roster::AgentRoster;
+use aethereal_bloomery_agent::CodeSource;
 use aethereal_bloomery_agent::{
     AgentLifetime, AgentStatus, DataLink, InboxEntry, InboxEntryId, InboxEntryKind, Recipient,
 };
 use aethereal_bloomery_journal::{AgentId, Blob, HeadRef, Ref};
-use aethereal_data::{Plain, Str, text};
+use aethereal_data::{Kind, KindName, Plain, Str, text};
 use core::fmt;
 use std::collections::BTreeSet;
 
 /// Effective `#[agent]` Rust source branch resolved for one agent via nearest-ancestor inheritance (ADR-0005 §2.6).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.code_source")]
-pub enum CodeSource {
+pub enum ResolvedCodeSource {
     /// Inherited from canonical `engine/main` (no self or ancestor `codeBranch` override).
     EngineMain,
     /// Owned by `owner` (either this persistent agent itself or its nearest persistent ancestor with a `codeBranch`).
     Branch { owner: AgentId, branch: HeadRef },
 }
 
-impl CodeSource {
+impl ResolvedCodeSource {
     /// Resolved journal head holding this agent's Rust code.
     #[must_use]
     pub fn head(&self) -> HeadRef {
@@ -142,13 +143,13 @@ pub fn open_code_branch(roster: &mut AgentRoster, agent_id: AgentId, branch: Hea
         return Err(CodeError::EphemeralCannotOwnCodeBranch(agent_id));
     }
 
-    record.code_branch = Some(branch);
+    record.code_source = CodeSource::Branch(branch);
     Ok(())
 }
 
 /// Resolves the effective `#[agent]` Rust source branch for `agent_id` by walking up the nearest persistent ancestor
 /// owning a `codeBranch`, falling back to `engine/main` (Bloomery ADR-0005 §2.6).
-pub fn effective_code_source(roster: &AgentRoster, agent_id: AgentId) -> Result<CodeSource, CodeError> {
+pub fn effective_code_source(roster: &AgentRoster, agent_id: AgentId) -> Result<ResolvedCodeSource, CodeError> {
     if roster.get(agent_id).is_none() {
         return Err(CodeError::UnknownAgent(agent_id));
     }
@@ -163,14 +164,14 @@ pub fn effective_code_source(roster: &AgentRoster, agent_id: AgentId) -> Result<
             break;
         };
         if record.lifetime == AgentLifetime::Persistent {
-            if let Some(branch) = &record.code_branch {
-                return Ok(CodeSource::Branch { owner: id, branch: branch.clone() });
+            if let CodeSource::Branch(branch) = &record.code_source {
+                return Ok(ResolvedCodeSource::Branch { owner: id, branch: branch.clone() });
             }
         }
         cursor = record.parent;
     }
 
-    Ok(CodeSource::EngineMain)
+    Ok(ResolvedCodeSource::EngineMain)
 }
 
 /// Resolves the strictly monotonic promotion target for `agent_id`: the nearest persistent ancestor owning a
@@ -192,7 +193,7 @@ pub fn nearest_code_ancestor(roster: &AgentRoster, agent_id: AgentId) -> Result<
             break;
         };
         if ancestor.lifetime == AgentLifetime::Persistent {
-            if let Some(branch) = &ancestor.code_branch {
+            if let CodeSource::Branch(branch) = &ancestor.code_source {
                 return Ok(PromotionTarget::AncestorBranch { owner: id, branch: branch.clone() });
             }
         }
@@ -214,7 +215,7 @@ pub fn plan_code_promotion(
     let Some(record) = roster.get(agent_id) else {
         return Err(CodeError::UnknownAgent(agent_id));
     };
-    let Some(source_branch) = record.code_branch.clone() else {
+    let CodeSource::Branch(source_branch) = record.code_source.clone() else {
         return Err(CodeError::NoLocalCodeBranch(agent_id));
     };
 
@@ -244,7 +245,7 @@ pub fn complete_code_promotion(roster: &mut AgentRoster, agent_id: AgentId) -> R
     let Some(record) = roster.get_mut(agent_id) else {
         return Err(CodeError::UnknownAgent(agent_id));
     };
-    let Some(cleared) = record.code_branch.take() else {
+    let CodeSource::Branch(cleared) = core::mem::replace(&mut record.code_source, CodeSource::Inherit) else {
         return Err(CodeError::NoLocalCodeBranch(agent_id));
     };
 
@@ -257,7 +258,7 @@ pub fn reset_code_branch(roster: &mut AgentRoster, agent_id: AgentId) -> Result<
     let Some(record) = roster.get_mut(agent_id) else {
         return Err(CodeError::UnknownAgent(agent_id));
     };
-    record.code_branch = None;
+    record.code_source = CodeSource::Inherit;
     Ok(())
 }
 
@@ -316,4 +317,107 @@ pub fn record_compile_failure(
     };
 
     Ok(CompileFailureReport { agent: agent_id, retained_wasm, inbox_entry })
+}
+
+/// Structured self-identity metadata grounding an agent's ACP prompt in its exact Rust crate, source file, and
+/// `codeBranch` (Bloomery ADR-0005 §2.8).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.self_identity")]
+pub struct AgentSelfIdentity {
+    /// Durable numeric colony identifier for this agent.
+    pub agent_id: AgentId,
+    /// Qualified Aethereal actor kind name of this agent's archetype.
+    pub archetype: KindName,
+    /// Workspace-relative crate directory holding this agent's `Cargo.toml`.
+    pub crate_dir: Str,
+    /// Workspace-relative Rust source file implementing this agent's `#[agent]` actor.
+    pub source_file: Str,
+    /// Effective `codeBranch` (or working branch) where self-edits compile and hot-swap.
+    pub code_branch: HeadRef,
+}
+
+impl AgentSelfIdentity {
+    /// Formats the canonical `[Self: ...]` prompt header injected alongside `CORE_SYSTEM_PROMPT`.
+    #[must_use]
+    pub fn format_prompt_header(&self) -> Str {
+        text!(
+            "[Self: agent_id={}, archetype={}, crate={}, file={}, code_branch={}]",
+            self.agent_id.raw(),
+            self.archetype,
+            self.crate_dir,
+            self.source_file,
+            self.code_branch,
+        )
+    }
+}
+
+/// Resolves built-in `(archetype_kind, crate_dir, source_file)` metadata from an archetype `KindName` or display label.
+#[must_use]
+pub fn resolve_builtin_agent_source(archetype_or_label: &str) -> (KindName, &'static str, &'static str) {
+    let trimmed = archetype_or_label.trim();
+    if trimmed == aethereal_bloomery_agents::BuildMedic::NAME.as_str()
+        || trimmed.eq_ignore_ascii_case("BuildMedic")
+        || trimmed.eq_ignore_ascii_case("Build Medic")
+    {
+        (
+            aethereal_bloomery_agents::BuildMedic::NAME,
+            aethereal_bloomery_agents::STARTER_AGENTS_CRATE_DIR,
+            aethereal_bloomery_agents::BUILD_MEDIC_SOURCE_PATH,
+        )
+    } else if trimmed == aethereal_bloomery_agents::HumanActor::NAME.as_str()
+        || trimmed == "bloomery.agents.human_actor"
+        || trimmed.eq_ignore_ascii_case("HumanActor")
+        || trimmed.eq_ignore_ascii_case("Human")
+    {
+        (
+            aethereal_bloomery_agents::HumanActor::NAME,
+            aethereal_bloomery_agents::STARTER_AGENTS_CRATE_DIR,
+            aethereal_bloomery_agents::HUMAN_ACTOR_SOURCE_PATH,
+        )
+    } else {
+        (
+            aethereal_bloomery_agents::DefaultAgent::NAME,
+            aethereal_bloomery_agents::STARTER_AGENTS_CRATE_DIR,
+            aethereal_bloomery_agents::DEFAULT_AGENT_SOURCE_PATH,
+        )
+    }
+}
+
+/// Computes the canonical [`AgentSelfIdentity`] for `agent_id` from `roster`, falling back to its isolated `app_branch`
+/// when no explicit `codeBranch` override is open yet.
+pub fn agent_self_identity(roster: &AgentRoster, agent_id: AgentId) -> Result<AgentSelfIdentity, CodeError> {
+    let Some(record) = roster.get(agent_id) else {
+        return Err(CodeError::UnknownAgent(agent_id));
+    };
+    let (resolved_kind, crate_dir, source_file) = resolve_builtin_agent_source(record.archetype.as_str());
+    let archetype = if record.archetype == aethereal_bloomery_agent::DefaultAgent::NAME {
+        resolved_kind
+    } else {
+        record.archetype.clone()
+    };
+    let code_branch = match effective_code_source(roster, agent_id)? {
+        ResolvedCodeSource::Branch { branch, .. } => branch,
+        ResolvedCodeSource::EngineMain => record.app_branch.clone(),
+    };
+    Ok(AgentSelfIdentity {
+        agent_id,
+        archetype,
+        crate_dir: Str::from_static(crate_dir),
+        source_file: Str::from_static(source_file),
+        code_branch,
+    })
+}
+
+/// Formats a structured `[Self: ...]` prompt header directly from `(agent_id, archetype_or_label, code_branch)`.
+#[must_use]
+pub fn format_self_identity_header(agent_id: AgentId, archetype_or_label: &str, code_branch: &HeadRef) -> Str {
+    let (archetype, crate_dir, source_file) = resolve_builtin_agent_source(archetype_or_label);
+    AgentSelfIdentity {
+        agent_id,
+        archetype,
+        crate_dir: Str::from_static(crate_dir),
+        source_file: Str::from_static(source_file),
+        code_branch: code_branch.clone(),
+    }
+    .format_prompt_header()
 }

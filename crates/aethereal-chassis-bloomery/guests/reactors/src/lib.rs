@@ -25,10 +25,10 @@ use aethereal_bloomery_llm::{
 };
 use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
-    DescribeSabiBaseInput, DescribeSabiBaseProgram, InspectScreenProgram, ManageAgentsProgram, ManageBoardProgram,
-    ManageGitLinksInput, ManageGitLinksProgram, ReadDiagnosticsProgram, ReadHistoryProgram, SearchTreeProgram,
-    SteeredEditFileOutput, SteeredEditFileProgram, SubmitPatch, SubmitPatchOutput, SubmitPatchProgram,
-    TestScreenProgram,
+    BuildCrate, BuildCrateOutput, BuildProgram, DescribeSabiBaseInput, DescribeSabiBaseProgram, InspectScreenProgram,
+    ManageAgentsProgram, ManageBoardProgram, ManageGitLinksInput, ManageGitLinksProgram, ReadDiagnosticsProgram,
+    ReadHistoryProgram, SearchTreeProgram, SteeredEditFileOutput, SteeredEditFileProgram, SubmitPatch,
+    SubmitPatchOutput, SubmitPatchProgram, TestScreenProgram,
 };
 use aethereal_bloomery_reactor::{Event, Queries, ReactorEnv, reactor};
 use aethereal_bloomery_tree::programs::{
@@ -36,10 +36,10 @@ use aethereal_bloomery_tree::programs::{
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
-    AgentAnswer, AgentCreated, AgentGenerationOpened, AgentPrompted, AgentQuery, AgentRole, AgentScope, AgentView,
-    BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskPrewarm, DeskRequested, ElementSource, GenesisQuery,
-    GenesisView, HeadRef, OWNED_BRANCH_SLOT, OwnedBranch, PinTarget, ScreenOf, StageId, TREE_PROGRAMS_KEY,
-    WORKSPACE_SLOT, desk_branch, format_desk_prompt_with_snippets,
+    AgentAnswer, AgentCreated, AgentGenerationOpened, AgentId, AgentPrompted, AgentQuery, AgentRole, AgentScope,
+    AgentView, BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskPrewarm, DeskRequested, ElementSource,
+    GenesisQuery, GenesisView, HeadRef, OWNED_BRANCH_SLOT, OwnedBranch, PinTarget, ScreenOf, StageId,
+    TREE_PROGRAMS_KEY, WORKSPACE_SLOT, desk_branch, format_desk_prompt_with_snippets,
 };
 use aethereal_data::{FixedStr, Str, text};
 use alloc::string::String;
@@ -54,15 +54,18 @@ const DEFAULT_ACP_PROFILE: &str = "agy";
 const CORE_SYSTEM_PROMPT: &str = concat!(
     "You are a coding agent inside Bloomery (Aethereal). Use Bloomery MCP tools only (no shell/`run_command`). ",
     "Never mutate `engine/main` or `engine/deployed`; queue changes into **Ready to Review** on your feature branch.\n\n",
-    "Core tools (11): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`, `submit_patch`, ",
+    "Core tools (12): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`, `build`, `submit_patch`, ",
     "`inspect_screen`, `test_screen`, `read_diagnostics`, `read_history`, `describe_sabi_base`.\n\n",
     "Self-editing & colony:\n",
-    "- You are a programmable Bloomery `#[agent]` Rust actor whose source lives on your `codeBranch` (inheriting from ",
-    "parent/main until customized). Inspect/edit your `#[agent]` Rust source to add 0-token reflexes (`on_message`, ",
-    "`on_tick`, `on_build_event`), persistent state, timers, or `#[tool]` methods, then hot-swap on `codeBranch` or ",
-    "promote via `Patch`.\n",
-    "- Use live colony tools (`list_agents`, `describe_agent`, `call_agent_tool`, `send_mail`, `spawn_agent`) to ",
-    "collaborate with peers, spawn child actors, and send `Patch`es or updates to `Human`'s `Inbox`.\n\n",
+    "- You are a programmable Bloomery `#[agent]` Rust actor. Read your source file listed in `[Self: ...]` ",
+    "(`read_file`), edit it on your `code_branch` to add 0-token reflexes (`on_mail`, `on_turn_done`, `on_timer`, ",
+    "`on_build_event`), persistent state, or `#[tool]` methods, compile via `build` (pure Sabi build keyed by ",
+    "`(tree_hash, crate)` in `Journal`), then call your native session-local `set_code_source` tool ",
+    "(`{\"source\":{\"Branch\":{\"DeskAgent\":<id>}}}` to run on your branch, or `{\"source\":\"Inherit\"}` to ",
+    "revert to `ACTIVE_AGENTS`). The runtime reactively hot-swaps your live WASM ",
+    "actor without touching `engine/main`. Submit a `Patch` to `Human` via `send_mail` to promote upstream.\n",
+    "- Use the 5 fixed colony tools (`list_agents`, `describe_agent`, `call_agent_tool`, `send_mail`, `spawn_agent`) ",
+    "to collaborate with peers, spawn child actors, and message `Human`'s `Inbox`.\n\n",
     "Fast workflow:\n",
     "- If `[Viewport markup]` or `[X-ray source context]` includes the snippet, edit on Turn 1. Guests: ",
     "`crates/aethereal-chassis-bloomery/guests/{pong,sandbox,backdrop,stage,desk,desk-ui}`.\n",
@@ -262,7 +265,61 @@ async fn ensure_desk_session_open(
     .await
 }
 
+/// Starter `#[agent]` archetype metadata injected into `[Self: ...]` prompt context (Journal VFS paths, not host I/O).
+struct BuiltinAgentIdentity {
+    archetype: &'static str,
+    crate_name: &'static str,
+    source_file_name: &'static str,
+}
+
+const STARTER_AGENTS_CRATE: &str = "aethereal-bloomery-agents";
+
+/// Resolves built-in starter-agent identity metadata for an agent title or kind.
+fn resolve_agent_self_identity(title: &Str) -> BuiltinAgentIdentity {
+    let trimmed = title.as_str().trim();
+    if trimmed.eq_ignore_ascii_case("BuildMedic")
+        || trimmed.eq_ignore_ascii_case("Build Medic")
+        || trimmed == "bloomery.agents.build_medic"
+    {
+        BuiltinAgentIdentity {
+            archetype: "bloomery.agents.build_medic",
+            crate_name: STARTER_AGENTS_CRATE,
+            source_file_name: "medic.rs",
+        }
+    } else if trimmed.eq_ignore_ascii_case("HumanActor")
+        || trimmed.eq_ignore_ascii_case("Human")
+        || trimmed == "bloomery.agents.human"
+        || trimmed == "bloomery.agents.human_actor"
+    {
+        BuiltinAgentIdentity {
+            archetype: "bloomery.agents.human",
+            crate_name: STARTER_AGENTS_CRATE,
+            source_file_name: "human.rs",
+        }
+    } else {
+        BuiltinAgentIdentity {
+            archetype: "bloomery.agents.default_agent",
+            crate_name: STARTER_AGENTS_CRATE,
+            source_file_name: "default_agent.rs",
+        }
+    }
+}
+
+/// Formats the structured `[Self: ...]` identity header grounding an agent in its crate, file, and branch.
+fn format_self_identity_header(agent_id: AgentId, title: &Str, branch: &HeadRef) -> Str {
+    let identity = resolve_agent_self_identity(title);
+    text!(
+        "[Self: agent_id={}, archetype={}, crate=crates/{}, file=crates/{}/src/{}, code_branch={branch}]",
+        agent_id.raw(),
+        identity.archetype,
+        identity.crate_name,
+        identity.crate_name,
+        identity.source_file_name,
+    )
+}
+
 fn agent_prompt_prefix(
+    agent_id: AgentId,
     role: AgentRole,
     title: &Str,
     system_prompt: &Str,
@@ -270,16 +327,33 @@ fn agent_prompt_prefix(
     reason: Option<&Str>,
 ) -> Option<Str> {
     let card_prompt = system_prompt.as_str().trim();
+    let self_header = if card_prompt.contains("[Self:") {
+        Str::empty()
+    } else {
+        format_self_identity_header(agent_id, title, branch)
+    };
     if role == AgentRole::Main && card_prompt.is_empty() {
-        return reason.map(|why| text!("Continuing thread `{title}` on branch `{branch}` ({why})."));
+        return match reason {
+            Some(why) if !self_header.is_empty() => {
+                Some(text!("{self_header}\n\nContinuing thread `{title}` on branch `{branch}` ({why})."))
+            }
+            Some(why) => Some(text!("Continuing thread `{title}` on branch `{branch}` ({why}).")),
+            None if !self_header.is_empty() => Some(self_header),
+            None => None,
+        };
     }
 
-    let base = if !card_prompt.is_empty() {
+    let body = if !card_prompt.is_empty() {
         text!("Agent `{title}` on branch `{branch}`.\n\n{card_prompt}")
     } else {
         text!(
             "You are Bloomery agent `{title}` on branch `{branch}`. Prefer a single `submit_patch` call with inline `edits` to apply edits, compile via Sabi, and queue into Ready to Review, then reply concisely."
         )
+    };
+    let base = if self_header.is_empty() {
+        body
+    } else {
+        text!("{self_header}\n\n{body}")
     };
     match reason {
         Some(why) => Some(text!("{base}\n\nSession handoff context: {why}.")),
@@ -499,8 +573,14 @@ impl DeskReactor {
             AgentRole::Main => SessionTools::Main,
             AgentRole::Agent => SessionTools::Agent,
         };
-        let prompt_prefix =
-            agent_prompt_prefix(created.role, &created.title, &created.system_prompt, &created.branch, None);
+        let prompt_prefix = agent_prompt_prefix(
+            created.agent_id,
+            created.role,
+            &created.title,
+            &created.system_prompt,
+            &created.branch,
+            None,
+        );
         let opened = open_agent_session(
             OpenSessionSpec {
                 session: created.session.clone(),
@@ -542,8 +622,14 @@ impl DeskReactor {
             AgentRole::Main => SessionTools::Main,
             AgentRole::Agent => SessionTools::Agent,
         };
-        let prompt_prefix =
-            agent_prompt_prefix(summary.role, &summary.title, &summary.system_prompt, &summary.branch, None);
+        let prompt_prefix = agent_prompt_prefix(
+            summary.agent_id,
+            summary.role,
+            &summary.title,
+            &summary.system_prompt,
+            &summary.branch,
+            None,
+        );
         let spec = OpenSessionSpec {
             session: summary.session.clone(),
             stage: scope_to_stage(summary.scope),
@@ -581,6 +667,7 @@ impl DeskReactor {
             AgentRole::Agent => SessionTools::Agent,
         };
         let prompt_prefix = agent_prompt_prefix(
+            opened.agent_id,
             summary.role,
             &summary.title,
             &summary.system_prompt,
@@ -721,6 +808,16 @@ fn build_acp_session(params: AcpSessionParams) -> Result<SessionOpened, FaultErr
         .map_err(|error| FaultError::new(text!("failed to bind diff_trees base: {error:?}")))?
         .bind_input(field!(DiffTreesInput::target), &workspace)
         .map_err(|error| FaultError::new(text!("failed to bind diff_trees head: {error:?}")))?;
+    builder
+        .offer::<BuildProgram>(tool("build")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer build: {error:?}")))?
+        .description(text!("{} Branch: `{branch}`.", BuildProgram::DOC))
+        .bind_input(field!(BuildCrate::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind build input: {error:?}")))?
+        .bind_input(field!(BuildCrate::owned_branch), &owned_branch_slot)
+        .map_err(|error| FaultError::new(text!("failed to bind build owned_branch: {error:?}")))?
+        .bind_output(field!(BuildCrateOutput::new_tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind build output: {error:?}")))?;
     builder
         .offer::<SubmitPatchProgram>(tool("submit_patch")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer submit_patch: {error:?}")))?

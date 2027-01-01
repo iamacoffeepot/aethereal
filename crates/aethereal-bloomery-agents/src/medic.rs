@@ -199,6 +199,7 @@ impl BuildMedic {
     }
 
     /// Updates the consecutive build-failure count required before waking [`BuildMedic`]'s LLM cortex.
+    #[agent(shared)]
     #[tool(spec)]
     fn set_wake_threshold(&mut self, input: SetWakeThresholdIn) -> SetWakeThresholdOut {
         let previous = self.wake_threshold;
@@ -207,6 +208,7 @@ impl BuildMedic {
     }
 
     /// Reads the durable failure streak and wake statistics tracked for one [`HeadRef`].
+    #[agent(shared)]
     #[tool(spec)]
     fn read_branch_health(&mut self, input: ReadBranchHealthIn) -> ReadBranchHealthOut {
         let tracker = self.branch_tracker(&input.branch);
@@ -220,6 +222,7 @@ impl BuildMedic {
     }
 
     /// Resets the consecutive failure streak for one [`HeadRef`] without erasing cumulative totals.
+    #[agent(shared)]
     #[tool(spec)]
     fn reset_branch_failures(&mut self, input: ResetBranchFailuresIn) -> ResetBranchFailuresOut {
         let previous_consecutive =

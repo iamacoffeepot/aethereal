@@ -11,10 +11,10 @@ mod stage_tools;
 
 use crate::host::locks::SlotLocks;
 use crate::mail::{
-    ApplyColonySnapshot, ApplySessionColony, ApplySessionConfig, ApplySessionRemote, ApplySessionStage,
-    ApplyStageTools, ColonyAgentSpawned, ColonyMailSent, ColonySnapshot, Prewarm, Registered, RemoteEndpointTarget,
-    RunEnded, RunOutcome, RunPrompt, SessionColony, SessionConfig, SessionKey, SessionStage, StageToolSnapshot,
-    StopSession, Undriven,
+    AgentToolsWorker, ApplyColonySnapshot, ApplySessionColony, ApplySessionConfig, ApplySessionRemote,
+    ApplySessionStage, ApplyStageTools, ColonyAgentSpawned, ColonyMailSent, ColonySnapshot, Prewarm, Registered,
+    RemoteEndpointTarget, RunEnded, RunOutcome, RunPrompt, SessionColony, SessionConfig, SessionKey, SessionStage,
+    StageToolSnapshot, StopSession, Undriven,
 };
 use crate::root::Appending;
 use crate::telemetry::TurnTrace;
@@ -34,9 +34,9 @@ use aethereal_bloomery_llm::{
 use aethereal_bloomery_program::{BundleDescribed, Driver, ProgramManifest, ProgramRef};
 use aethereal_data::{Bound, Plain, Str, text, to_bytes};
 use aethereal_mcp::Mcp;
-use aethereal_tools::{Call, Called, Offered, ToolScope};
+use aethereal_tools::{Call, Called, Offered, ToolScope, ToolSheet};
 use calls::Pending;
-use colony::{ColonySyncState, ColonyToolsState, PendingColonyCall};
+use colony::{ColonySyncState, ColonyToolsState, LocalAgentSyncState, PendingColonyCall};
 use core::mem;
 use stage_tools::{BridgeToolsState, PendingStageCall, StageSyncState};
 use std::collections::BTreeMap;
@@ -240,6 +240,7 @@ pub enum Offering {
     Initial { stage_names: Vec<Str>, offered_bridge: bool, offered_colony: bool },
     StageSync { names: Vec<Str>, offered_bridge: bool },
     ColonySync,
+    LocalAgentSync { names: Vec<Str> },
 }
 
 /// What the worker keeps for an in-flight proxied [`Tooling`](aethereal_tools::Tooling) call (bound stage or colony agent).
@@ -321,6 +322,10 @@ pub struct AcpSession {
     colony_snapshot: ColonySnapshot,
     colony_tools: ColonyToolsState,
     colony_sync: ColonySyncState,
+    offered_local_agent_tools: Vec<Str>,
+    offered_local_agent_sheets: Vec<ToolSheet>,
+    offered_local_agent_worker: AgentToolsWorker,
+    local_agent_sync: LocalAgentSyncState,
     slots: BTreeMap<SlotName, SlotDecl>,
     toolbox: Toolbox,
     link: Link,
@@ -380,6 +385,10 @@ impl AcpSession {
             colony_snapshot: config.colony_snapshot,
             colony_tools: ColonyToolsState::Unoffered,
             colony_sync: ColonySyncState::Idle,
+            offered_local_agent_tools: Vec::new(),
+            offered_local_agent_sheets: Vec::new(),
+            offered_local_agent_worker: AgentToolsWorker::Absent,
+            local_agent_sync: LocalAgentSyncState::Idle,
             slots: config.slots,
             toolbox: Toolbox::Unread,
             link: Link::Closed,
@@ -433,8 +442,12 @@ impl AcpSession {
 
     /// Updates this worker's in-memory colony snapshot without churning `Mcp` schemas.
     #[tell]
-    fn apply_colony_snapshot_msg(&mut self, apply: ApplyColonySnapshot) -> Result<(), Fault> {
-        self.apply_colony_snapshot(apply)
+    fn apply_colony_snapshot_msg(
+        &mut self,
+        apply: ApplyColonySnapshot,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.apply_colony_snapshot(apply, turn)
     }
 
     /// Runs the prompt its session took.
@@ -512,6 +525,7 @@ impl AcpSession {
                 self.take_stage_sync_offered(&answered, names, offered_bridge, turn)
             }
             Offering::ColonySync => self.take_colony_sync_offered(&answered, turn),
+            Offering::LocalAgentSync { names } => self.take_local_agent_sync_offered(&answered, names, turn),
         }
     }
 
@@ -696,11 +710,17 @@ impl AcpSession {
             fixed.extend(FIXED_STAGE_TOOL_NAMES);
             fixed.extend(self.live_stage_tools().map(|sheet| sheet.name.as_str()));
         }
-        if self.colony_scope.is_bound() {
+        let local_agent = if self.colony_scope.is_bound() {
             fixed.extend(FIXED_COLONY_TOOL_NAMES);
-        }
+            self.live_local_agent_tools()
+        } else {
+            Vec::new()
+        };
 
-        programs.chain(fixed.into_iter().filter_map(|name| ToolName::parse(name).ok())).collect()
+        programs
+            .chain(fixed.into_iter().filter_map(|name| ToolName::parse(name).ok()))
+            .chain(local_agent.into_iter().filter_map(|sheet| ToolName::parse(sheet.name.as_str()).ok()))
+            .collect()
     }
 
     /// Refuses each held call with `text`, and forgets it: the session ends, and no call of it settles.
@@ -711,6 +731,7 @@ impl AcpSession {
         }
         self.fail_stage_calls(text, turn)?;
         self.fail_colony_calls(text, turn)?;
+        self.withdraw_local_agent_tools_from_mcp(turn)?;
         self.locks = SlotLocks::default();
 
         Ok(())

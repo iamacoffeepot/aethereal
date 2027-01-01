@@ -231,6 +231,9 @@ impl AcpSession {
                 if self.colony_sync == ColonySyncState::Dirty {
                     self.sync_colony_tools_to_mcp(turn)?;
                 }
+                if self.colony_scope.is_bound() || self.local_agent_sync == super::colony::LocalAgentSyncState::Dirty {
+                    self.sync_local_agent_tools_to_mcp(turn)?;
+                }
             }
             Answered::Yes(refused) => {
                 return self.fault(text!("the MCP root refused the session's tools: {refused:?}"), turn);

@@ -4,8 +4,9 @@
 //! agent never breaks routing, tool dispatch, or mailbox delivery.
 
 use crate::Patch;
-use aethereal_bloomery_journal::{AgentId, AgentSessionId, Blob, ErasedRef, Ref};
+use aethereal_bloomery_journal::{AgentId, AgentSessionId, Blob, ErasedRef, HeadRef, Ref};
 use aethereal_data::{Key, Kind, KindKey, KindName, Migrate, Plain, Str};
+use aethereal_tools::{Caller, ToolScope};
 use core::fmt;
 
 /// Typed addressee or sender inside a Bloomery agent colony (Bloomery ADR-0005, ADR-0006).
@@ -226,6 +227,75 @@ pub enum AgentControl {
     Archive,
     /// Wake a resting or hibernated agent actor.
     Wake,
+}
+
+/// Desired `#[agent]` Rust code source for an agent actor (Bloomery ADR-0005 §2.6, §2.8).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "bloomery.agent.code_source")]
+pub enum CodeSource {
+    /// Inherit compiled code from the nearest code-owning ancestor or published `ACTIVE_AGENTS` (`engine/main`).
+    #[default]
+    Inherit,
+    /// Run compiled `#[agent]` WASM from `branch`, reactively resolved by `(tree_hash, crate)` in `Journal`.
+    Branch(HeadRef),
+}
+
+/// Whether an agent's bound ACP session currently holds an active `Mcp` [`ToolScope`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent.session_scope")]
+pub enum SessionScope {
+    /// No active ACP session scope is bound for this agent.
+    #[default]
+    Inactive,
+    /// Active unforgeable [`ToolScope`] minted for this agent's live ACP session.
+    Active(ToolScope),
+}
+
+impl SessionScope {
+    /// Returns `true` when this scope is active and matches `scope`.
+    #[must_use]
+    pub fn matches(self, scope: ToolScope) -> bool {
+        matches!(self, Self::Active(active) if active == scope)
+    }
+}
+
+/// Supervision-tree relationship for an agent's authoritative controller check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent.supervision_scope")]
+pub enum SupervisionScope {
+    /// Root (depth `0`) agent with no supervising parent agent.
+    #[default]
+    Root,
+    /// Child agent supervised by a direct parent whose live session scope is `parent_scope`.
+    Child { parent_scope: SessionScope },
+}
+
+/// Authoritative host-assigned colony identity and unforgeable `aethereal-tools` scopes delivered to a live `#[agent]`
+/// actor so its `#[tool]` handlers can enforce self, parent, and owner caller guards in Rust (Bloomery ADR-0005 §2.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent.identity")]
+pub struct AgentIdentity {
+    /// Durable numeric colony identifier of this agent.
+    pub agent_id: AgentId,
+    /// Unforgeable [`ToolScope`] of this agent's own ACP session, when active.
+    pub own_scope: SessionScope,
+    /// Supervision relationship and direct parent's active ACP session scope, if any.
+    pub supervision: SupervisionScope,
+}
+
+impl AgentIdentity {
+    /// Returns `true` when `caller` is the host owner, this agent's own ACP session, or its direct supervising parent.
+    #[must_use]
+    pub fn is_authorized_controller(&self, caller: Caller) -> bool {
+        match caller {
+            Caller::Owner => true,
+            Caller::Scoped { scope } => {
+                self.own_scope.matches(scope)
+                    || matches!(self.supervision, SupervisionScope::Child { parent_scope } if parent_scope.matches(scope))
+            }
+            Caller::Session { .. } => false,
+        }
+    }
 }
 
 /// Specification for spawning a child agent under the calling agent (Bloomery ADR-0005 §2.2, §2.5).

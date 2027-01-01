@@ -1719,3 +1719,77 @@ fn publish_build_updates_active_stages_head_and_preserves_existing_bundles() -> 
     let _ = main;
     Ok(())
 }
+
+#[test]
+fn build_query_completed_for_tree_returns_matching_cached_build_and_ignores_other_trees_or_failures() {
+    // Catches `BuildQuery::CompletedForTree` missing `-`/`_` crate normalization, returning failed/running builds, or
+    // matching the wrong tree hash.
+    let mut run = ViewRun::new::<BuildView>();
+    let mut tree_a_batch = Batch::new();
+    let tree_a = tree_a_batch.stage(&Tree::empty()).expect("stage tree_a");
+    let mut tree_b_entries = BTreeMap::new();
+    let b_blob = blob(b"tree-b-content");
+    tree_b_entries.insert(
+        aethereal_bloomery_tree::Name::parse("file.txt").expect("segment"),
+        aethereal_bloomery_tree::Node::File(b_blob),
+    );
+    let tree_b = tree_a_batch.stage(&Tree { entries: tree_b_entries }).expect("stage tree_b");
+
+    let mut req_a = request("aethereal-bloomery-agents");
+    req_a.tree = tree_a;
+    let mut b1 = Batch::new();
+    assert_eq!(b1.event(&req_a, Cause::Seed), Ok(()));
+    assert_eq!(run.fold_batch(entries(b1, 1)), ViewFoldStep::Done);
+    let build_a = Seq::new(1);
+
+    // Still running -> CompletedForTree must return empty.
+    let while_running =
+        ask(&run, &BuildQuery::CompletedForTree { tree: tree_a, target: text!("aethereal_bloomery_agents") });
+    assert!(while_running.ended.is_empty(), "running build must not be returned as cached hit");
+
+    let mut b2 = Batch::new();
+    assert_eq!(
+        b2.event(
+            &BuildCompleted {
+                build: build_a,
+                target: text!("aethereal-bloomery-agents"),
+                wasm: blob(b"wasm-a"),
+                diagnostics: Str::empty(),
+                cached_steps: 1,
+                ran_steps: 2,
+            },
+            Cause::Entry(build_a),
+        ),
+        Ok(()),
+    );
+    let mut req_b = request("aethereal-bloomery-agents");
+    req_b.tree = tree_b;
+    assert_eq!(b2.event(&req_b, Cause::Seed), Ok(()));
+    let build_b = Seq::new(3);
+    assert_eq!(
+        b2.event(
+            &BuildFailed {
+                build: build_b,
+                target: text!("aethereal-bloomery-agents"),
+                failed_crate: text!("aethereal-bloomery-agents"),
+                detail: text!("compile error"),
+                diagnostics: Str::empty(),
+            },
+            Cause::Entry(build_b),
+        ),
+        Ok(()),
+    );
+    assert_eq!(run.fold_batch(entries(b2, 2)), ViewFoldStep::Done);
+
+    // Querying tree_a with underscore-normalized target returns build_a!
+    let hit = ask(&run, &BuildQuery::CompletedForTree { tree: tree_a, target: text!("aethereal_bloomery_agents") });
+    assert_eq!(hit.ended.len(), 1);
+    assert_eq!(hit.ended[0].build, build_a);
+    assert_eq!(hit.ended[0].tree(), tree_a);
+
+    // Querying tree_b (only failed) or another crate on tree_a returns empty.
+    let miss_b = ask(&run, &BuildQuery::CompletedForTree { tree: tree_b, target: text!("aethereal-bloomery-agents") });
+    assert!(miss_b.ended.is_empty());
+    let miss_crate = ask(&run, &BuildQuery::CompletedForTree { tree: tree_a, target: text!("other-crate") });
+    assert!(miss_crate.ended.is_empty());
+}

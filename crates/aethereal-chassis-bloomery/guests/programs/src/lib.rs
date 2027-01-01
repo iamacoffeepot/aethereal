@@ -43,7 +43,8 @@ pub use branch::{
     MergeBranch, MergeHow, WorkspaceCommitted,
 };
 pub use build::{
-    BuildPublished, BuildQueued, BuildStatus, BuildStatusProgram, DeployTarget, PlanCrateGraph, PublishBuild,
+    BuildBranch, BuildCrate, BuildCrateOutcome, BuildCrateOutput, BuildCrateTarget, BuildProgram, BuildPublished,
+    BuildQueued, BuildStatus, BuildStatusProgram, BuildTimeout, DeployTarget, PlanCrateGraph, PublishBuild,
     RequestBuild, RequestBuildProgram, WaitForBuild, WaitForBuildProgram,
 };
 pub use deploy::{CrateDeployed, DeployCrate, DeployCrateProgram, DeployPin};
@@ -80,6 +81,7 @@ aethereal_bloomery_program::bundle!(
     SteeredEditFileProgram,
     aethereal_bloomery_tree::programs::DiffTrees,
     SearchTreeProgram,
+    BuildProgram,
     SubmitPatchProgram,
     InspectScreenProgram,
     TestScreenProgram,

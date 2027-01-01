@@ -22,15 +22,15 @@ pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId
 pub use aethereal_tools::{ToolSheet, ToolSpec, Tooling, tools};
 pub use agent::{
     Agent, AgentActor, AgentBus, AgentBusConfig, AgentBusEvent, AgentGuest, AgentToolsSnapshot, BindAgentActor,
-    CompactSelf, DefaultAgent, DefaultAgentConfig, DeliverControl, DeliverMail, DeliverTimer, DeliverTurnDone,
-    HibernateSelf, InterruptSelf, MAX_AGENT_TOOLS_PER_AGENT, OfferAgentTools, PromptSelf, RESERVED_AGENT_TOOL_NAMES,
-    ReadAgentTools, ReadHumanInbox, RegisterAgent, ReportStatus, ScheduleSelf, SendMail, SpawnChild,
-    SubscribeColonyBridge, WithdrawAgentTools,
+    CompactSelf, DefaultAgent, DefaultAgentConfig, DeliverControl, DeliverIdentity, DeliverMail, DeliverTimer,
+    DeliverTurnDone, HibernateSelf, InterruptSelf, MAX_AGENT_TOOLS_PER_AGENT, OfferAgentTools, PromptSelf,
+    RESERVED_AGENT_TOOL_NAMES, ReadAgentTools, ReadHumanInbox, RegisterAgent, ReportStatus, ScheduleSelf, SendMail,
+    SetCodeSource, SpawnChild, SubscribeColonyBridge, WithdrawAgentTools,
 };
 pub use inbox::{HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId};
 pub use mail::{
-    AgentControl, AgentLifetime, AgentMail, AgentStatus, AgentTimer, DataLink, MailAttachment, PromptRequest,
-    Recipient, SpawnAgentSpec, TimerToken, TurnDone,
+    AgentControl, AgentIdentity, AgentLifetime, AgentMail, AgentStatus, AgentTimer, CodeSource, DataLink,
+    MailAttachment, PromptRequest, Recipient, SessionScope, SpawnAgentSpec, SupervisionScope, TimerToken, TurnDone,
 };
 pub use manifest::{
     ACTIVE_AGENTS, AGENT_SECTION_NAME, AgentBundleManifest, AgentManifest, AgentManifestError, AgentSet,
@@ -58,6 +58,7 @@ macro_rules! agent_handles {
             $crate::TurnDone,
             $crate::AgentTimer,
             $crate::AgentControl,
+            $crate::AgentIdentity,
             $($own,)*
         )
     };
@@ -158,6 +159,26 @@ macro_rules! impl_agent_handlers {
                     turn: &mut $crate::__private::Turn<'_, Self>,
                 ) -> ::core::result::Result<(), $crate::__private::Fault> {
                     $crate::agent::__handle_control(self, control, turn)
+                }
+            }
+
+            impl $crate::__private::Takes<$crate::AgentIdentity> for $agent {
+                type From = $crate::__private::Anyone;
+            }
+
+            impl $crate::__private::Carries<$crate::AgentIdentity> for $agent {
+                type Answers = ();
+            }
+
+            impl $crate::__private::Handles<$crate::AgentIdentity> for $agent {
+                type Returns = ();
+
+                fn handle(
+                    &mut self,
+                    identity: $crate::AgentIdentity,
+                    turn: &mut $crate::__private::Turn<'_, Self>,
+                ) -> ::core::result::Result<(), $crate::__private::Fault> {
+                    $crate::agent::__handle_identity(self, identity, turn)
                 }
             }
         )+

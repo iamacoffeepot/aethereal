@@ -316,28 +316,41 @@ impl Program for SubmitPatchProgram {
             .map_err(|error| FaultError::new(text!("invalid branch `{}`: {error}", input.branch)))?;
         owned.check_write(target_branch).map_err(FaultError::new)?;
 
-        let pending_edits = input.edits.as_deref().unwrap_or(&[]);
-        let (current_tree, edits_applied, inferred_crate_dir) = if pending_edits.is_empty() {
-            (input.tree, 0, None)
-        } else {
-            let apply_req = ApplyTreeEdits { tree: input.tree, edits: pending_edits.to_vec() };
-            let applied: TreeEditsApplied = env.call_typed(&apply_req).await?;
-            (applied.new_tree, applied.edits_applied, applied.inferred_crate_dir)
-        };
-
-        let explicit_or_inferred = input
-            .crate_dir
-            .as_ref()
-            .and_then(clean_non_empty)
-            .or_else(|| inferred_crate_dir.as_ref().and_then(clean_non_empty));
-        let crate_dir = match explicit_or_inferred {
-            Some(dir) => dir,
-            None => infer_crate_dir_from_diff(env, current_tree, owned).await?,
-        };
+        let (current_tree, edits_applied, crate_dir) =
+            apply_edits_and_resolve_crate_dir(input.tree, input.edits.as_deref(), input.crate_dir.as_ref(), owned, env)
+                .await?;
 
         let outcome = run_submit_patch(input, owned, current_tree, &crate_dir, env).await?;
         Ok(SubmitPatchOutput { new_tree: current_tree, edits_applied, crate_dir, outcome })
     }
+}
+
+/// Applies optional inline `edits` to `tree` and resolves the target `crate_dir` (explicit, inferred from edits, or
+/// inferred from the branch diff against `owned.base` / `engine/main`).
+pub(crate) async fn apply_edits_and_resolve_crate_dir(
+    tree: Ref<Tree>,
+    edits: Option<&[FilePatch]>,
+    explicit_crate_dir: Option<&Str>,
+    owned: OwnedBranch,
+    env: &mut Env<Sampled<(CallToolRequest,)>>,
+) -> Result<(Ref<Tree>, u32, Str), FaultError> {
+    let pending_edits = edits.unwrap_or(&[]);
+    let (current_tree, edits_applied, inferred_crate_dir) = if pending_edits.is_empty() {
+        (tree, 0, None)
+    } else {
+        let apply_req = ApplyTreeEdits { tree, edits: pending_edits.to_vec() };
+        let applied: TreeEditsApplied = env.call_typed(&apply_req).await?;
+        (applied.new_tree, applied.edits_applied, applied.inferred_crate_dir)
+    };
+
+    let explicit_or_inferred =
+        explicit_crate_dir.and_then(clean_non_empty).or_else(|| inferred_crate_dir.as_ref().and_then(clean_non_empty));
+    let crate_dir = match explicit_or_inferred {
+        Some(dir) => dir,
+        None => infer_crate_dir_from_diff(env, current_tree, owned).await?,
+    };
+
+    Ok((current_tree, edits_applied, crate_dir))
 }
 
 /// Infers the enclosing crate directory from the first changed file against `engine/main`.
@@ -544,7 +557,7 @@ async fn run_submit_patch(
 }
 
 /// Returns a trimmed copy when `value` contains non-whitespace text.
-fn clean_non_empty(value: &Str) -> Option<Str> {
+pub(crate) fn clean_non_empty(value: &Str) -> Option<Str> {
     let trimmed = value.as_str().trim();
     if trimmed.is_empty() {
         None
@@ -554,7 +567,7 @@ fn clean_non_empty(value: &Str) -> Option<Str> {
 }
 
 /// Extracts the trailing crate directory name for default human-readable patch titles.
-fn crate_dir_leaf(crate_dir: &Str) -> Str {
+pub(crate) fn crate_dir_leaf(crate_dir: &Str) -> Str {
     let trimmed = crate_dir.as_str().trim().trim_end_matches('/');
     let leaf = trimmed.rsplit('/').next().unwrap_or(trimmed);
     if leaf.is_empty() {

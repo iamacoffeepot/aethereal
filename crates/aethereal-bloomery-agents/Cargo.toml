@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Built-in starter programmable #[agent] guests (HumanActor mailbox and BuildMedic 0-token watcher) for Bloomery (ADR-0005, ADR-0006)"
+description = "Built-in starter programmable #[agent] guests (HumanActor mailbox, BuildMedic 0-token watcher, and editable DefaultAgent) for Bloomery (ADR-0005, ADR-0006)"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

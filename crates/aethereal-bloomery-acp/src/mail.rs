@@ -2,6 +2,7 @@
 
 use crate::Token;
 use aethereal_actor::{ProtocolRef, protocol};
+use aethereal_bloomery_agent::SessionScope;
 use aethereal_bloomery_agent::{AgentLifetime, AgentMail, AgentStatus, Recipient, SpawnAgentSpec};
 use aethereal_bloomery_journal::{AgentId, ErasedRef, ProjectId, Seq};
 use aethereal_bloomery_llm::{AgentProfileName, ModeId, ModelId, SessionId, UserPrompted};
@@ -427,9 +428,24 @@ pub enum ColonyAgentSpawned {
     Refused { reason: Str },
 }
 
-/// Protocol spoken by the host colony runtime (`AgentBridge`) to serve `send_mail` and `spawn_agent` tool calls from
-/// colony-bound ACP sessions.
-#[protocol(ColonySendMail(answers = ColonyMailSent), ColonySpawnAgent(answers = ColonyAgentSpawned))]
+/// Notification sent by [`AcpSessions`](crate::AcpSessions) to [`ColonyDispatcher`] whenever a colony-bound ACP
+/// session's unforgeable [`ToolScope`] is minted, rebound, or retired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.colony_session_scope")]
+pub struct ColonySessionScope {
+    /// Durable colony agent bound to this ACP session.
+    pub agent_id: AgentId,
+    /// Unforgeable [`ToolScope`] state of the session's live worker.
+    pub scope: SessionScope,
+}
+
+/// Protocol spoken by the host colony runtime (`AgentBridge`) to serve `send_mail` and `spawn_agent` tool calls and
+/// receive per-session [`ToolScope`] updates from colony-bound ACP sessions.
+#[protocol(
+    ColonySendMail(answers = ColonyMailSent),
+    ColonySpawnAgent(answers = ColonyAgentSpawned),
+    ColonySessionScope,
+)]
 pub struct ColonyDispatcher;
 
 /// Live [`ColonyDispatcher`] actor endpoint backing colony-wide `send_mail` and `spawn_agent` calls.
@@ -474,7 +490,10 @@ pub struct ColonyAgentEntry {
     pub status: AgentStatus,
     /// Whether this agent is currently archived.
     pub archived: bool,
-    /// Live `aethereal-tools` tool sheets offered by this agent.
+    /// Session-local `aethereal-tools` tool sheets private to this agent's own ACP `ToolScope` (never exposed in
+    /// `describe_agent` or `call_agent_tool`).
+    pub session_tools: Vec<ToolSheet>,
+    /// Colony-shared `aethereal-tools` tool sheets visible to peer agents via `describe_agent` / `call_agent_tool`.
     pub tools: Vec<ToolSheet>,
     /// Live [`Tooling`] worker endpoint when tools are offered.
     pub worker: AgentToolsWorker,
