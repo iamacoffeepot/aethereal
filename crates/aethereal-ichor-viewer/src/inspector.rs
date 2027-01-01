@@ -4,7 +4,7 @@ use crate::driver::StageCommand;
 use crate::state::AssetStatus;
 use crate::view::{Viewport, ViewportProps};
 use aethereal_data::{Plain, text};
-use aethereal_ichor_asset::{AssetKind, AssetManifest, RigFamily};
+use aethereal_ichor_asset::{AssetKind, AssetManifest, RigBinding, RigFamily};
 use aethereal_lattice::controls::{
     AlertTone, ChromeButton, InlineAlert, ListRow, SplitCollapse, SplitPane, TagBadge, Tone,
 };
@@ -50,7 +50,7 @@ pub struct AssetSummary {
     /// What it is.
     pub kind: AssetKind,
     /// Whose motions it plays, or whom it moves, if it says.
-    pub rig_family: Option<RigFamily>,
+    pub rig_family: RigBinding,
     /// Whose it is.
     pub origin: AssetOrigin,
 }
@@ -72,9 +72,9 @@ impl AssetSummary {
     fn describe(&self) -> Str {
         let kind = self.kind;
         match &self.rig_family {
-            None => text!("{kind:?}"),
-            Some(RigFamily::Custom(family)) => text!("{kind:?} / {family}"),
-            Some(family) => text!("{kind:?} / {family:?}"),
+            RigBinding::Unrigged => text!("{kind:?}"),
+            RigBinding::Family(RigFamily::Custom(family)) => text!("{kind:?} / {family}"),
+            RigBinding::Family(family) => text!("{kind:?} / {family:?}"),
         }
     }
 }
@@ -338,14 +338,14 @@ mod tests {
     use crate::driver::StageCommand;
     use crate::state::{AssetStatus, ViewerState};
     use crate::view::{Viewport, ViewportEvent};
-    use aethereal_ichor_asset::{AssetKind, RigFamily};
+    use aethereal_ichor_asset::{AssetKind, RigBinding, RigFamily};
     use aethereal_ichor_render::EntityId;
     use aethereal_ui::{Part, Raised, Str, text};
     use alloc::vec;
     use alloc::vec::Vec;
 
     fn asset(bundle: Str, origin: AssetOrigin) -> AssetSummary {
-        let rig_family = Some(RigFamily::Humanoid);
+        let rig_family = RigBinding::Family(RigFamily::Humanoid);
         AssetSummary { bundle, name: text!("Sample"), kind: AssetKind::Character, rig_family, origin }
     }
 

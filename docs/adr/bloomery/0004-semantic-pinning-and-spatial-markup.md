@@ -22,9 +22,9 @@ To make spatial feedback precise across both runnable apps and file-backed stage
 - `BuiltinViewer::Text` and `BuiltinViewer::Hex` render directly inside `Desk` as always-available fallbacks for any file tab.
 
 ### 2.2 Validated Matchers & OS-Style 4-Tier Default Resolution Cascade (`aethereal_bloomery_stage::viewer`)
-File and typed-data targets match stages via validated `Plain` matchers (`ViewerMatcher::Kind(KindKey)`, `ViewerMatcher::AssetBundle(AssetBundleKind)`, `ViewerMatcher::Extension(FileExtension)`). No numeric priority scores exist. When opening `(project_id, path, detected_matchers)`, `ViewerRegistry` picks the initial `ViewerKind` in strict order:
+File and typed-data targets match stages via validated `Plain` matchers (`ViewerMatcher::Kind(KindKey)`, `ViewerMatcher::Extension(FileExtension)`). No numeric priority scores exist. When opening `(project_id, path, detected_matchers)`, `ViewerRegistry` picks the initial `ViewerKind` in strict order:
 1. **Per-file choice:** Most recent explicit selection stored for `(project_id, path)` (if still available).
-2. **Per-project default:** Association configured for `(project_id, matcher)` (specificity order: `Kind` -> `AssetBundle` -> `Extension`).
+2. **Per-project default:** Association configured for `(project_id, matcher)` (specificity order: `Kind` -> `Extension`).
 3. **Studio global default:** Association configured for `matcher` in **Settings -> File Viewers** (`SettingsTab::FileViewers`).
 4. **Registered match / Built-in fallback:** Most specific matching deployed `Stage` from `StageSet` (deterministic tie-break by registration order), otherwise `BuiltinViewer::Text` (valid UTF-8) or `BuiltinViewer::Hex` (binary).
 
@@ -33,7 +33,7 @@ In any file tab header, a quiet `1px` neutral hairline dropdown lists all matchi
 ### 2.3 Viewer Actor Protocol (`OpenTarget`, `StageRect`, `ProbePin`, `SaveViewerState`)
 - **`OpenTarget { mount: Mount, path: FilePath, kind: ViewerTargetKind, saved_state: Option<Bytes> }`:** Sent when a file-backed stage tab opens, and again whenever its branch moves in the journal.
   - A target is a place in a branch mount (`BranchMount`, ADR-0068), never a raw journal blob ref, so bundle viewers can open sibling files in the same folder without extra host indirection.
-  - `ViewerBridge` inspects targets cheaply over `Files` (first `4_096` bytes for framed ADR-0063 header / text sniffing, or `65_536` bytes for `ichor.asset.json` / `asset.json` bundle detection). A folder row in `Files` only expands and collapses; clicking `ichor.asset.json` or `asset.json` opens the bundle's stage directly.
+  - `ViewerBridge` inspects targets cheaply over `Files` (first `4_096` bytes for framed ADR-0063 / `Envelope` header peeking and UTF-8 sniffing; opening a bundle directory peeks its child `ichor.asset.bin` manifest header through the exact same `ViewerMatcher::Kind` path). A folder row in `Files` only expands and collapses; clicking `ichor.asset.bin` opens the bundle's stage directly, and Desk surfaces a quiet right-aligned binary kind badge (for example `ichor.asset.character_manifest`) beside framed / `Envelope` entries.
 - **`ProbePin { point: Vec2 }` -> `ProbePinReply { context: Option<PinContext> }`:**
   - When a user drops `:pin_N:` over a stage declaring `SUPPORTS_PROBE_PIN = true`, `Desk` issues a `ProbePin` request with a `150` millisecond `ask_within` deadline (ADR-0041), correlated by `pin_id`.
   - Returning `Some(PinContext { summary, fields })` enriches the pin tooltip and attaches structured semantic facts (such as mesh part, material, bone, or shader pass) directly into the prompt sent to the agent.

@@ -3,8 +3,8 @@
 
 use aethereal_data::{Digest, Str, text};
 use aethereal_ichor_asset::{
-    AssetError, AssetId, AssetKind, AssetManifest, AssetSlots, AssetSource, MANIFEST_FILE, Materials, RigFamily,
-    encode_manifest_json, encode_slot,
+    AssetError, AssetId, AssetKind, AssetManifest, AssetSlots, AssetSource, MANIFEST_FILE, Materials, RigBinding,
+    RigFamily, SlotFile, encode_manifest, encode_slot,
 };
 use aethereal_ichor_render::{Likeness, Material, Medium};
 use aethereal_ichor_rig::{Leg, RigSpec};
@@ -126,17 +126,17 @@ impl Bundle {
             name: text!("Sample figure"),
             kind: AssetKind::Character,
             tags: Vec::new(),
-            rig_family: Some(RigFamily::Humanoid),
+            rig_family: RigBinding::Family(RigFamily::Humanoid),
             slots: AssetSlots {
-                form: Some(text!("form.bin")),
-                rig: Some(text!("rig.bin")),
-                likeness: Some(text!("likeness.bin")),
-                materials: Some(text!("materials.bin")),
+                form: SlotFile::File(text!("form.bin")),
+                rig: SlotFile::File(text!("rig.bin")),
+                likeness: SlotFile::File(text!("likeness.bin")),
+                materials: SlotFile::File(text!("materials.bin")),
                 ..AssetSlots::default()
             },
         };
         let files = [
-            (Str::from_static(MANIFEST_FILE), encode_manifest_json(&manifest)?.as_bytes().to_vec()),
+            (Str::from_static(MANIFEST_FILE), encode_manifest(&manifest)?),
             (text!("form.bin"), encode_slot(&form())?),
             (text!("rig.bin"), encode_slot(&rig())?),
             (text!("likeness.bin"), encode_slot(&Likeness::PLAIN)?),

@@ -53,9 +53,8 @@ pub use git::{
     validate_author_identity, validate_remote_config, validate_secret_name,
 };
 pub use manifest::{
-    ACTIVE_STAGES, AssetBundle, AssetBundleInput, Extension, ExtensionInput, MAX_STAGE_LABEL_BYTES, STAGE_SECTION_NAME,
-    StageBundleManifest, StageInputForm, StageInputKind, StageInputSpec, StageManifest, StageManifestError, StageSet,
-    read_stage_manifest,
+    ACTIVE_STAGES, Extension, ExtensionInput, MAX_STAGE_LABEL_BYTES, STAGE_SECTION_NAME, StageBundleManifest,
+    StageInputForm, StageInputKind, StageInputSpec, StageManifest, StageManifestError, StageSet, read_stage_manifest,
 };
 pub use review::{
     AttachReviewCard, AudioComparison, AudioComparisonInput, CritiqueVerdict, DomainReviewAttached, DomainReviewCard,
@@ -80,14 +79,14 @@ pub use tools::{
 };
 pub use upgrade::{StageUpgradeNotice, StageUpgradeState};
 pub use viewer::{
-    AssetBundleKind, BuiltinViewer, FileExtension, MAX_ASSET_BUNDLE_KIND_BYTES, MAX_FILE_EXTENSION_BYTES,
-    MAX_PIN_CONTEXT_FIELDS, MAX_PIN_CONTEXT_KEY_BYTES, MAX_PIN_CONTEXT_SUMMARY_BYTES, MAX_PIN_CONTEXT_VALUE_BYTES,
-    MAX_VIEWER_STATE_BYTES, OfferViewers, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext,
-    ProbeActiveViewerPin, ProbePin, ProbePinReply, ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect,
-    StageTabId, StageTabKind, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot,
-    StageViewerSync, SubscribeViewer, SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate,
-    ViewerDefaultEntry, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey,
-    ViewerSpec, ViewerTargetKind, ViewersOffered,
+    BinaryKindBadge, BuiltinViewer, FileExtension, MAX_FILE_EXTENSION_BYTES, MAX_PIN_CONTEXT_FIELDS,
+    MAX_PIN_CONTEXT_KEY_BYTES, MAX_PIN_CONTEXT_SUMMARY_BYTES, MAX_PIN_CONTEXT_VALUE_BYTES, MAX_VIEWER_STATE_BYTES,
+    OfferViewers, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext, ProbeActiveViewerPin,
+    ProbePin, ProbePinReply, ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect, StageTabId,
+    StageTabKind, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync,
+    SubscribeViewer, SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerDefaultEntry,
+    ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey, ViewerSpec,
+    ViewerTargetKind, ViewersOffered, peek_blob_kind_key, peek_envelope_schema_type, resolve_binary_kind_badge,
 };
 
 use aethereal_actor::{

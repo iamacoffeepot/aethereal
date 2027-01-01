@@ -8,7 +8,7 @@ use crate::state::{AssetStatus, StagePicture, ViewerState};
 use crate::view::{Viewport as ViewportPart, canvas_at};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Tick, Turn, actor, child, path};
 use aethereal_data::{Bound, Plain, text};
-use aethereal_ichor_asset::{AssetKind, RigFamily, load_character};
+use aethereal_ichor_asset::{AssetKind, RigBinding, RigFamily, load_character};
 use aethereal_ichor_mesh::{Baker, Detail};
 use aethereal_ichor_render::desk::{Easel, Picture, Studio};
 use aethereal_ichor_render::{Entered, EntityId, Grounded, Opens, Output, Stage, StageSettings};
@@ -189,7 +189,7 @@ impl Pane {
             bundle: text!("cast/figure"),
             name: text!("Sample figure"),
             kind: AssetKind::Character,
-            rig_family: Some(RigFamily::Humanoid),
+            rig_family: RigBinding::Family(RigFamily::Humanoid),
             origin: AssetOrigin::Local,
         }]);
 

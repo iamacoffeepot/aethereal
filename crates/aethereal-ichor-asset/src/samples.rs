@@ -1,8 +1,8 @@
 //! Assets the tests share: a ball that is a character.
 
 use crate::{
-    AssetError, AssetId, AssetKind, AssetManifest, AssetSlots, AssetSource, MANIFEST_FILE, Materials, RigFamily,
-    encode_manifest_json, encode_slot,
+    AssetError, AssetId, AssetKind, AssetManifest, AssetSlots, AssetSource, MANIFEST_FILE, Materials, RigBinding,
+    RigFamily, SlotFile, encode_manifest, encode_slot,
 };
 use aethereal_data::{Digest, Str, text};
 use aethereal_ichor_mesh::{Detail, Sculpt};
@@ -78,12 +78,12 @@ pub fn character_manifest() -> AssetManifest {
         name: text!("Ball"),
         kind: AssetKind::Character,
         tags: vec![text!("round"), text!("lead")],
-        rig_family: Some(RigFamily::Humanoid),
+        rig_family: RigBinding::Family(RigFamily::Humanoid),
         slots: AssetSlots {
-            form: Some(text!("form.bin")),
-            rig: Some(text!("rig.bin")),
-            likeness: Some(text!("likeness.bin")),
-            materials: Some(text!("materials.bin")),
+            form: SlotFile::File(text!("form.bin")),
+            rig: SlotFile::File(text!("rig.bin")),
+            likeness: SlotFile::File(text!("likeness.bin")),
+            materials: SlotFile::File(text!("materials.bin")),
             sculpts: vec![text!("hair.sculpt")],
             ..AssetSlots::default()
         },
@@ -111,7 +111,7 @@ pub struct Kept {
 impl Kept {
     pub fn of((manifest, files): &Bundle) -> Result<Self, AssetError> {
         let mut files: BTreeMap<Str, Vec<u8>> = files.iter().cloned().collect();
-        files.insert(Str::from_static(MANIFEST_FILE), encode_manifest_json(manifest)?.as_bytes().to_vec());
+        files.insert(Str::from_static(MANIFEST_FILE), encode_manifest(manifest)?);
 
         Ok(Self { files })
     }

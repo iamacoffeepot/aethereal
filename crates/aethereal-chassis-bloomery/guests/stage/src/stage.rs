@@ -75,7 +75,7 @@ pub struct PlaybackStage;
 /// sensible default. Stages never receive, store, or pass a [`ProjectId`](crate::ProjectId).
 pub trait Stage: Actor<Mode = SyncTurn> {
     /// Typed input that determines how Bloomery launches this stage (`()` for standalone stages, any [`Kind`](aethereal_data::Kind)
-    /// directly for ADR-0063 framed blobs, or [`AssetBundle<T>`](crate::AssetBundle) / [`Extension<T>`](crate::Extension)
+    /// directly for ADR-0063 framed / `Envelope` blobs, or [`Extension<T>`](crate::Extension)
     /// for unframed bundles and files; ADR-0009).
     type Input: IntoKinds<Kinds: StageInputForm>;
 

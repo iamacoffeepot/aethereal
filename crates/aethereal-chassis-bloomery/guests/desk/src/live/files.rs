@@ -3,22 +3,28 @@
 
 use super::{DeskArtifactRead, DeskQuery, DeskToolCall};
 use crate::desk_state::{FileIndexRoot, OpenFile, OpenFileDiffMode};
+use crate::drawer::{PeekedKindKey, PeekedSchemaType};
 use crate::{Desk, DeskNode, FileEntry, FileStageNode, FilesPanelMode, StageLens};
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Ref};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View};
-use aethereal_bloomery_stage::{HeadRef, StageId};
+use aethereal_bloomery_stage::{
+    HeadRef, StageId, peek_blob_kind_key, peek_envelope_schema_type, resolve_binary_kind_badge,
+};
 use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput};
 use aethereal_bloomery_tree::{LinkTarget, Node, Tree};
 use aethereal_bloomery_views::{
     BranchLinks, BranchQuery, BranchSnapshot, BranchView, DEPLOYED_SOURCE, LinkBranch, ListLinks, MAIN_SOURCE, SyncLink,
 };
-use aethereal_data::{Budget, Str, from_bytes, text};
+use aethereal_data::{Budget, Str, envelope_to_pretty_json, from_bytes, text};
 use aethereal_tools::{CallTool, Called, Caller, ToolSpec as _, Tools};
 use core::str;
 
 const MAX_INDEXED_FILES: usize = 8192;
 const MAX_INDEXED_DIRS: u32 = 2048;
+const MAX_PROBED_BINARY_BLOBS: usize = 512;
+const MAX_SCHEMA_PEEK_BLOB_BYTES: usize = 256 * 1024;
+const ENVELOPE_JSON_VIEW_BUDGET_BYTES: usize = 2 << 20;
 const INDEX_BIT: u64 = 1_u64 << 63;
 const PROJECT_SEARCH_MAX_MATCHES: u32 = 200;
 /// Initial line window loaded immediately into `FileStageScroll` (covers typical source files in full).
@@ -332,6 +338,7 @@ impl Desk {
                 self.file_status = text!("{} items", entries.len());
                 self.file_entries.clone_from(&entries);
                 if self.file_dir_stack.len() <= 1 {
+                    self.probe_binary_kind_entries(&entries, turn);
                     self.drawer_cache.file_tree.insert_dir(Str::empty(), entries);
                     self.apply_tree_auto_expand_policy();
                     self.refresh_file_tree_cache();
@@ -345,6 +352,7 @@ impl Desk {
                     return;
                 };
                 let entries = sorted_tree_entries(&dir);
+                self.probe_binary_kind_entries(&entries, turn);
                 self.drawer_cache.file_tree.insert_dir(dir_path, entries);
                 self.refresh_file_tree_cache();
             }
@@ -360,11 +368,39 @@ impl Desk {
                 };
                 self.resolve_file_path_step(dir, full_path, remaining.as_str(), branch, target_line, turn);
             }
+            DeskArtifactRead::PeekKind { digest } => {
+                if let Some(raw) = bytes.get(4..) {
+                    let kind_key = peek_blob_kind_key(raw).map_or(PeekedKindKey::None, PeekedKindKey::Key);
+                    let schema_type = if raw.len() <= MAX_SCHEMA_PEEK_BLOB_BYTES {
+                        peek_envelope_schema_type(raw).map_or(PeekedSchemaType::None, PeekedSchemaType::Name)
+                    } else {
+                        PeekedSchemaType::None
+                    };
+                    self.drawer_cache.file_tree.record_blob_probe(digest, kind_key, schema_type);
+                    self.refresh_file_tree_cache();
+                }
+            }
             DeskArtifactRead::File { path: file_path, branch, target_line } => {
                 let Ok(blob) = from_bytes::<Blob>(bytes, &mut Budget::new(1 << 22)) else {
                     self.file_status = Str::from_static("Could not decode file blob");
                     return;
                 };
+                let binary_kind = resolve_binary_kind_badge(
+                    &blob.0,
+                    &self.stage_hub.viewer.stages,
+                    &self.stage_hub.viewer.known_kinds,
+                );
+                if let Some(blob_ref) = self.find_cached_blob_for_path(file_path.as_str()) {
+                    let kind_key = peek_blob_kind_key(&blob.0).map_or(PeekedKindKey::None, PeekedKindKey::Key);
+                    let schema_type = if blob.0.len() <= MAX_SCHEMA_PEEK_BLOB_BYTES {
+                        peek_envelope_schema_type(&blob.0).map_or(PeekedSchemaType::None, PeekedSchemaType::Name)
+                    } else {
+                        PeekedSchemaType::None
+                    };
+                    self.drawer_cache.file_tree.record_blob_probe(blob_ref.digest(), kind_key, schema_type);
+                    self.refresh_file_tree_cache();
+                }
+                let mut rendered_as_json = false;
                 let (lines, total_lines, remaining_lines, status) = if let Ok(text_body) = str::from_utf8(&blob.0) {
                     let mut all_lines: Vec<Str> = text_body.lines().map(Str::copy_str).collect();
                     let total_lines = all_lines.len();
@@ -375,6 +411,15 @@ impl Desk {
                         .min(total_lines);
                     let remaining = all_lines.split_off(initial_take);
                     (all_lines, total_lines, remaining, text!("{total_lines} lines · {} B", blob.0.len()))
+                } else if let Ok(pretty_json) =
+                    envelope_to_pretty_json(&blob.0, &mut Budget::new(ENVELOPE_JSON_VIEW_BUDGET_BYTES))
+                {
+                    rendered_as_json = true;
+                    let mut all_lines: Vec<Str> = pretty_json.json.as_str().lines().map(Str::copy_str).collect();
+                    let total_lines = all_lines.len();
+                    let initial_take = INITIAL_OPEN_FILE_LINES.min(total_lines);
+                    let remaining = all_lines.split_off(initial_take);
+                    (all_lines, total_lines, remaining, text!("Envelope · {} B", blob.0.len()))
                 } else {
                     let binary_lines = vec![text!("<binary file · {} bytes>", blob.0.len())];
                     (binary_lines, 1, Vec::new(), text!("Binary · {} B", blob.0.len()))
@@ -386,6 +431,11 @@ impl Desk {
                 if let Some(tab) = self.drawer_cache.project_open_files.active_tab_mut(project) {
                     tab.total_lines = total_lines;
                     tab.remaining_lines = remaining_lines;
+                    tab.rendered_as_json = rendered_as_json;
+                    tab.binary_kind = binary_kind;
+                }
+                if rendered_as_json {
+                    self.refresh_file_view_cache();
                 }
             }
         }
@@ -544,6 +594,7 @@ impl Desk {
             return;
         }
         let entries = sorted_tree_entries(&dir);
+        self.probe_binary_kind_entries(&entries, turn);
         self.drawer_cache.file_tree.insert_dir(prefix.clone(), entries);
 
         for (name, node) in dir.entries {
@@ -871,5 +922,70 @@ impl Desk {
         }
 
         Ok(())
+    }
+}
+
+/// Whether `name` is a candidate for binary framed / `Envelope` kind inspection (skips common plain-text source files).
+fn is_binary_kind_candidate(name: &str) -> bool {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    if base.starts_with('.') {
+        return false;
+    }
+    let Some((_, ext)) = base.rsplit_once('.') else {
+        return true;
+    };
+    !matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "rs" | "toml"
+            | "md"
+            | "markdown"
+            | "txt"
+            | "json"
+            | "yaml"
+            | "yml"
+            | "wgsl"
+            | "glsl"
+            | "html"
+            | "css"
+            | "js"
+            | "ts"
+            | "tsx"
+            | "jsx"
+            | "py"
+            | "sh"
+            | "lock"
+            | "svg"
+            | "xml"
+            | "csv"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+    )
+}
+
+impl Desk {
+    /// Schedules bounded `Journal::ReadArtifact` probes for uncached candidate binary files in `entries`.
+    fn probe_binary_kind_entries(&mut self, entries: &[FileEntry], turn: &mut Turn<'_, Self>) {
+        if self.is_sandbox() {
+            return;
+        }
+        for entry in entries {
+            if entry.is_dir || !is_binary_kind_candidate(entry.name.as_str()) {
+                continue;
+            }
+            let Some(blob) = entry.blob else {
+                continue;
+            };
+            let digest = blob.digest();
+            if self.drawer_cache.file_tree.has_blob_probe(digest) {
+                continue;
+            }
+            if self.drawer_cache.file_tree.blob_probe_count() >= MAX_PROBED_BINARY_BLOBS {
+                break;
+            }
+            self.drawer_cache.file_tree.mark_blob_probe_pending(digest);
+            let _ = turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &DeskArtifactRead::PeekKind { digest });
+        }
     }
 }

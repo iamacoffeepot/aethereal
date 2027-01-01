@@ -598,13 +598,13 @@ fn compiled_wasm_declares_patch_and_inbox_typed_stages() {
 
     let patch = manifest.stage(&PatchStage::NAME).expect("PatchStage declared in bloomery.stages");
     assert_eq!(patch.label.as_str(), "Patch");
-    assert_eq!(patch.input, StageInputKind::BlobKind(Patch::KEY));
+    assert_eq!(patch.input, StageInputKind::BlobKind(Patch::NAME));
     assert!(!patch.supports_probe_pin);
     assert!(!patch.supports_playback, "PatchStage must not opt into StagePlayback");
 
     let inbox = manifest.stage(&InboxStage::NAME).expect("InboxStage declared in bloomery.stages");
     assert_eq!(inbox.label.as_str(), "Inbox");
-    assert_eq!(inbox.input, StageInputKind::BlobKind(HumanInbox::KEY));
+    assert_eq!(inbox.input, StageInputKind::BlobKind(HumanInbox::NAME));
     assert!(!inbox.supports_probe_pin);
     assert!(!inbox.supports_playback, "InboxStage must not opt into StagePlayback");
 }

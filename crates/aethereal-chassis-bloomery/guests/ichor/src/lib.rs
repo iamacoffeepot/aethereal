@@ -1,7 +1,7 @@
 //! Bundled Bloomery multi-stage guest declaring Ichor Character and Sculpt file viewers via `bloomery.stages`
 //! (Bloomery ADR-0003).
 //!
-//! Both [`CharacterViewer`] (`AssetBundle("character")`) and [`SculptViewer`] (`SculptContents`) are compiled into one
+//! Both [`CharacterViewer`] (`CharacterManifest`) and [`SculptViewer`] (`SculptContents`) are compiled into one
 //! `.wasm` module alongside their internal helper actors (`Stage`, `Performer`, `Baker`, `BakerDaemon`, `BakeWorker`),
 //! which are automatically excluded from `bloomery.stages` by `stages!(...; helpers: ...)`.
 
@@ -15,7 +15,7 @@ pub mod character;
 pub mod sculpt;
 mod state;
 
-pub use character::{CharacterBundle, CharacterViewer};
+pub use character::CharacterViewer;
 pub use sculpt::SculptViewer;
 
 #[cfg(aethereal_guest)]

@@ -6,7 +6,7 @@
 //! manifest. Hosts inspect [`StageBundleManifest`] directly from compiled `.wasm` bytes without instantiating the
 //! module, cross-checking every declared stage against `aethereal.declared`.
 
-use crate::{AssetBundleKind, FileExtension, Stage, StagePlayback, ViewerMatcher, ViewerOrigin, ViewerSpec};
+use crate::{FileExtension, Stage, StagePlayback, ViewerMatcher, ViewerOrigin, ViewerSpec};
 use aethereal_actor::section as declared;
 use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, Blob, Head, Ref, Symbol};
 use aethereal_bloomery_program::{WasmError, read_wasm_section};
@@ -46,35 +46,16 @@ pub struct StageSet {
 pub enum StageInputSpec {
     /// Standalone stage (`type Input = ()`) launched directly from the Stages menu with no input target.
     Standalone,
-    /// Opens any 16-byte ADR-0063 framed typed blob whose header matches `KindKey`.
-    BlobKind(KindKey),
-    /// Opens any bundle whose `ichor.asset.json` or `asset.json` holds a matching lowercase `"kind"` identifier.
-    AssetBundle(&'static str),
+    /// Opens any ADR-0063 framed or `Envelope`-wrapped typed blob whose header matches `KindKey::name(kind_name)`.
+    BlobKind(&'static str),
     /// Opens any unframed file whose lowercase extension (without leading dot) matches.
     Extension(&'static str),
-}
-
-/// Marker trait for an unframed `asset.json` directory bundle kind used as [`AssetBundle<T>`] in [`Stage::Input`].
-pub trait AssetBundleInput: 'static {
-    /// Normalized lowercase `"kind"` value matched in `asset.json` (for example `"character"`).
-    const BUNDLE_KIND: &'static str;
 }
 
 /// Marker trait for an unframed file extension used as [`Extension<T>`] in [`Stage::Input`].
 pub trait ExtensionInput: 'static {
     /// Normalized lowercase file extension without a leading dot (for example `"wgsl"`).
     const EXTENSION: &'static str;
-}
-
-/// Zero-sized [`Stage::Input`] wrapper for an unframed `asset.json` directory bundle implementing [`AssetBundleInput`].
-pub struct AssetBundle<T: AssetBundleInput>(PhantomData<T>);
-
-impl<T: AssetBundleInput> IntoKinds for AssetBundle<T> {
-    type Kinds = Self;
-
-    fn into_kinds(self) -> Self {
-        self
-    }
 }
 
 /// Zero-sized [`Stage::Input`] wrapper for an unframed file extension implementing [`ExtensionInput`].
@@ -89,7 +70,7 @@ impl<T: ExtensionInput> IntoKinds for Extension<T> {
 }
 
 mod sealed {
-    use super::{AssetBundle, AssetBundleInput, Extension, ExtensionInput};
+    use super::{Extension, ExtensionInput};
     use aethereal_data::Kind;
 
     pub trait StageInputFormSealed {}
@@ -98,16 +79,13 @@ mod sealed {
 
     impl<K: Kind> StageInputFormSealed for (K,) {}
 
-    impl<T: AssetBundleInput> StageInputFormSealed for AssetBundle<T> {}
-
     impl<T: ExtensionInput> StageInputFormSealed for Extension<T> {}
 }
 
 /// Maps `<T as IntoKinds>::Kinds` onto its compile-time [`StageInputSpec`] (mirroring
 /// `aethereal_bloomery_reactor::ConfigForm`):
 /// - `type Input = ();` -> [`StageInputSpec::Standalone`]
-/// - `type Input = MyBlob;` (any `Kind`) -> `StageInputSpec::BlobKind(MyBlob::KEY)`
-/// - `type Input = AssetBundle<MyBundle>;` -> `StageInputSpec::AssetBundle(MyBundle::BUNDLE_KIND)`
+/// - `type Input = MyBlob;` (any `Kind`) -> `StageInputSpec::BlobKind(MyBlob::NAME.as_str())`
 /// - `type Input = Extension<MyExt>;` -> `StageInputSpec::Extension(MyExt::EXTENSION)`
 pub trait StageInputForm: sealed::StageInputFormSealed {
     /// Compile-time input trigger written into `bloomery.stages`.
@@ -119,11 +97,7 @@ impl StageInputForm for () {
 }
 
 impl<K: Kind> StageInputForm for (K,) {
-    const SPEC: StageInputSpec = StageInputSpec::BlobKind(K::KEY);
-}
-
-impl<T: AssetBundleInput> StageInputForm for AssetBundle<T> {
-    const SPEC: StageInputSpec = StageInputSpec::AssetBundle(T::BUNDLE_KIND);
+    const SPEC: StageInputSpec = StageInputSpec::BlobKind(KindName::of::<K>().as_str());
 }
 
 impl<T: ExtensionInput> StageInputForm for Extension<T> {
@@ -136,29 +110,35 @@ impl<T: ExtensionInput> StageInputForm for Extension<T> {
 pub enum StageInputKind {
     /// Standalone launchable stage (`type Input = ()`).
     Standalone,
-    /// 16-byte ADR-0063 framed typed blob matching [`KindKey`].
-    BlobKind(KindKey),
-    /// Bundle whose `ichor.asset.json` or `asset.json` holds a `"kind"` matching [`AssetBundleKind`].
-    AssetBundle(AssetBundleKind),
+    /// ADR-0063 framed or `Envelope`-wrapped typed blob matching [`KindName`].
+    BlobKind(KindName),
     /// Unframed file matching normalized lowercase [`FileExtension`].
     Extension(FileExtension),
 }
 
 impl StageInputKind {
-    /// Returns whether this stage launches standalone without a file or bundle target.
+    /// Returns whether this stage launches standalone without a file target.
     #[must_use]
     pub const fn is_standalone(&self) -> bool {
         matches!(self, Self::Standalone)
     }
 
-    /// Converts a file- or bundle-backed input kind into its corresponding [`ViewerMatcher`], or `None` for
+    /// Returns the 64-bit [`KindKey`] for a [`Self::BlobKind`] input, or `None` otherwise.
+    #[must_use]
+    pub fn blob_kind_key(&self) -> Option<KindKey> {
+        match self {
+            Self::BlobKind(name) => Some(KindKey::name(name)),
+            Self::Standalone | Self::Extension(_) => None,
+        }
+    }
+
+    /// Converts a file-backed input kind into its corresponding [`ViewerMatcher`], or `None` for
     /// [`StageInputKind::Standalone`].
     #[must_use]
     pub fn to_viewer_matcher(&self) -> Option<ViewerMatcher> {
         match self {
             Self::Standalone => None,
-            Self::BlobKind(key) => Some(ViewerMatcher::Kind(*key)),
-            Self::AssetBundle(bundle) => Some(ViewerMatcher::AssetBundle(bundle.clone())),
+            Self::BlobKind(name) => Some(ViewerMatcher::Kind(KindKey::name(name))),
             Self::Extension(ext) => Some(ViewerMatcher::Extension(ext.clone())),
         }
     }
@@ -289,7 +269,7 @@ pub enum StageManifestError {
     EmptyBundle,
     /// A declared stage has an empty or oversized label.
     InvalidLabel { actor_kind: KindName },
-    /// A declared stage has an invalid unnormalized `AssetBundle` or `Extension` input string.
+    /// A declared stage has an invalid unnormalized `Extension` input string.
     InvalidInput { actor_kind: KindName },
     /// Two stage entries in the same module share an `actor_kind`.
     RepeatedStage { actor_kind: KindName },
@@ -372,11 +352,6 @@ pub fn read_stage_manifest(wasm: &[u8]) -> Result<StageBundleManifest, StageMani
         }
         match &stage.input {
             StageInputKind::Standalone | StageInputKind::BlobKind(_) => {}
-            StageInputKind::AssetBundle(bundle) => {
-                if AssetBundleKind::parse(bundle.as_str()).as_ref() != Some(bundle) {
-                    return Err(StageManifestError::InvalidInput { actor_kind: stage.actor_kind });
-                }
-            }
             StageInputKind::Extension(ext) => {
                 if FileExtension::parse(ext.as_str()).as_ref() != Some(ext) {
                     return Err(StageManifestError::InvalidInput { actor_kind: stage.actor_kind });
@@ -403,7 +378,7 @@ pub fn read_stage_manifest(wasm: &[u8]) -> Result<StageBundleManifest, StageMani
 #[doc(hidden)]
 pub mod section {
     use super::{MAX_STAGE_LABEL_BYTES, Stage, StageInputForm, StageInputSpec};
-    use crate::{MAX_ASSET_BUNDLE_KIND_BYTES, MAX_FILE_EXTENSION_BYTES};
+    use crate::MAX_FILE_EXTENSION_BYTES;
     use aethereal_data::IntoKinds;
     use aethereal_data::KindName;
     use aethereal_data::constant::{count, put, same_text, text};
@@ -463,26 +438,6 @@ pub mod section {
         true
     }
 
-    const fn is_valid_lowercase_asset_bundle(raw: &str) -> bool {
-        let bytes = raw.as_bytes();
-        if bytes.is_empty() || bytes.len() > MAX_ASSET_BUNDLE_KIND_BYTES {
-            return false;
-        }
-        let first = bytes[0];
-        if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-            return false;
-        }
-        let mut i = 0;
-        while i < bytes.len() {
-            let byte = bytes[i];
-            if !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_') {
-                return false;
-            }
-            i += 1;
-        }
-        true
-    }
-
     const fn is_non_empty_trimmed(raw: &str) -> bool {
         let bytes = raw.as_bytes();
         if bytes.is_empty() || bytes.len() > MAX_STAGE_LABEL_BYTES {
@@ -512,7 +467,6 @@ pub mod section {
             }
             let input_ok = match stage.input {
                 StageInputSpec::Standalone | StageInputSpec::BlobKind(_) => true,
-                StageInputSpec::AssetBundle(bundle) => is_valid_lowercase_asset_bundle(bundle),
                 StageInputSpec::Extension(ext) => is_valid_lowercase_extension(ext),
             };
             if !input_ok {
@@ -551,16 +505,12 @@ pub mod section {
             at = text(out, at, stage.label);
             at = match stage.input {
                 StageInputSpec::Standalone => count(out, at, 0),
-                StageInputSpec::BlobKind(key) => {
+                StageInputSpec::BlobKind(name) => {
                     let at = count(out, at, 1);
-                    put(out, at, &key.plain_bytes())
-                }
-                StageInputSpec::AssetBundle(bundle) => {
-                    let at = count(out, at, 2);
-                    text(out, at, bundle)
+                    text(out, at, name)
                 }
                 StageInputSpec::Extension(ext) => {
-                    let at = count(out, at, 3);
+                    let at = count(out, at, 2);
                     text(out, at, ext)
                 }
             };
@@ -589,11 +539,6 @@ mod tests {
     #[kind(name = "bloomery.stage.test.sculpt_blob")]
     struct TestSculptBlob {
         vertices: u32,
-    }
-
-    struct CharacterBundleInput;
-    impl AssetBundleInput for CharacterBundleInput {
-        const BUNDLE_KIND: &'static str = "character";
     }
 
     struct WgslExtensionInput;
@@ -650,33 +595,6 @@ mod tests {
     #[actor(with(crate::stage))]
     impl SculptStage {
         fn begin(_: SculptCfg, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-            Ok(Self)
-        }
-    }
-
-    #[derive(Debug, Clone, Plain)]
-    #[kind(name = "bloomery.stage.test.char_cfg")]
-    struct CharCfg;
-
-    #[derive(Debug, Clone, Plain)]
-    #[kind(name = "bloomery.stage.test.char_stage")]
-    struct CharStage;
-
-    impl Stage for CharStage {
-        type Input = AssetBundle<CharacterBundleInput>;
-        const LABEL: &'static str = "3D Character";
-        const SUPPORTS_PROBE_PIN: bool = true;
-
-        fn title(&self) -> Str {
-            Str::from_static(Self::LABEL)
-        }
-    }
-
-    crate::stages!(CharStage);
-
-    #[actor(with(crate::stage))]
-    impl CharStage {
-        fn begin(_: CharCfg, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
             Ok(Self)
         }
     }
@@ -740,24 +658,19 @@ mod tests {
     }
 
     #[test]
-    fn const_stage_section_round_trips_all_four_input_variants_and_validates_against_declared() {
+    fn const_stage_section_round_trips_all_input_variants_and_validates_against_declared() {
         // Catches wire-layout drift between `section::bytes` and `Plain` `StageBundleManifest`, missing
         // `aethereal.declared` cross-checks, or broken `to_viewer_spec` conversion (Bloomery ADR-0003).
         const STAGES: &[&section::DeclaredStage] = &[
             &section::DeclaredStage::of::<StandaloneStage>(),
             &section::DeclaredStage::of::<SculptStage>(),
-            &section::DeclaredStage::of::<CharStage>(),
             &section::DeclaredStage::of::<WgslStage>(),
         ];
         const STAGE_LEN: usize = section::len(STAGES);
         const STAGE_BYTES: [u8; STAGE_LEN] = section::bytes::<STAGE_LEN>(STAGES);
 
-        const ACTORS: &[&Declared] = &[
-            Declared::of::<StandaloneStage>(),
-            Declared::of::<SculptStage>(),
-            Declared::of::<CharStage>(),
-            Declared::of::<WgslStage>(),
-        ];
+        const ACTORS: &[&Declared] =
+            &[Declared::of::<StandaloneStage>(), Declared::of::<SculptStage>(), Declared::of::<WgslStage>()];
         const ROOM: usize = declared::room(ACTORS);
         const DECL_LEN: usize = declared::len::<ROOM>(ACTORS);
         const DECL_BYTES: [u8; DECL_LEN] = declared::bytes::<DECL_LEN, ROOM>(ACTORS);
@@ -766,7 +679,7 @@ mod tests {
         assert!(section::valid(STAGES));
         let wasm = minimal_wasm_with_sections(&[(declared::NAME, &DECL_BYTES), (STAGE_SECTION_NAME, &STAGE_BYTES)]);
         let parsed = read_stage_manifest(&wasm).expect("valid stage bundle manifest");
-        assert_eq!(parsed.stages.len(), 4);
+        assert_eq!(parsed.stages.len(), 3);
 
         let standalone = parsed.stage(&StandaloneStage::NAME).expect("standalone stage");
         assert!(standalone.is_standalone());
@@ -776,17 +689,13 @@ mod tests {
         assert!(standalone.to_viewer_spec(ViewerOrigin::Studio).is_none());
 
         let sculpt = parsed.stage(&SculptStage::NAME).expect("sculpt stage");
-        assert_eq!(sculpt.input, StageInputKind::BlobKind(TestSculptBlob::KEY));
+        assert_eq!(sculpt.input, StageInputKind::BlobKind(TestSculptBlob::NAME));
+        assert_eq!(sculpt.input.blob_kind_key(), Some(TestSculptBlob::KEY));
         assert!(sculpt.supports_probe_pin);
         assert!(!sculpt.supports_playback);
         let sculpt_spec = sculpt.to_viewer_spec(ViewerOrigin::Studio).expect("viewer spec");
         assert_eq!(sculpt_spec.matchers, vec![ViewerMatcher::Kind(TestSculptBlob::KEY)]);
         assert!(!sculpt_spec.supports_playback);
-
-        let character = parsed.stage(&CharStage::NAME).expect("char stage");
-        assert_eq!(character.input, StageInputKind::AssetBundle(AssetBundleKind::parse("character").expect("bundle")));
-        assert!(character.supports_probe_pin);
-        assert!(!character.supports_playback);
 
         let wgsl = parsed.stage(&WgslStage::NAME).expect("wgsl stage");
         assert_eq!(wgsl.input, StageInputKind::Extension(FileExtension::parse("wgsl").expect("ext")));
@@ -902,7 +811,7 @@ mod tests {
         assert_eq!(parsed.stages.len(), 1);
         assert_eq!(parsed.stages[0].actor_kind, StackedStage::NAME);
         assert_eq!(parsed.stages[0].label.as_str(), "Stacked Sculpt");
-        assert_eq!(parsed.stages[0].input, StageInputKind::BlobKind(TestSculptBlob::KEY));
+        assert_eq!(parsed.stages[0].input, StageInputKind::BlobKind(TestSculptBlob::NAME));
         assert!(parsed.stages[0].supports_probe_pin);
         assert!(!parsed.stages[0].supports_playback);
     }

@@ -24,7 +24,7 @@ use aethereal_bloomery_stage::{
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery, GenesisView};
-use aethereal_data::{Plain, Str, to_bytes};
+use aethereal_data::{Digest, Plain, Str, to_bytes};
 use aethereal_render::Capture;
 use aethereal_tools::{Sheets, Subscribe as SubscribeTools, ToolSpec as _, Tools};
 
@@ -111,6 +111,9 @@ pub enum DeskArtifactRead {
     File { path: Str, branch: Str, target_line: Option<u32> },
     /// Walking a Merkle [`Tree`] path segment-by-segment to open a project search match before indexing finishes.
     ResolveFilePath { full_path: Str, remaining: Str, branch: Str, target_line: Option<u32> },
+    /// Peeking a candidate binary [`Blob`](aethereal_bloomery_journal::Blob) artifact for its framed / `Envelope` kind
+    /// badge in the Files tree.
+    PeekKind { digest: Digest },
 }
 
 /// Where [`DeskLink`]'s sequential journal-append lane stands.

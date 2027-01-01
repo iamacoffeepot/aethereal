@@ -66,6 +66,7 @@ aethereal-daemons = { path = "../aethereal-daemons", features = ["host"] }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-files = { path = "../aethereal-files", features = ["tools"] }
 aethereal-http = { path = "../aethereal-http" }
+aethereal-ichor-asset = { path = "../aethereal-ichor-asset", default-features = false }
 aethereal-lattice = { path = "../aethereal-lattice" }
 aethereal-library = { path = "../aethereal-library", features = ["tools"] }
 aethereal-link = { path = "../aethereal-link" }
@@ -129,7 +130,6 @@ pollster = { workspace = true }
 libc = "0.2.190"
 
 [dev-dependencies]
-aethereal-ichor-asset = { path = "../aethereal-ichor-asset", default-features = false }
 aethereal-ichor-mesh = { path = "../aethereal-ichor-mesh", default-features = false }
 
 [lints]

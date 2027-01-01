@@ -15,12 +15,12 @@ use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Head, HeadRef, Journal, ProjectId, StageId, Vault};
 use aethereal_bloomery_reactor::Reactors;
 use aethereal_bloomery_stage::{
-    AssetBundleKind, BuiltinViewer, FileExtension, MAX_PIN_CONTEXT_FIELDS, MAX_PIN_CONTEXT_SUMMARY_BYTES,
-    MAX_VIEWER_STATE_BYTES, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext, ProbeActiveViewerPin, ProbePin,
-    ProbePinReply, ReadStageSnapshot, SaveViewerState, SetViewerActive, SetViewerRect, StageBus, StageBusCommand,
-    StageControl, StageFrameUpdate, StagePlayback, StageRect, StageTabId, StageViewerAction, SubscribeFrameBridge,
-    SubscribeStage, SubscribeViewer, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin,
-    ViewerSpec, ViewerTargetKind,
+    BuiltinViewer, FileExtension, MAX_PIN_CONTEXT_FIELDS, MAX_PIN_CONTEXT_SUMMARY_BYTES, MAX_VIEWER_STATE_BYTES,
+    OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext, ProbeActiveViewerPin, ProbePin, ProbePinReply,
+    ReadStageSnapshot, SaveViewerState, SetViewerActive, SetViewerRect, StageBus, StageBusCommand, StageControl,
+    StageFrameUpdate, StagePlayback, StageRect, StageTabId, StageViewerAction, SubscribeFrameBridge, SubscribeStage,
+    SubscribeViewer, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec,
+    ViewerTargetKind,
 };
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
 use aethereal_chassis_headless::guest::Runtime;
@@ -65,7 +65,7 @@ fn character_viewer_spec(origin: ViewerOrigin) -> ViewerSpec {
     ViewerSpec {
         actor_kind: KindName::new("ichor.viewer.character"),
         label: Str::from_static("3D Character"),
-        matchers: vec![ViewerMatcher::AssetBundle(AssetBundleKind::parse("character").expect("valid bundle"))],
+        matchers: vec![ViewerMatcher::Kind(aethereal_ichor_asset::CharacterManifest::KEY)],
         supports_probe_pin: true,
         supports_playback: false,
         origin,
@@ -151,39 +151,31 @@ fn inspect_blob_extracts_inner_kind_from_envelopes_and_truncated_prefixes() {
 }
 
 #[test]
-fn inspect_blob_matches_a_bundle_by_its_descriptor_and_no_other_json() {
-    // Catches a bundle's descriptor opened as plain JSON, its matcher ranked below its extension's, or any JSON file with
-    // a `"kind"` taken for a bundle.
-    let known_keys = BTreeSet::new();
-    let bytes = br#"{"kind": "character", "name": "Hero"}"#;
-    let json = ViewerMatcher::Extension(FileExtension::parse("json").expect("ext"));
-    let character = ViewerMatcher::AssetBundle(AssetBundleKind::parse("character").expect("bundle"));
+fn inspect_blob_and_directory_match_binary_ichor_manifest_by_kind_key() {
+    // Catches binary `Envelope<CharacterManifest>` files or directories containing `ichor.asset.bin` failing to
+    // dispatch directly through `ViewerMatcher::Kind(CharacterManifest::KEY)`.
+    let manifest = aethereal_ichor_asset::AssetManifest {
+        id: aethereal_ichor_asset::AssetId(aethereal_data::Digest::of(b"hero")),
+        name: Str::from_static("Hero"),
+        kind: aethereal_ichor_asset::AssetKind::Character,
+        tags: Vec::new(),
+        rig_family: aethereal_ichor_asset::RigBinding::Family(aethereal_ichor_asset::RigFamily::Humanoid),
+        slots: aethereal_ichor_asset::AssetSlots::default(),
+    };
+    let bytes = aethereal_ichor_asset::encode_manifest(&manifest).expect("encode binary manifest");
+    let known_keys = BTreeSet::from([aethereal_ichor_asset::CharacterManifest::KEY]);
+    let bin = ViewerMatcher::Extension(FileExtension::parse("bin").expect("ext"));
+    let character = ViewerMatcher::Kind(aethereal_ichor_asset::CharacterManifest::KEY);
 
-    for path in ["wren/ichor.asset.json", "wren/asset.json", "ichor.asset.json", "asset.json"] {
-        let inspected = inspect_blob_bytes(&TreePath::parse(path).expect("path"), bytes, &known_keys);
-        assert!(inspected.is_utf8_text, "{path} still opens as text");
-        assert_eq!(inspected.matchers, vec![character.clone(), json.clone()], "{path}");
+    for path in ["wren/ichor.asset.bin", "ichor.asset.bin"] {
+        let inspected = inspect_blob_bytes(&TreePath::parse(path).expect("path"), &bytes, &known_keys);
+        assert!(!inspected.is_utf8_text);
+        assert_eq!(inspected.matchers, vec![character.clone(), bin.clone()], "{path}");
     }
-    for path in ["wren/other.json", "wren/my-asset.json", "asset.json/notes.json"] {
-        let inspected = inspect_blob_bytes(&TreePath::parse(path).expect("path"), bytes, &known_keys);
-        assert_eq!(inspected.matchers, vec![json.clone()], "{path}");
-    }
-}
 
-#[test]
-fn inspect_asset_json_parses_kind_and_asset_kind_and_rejects_oversized() {
-    // Catches broken asset.json parsing for directory bundles or missing bounds checks.
-    assert_eq!(
-        inspect_asset_json(br#"{"kind": "Character", "name": "Wren"}"#).as_ref().map(AssetBundleKind::as_str),
-        Some("character")
-    );
-    assert_eq!(
-        inspect_asset_json(br#"{"asset_kind": "audio-patch"}"#).as_ref().map(AssetBundleKind::as_str),
-        Some("audio-patch")
-    );
-    assert_eq!(inspect_asset_json(br#"{"name": "no-kind"}"#), None);
-    assert_eq!(inspect_asset_json(b"not-json"), None);
-    assert_eq!(inspect_asset_json(&vec![b' '; MAX_ASSET_JSON_BYTES + 1]), None);
+    let dir_inspected = inspect_directory_manifest(Some(&bytes), &known_keys);
+    assert_eq!(dir_inspected.matchers, vec![character]);
+    assert!(inspect_directory_manifest(None, &known_keys).matchers.is_empty());
 }
 
 #[test]
@@ -302,8 +294,8 @@ fn registry_enforces_four_tier_default_cascade_and_project_scoping() {
 
     // Project-scoped viewer is visible in Project 1 and invisible in Project 2.
     let bundle_inspected = InspectedTarget {
-        matchers: vec![ViewerMatcher::AssetBundle(AssetBundleKind::parse("character").expect("bundle"))],
-        is_utf8_text: true,
+        matchers: vec![ViewerMatcher::Kind(aethereal_ichor_asset::CharacterManifest::KEY)],
+        is_utf8_text: false,
     };
     let bundle_path = TreePath::parse("characters/wren").expect("path");
     assert_eq!(
@@ -312,7 +304,7 @@ fn registry_enforces_four_tier_default_cascade_and_project_scoping() {
     );
     assert_eq!(
         registry.resolve(&prefs, stage2, &bundle_path, &bundle_inspected).selected,
-        ViewerKind::Builtin(BuiltinViewer::Text)
+        ViewerKind::Builtin(BuiltinViewer::Hex)
     );
 }
 
@@ -813,8 +805,8 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
 
 #[test]
 fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_refusal() -> Result<(), Unheard> {
-    // Catches an asset.json not routed to its bundle's viewer, one read no further than the prefix of any other file, leaked warm slots after closing the last file tab, or
-    // missing calm fallback to BuiltinViewer when Screens refuses to pin an unavailable viewer kind.
+    // Catches a binary `ichor.asset.bin` manifest not routed by its Envelope KindKey, leaked warm slots after closing
+    // the last file tab, or missing calm fallback to BuiltinViewer when Screens refuses to pin an unavailable viewer kind.
     let mut harness = bridged()?;
 
     let bus = harness.root::<StageBus>();
@@ -824,12 +816,19 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
     let stage1 = StageId::Project(p1);
     let head_ref = HeadRef::Project(p1);
     let mut batch = Batch::new();
-    // Its kind is past the prefix other files are sniffed by.
-    let long_name = "w".repeat(UTF8_SNIFF_BYTES);
-    let asset_json = format!(r#"{{"name":"{long_name}","kind":"character"}}"#);
-    let asset_json_ref = batch.stage(&Blob(asset_json.into_bytes()))?;
+    // Even when payload exceeds `UTF8_SNIFF_BYTES`, the inner `KindHead` sits right after the compact schema header.
+    let manifest = aethereal_ichor_asset::AssetManifest {
+        id: aethereal_ichor_asset::AssetId(aethereal_data::Digest::of(b"wren-long")),
+        name: Str::copy_str(&"w".repeat(UTF8_SNIFF_BYTES)),
+        kind: aethereal_ichor_asset::AssetKind::Character,
+        tags: Vec::new(),
+        rig_family: aethereal_ichor_asset::RigBinding::Family(aethereal_ichor_asset::RigFamily::Humanoid),
+        slots: aethereal_ichor_asset::AssetSlots::default(),
+    };
+    let manifest_bytes = aethereal_ichor_asset::encode_manifest(&manifest).expect("encode manifest");
+    let manifest_ref = batch.stage(&Blob(manifest_bytes))?;
     let mut wren_entries = BTreeMap::new();
-    wren_entries.insert(Name::parse("asset.json").expect("name"), Node::File(asset_json_ref));
+    wren_entries.insert(Name::parse(aethereal_ichor_asset::MANIFEST_FILE).expect("name"), Node::File(manifest_ref));
     let wren_tree_ref = batch.stage(&Tree::new(wren_entries))?;
     let mut chars_entries = BTreeMap::new();
     chars_entries.insert(Name::parse("wren").expect("name"), Node::Directory(wren_tree_ref));
@@ -849,9 +848,9 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
     run(&mut harness, 8);
 
     // 1. Register Character viewer without publishing its WASM module in Library -> Screens refuses PinScreen ->
-    // ViewerBridge falls back calmly to BuiltinViewer::Text with a visible fault_notice.
+    // ViewerBridge falls back calmly to BuiltinViewer::Hex with a visible fault_notice.
     let char_spec = character_viewer_spec(ViewerOrigin::Studio);
-    let bundle_path = TreePath::parse("characters/wren/asset.json").expect("path");
+    let bundle_path = TreePath::parse("characters/wren/ichor.asset.bin").expect("path");
     harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![char_spec.clone()] }))?;
     run(&mut harness, 6);
     harness.tell(
@@ -873,11 +872,11 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
     assert_eq!(
         target.detected_matchers,
         vec![
-            ViewerMatcher::AssetBundle(AssetBundleKind::parse("character").expect("bundle")),
-            ViewerMatcher::Extension(FileExtension::parse("json").expect("ext")),
+            ViewerMatcher::Kind(aethereal_ichor_asset::CharacterManifest::KEY),
+            ViewerMatcher::Extension(FileExtension::parse("bin").expect("ext")),
         ]
     );
-    assert_eq!(target.selected, ViewerKind::Builtin(BuiltinViewer::Text));
+    assert_eq!(target.selected, ViewerKind::Builtin(BuiltinViewer::Hex));
     assert!(target.fault_notice.is_some(), "refused PinScreen must surface a calm fault notice");
     assert_eq!(snap_fallback.viewer.active_slot, None);
 
@@ -938,9 +937,18 @@ fn viewer_bridge_probes_active_viewer_sanitizes_context_and_falls_back_on_deadli
     let stage1 = StageId::Project(p1);
     let head_ref = HeadRef::Project(p1);
     let mut batch = Batch::new();
-    let asset_json_ref = batch.stage(&Blob(br#"{"kind":"character","name":"Wren"}"#.to_vec()))?;
+    let probe_manifest = aethereal_ichor_asset::AssetManifest {
+        id: aethereal_ichor_asset::AssetId(aethereal_data::Digest::of(b"wren-probe")),
+        name: Str::from_static("Wren"),
+        kind: aethereal_ichor_asset::AssetKind::Character,
+        tags: Vec::new(),
+        rig_family: aethereal_ichor_asset::RigBinding::Family(aethereal_ichor_asset::RigFamily::Humanoid),
+        slots: aethereal_ichor_asset::AssetSlots::default(),
+    };
+    let manifest_ref =
+        batch.stage(&Blob(aethereal_ichor_asset::encode_manifest(&probe_manifest).expect("encode manifest")))?;
     let mut wren_entries = BTreeMap::new();
-    wren_entries.insert(Name::parse("asset.json").expect("name"), Node::File(asset_json_ref));
+    wren_entries.insert(Name::parse(aethereal_ichor_asset::MANIFEST_FILE).expect("name"), Node::File(manifest_ref));
     let wren_tree_ref = batch.stage(&Tree::new(wren_entries))?;
     let mut root_entries = BTreeMap::new();
     root_entries.insert(Name::parse("wren").expect("name"), Node::Directory(wren_tree_ref));
@@ -1149,7 +1157,7 @@ fn viewer_bridge_loads_active_stages_from_journal_exposing_standalone_stages_and
         stages: vec![StageManifest {
             actor_kind: MockViewer::NAME,
             label: Str::from_static("Sculpt Viewer"),
-            input: StageInputKind::BlobKind(SampleSculptBlob::KEY),
+            input: StageInputKind::BlobKind(SampleSculptBlob::NAME),
             supports_probe_pin: true,
             supports_playback: false,
         }],
@@ -1449,7 +1457,7 @@ fn viewer_bridge_publishes_deployed_stages_as_a_program_restarts_whatever_librar
 #[test]
 fn bundled_ichor_wasm_embeds_character_and_sculpt_stages_without_internal_helpers() {
     // Catches multi-stage `stages!(CharacterViewer, SculptViewer; helpers: ...)` failing to emit both file-backed
-    // stages in `bloomery.stages`, drifting from `SculptContents::KEY` / `AssetBundle("character")`, or leaking
+    // stages in `bloomery.stages`, drifting from `SculptContents::NAME` / `CharacterManifest::NAME`, or leaking
     // internal helper actors (`Stage`, `Performer`, `Baker`, `BakeWorker`) into the stage manifest (ADR-0009 Phase 3).
     use aethereal_bloomery_ichor::{CharacterViewer, SculptViewer};
     use aethereal_bloomery_stage::{StageInputKind, read_stage_manifest};
@@ -1480,16 +1488,13 @@ fn bundled_ichor_wasm_embeds_character_and_sculpt_stages_without_internal_helper
 
     assert_eq!(manifest.stages[0].actor_kind, CharacterViewer::NAME);
     assert_eq!(manifest.stages[0].label.as_str(), "Character");
-    assert_eq!(
-        manifest.stages[0].input,
-        StageInputKind::AssetBundle(AssetBundleKind::parse("character").expect("character bundle kind")),
-    );
+    assert_eq!(manifest.stages[0].input, StageInputKind::BlobKind(aethereal_ichor_asset::CharacterManifest::NAME));
     assert!(manifest.stages[0].supports_probe_pin);
     assert!(!manifest.stages[0].supports_playback, "CharacterViewer omits StagePlayback in aethereal.declared");
 
     assert_eq!(manifest.stages[1].actor_kind, SculptViewer::NAME);
     assert_eq!(manifest.stages[1].label.as_str(), "Sculpt");
-    assert_eq!(manifest.stages[1].input, StageInputKind::BlobKind(<SculptContents as Kind>::KEY));
+    assert_eq!(manifest.stages[1].input, StageInputKind::BlobKind(<SculptContents as Kind>::NAME));
     assert!(manifest.stages[1].supports_probe_pin);
     assert!(!manifest.stages[1].supports_playback, "SculptViewer omits StagePlayback in aethereal.declared");
 }
@@ -1520,7 +1525,7 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
 
     let ichor_wasm = aethereal_bloomery_ichor::wasm().to_vec();
 
-    // Seed ACTIVE_STAGES with the Ichor bundle AND a project branch containing `wren/ichor.asset.json`,
+    // Seed ACTIVE_STAGES with the Ichor bundle AND a project branch containing `wren/ichor.asset.bin`,
     // `head.sculpt`, and a second character whose descriptor is at the root.
     let mut batch = Batch::new();
     let ichor_ref = batch.stage(&Blob(ichor_wasm))?;
@@ -1536,19 +1541,18 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
         name: Str::from_static("Wren"),
         kind: aethereal_ichor_asset::AssetKind::Character,
         tags: Vec::new(),
-        rig_family: Some(aethereal_ichor_asset::RigFamily::Humanoid),
+        rig_family: aethereal_ichor_asset::RigBinding::Family(aethereal_ichor_asset::RigFamily::Humanoid),
         slots: aethereal_ichor_asset::AssetSlots::default(),
     };
-    let asset_json =
-        aethereal_ichor_asset::encode_manifest_json(&manifest).expect("encode AssetManifest JSON").as_bytes().to_vec();
-    let asset_json_ref = batch.stage(&Blob(asset_json))?;
+    let asset_bin = aethereal_ichor_asset::encode_manifest(&manifest).expect("encode binary manifest");
+    let asset_json_ref = batch.stage(&Blob(asset_bin))?;
     let root_manifest = aethereal_ichor_asset::AssetManifest {
         id: aethereal_ichor_asset::AssetId(aethereal_data::Digest::of(b"sparrow")),
         name: Str::from_static("Sparrow"),
         ..manifest
     };
-    let root_json = aethereal_ichor_asset::encode_manifest_json(&root_manifest).expect("encode root manifest");
-    let root_json_ref = batch.stage(&Blob(root_json.as_bytes().to_vec()))?;
+    let root_bin = aethereal_ichor_asset::encode_manifest(&root_manifest).expect("encode root manifest");
+    let root_json_ref = batch.stage(&Blob(root_bin))?;
     let sculpt = Sculpt {
         bones: vec![Str::from_static("root")],
         expressions: vec![Str::from_static("smile")],
@@ -1612,7 +1616,7 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
             pane: PaneId::PRIMARY,
             stage: project,
             head: branch_head.clone(),
-            path: TreePath::parse("wren/ichor.asset.json").expect("wren path"),
+            path: TreePath::parse("wren/ichor.asset.bin").expect("wren path"),
         }),
     )?;
     run(&mut harness, 48);
@@ -1649,7 +1653,7 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
             pane: PaneId::PRIMARY,
             stage: project,
             head: branch_head.clone(),
-            path: TreePath::parse("ichor.asset.json").expect("root descriptor path"),
+            path: TreePath::parse("ichor.asset.bin").expect("root descriptor path"),
         }),
     )?;
     run(&mut harness, 48);
@@ -2201,11 +2205,10 @@ fn ichor_publish_auto_starts_baker_daemon_shared_by_viewers_and_reconnects_on_re
         name: Str::from_static("Wren"),
         kind: aethereal_ichor_asset::AssetKind::Character,
         tags: Vec::new(),
-        rig_family: Some(aethereal_ichor_asset::RigFamily::Humanoid),
+        rig_family: aethereal_ichor_asset::RigBinding::Family(aethereal_ichor_asset::RigFamily::Humanoid),
         slots: aethereal_ichor_asset::AssetSlots::default(),
     };
-    let asset_json =
-        aethereal_ichor_asset::encode_manifest_json(&manifest).expect("encode AssetManifest JSON").as_bytes().to_vec();
+    let asset_json = aethereal_ichor_asset::encode_manifest(&manifest).expect("encode binary manifest");
     let asset_json_ref = batch.stage(&Blob(asset_json))?;
     let sculpt = Sculpt {
         bones: vec![Str::from_static("root")],
@@ -2249,7 +2252,7 @@ fn ichor_publish_auto_starts_baker_daemon_shared_by_viewers_and_reconnects_on_re
             pane: PaneId::PRIMARY,
             stage: project,
             head: branch_head.clone(),
-            path: TreePath::parse("wren/ichor.asset.json").expect("wren path"),
+            path: TreePath::parse("wren/ichor.asset.bin").expect("wren path"),
         }),
     )?;
     run(&mut harness, 48);

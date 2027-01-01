@@ -206,13 +206,7 @@ impl MemAssetSource {
 
 impl AssetSource for MemAssetSource {
     fn read(&self, file_name: &str) -> Result<Option<Vec<u8>>, AssetError> {
-        if let Some(bytes) = self.files.get(file_name) {
-            return Ok(Some(bytes.clone()));
-        }
-        if file_name == aethereal_ichor_asset::MANIFEST_FILE {
-            return Ok(self.files.get("asset.json").cloned());
-        }
-        Ok(None)
+        Ok(self.files.get(file_name).cloned())
     }
 }
 

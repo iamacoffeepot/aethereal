@@ -8,12 +8,16 @@
 
 use crate::colony::{InboxStageActor, LoadInbox, LoadPatch, PatchStageActor};
 use crate::{
-    PlaybackStage, PublishStageState, StageAction, StageActor, StageControl, StageManifest, StagePlayback, StageRect,
+    PlaybackStage, PublishStageState, StageAction, StageActor, StageControl, StageInputKind, StageManifest,
+    StagePlayback, StageRect,
 };
 use aethereal_actor::{Bytes, ProtocolRef, protocol};
 use aethereal_bloomery_journal::{HeadRef, ProjectId, StageId};
 use aethereal_bloomery_tree::TreePath;
-use aethereal_data::{ActorPath, Bound, FilePath, KeyName, KindKey, KindName, Plain, Str};
+use aethereal_data::{
+    ActorPath, Bound, Budget, Envelope, FilePath, KIND_PREFIX_BYTES, KeyName, Kind, KindId, KindKey, KindName, Plain,
+    SchemaNode, SchemaNodes, Str, from_bytes, peek_envelope_kind, peek_kind, split_envelope,
+};
 use aethereal_files::Mount;
 use aethereal_math::Vec2;
 use aethereal_ui::PinName;
@@ -21,9 +25,6 @@ use core::fmt;
 
 /// Maximum byte length of a validated [`FileExtension`].
 pub const MAX_FILE_EXTENSION_BYTES: usize = 32;
-
-/// Maximum byte length of a validated [`AssetBundleKind`].
-pub const MAX_ASSET_BUNDLE_KIND_BYTES: usize = 64;
 
 /// Maximum byte size accepted for one per-file studio-local viewer state blob (16 KiB).
 pub const MAX_VIEWER_STATE_BYTES: usize = 16_384;
@@ -106,43 +107,100 @@ impl fmt::Display for FileExtension {
     }
 }
 
-/// Validated lowercase identifier matching the `"kind"` (or `"asset_kind"`) field in an `asset.json` bundle directory
-/// (for example `"character"`, `"scene"`, `"audio-patch"`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
-#[kind(name = "bloomery.viewer.asset_bundle_kind")]
-pub struct AssetBundleKind(Str);
+/// Budget in bytes when decoding an embedded [`Envelope`] schema to extract its root type name for UI badges.
+const ENVELOPE_SCHEMA_PEEK_BUDGET_BYTES: usize = 64 * 1024;
 
-impl AssetBundleKind {
-    /// Parses and validates an `asset.json` bundle kind identifier: 1..=64 ASCII bytes, starting with an alphanumeric
-    /// character and containing only ASCII alphanumeric characters, `'-'`, or `'_'`, normalized to lowercase.
+/// Right-side binary kind badge surfaced in Desk's Files tree and File Stage header for framed / `Envelope` files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer.binary_kind_badge")]
+pub enum BinaryKindBadge {
+    /// Plain text or non-framed binary file with no recognized Aethereal kind header.
+    #[default]
+    None,
+    /// Qualified Aethereal [`KindName`] (for example `ichor.asset.character_manifest`, `ichor.sdf.form`).
+    Named(KindName),
+    /// Root type name decoded directly from an [`Envelope`]'s embedded schema when its [`KindName`] is not registered.
+    SchemaType(Str),
+}
+
+impl BinaryKindBadge {
+    /// Returns whether this badge carries a displayable binary kind label.
     #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        let bytes = trimmed.as_bytes();
-        if bytes.is_empty() || bytes.len() > MAX_ASSET_BUNDLE_KIND_BYTES {
-            return None;
-        }
-        if !bytes[0].is_ascii_alphanumeric() {
-            return None;
-        }
-        if !bytes.iter().all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_')) {
-            return None;
-        }
-        let lowered = trimmed.to_ascii_lowercase();
-        Some(Self(Str::copy_str(&lowered)))
+    pub const fn is_present(&self) -> bool {
+        !matches!(self, Self::None)
     }
 
-    /// Returns the normalized lowercase bundle kind identifier.
+    /// Returns the badge text when present.
     #[must_use]
-    pub fn as_str(&self) -> &str {
-        self.0.as_str()
+    pub fn label(&self) -> Option<&str> {
+        match self {
+            Self::None => None,
+            Self::Named(kind) => Some(kind.as_str()),
+            Self::SchemaType(name) => Some(name.as_str()),
+        }
     }
 }
 
-impl fmt::Display for AssetBundleKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+/// Peeks the [`KindKey`] of a bare 16-byte framed blob, a `.sculpt` file, or an [`Envelope`]-wrapped blob (ADR-0063),
+/// including when `bytes` is a bounded prefix shorter than the full file.
+#[must_use]
+pub fn peek_blob_kind_key(bytes: &[u8]) -> Option<KindKey> {
+    if bytes.len() < KIND_PREFIX_BYTES {
+        return None;
     }
+    let head = peek_kind(&bytes[..KIND_PREFIX_BYTES]).ok()?;
+    if head.key != Envelope::KEY {
+        return Some(head.key);
+    }
+    if head.id != KindId::of::<Envelope>() {
+        return None;
+    }
+    if let Ok(inner) = peek_envelope_kind(bytes) {
+        return Some(inner.key);
+    }
+    let body = bytes.get(KIND_PREFIX_BYTES..)?;
+    let schema_length = u32::from_le_bytes(body.get(..4)?.try_into().ok()?) as usize;
+    let inner_start = 4_usize.checked_add(schema_length)?.checked_add(4)?;
+    let inner_head = body.get(inner_start..inner_start.checked_add(KIND_PREFIX_BYTES)?)?;
+
+    peek_kind(inner_head).ok().map(|inner| inner.key)
+}
+
+/// Decodes the root struct or enum name embedded in an [`Envelope`]'s schema bytes, when `bytes` is a valid envelope.
+#[must_use]
+pub fn peek_envelope_schema_type(bytes: &[u8]) -> Option<Str> {
+    let parts = split_envelope(bytes).ok()?;
+    let mut budget = Budget::new(ENVELOPE_SCHEMA_PEEK_BUDGET_BYTES);
+    let nodes = from_bytes::<SchemaNodes>(parts.schema, &mut budget).ok()?;
+    match nodes.root() {
+        SchemaNode::Struct { name, .. } | SchemaNode::Enum { name, .. } if !name.is_empty() => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// Resolves the [`BinaryKindBadge`] for `bytes` against deployed stage inputs, known registered [`KindName`]s, and any
+/// embedded [`Envelope`] schema root type name.
+#[must_use]
+pub fn resolve_binary_kind_badge(bytes: &[u8], stages: &[StageManifest], known_kinds: &[KindName]) -> BinaryKindBadge {
+    let Some(kind_key) = peek_blob_kind_key(bytes) else {
+        return BinaryKindBadge::None;
+    };
+    for stage in stages {
+        if let StageInputKind::BlobKind(name) = &stage.input {
+            if KindKey::name(name) == kind_key {
+                return BinaryKindBadge::Named(name.clone());
+            }
+        }
+    }
+    for name in known_kinds {
+        if KindKey::name(name) == kind_key {
+            return BinaryKindBadge::Named(name.clone());
+        }
+    }
+    if let Some(schema_type) = peek_envelope_schema_type(bytes) {
+        return BinaryKindBadge::SchemaType(schema_type);
+    }
+    BinaryKindBadge::None
 }
 
 /// Typed center-pane identifier so warm viewer slots stay split-pane ready without protocol changes.
@@ -294,23 +352,19 @@ impl ViewerKind {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
 #[kind(name = "bloomery.viewer.matcher")]
 pub enum ViewerMatcher {
-    /// Any 16-byte framed typed blob whose header [`KindKey`] matches (ADR-0063).
+    /// Any ADR-0063 framed or `Envelope`-wrapped typed blob whose header [`KindKey`] matches.
     Kind(KindKey),
-    /// A bundle whose `ichor.asset.json` or `asset.json` names this [`AssetBundleKind`], opened by that file or by its
-    /// directory.
-    AssetBundle(AssetBundleKind),
     /// Fallback match on normalized lowercase file extension without leading dot.
     Extension(FileExtension),
 }
 
 impl ViewerMatcher {
-    /// Specificity tier used when multiple matchers describe one target (`Kind` < `AssetBundle` < `Extension`).
+    /// Specificity tier used when multiple matchers describe one target (`Kind` < `Extension`).
     #[must_use]
     pub const fn specificity_rank(&self) -> u8 {
         match self {
             Self::Kind(_) => 0,
-            Self::AssetBundle(_) => 1,
-            Self::Extension(_) => 2,
+            Self::Extension(_) => 1,
         }
     }
 }
@@ -597,6 +651,9 @@ pub struct StageViewerSnapshot {
     /// Active foreground standalone Stage tab in the primary pane, if any.
     pub active_stage_tab: Option<StageTabId>,
     pub registered: Vec<ViewerSpec>,
+    /// Human-readable [`KindName`] catalog synced from host `ViewerBridge` so Desk displays kind badges and matcher
+    /// labels without coupling to domain crates.
+    pub known_kinds: Vec<KindName>,
     pub defaults: Vec<ViewerDefaultEntry>,
     pub active_slot: Option<ViewerActiveSlot>,
     pub active_target: Option<ResolvedFileViewer>,
@@ -769,18 +826,50 @@ mod tests {
     }
 
     #[test]
-    fn asset_bundle_kind_parse_validates_and_normalizes() {
-        // Catches whitespace, invalid leading punctuation, or path separators in `asset.json` bundle kinds.
-        assert_eq!(AssetBundleKind::parse("Character").as_ref().map(AssetBundleKind::as_str), Some("character"));
+    fn resolve_binary_kind_badge_identifies_stage_known_and_envelope_schema_kinds() {
+        // Catches binary kind badge resolution missing deployed stage inputs, known KindName catalogs, or embedded
+        // Envelope schema names, or misidentifying plain UTF-8 text as a binary kind.
+        use aethereal_data::{to_envelope_bytes, to_framed_bytes};
+
+        #[derive(Debug, Plain)]
+        #[kind(name = "bloomery.test.stage_kind")]
+        struct StageInputBlob {
+            id: u32,
+        }
+
+        #[derive(Debug, Plain)]
+        #[kind(name = "bloomery.test.unknown_envelope")]
+        struct UnregisteredEnvelopeBlob {
+            value: u32,
+        }
+
+        let stages = vec![StageManifest {
+            actor_kind: KindName::new("bloomery.test.viewer"),
+            label: Str::from_static("Test Viewer"),
+            input: StageInputKind::BlobKind(StageInputBlob::NAME),
+            supports_probe_pin: false,
+            supports_playback: false,
+        }];
+        let known = vec![KindName::new("ichor.asset.character_manifest")];
+
+        let framed = to_framed_bytes(&StageInputBlob { id: 7 }).expect("frame");
+        assert_eq!(resolve_binary_kind_badge(&framed, &stages, &known), BinaryKindBadge::Named(StageInputBlob::NAME),);
+
+        let envelope = to_envelope_bytes(&UnregisteredEnvelopeBlob { value: 9 }).expect("envelope");
         assert_eq!(
-            AssetBundleKind::parse("  audio-patch_v2 ").as_ref().map(AssetBundleKind::as_str),
-            Some("audio-patch_v2")
+            resolve_binary_kind_badge(&envelope, &stages, &known),
+            BinaryKindBadge::SchemaType(Str::from_static("UnregisteredEnvelopeBlob")),
         );
-        assert_eq!(AssetBundleKind::parse(""), None);
-        assert_eq!(AssetBundleKind::parse("-character"), None);
-        assert_eq!(AssetBundleKind::parse("a/b"), None);
-        assert_eq!(AssetBundleKind::parse("a.b"), None);
-        assert_eq!(AssetBundleKind::parse(&"x".repeat(MAX_ASSET_BUNDLE_KIND_BYTES + 1)), None);
+
+        assert_eq!(
+            resolve_binary_kind_badge(
+                b"plain utf8 text file contents
+",
+                &stages,
+                &known
+            ),
+            BinaryKindBadge::None
+        );
     }
 
     #[test]

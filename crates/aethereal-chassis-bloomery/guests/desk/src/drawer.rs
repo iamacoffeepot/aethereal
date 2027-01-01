@@ -13,11 +13,13 @@ use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::syntax;
 use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, SteeringCadence, WorkerPhase};
+use aethereal_bloomery_stage::{
+    BinaryKindBadge, MergeStatus, QueuedPatch, StageInputKind, StageManifest, SteeringCadence, WorkerPhase,
+};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_tree::programs::{SearchTreeOutput, TextMatcher};
 use aethereal_bloomery_views::LinkStatus;
-use aethereal_data::{Str, text};
+use aethereal_data::{Digest, KindKey, KindName, Str, text};
 use aethereal_lattice::controls::{SegmentItem, SegmentItems};
 use aethereal_render::text::Colour;
 
@@ -45,6 +47,33 @@ struct TreeRowTarget {
     blob: Option<Ref<Blob>>,
 }
 
+/// Peeked 64-bit [`KindKey`] cached for one binary file blob in [`FileTreeCache`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PeekedKindKey {
+    #[default]
+    None,
+    Key(KindKey),
+}
+
+/// Peeked embedded [`Envelope`](aethereal_data::Envelope) root schema type name cached for one binary file blob.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PeekedSchemaType {
+    #[default]
+    None,
+    Name(Str),
+}
+
+/// Binary kind inspection state cached per content-addressed blob [`Digest`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum BlobKindProbe {
+    #[default]
+    Pending,
+    Inspected {
+        kind_key: PeekedKindKey,
+        schema_type: PeekedSchemaType,
+    },
+}
+
 /// Cached collapsible directory tree and visible row projection for the active Files branch.
 #[derive(Debug, Default)]
 pub struct FileTreeCache {
@@ -53,6 +82,7 @@ pub struct FileTreeCache {
     expanded_dirs: Vec<Str>,
     user_toggled: bool,
     visible_rows: Vec<TreeRowTarget>,
+    blob_probes: BTreeMap<Digest, BlobKindProbe>,
 }
 
 impl FileTreeCache {
@@ -72,6 +102,59 @@ impl FileTreeCache {
         self.expanded_dirs.clear();
         self.user_toggled = false;
         self.visible_rows.clear();
+    }
+
+    /// Returns whether `digest` already has a pending or completed binary kind probe.
+    #[must_use]
+    pub fn has_blob_probe(&self, digest: Digest) -> bool {
+        self.blob_probes.contains_key(&digest)
+    }
+
+    /// Total number of cached blob probes.
+    #[must_use]
+    pub fn blob_probe_count(&self) -> usize {
+        self.blob_probes.len()
+    }
+
+    /// Marks `digest` as having an in-flight binary kind probe.
+    pub fn mark_blob_probe_pending(&mut self, digest: Digest) {
+        self.blob_probes.entry(digest).or_insert(BlobKindProbe::Pending);
+    }
+
+    /// Records the peeked binary kind key and optional embedded schema root type for `digest`.
+    pub fn record_blob_probe(&mut self, digest: Digest, kind_key: PeekedKindKey, schema_type: PeekedSchemaType) {
+        self.blob_probes.insert(digest, BlobKindProbe::Inspected { kind_key, schema_type });
+    }
+
+    /// Resolves the [`BinaryKindBadge`] for `digest` against the latest deployed stages and known kind catalog.
+    #[must_use]
+    pub fn resolve_blob_badge(
+        &self,
+        digest: Digest,
+        stages: &[StageManifest],
+        known_kinds: &[KindName],
+    ) -> BinaryKindBadge {
+        let Some(BlobKindProbe::Inspected { kind_key, schema_type }) = self.blob_probes.get(&digest) else {
+            return BinaryKindBadge::None;
+        };
+        if let PeekedKindKey::Key(key) = kind_key {
+            for stage in stages {
+                if let StageInputKind::BlobKind(name) = &stage.input {
+                    if KindKey::name(name) == *key {
+                        return BinaryKindBadge::Named(name.clone());
+                    }
+                }
+            }
+            for name in known_kinds {
+                if KindKey::name(name) == *key {
+                    return BinaryKindBadge::Named(name.clone());
+                }
+            }
+        }
+        if let PeekedSchemaType::Name(name) = schema_type {
+            return BinaryKindBadge::SchemaType(name.clone());
+        }
+        BinaryKindBadge::None
     }
 
     /// Whether the cached tree belongs to `root`.
@@ -402,7 +485,12 @@ impl Desk {
     /// Recomputes cached Files-tab syntax-highlighted lines and Markdown blocks whenever the open file or theme changes.
     pub fn refresh_file_view_cache(&mut self) {
         let active_line = self.active_open_file_tab().and_then(|tab| tab.active_line).map(u64::from);
-        let lang = self.file_open.as_deref().map_or(syntax::Language::Plain, syntax::Language::from_path);
+        let rendered_as_json = self.active_open_file_tab().is_some_and(|tab| tab.rendered_as_json);
+        let lang = if rendered_as_json {
+            syntax::Language::Json
+        } else {
+            self.file_open.as_deref().map_or(syntax::Language::Plain, syntax::Language::from_path)
+        };
         let gutter_width = self.file_open_lines.len().max(1).to_string().len().max(3);
         self.drawer_cache.file_line_items = self
             .file_open_lines
@@ -901,6 +989,15 @@ impl Desk {
 
                 for (idx, (_, full_path, blob)) in candidates.into_iter().enumerate() {
                     let active = open_path.as_deref() == Some(full_path.as_str());
+                    let kind_badge = blob.map_or(BinaryKindBadge::None, |blob_ref| {
+                        self.drawer_cache.file_tree.resolve_blob_badge(
+                            blob_ref.digest(),
+                            &self.stage_hub.viewer.stages,
+                            &self.stage_hub.viewer.known_kinds,
+                        )
+                    });
+                    let kind_badge_label = kind_badge.label().map_or_else(Str::empty, Str::copy_str);
+                    let show_kind_badge = kind_badge.is_present();
                     let row = FileTreeRow {
                         index: idx as u64,
                         label: format_search_file_path(full_path.as_str()),
@@ -911,6 +1008,9 @@ impl Desk {
                         active,
                         icon: self.mark_entry_icon(full_path.as_str(), false),
                         icon_colour: self.entry_icon_colour(full_path.as_str(), false),
+                        kind_badge,
+                        kind_badge_label,
+                        show_kind_badge,
                     };
                     out.push(TreeRowTarget { row, full_path, tree: None, blob });
                 }
@@ -954,6 +1054,30 @@ impl Desk {
             };
             let is_expanded = entry.is_dir && expanded.iter().any(|item| item.as_str() == full_path.as_str());
             let active = open_path == Some(full_path.as_str());
+            let kind_badge = if entry.is_dir {
+                dirs.get(full_path.as_str())
+                    .and_then(|children| {
+                        children.iter().find(|child| !child.is_dir && child.name.as_str() == "ichor.asset.bin")
+                    })
+                    .and_then(|manifest| manifest.blob)
+                    .map_or(BinaryKindBadge::None, |blob_ref| {
+                        self.drawer_cache.file_tree.resolve_blob_badge(
+                            blob_ref.digest(),
+                            &self.stage_hub.viewer.stages,
+                            &self.stage_hub.viewer.known_kinds,
+                        )
+                    })
+            } else {
+                entry.blob.map_or(BinaryKindBadge::None, |blob_ref| {
+                    self.drawer_cache.file_tree.resolve_blob_badge(
+                        blob_ref.digest(),
+                        &self.stage_hub.viewer.stages,
+                        &self.stage_hub.viewer.known_kinds,
+                    )
+                })
+            };
+            let kind_badge_label = kind_badge.label().map_or_else(Str::empty, Str::copy_str);
+            let show_kind_badge = kind_badge.is_present();
             let idx = out.len() as u64;
             let row = FileTreeRow {
                 index: idx,
@@ -965,6 +1089,9 @@ impl Desk {
                 active,
                 icon: self.mark_entry_icon(full_path.as_str(), entry.is_dir),
                 icon_colour: self.entry_icon_colour(full_path.as_str(), entry.is_dir),
+                kind_badge,
+                kind_badge_label,
+                show_kind_badge,
             };
             out.push(TreeRowTarget { row, full_path: full_path.clone(), tree: entry.tree, blob: entry.blob });
             if is_expanded {

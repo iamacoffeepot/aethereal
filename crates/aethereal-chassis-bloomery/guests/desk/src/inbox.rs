@@ -437,7 +437,7 @@ impl Desk {
             .viewer
             .stages
             .iter()
-            .any(|stage| stage.input == StageInputKind::BlobKind(<HumanInbox as Kind>::KEY));
+            .any(|stage| stage.input == StageInputKind::BlobKind(<HumanInbox as Kind>::NAME));
         if has_deployed_inbox {
             self.close_popovers();
             let project = self.active_stage_id();

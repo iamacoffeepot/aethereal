@@ -1,9 +1,10 @@
-//! The file a slot is kept in: a self-describing [`aethereal_data::Envelope`] carrying its flat schema beside its
-//! framed bytes (ADR-0063).
+//! The file a slot or manifest is kept in: a self-describing [`aethereal_data::Envelope`] carrying its flat schema
+//! beside its framed bytes (ADR-0063).
 
 use crate::AssetError;
 use aethereal_data::{
-    Bare, Budget, Json, Kind, Migrate, Plain, envelope_to_json, from_envelope_bytes, to_envelope_bytes,
+    Bare, Budget, Json, Kind, Migrate, Plain, envelope_to_json, envelope_to_pretty_json, from_envelope_bytes,
+    to_envelope_bytes,
 };
 use aethereal_ichor_render::Material;
 use alloc::vec::Vec;
@@ -39,8 +40,8 @@ pub fn decode_slot<T: Plain + Kind + Migrate<Bare>>(bytes: &[u8], max_bytes: usi
     Ok(from_envelope_bytes(bytes, &mut Budget::new(max_bytes))?)
 }
 
-/// Renders any slot's envelope bytes to [`Json`] from its embedded schema alone, without requiring the inner Rust type
-/// (ADR-0007, ADR-0063).
+/// Renders any slot's envelope bytes to compact [`Json`] from its embedded schema alone, without requiring the inner
+/// Rust type (ADR-0007, ADR-0063).
 ///
 /// # Errors
 ///
@@ -49,11 +50,21 @@ pub fn slot_to_json(bytes: &[u8], max_bytes: usize) -> Result<Json, AssetError> 
     Ok(envelope_to_json(bytes, &mut Budget::new(max_bytes))?)
 }
 
+/// Renders any slot or manifest's envelope bytes to pretty-printed [`Json`] from its embedded schema alone, without
+/// requiring the inner Rust type (ADR-0007, ADR-0063).
+///
+/// # Errors
+///
+/// [`AssetError::Slot`] when the envelope is malformed or exceeds `max_bytes`.
+pub fn slot_to_json_pretty(bytes: &[u8], max_bytes: usize) -> Result<Json, AssetError> {
+    Ok(envelope_to_pretty_json(bytes, &mut Budget::new(max_bytes))?.json)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::samples::{character_manifest, form, materials, spec};
-    use crate::{AssetId, AssetKind, AssetManifest};
+    use crate::{AssetId, AssetKind, CharacterManifest, RigBinding, SlotFile, decode_manifest};
     use aethereal_data::{DecodeError, EnvelopeError, FrameError, KIND_PREFIX_BYTES, MigrateError, Str, text};
     use aethereal_ichor_render::{Canvas, Complexion, Face, Likeness, Mane, Medium};
     use aethereal_ichor_rig::{Intent, RigSpec};
@@ -97,7 +108,7 @@ mod tests {
     #[test]
     fn compatible_older_envelopes_migrate_across_ichor_asset_types() -> Result<(), AssetError> {
         // Catches schema evolution breaking persisted `Form`, `RigSpec`, `Likeness`, `Materials`, `Terrain`, `Intent`,
-        // or `AssetManifest` slots when optional/defaulted fields were absent or retired fields were present.
+        // or `CharacterManifest` envelopes when optional/defaulted fields were absent or retired fields were present.
         #[derive(Debug, Plain)]
         struct OlderSolid {
             node: NodeId,
@@ -229,32 +240,40 @@ mod tests {
 
         #[derive(Debug, Plain)]
         struct OlderSlots {
-            form: Option<Str>,
-            retired_preview: Option<Str>,
+            form: SlotFile,
+            retired_preview: SlotFile,
         }
 
         #[derive(Debug, Plain)]
-        #[kind(name = "ichor.asset.manifest")]
-        struct OlderManifest {
+        #[kind(name = "ichor.asset.character_manifest")]
+        struct OlderCharacterManifest {
             name: Str,
             id: AssetId,
-            kind: AssetKind,
             slots: OlderSlots,
+            retired_revision: u32,
         }
 
         let manifest = character_manifest();
-        let older_manifest = OlderManifest {
+        let older_manifest = OlderCharacterManifest {
             name: manifest.name.clone(),
             id: manifest.id,
-            kind: manifest.kind,
-            slots: OlderSlots { form: Some(text!("form.bin")), retired_preview: Some(text!("thumb.png")) },
+            slots: OlderSlots {
+                form: SlotFile::File(text!("form.bin")),
+                retired_preview: SlotFile::File(text!("thumb.png")),
+            },
+            retired_revision: 3,
         };
-        let migrated_manifest: AssetManifest = decode_slot(&encode_slot(&older_manifest)?, MOST_SLOT_BYTES)?;
-        assert_eq!(migrated_manifest.id, manifest.id);
-        assert_eq!(migrated_manifest.name, manifest.name);
-        assert_eq!(migrated_manifest.slots.form, Some(text!("form.bin")));
-        assert!(migrated_manifest.tags.is_empty());
-        assert_eq!(migrated_manifest.rig_family, None);
+        let older_bytes = encode_slot(&older_manifest)?;
+        let migrated_typed: CharacterManifest = decode_slot(&older_bytes, MOST_SLOT_BYTES)?;
+        assert_eq!(migrated_typed.id, manifest.id);
+        assert_eq!(migrated_typed.name, manifest.name);
+        assert_eq!(migrated_typed.slots.form, SlotFile::File(text!("form.bin")));
+        assert!(migrated_typed.tags.is_empty());
+        assert_eq!(migrated_typed.rig_family, RigBinding::Unrigged);
+
+        let migrated_unified = decode_manifest(&older_bytes)?;
+        assert_eq!(migrated_unified.kind, AssetKind::Character);
+        assert_eq!(migrated_unified.id, manifest.id);
 
         let inspected = slot_to_json(&encode_slot(&older_rig)?, MOST_SLOT_BYTES)?;
         assert!(inspected.as_str().contains(r#""retired_flag":true"#));

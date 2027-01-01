@@ -75,7 +75,7 @@ pub fn reactor(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// Arguments:
 /// - `label = "..."` (required): static display label embedded in `bloomery.stages`.
-/// - `input = Type` (optional, defaults to `()`): typed `Stage::Input` (`()`, any `Kind`, `AssetBundle<T>`, or `Extension<T>`).
+/// - `input = Type` (optional, defaults to `()`): typed `Stage::Input` (`()`, any `Kind`, or `Extension<T>`).
 /// - `probe_pin` (optional): sets `const SUPPORTS_PROBE_PIN: bool = true;`.
 /// - `helpers(HelperA, HelperB)` (optional): internal helper actors exported alongside this stage in `guest!(...)`
 ///   without appearing in `bloomery.stages`.

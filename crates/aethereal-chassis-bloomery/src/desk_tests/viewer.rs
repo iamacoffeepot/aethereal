@@ -22,13 +22,13 @@ use aethereal_bloomery_desk::{
     SettingsModalNode, SettingsTab, SettingsViewersPaneNode, StageLens, TitlebarNode,
 };
 use aethereal_bloomery_stage::{
-    AssetBundleKind, BuiltinViewer, FileExtension, HeadRef, PaneId, PinContext, ProbePinReply, ProjectId,
-    ResolvedFileViewer, StageBus, StageId, StageTabKind, StageViewerAction, StageViewerEvent, StageViewerProbeResult,
-    StageViewerSnapshot, StageViewerSync, SubscribeViewerBridge, ViewerCandidate, ViewerDefaultEntry,
-    ViewerDefaultScope, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec,
+    BuiltinViewer, FileExtension, HeadRef, PaneId, PinContext, ProbePinReply, ProjectId, ResolvedFileViewer, StageBus,
+    StageId, StageTabKind, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot,
+    StageViewerSync, SubscribeViewerBridge, ViewerCandidate, ViewerDefaultEntry, ViewerDefaultScope, ViewerKind,
+    ViewerMatcher, ViewerOrigin, ViewerSpec,
 };
 use aethereal_bloomery_tree::TreePath;
-use aethereal_data::{KindKey, KindName, Str};
+use aethereal_data::{Kind, KindKey, KindName, Str};
 use aethereal_math::Vec2;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{
@@ -127,7 +127,7 @@ fn sample_character_spec() -> ViewerSpec {
     ViewerSpec {
         actor_kind: KindName::new("ichor.viewer.character"),
         label: Str::from_static("Ichor Character"),
-        matchers: vec![ViewerMatcher::AssetBundle(AssetBundleKind::parse("character").expect("valid bundle kind"))],
+        matchers: vec![ViewerMatcher::Kind(aethereal_ichor_asset::CharacterManifest::KEY)],
         supports_probe_pin: true,
         supports_playback: false,
         origin: ViewerOrigin::Project(ProjectId::new(1)),
@@ -141,6 +141,7 @@ fn sample_viewer_snapshot(revision: u64, active_target: Option<ResolvedFileViewe
         open_stages: Vec::new(),
         active_stage_tab: None,
         registered: vec![sample_sculpt_spec(), sample_character_spec()],
+        known_kinds: aethereal_ichor_asset::KNOWN_KIND_NAMES.to_vec(),
         defaults: vec![
             ViewerDefaultEntry {
                 scope: ViewerDefaultScope::Project(ProjectId::new(1)),
@@ -149,7 +150,7 @@ fn sample_viewer_snapshot(revision: u64, active_target: Option<ResolvedFileViewe
             },
             ViewerDefaultEntry {
                 scope: ViewerDefaultScope::Studio,
-                matcher: ViewerMatcher::AssetBundle(AssetBundleKind::parse("character").expect("valid bundle kind")),
+                matcher: ViewerMatcher::Kind(aethereal_ichor_asset::CharacterManifest::KEY),
                 viewer: ViewerKind::Actor(KindName::new("ichor.viewer.character")),
             },
         ],
@@ -245,11 +246,13 @@ fn viewer_format_and_hex_dump_invariants() {
         "*.sculpt"
     );
     assert_eq!(
-        format_viewer_matcher(&ViewerMatcher::AssetBundle(
-            AssetBundleKind::parse("character").expect("valid bundle kind")
-        ))
+        aethereal_bloomery_desk::viewer::format_viewer_matcher_with_kinds(
+            &ViewerMatcher::Kind(aethereal_ichor_asset::CharacterManifest::KEY),
+            &[],
+            aethereal_ichor_asset::KNOWN_KIND_NAMES,
+        )
         .as_str(),
-        "Bundle: character"
+        "ichor.asset.character_manifest"
     );
     let kind_label = format_viewer_matcher(&ViewerMatcher::Kind(KindKey::name(&KindName::new("ichor.mesh.sculpt"))));
     assert!(kind_label.as_str().starts_with("Kind ("));

@@ -5,12 +5,12 @@
 use crate::Desk;
 use crate::styles::{
     agent_dropdown_label, agent_dropdown_panel, agent_dropdown_row, compact_glyph_slot, file_code_gutter,
-    file_code_line, file_code_text, file_hex_ascii, file_hex_bytes, file_hex_offset, file_markdown_card,
-    file_stage_fault_wrap, file_stage_header, file_stage_lines_scroll, file_stage_meta, file_stage_scroll,
-    file_stage_segment_bar, file_stage_shell, file_stage_title, file_stage_view_as_btn, file_stage_view_as_row,
-    file_stage_view_as_text, file_viewer_candidate_row, file_viewer_check_slot, hairline_text_btn,
-    hairline_text_btn_label, horizontal_rim, md_bubble_body, review_diff_pin_btn, review_diff_pin_text, segment_btn,
-    segment_btn_text, tone_pill, tone_pill_text, tool_chevron,
+    file_code_line, file_code_text, file_hex_ascii, file_hex_bytes, file_hex_offset, file_kind_badge_pill,
+    file_kind_badge_text, file_markdown_card, file_stage_fault_wrap, file_stage_header, file_stage_lines_scroll,
+    file_stage_meta, file_stage_scroll, file_stage_segment_bar, file_stage_shell, file_stage_title,
+    file_stage_view_as_btn, file_stage_view_as_row, file_stage_view_as_text, file_viewer_candidate_row,
+    file_viewer_check_slot, hairline_text_btn, hairline_text_btn_label, horizontal_rim, md_bubble_body,
+    review_diff_pin_btn, review_diff_pin_text, segment_btn, segment_btn_text, tone_pill, tone_pill_text, tool_chevron,
 };
 use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_data::Str;
@@ -41,6 +41,15 @@ aethereal_ui::subview! { FileStage for Desk, ui,
                 name: file_stage_readonly_badge,
                 style: tone_pill(self.theme, SabiTone::Muted),
                 Text { style: tone_pill_text(self.theme, SabiTone::Muted), "Read-only" }
+            }
+            Column {
+                name: file_stage_kind_badge,
+                show: self.show_active_file_binary_kind(),
+                style: file_kind_badge_pill(self.theme) {
+                    max_width: Length::Pixels(280.0),
+                    shrink: 0.0,
+                },
+                Text { style: file_kind_badge_text(self.theme), "{self.active_file_binary_kind_label()}" }
             }
             Text { show: self.show_file_stage_meta(), style: file_stage_meta(self.theme), "{self.file_stage_meta_label()}" }
             Popup { ..,

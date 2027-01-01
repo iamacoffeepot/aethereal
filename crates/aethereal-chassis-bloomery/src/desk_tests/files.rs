@@ -25,14 +25,14 @@ use aethereal_bloomery_journal::{
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{QueryView, Reactors, View as _, ViewQueried};
 use aethereal_bloomery_stage::{
-    AssetBundleKind, BuiltinViewer, PaneId, ProjectId, ResolvedFileViewer, StageBus, StageId, StageViewerSnapshot,
+    BinaryKindBadge, BuiltinViewer, PaneId, ProjectId, ResolvedFileViewer, StageBus, StageId, StageViewerSnapshot,
     StageViewerSync, ViewerCandidate, ViewerKind, ViewerMatcher,
 };
 use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput};
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
 use aethereal_bloomery_views::{BranchQuery, BranchSnapshot, BranchView};
 use aethereal_chassis_headless::guest::Runtime;
-use aethereal_data::{Budget, KindName, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Budget, Kind, KindName, Str, from_bytes, text, to_bytes};
 use aethereal_library::Library;
 use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
@@ -207,13 +207,23 @@ fn commit_branch_files(
     branch: &str,
     files: &[(&str, &str)],
 ) -> Result<Ref<Tree>, Unheard> {
+    let owned: Vec<(&str, Vec<u8>)> =
+        files.iter().map(|(path, content)| (*path, content.as_bytes().to_vec())).collect();
+    commit_branch_bytes(harness, branch, &owned)
+}
+
+fn commit_branch_bytes(
+    harness: &mut Harness<Bench>,
+    branch: &str,
+    files: &[(&str, Vec<u8>)],
+) -> Result<Ref<Tree>, Unheard> {
     let mut root_map: BTreeMap<String, BuildDir> = BTreeMap::new();
     for (path, content) in files {
         let parts: Vec<&str> = path.split('/').collect();
         let mut cursor = &mut root_map;
         for (idx, seg) in parts.iter().enumerate() {
             if idx + 1 == parts.len() {
-                cursor.insert(String::from(*seg), BuildDir::File(content.as_bytes().to_vec()));
+                cursor.insert(String::from(*seg), BuildDir::File(content.clone()));
             } else {
                 let entry = cursor.entry(String::from(*seg)).or_insert_with(|| BuildDir::Dir(BTreeMap::new()));
                 let BuildDir::Dir(sub) = entry else {
@@ -658,12 +668,17 @@ fn resolved_character(path: &str) -> StageViewerSnapshot {
         head: HeadRef::Project(ProjectId::new(1)),
         path: TreePath::parse(path).expect("descriptor path"),
         selected,
-        detected_matchers: vec![ViewerMatcher::AssetBundle(AssetBundleKind::parse("character").expect("bundle kind"))],
+        detected_matchers: vec![ViewerMatcher::Kind(aethereal_ichor_asset::CharacterManifest::KEY)],
         candidates: [character].into_iter().chain(builtins).collect(),
         fault_notice: None,
     };
 
-    StageViewerSnapshot { revision: 1, active_target: Some(target), ..Default::default() }
+    StageViewerSnapshot {
+        revision: 2,
+        known_kinds: aethereal_ichor_asset::KNOWN_KIND_NAMES.to_vec(),
+        active_target: Some(target),
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -689,18 +704,44 @@ pin_name = "pong"
 actor_kind = "bloomery.pong"
 layer = "board"
 "#;
-    let _ = commit_branch_files(
+    let wren_manifest = aethereal_ichor_asset::AssetManifest {
+        id: aethereal_ichor_asset::AssetId(aethereal_data::Digest::of(b"wren")),
+        name: Str::from_static("Wren"),
+        kind: aethereal_ichor_asset::AssetKind::Character,
+        tags: Vec::new(),
+        rig_family: aethereal_ichor_asset::RigBinding::Family(aethereal_ichor_asset::RigFamily::Humanoid),
+        slots: aethereal_ichor_asset::AssetSlots {
+            materials: aethereal_ichor_asset::SlotFile::File(Str::from_static("materials.bin")),
+            ..aethereal_ichor_asset::AssetSlots::default()
+        },
+    };
+    let manifest_bytes = aethereal_ichor_asset::encode_manifest(&wren_manifest).expect("encode binary manifest");
+    let materials_bytes =
+        aethereal_ichor_asset::encode_slot(&aethereal_ichor_asset::Materials(Vec::new())).expect("encode materials");
+    let _ = commit_branch_bytes(
         &mut harness,
         "project/1",
         &[
-            ("guests/pong/bloom.toml", pong_toml),
-            ("guests/pong/src/lib.rs", "pub fn pong() {}\n"),
-            ("assets/wren/ichor.asset.json", r#"{"kind": "character", "name": "Wren"}"#),
-            ("assets/wren/body.sculpt", "SCULPT"),
-            ("README.md", "# Mono-repo\n"),
+            ("guests/pong/bloom.toml", pong_toml.as_bytes().to_vec()),
+            ("guests/pong/src/lib.rs", b"pub fn pong() {}\n".to_vec()),
+            ("assets/wren/ichor.asset.bin", manifest_bytes),
+            ("assets/wren/materials.bin", materials_bytes),
+            ("assets/wren/body.sculpt", b"SCULPT".to_vec()),
+            ("README.md", b"# Mono-repo\n".to_vec()),
         ],
     )?;
     wait_for_branch_heads(&mut harness, &["project/1"])?;
+    let bus = harness.root::<StageBus>();
+    harness.tell(
+        bus,
+        &StageViewerSync {
+            snapshot: StageViewerSnapshot {
+                revision: 1,
+                known_kinds: aethereal_ichor_asset::KNOWN_KIND_NAMES.to_vec(),
+                ..Default::default()
+            },
+        },
+    )?;
     run(&mut harness, 4);
 
     // Switch to Project 1 so the small tree auto-expands, then open the Files pane.
@@ -709,9 +750,34 @@ layer = "board"
     run(&mut harness, 4);
     click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
     harness.settle_blocking();
-    run(&mut harness, 6);
+    run(&mut harness, 10);
 
-    // 1. Strict 4-theme audit of the `Files` tree.
+    // Verify right-aligned binary kind badges surface on Envelope files and their bundle folder, and never on text.
+    let rows = harness.state(desk)?.file_tree_rows();
+    let manifest_row =
+        rows.iter().find(|row| !row.is_dir && row.label.as_str() == "ichor.asset.bin").expect("manifest row");
+    assert_eq!(
+        manifest_row.kind_badge,
+        BinaryKindBadge::Named(aethereal_ichor_asset::CharacterManifest::NAME),
+        "binary manifest row must show ichor.asset.character_manifest badge",
+    );
+    let materials_row =
+        rows.iter().find(|row| !row.is_dir && row.label.as_str() == "materials.bin").expect("materials row");
+    assert_eq!(
+        materials_row.kind_badge,
+        BinaryKindBadge::Named(aethereal_ichor_asset::Materials::NAME),
+        "binary slot row must show ichor.asset.materials badge",
+    );
+    let wren_row = rows.iter().find(|row| row.is_dir && row.label.as_str() == "wren").expect("wren dir row");
+    assert_eq!(
+        wren_row.kind_badge,
+        BinaryKindBadge::Named(aethereal_ichor_asset::CharacterManifest::NAME),
+        "bundle directory row must surface its child ichor.asset.bin manifest kind",
+    );
+    let readme_row = rows.iter().find(|row| !row.is_dir && row.label.as_str() == "README.md").expect("readme row");
+    assert_eq!(readme_row.kind_badge, BinaryKindBadge::None);
+
+    // 1. Strict 4-theme audit of the `Files` tree with binary kind badges rendered on the right.
     let themes = [
         ("Sumi", SettingsModalNode::ThemeSumiBtn),
         ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
@@ -726,7 +792,7 @@ layer = "board"
         click_desk_node(&mut harness, desk, DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn))?;
         run(&mut harness, 2);
         let report = inspect(&mut harness, desk)?;
-        assert_clean_audit(&report, &format!("Files tree with a bundle ({name})"));
+        assert_clean_audit(&report, &format!("Files tree with binary kind badges ({name})"));
     }
 
     // 2. Clicking `bloom.toml` opens it as a plain UTF-8 text tab.
@@ -749,19 +815,24 @@ layer = "board"
     }
     assert_eq!(harness.state(desk)?.open_file_tab_count(), 1);
 
-    // 4. Clicking its descriptor opens it as any file, and its tab takes up the viewer the host resolves for it.
-    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "ichor.asset.json")?;
+    // 4. Clicking `ichor.asset.bin` renders its schema-driven pretty JSON in Text view, shows its kind badge in
+    // FileStage header, and takes up the Character viewer once the host resolves it.
+    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "ichor.asset.bin")?;
     run(&mut harness, 6);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::File);
-    assert_eq!(harness.state(desk)?.file_open_path(), Some("assets/wren/ichor.asset.json"));
+    assert_eq!(harness.state(desk)?.file_open_path(), Some("assets/wren/ichor.asset.bin"));
     assert_eq!(harness.state(desk)?.open_file_tab_count(), 2);
+    assert_eq!(harness.state(desk)?.active_file_binary_kind_label().as_str(), "ichor.asset.character_manifest");
+    assert!(
+        harness.state(desk)?.file_line_items().iter().any(|line| line.text.as_str().contains("\"Wren\"")),
+        "binary Envelope manifest must render schema-driven pretty JSON in Desk's Text viewer",
+    );
 
-    let bus = harness.root::<StageBus>();
-    harness.tell(bus, &StageViewerSync { snapshot: resolved_character("assets/wren/ichor.asset.json") })?;
+    harness.tell(bus, &StageViewerSync { snapshot: resolved_character("assets/wren/ichor.asset.bin") })?;
     run(&mut harness, 4);
     assert!(harness.state(desk)?.is_actor_file_viewer_active());
     assert_eq!(harness.state(desk)?.file_viewer_button_label().as_str(), "Character");
-    assert_clean_audit(&inspect(&mut harness, desk)?, "Bundle descriptor in the character viewer");
+    assert_clean_audit(&inspect(&mut harness, desk)?, "Binary manifest in the character viewer");
 
     Ok(())
 }
