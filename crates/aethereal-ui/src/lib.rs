@@ -123,6 +123,7 @@ mod desk;
 mod drag;
 mod draw;
 mod edit;
+pub mod env;
 mod fonts;
 mod input;
 mod layout;
@@ -163,6 +164,15 @@ pub use drag::{
     Carried, DRAG_THRESHOLD, DragSource, DropAnswered, DropMethod, DropOutcome, DropTarget, Dropped, Drops, Payload,
     dropped,
 };
+pub use env::{
+    AgentDriveTelemetry, CaptureEnv, CloseEnv, DEFAULT_ENV_HEIGHT_PIXELS, DEFAULT_ENV_SCALE, DEFAULT_ENV_WIDTH_PIXELS,
+    DEFAULT_MAX_ENVS, DriveEnv, EnvActivity, EnvBranchId, EnvCaptureReply, EnvDriveReply, EnvId, EnvInfo,
+    EnvInspectReply, EnvList, EnvOverlayEntry, EnvOverlayReply, EnvPinSpec, EnvReply, EnvironmentsControl, InspectEnv,
+    ListEnvs, MAX_ENV_DIMENSION_PIXELS, ModuleOrigin, OpenEnv, PinEnvScreen, ResizeEnv, SeedMode, SetEnvActivity,
+    StageEnvOverlay, UnpinEnvScreen,
+};
+#[cfg(feature = "board")]
+pub use env::{EnvBoard, EnvBoardPin, EnvHost, EnvHostConfig, Environments, EnvironmentsConfig};
 pub use fonts::{Measuring, Unmeasured};
 pub use input::{
     Clip, DefaultWith, Erased, Event, First, Hears, Held, Input, Key, KeyCode, MAX_SHORTCUT_CODE_BYTES, Pointing,
@@ -226,7 +236,7 @@ pub mod prelude {
     pub use crate::widgets::{
         Bar, Button, Column, Enter, Fill, Flow, Grid, Image, Keeps, LightboxAction, LightboxFitMode, LightboxItem,
         LightboxState, Modal, Picture, PictureFit, Popup, Region, RopeText, Row, Scroll, Scrollbar, ScrubField,
-        Selectable, Slider, Stack, Svg, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip, Trigger,
+        Selectable, Slider, Stack, Svg, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip, Trigger, ViewportTexture,
     };
     pub use crate::{
         Alignment, AnimChannel, Border, CallArea, Called, Controls, Cycle, DefaultWith, Distribute, DragSource,
