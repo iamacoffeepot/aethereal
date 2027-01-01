@@ -151,10 +151,10 @@ fn composer_draft_is_isolated_across_chat_tabs_and_projects() -> Result<(), Unhe
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    // Switch to Project 1 (index 0) and open an initial Draft tab to draft text + pin + MD preview.
+    // Switch to Project 1 (index 1, below General) and open an initial Draft tab to draft text + pin + MD preview.
     let project_1 = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(0)))
+        .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))

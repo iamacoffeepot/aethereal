@@ -125,41 +125,6 @@ aethereal_ui::style! {
         text_flow: Flow::Wraps,
     }
 
-    /// Calm empty-tree call-to-action card inside the left Projects sidebar when 0 projects and 0 agents exist.
-    pub tree_empty_cta(theme: WorkbenchTheme) {
-        let palette = chrome(theme);
-        width: Length::Share(1.0),
-        padding: pad(12.0, 12.0, 14.0, 14.0),
-        gap: gap(0.0, 8.0),
-        radius: 8.0,
-        background: palette.drawer_card_bg,
-        border: Border { width: 1.0, colour: palette.card_border },
-        align_items: Alignment::Start,
-    }
-
-    /// Primary title inside `tree_empty_cta`.
-    pub tree_empty_cta_title(theme: WorkbenchTheme) {
-        font: Font::Sans,
-        font_size: 12.0,
-        colour: chrome(theme).ink_primary,
-        text_flow: Flow::Wraps,
-    }
-
-    /// Secondary guidance text inside `tree_empty_cta`.
-    pub tree_empty_cta_body(theme: WorkbenchTheme) {
-        font: Font::Sans,
-        font_size: 11.0,
-        colour: chrome(theme).ink_muted,
-        text_flow: Flow::Wraps,
-    }
-
-    /// Horizontal row of hairline action buttons inside `tree_empty_cta`.
-    pub tree_empty_cta_actions {
-        width: Length::Share(1.0),
-        gap: gap(6.0, 0.0),
-        align_items: Alignment::Center,
-    }
-
     /// Subtle floating top-right `Exit Play · Esc / F1` pill shown during full-bleed Play Mode.
     pub play_mode_exit_btn(theme: WorkbenchTheme, top_pixels: f32) {
         let palette = chrome(theme);

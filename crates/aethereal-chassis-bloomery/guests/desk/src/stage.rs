@@ -595,7 +595,7 @@ impl Desk {
 
     #[must_use]
     pub fn all_project_entries(&self) -> Vec<(StageId, Str, bool)> {
-        let mut entries: Vec<(StageId, Str, bool)> = Vec::new();
+        let mut entries: Vec<(StageId, Str, bool)> = vec![(StageId::Void, Str::from_static("General"), true)];
         for state in &self.stage_hub.stages {
             if state.id.is_void() {
                 continue;
@@ -636,9 +636,6 @@ impl Desk {
                 continue;
             }
             entries.push((stage, project.codename(), false));
-        }
-        if self.has_ungrouped_items() {
-            entries.push((StageId::Void, Str::from_static("General"), true));
         }
         entries
     }
@@ -707,11 +704,17 @@ impl Desk {
     #[must_use]
     pub fn active_project_items(&self) -> Vec<ProjectSidebarItem> {
         let active_id = self.active_stage_id();
-        self.all_project_entries()
+        let active_entries: Vec<(usize, StageId, Str, bool)> = self
+            .all_project_entries()
             .into_iter()
             .enumerate()
             .filter(|(_, (id, _, _))| !self.is_stage_archived(*id) && !self.is_stage_deleted(*id))
-            .map(|(index, (id, title, is_blank))| {
+            .map(|(index, (id, title, is_blank))| (index, id, title, is_blank))
+            .collect();
+        let has_user_projects = active_entries.iter().any(|(_, id, _, _)| !id.is_void());
+        active_entries
+            .into_iter()
+            .map(|(index, id, title, is_blank)| {
                 let stage_index = index as u64;
                 let is_rebuilding = id.project().is_some_and(|p| self.is_stage_rebuilding(p));
                 let is_upgrade_failed = id.project().is_some_and(|p| self.is_stage_upgrade_failed(p));
@@ -752,7 +755,7 @@ impl Desk {
                     row_selected,
                     disabled: is_rebuilding,
                     renaming,
-                    show_divider_after: false,
+                    show_divider_after: id.is_void() && has_user_projects,
                     can_archive,
                     dot_colour,
                     meta,

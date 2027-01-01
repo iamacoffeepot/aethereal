@@ -489,9 +489,13 @@ pub struct ColonyTreeChildItem {
     pub is_running: bool,
     pub is_paused: bool,
     pub can_move: bool,
-    pub move_target_project_index: u64,
-    pub move_target_label: Str,
-    pub has_move_target: bool,
+}
+
+/// View projection for one destination project option inside a Stage or root Agent's right-click `"Move to"` menu.
+#[derive(Debug, Clone)]
+pub struct ColonyMoveTargetItem {
+    pub project_index: u64,
+    pub label: Str,
 }
 
 /// View projection for one archived agent row inside the searchable left-sidebar Archive footer.
@@ -1071,6 +1075,10 @@ impl Desk {
                         &StageBusCommand::Viewer(StageViewerAction::MoveStageTab { tab_id, project: target_stage }),
                         turn,
                     )?;
+                    if self.active_stage_id() == project && self.active_lens == StageLens::StageTab(tab_id) {
+                        let next = self.fallback_lens_after_close();
+                        self.set_active_lens(next, turn)?;
+                    }
                 }
                 self.ensure_project_expanded(target_stage);
                 self.drawer_cache.colony.move_feedback = Str::empty();
@@ -1108,17 +1116,19 @@ impl Desk {
         }
     }
 
-    /// Whether any ungrouped stages or root agents exist (controls showing the `General` folder in the sidebar tree).
+    /// Whether `project` currently holds any open stage tab, non-blank legacy project stage, live agent, or draft
+    /// agent tab (used to skip the confirmation modal when deleting empty project folders).
     #[must_use]
-    pub fn has_ungrouped_items(&self) -> bool {
-        let has_agents = self.stage_hub.agents.iter().any(|agent| {
-            agent.scope == StageAgentScope::General
+    pub fn project_has_contents(&self, project: ProjectId) -> bool {
+        let stage = StageId::Project(project);
+        let has_open_stage_tab = self.stage_hub.viewer.open_stages.iter().any(|tab| tab.project == stage);
+        let has_legacy_stage = self.stage_hub.stages.iter().any(|entry| entry.id == stage && !entry.is_blank);
+        let has_live_agent = self.stage_hub.agents.iter().any(|agent| {
+            agent.scope == StageAgentScope::Project(project)
                 && !matches!(agent.roster, StageAgentRoster::Archived | StageAgentRoster::Deleted)
         });
-        if has_agents {
-            return true;
-        }
-        self.stage_hub.viewer.open_stages.iter().any(|tab| tab.project == StageId::Void)
+        let has_draft_agent = self.draft_agent_tabs.iter().any(|draft| draft.project == stage);
+        has_open_stage_tab || has_legacy_stage || has_live_agent || has_draft_agent
     }
 
     /// Whether `stage` owns either the active open stage tab or the active chat agent (so a collapsed project row
@@ -1241,6 +1251,7 @@ impl Desk {
         }
         let mut rows = Vec::new();
         let active_stage = self.active_stage_id();
+        let has_move_targets = !self.move_destination_projects_for(stage).is_empty();
 
         if let Some(project_id) = stage.project() {
             if let Some(st) = self.stage_hub.stages.iter().find(|s| s.id == stage) {
@@ -1279,9 +1290,6 @@ impl Desk {
                         is_running: false,
                         is_paused: false,
                         can_move: false,
-                        move_target_project_index: 0,
-                        move_target_label: Str::empty(),
-                        has_move_target: false,
                     });
                 }
             }
@@ -1316,14 +1324,9 @@ impl Desk {
                 can_keep: false,
                 is_running: false,
                 is_paused: false,
-                can_move: false,
-                move_target_project_index: 0,
-                move_target_label: Str::empty(),
-                has_move_target: false,
+                can_move: has_move_targets,
             });
         }
-
-        let move_target = self.first_alternate_project_target(stage);
 
         let root_agents: Vec<&StageAgentSummary> = self
             .stage_hub
@@ -1337,47 +1340,29 @@ impl Desk {
             .collect();
 
         for root in root_agents {
-            self.push_agent_tree_rows(root, project_index, 1, move_target.as_ref(), &mut rows);
+            self.push_agent_tree_rows(root, project_index, 1, has_move_targets, &mut rows);
         }
 
         rows
     }
 
-    /// Top-level (ungrouped) root agents and their nested children shown cleanly outside any Project folder.
+    /// All active destination projects (including `General`) other than `current`, excluding archived, deleted, and
+    /// rebuilding projects.
     #[must_use]
-    pub fn top_level_agent_tree_items(&self) -> Vec<ColonyTreeChildItem> {
-        let mut rows = Vec::new();
-        let move_target = self.first_alternate_project_target(StageId::Void);
-        let root_agents: Vec<&StageAgentSummary> = self
-            .stage_hub
-            .agents
-            .iter()
-            .filter(|agent| {
-                !matches!(agent.roster, StageAgentRoster::Archived | StageAgentRoster::Deleted)
-                    && agent.scope == StageAgentScope::General
-                    && self.agent_parent_id(agent.id).is_none()
+    pub fn move_destination_projects_for(&self, current: StageId) -> Vec<ColonyMoveTargetItem> {
+        self.all_project_entries()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, (id, title, _))| {
+                if id == current || self.is_stage_archived(id) || self.is_stage_deleted(id) {
+                    return None;
+                }
+                if id.project().is_some_and(|p| self.is_stage_rebuilding(p)) {
+                    return None;
+                }
+                Some(ColonyMoveTargetItem { project_index: idx as u64, label: title })
             })
-            .collect();
-        for root in root_agents {
-            self.push_agent_tree_rows(root, u64::MAX, 0, move_target.as_ref(), &mut rows);
-        }
-        rows
-    }
-
-    /// Whether the Left Projects sidebar currently has zero active projects and zero ungrouped items.
-    #[must_use]
-    pub fn is_projects_tree_empty(&self) -> bool {
-        self.active_project_items().is_empty()
-    }
-
-    fn first_alternate_project_target(&self, current: StageId) -> Option<(u64, Str)> {
-        self.all_project_entries().into_iter().enumerate().find_map(|(idx, (id, title, _))| {
-            if id != current && !self.is_stage_archived(id) && !self.is_stage_deleted(id) {
-                Some((idx as u64, title))
-            } else {
-                None
-            }
-        })
+            .collect()
     }
 
     fn push_agent_tree_rows(
@@ -1385,7 +1370,7 @@ impl Desk {
         agent: &StageAgentSummary,
         project_index: u64,
         depth: u16,
-        move_target: Option<&(u64, Str)>,
+        has_move_targets: bool,
         out: &mut Vec<ColonyTreeChildItem>,
     ) {
         if depth > 8 {
@@ -1401,10 +1386,6 @@ impl Desk {
         let selected = self.active_agent.is_agent(agent.id);
         let indent_pixels = f32::from(depth.min(6)).mul_add(12.0, 6.0);
         let is_root = depth <= 1;
-        let (has_move_target, move_target_project_index, move_target_label) = match (is_root, move_target) {
-            (true, Some((idx, label))) => (true, *idx, text!("Move to {}", label.as_str())),
-            _ => (false, 0, Str::empty()),
-        };
 
         out.push(ColonyTreeChildItem {
             key: (3_u64 << 56) | u64::from(agent.id.raw()),
@@ -1429,15 +1410,12 @@ impl Desk {
             can_keep: persistence == AgentPersistence::Ephemeral,
             is_running: matches!(lifecycle, AgentLifecycleState::Thinking),
             is_paused: matches!(lifecycle, AgentLifecycleState::Paused),
-            can_move: is_root && has_move_target,
-            move_target_project_index,
-            move_target_label,
-            has_move_target: is_root && has_move_target,
+            can_move: is_root && has_move_targets,
         });
 
         if has_children && expanded {
             for child in children {
-                self.push_agent_tree_rows(child, project_index, depth + 1, None, out);
+                self.push_agent_tree_rows(child, project_index, depth + 1, false, out);
             }
         }
     }
@@ -1631,57 +1609,6 @@ impl Desk {
             }
         }
 
-        // Also include top-level (ungrouped) agents so every real agent is listed identically in Left tree & Switcher.
-        let top_roots: Vec<&StageAgentSummary> = self
-            .stage_hub
-            .agents
-            .iter()
-            .filter(|agent| {
-                !matches!(agent.roster, StageAgentRoster::Archived | StageAgentRoster::Deleted)
-                    && agent.scope == StageAgentScope::General
-                    && self.agent_parent_id(agent.id).is_none()
-            })
-            .collect();
-        let mut ungrouped_rows = Vec::new();
-        for root in top_roots {
-            self.collect_switcher_agent_rows(root, 0, &query, &mut key_seq, &mut ungrouped_rows);
-        }
-        for draft in self.draft_agent_tabs.iter().filter(|d| d.project == StageId::Void) {
-            let matches = query.is_empty() || draft.title.as_str().to_ascii_lowercase().contains(query.as_str());
-            if matches {
-                let key = DRAFT_TAB_TAG | draft.id;
-                ungrouped_rows.push(AgentSwitcherRowItem {
-                    key,
-                    is_header: false,
-                    agent_id: key,
-                    label: draft.title.clone(),
-                    has_meta: true,
-                    scope_meta: Str::from_static("Draft"),
-                    indent_pixels: 6.0,
-                    active: self.active_agent == ActiveAgent::Draft(draft.id),
-                    icon: marks::agent_ephemeral(),
-                    icon_colour: styles::chrome(self.theme).ink_muted,
-                    motion: marks::MarkMotion::Static,
-                });
-            }
-        }
-        if !ungrouped_rows.is_empty() {
-            key_seq += 1;
-            out.push(AgentSwitcherRowItem {
-                key: (1_u64 << 50) | key_seq,
-                is_header: true,
-                agent_id: 0,
-                label: Str::from_static("Top Level"),
-                scope_meta: Str::empty(),
-                has_meta: false,
-                indent_pixels: 4.0,
-                active: false,
-                icon: marks::stage_square(),
-                icon_colour: Colour::CLEAR,
-                motion: marks::MarkMotion::Static,
-            });
-            out.extend(ungrouped_rows);
-        }
         out
     }
 
@@ -2627,17 +2554,6 @@ impl Desk {
         self.spawn_colony_agent_in_stage(stage_id, archetype, system_prompt, turn)
     }
 
-    /// Creates a `DefaultAgent` attached to the active project (or ungrouped if none) and selects it.
-    pub fn create_top_level_colony_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let archetypes = self.all_create_archetypes();
-        let (archetype, system_prompt) = archetypes.first().map_or_else(
-            || (Str::from_static("DefaultAgent"), Str::from_static(COLONY_ARCHETYPES[0].2)),
-            |(name, _, prompt)| (name.clone(), prompt.clone()),
-        );
-        let target_stage = self.active_stage_id();
-        self.spawn_colony_agent_in_stage(target_stage, archetype, system_prompt, turn)
-    }
-
     fn spawn_colony_agent_in_stage(
         &mut self,
         stage_id: StageId,
@@ -2660,9 +2576,7 @@ impl Desk {
             scope,
             persistence,
         });
-        if !stage_id.is_void() {
-            self.ensure_project_expanded(stage_id);
-        }
+        self.ensure_project_expanded(stage_id);
         self.close_popovers();
         self.drawer_tab = DrawerTab::Chat;
         self.queue_open = false;
@@ -2692,11 +2606,9 @@ impl Desk {
         let project_index = encoded >> 16;
         let stage_opt_id = encoded & 0xFFFF;
         let target_project = self.project_entry_id(project_index).unwrap_or_else(|| self.active_stage_id());
-        if !target_project.is_void() {
-            self.ensure_project_expanded(target_project);
-            if self.active_stage_id() != target_project {
-                self.select_stage(target_project, turn)?;
-            }
+        self.ensure_project_expanded(target_project);
+        if self.active_stage_id() != target_project {
+            self.select_stage(target_project, turn)?;
         }
         self.close_popovers();
         self.launch_standalone_stage_in_project(target_project, stage_opt_id, turn)
@@ -2810,23 +2722,52 @@ impl Desk {
         Ok(())
     }
 
-    /// Opens the crisp 2-choice Delete Project confirmation modal for the project at `index`.
-    pub fn request_delete_project(&mut self, index: u64) {
-        let Ok(idx) = usize::try_from(index) else {
-            return;
+    pub fn move_colony_stage_to_project(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        raw_tab_id: u64,
+        target_project_index: u64,
+    ) -> Result<(), Fault> {
+        let tab_id = StageTabId(raw_tab_id);
+        let Some(current_project) =
+            self.stage_hub.viewer.open_stages.iter().find(|tab| tab.tab_id == tab_id).map(|tab| tab.project)
+        else {
+            return Ok(());
         };
-        let Some((stage_id, title, _)) = self.all_project_entries().into_iter().nth(idx) else {
-            return;
+        let Some(target_stage) = self.project_entry_id(target_project_index) else {
+            return Ok(());
         };
-        let Some(project) = stage_id.project() else {
-            return;
-        };
-        self.close_popovers();
-        self.drawer_cache.colony.delete_project_prompt = DeleteProjectPrompt::Confirming { project, title };
+        let _ = self.try_move_colony_node(
+            ColonyNodeId::Stage { project: current_project, tab: Some(tab_id) },
+            ColonyNodeId::Project(target_stage),
+            turn,
+        )?;
+        Ok(())
     }
 
-    pub fn delete_project_ctx_clicked(&mut self, index: u64) {
-        self.request_delete_project(index);
+    /// Deletes an empty project immediately, or opens the 2-choice Delete Project confirmation modal when the project
+    /// holds any stages or agents.
+    pub fn request_delete_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        let Some((stage_id, title, _)) = self.all_project_entries().into_iter().nth(idx) else {
+            return Ok(());
+        };
+        let Some(project) = stage_id.project() else {
+            return Ok(());
+        };
+        self.close_popovers();
+        if !self.project_has_contents(project) {
+            let _ = self.delete_project_safely(stage_id, turn)?;
+            return Ok(());
+        }
+        self.drawer_cache.colony.delete_project_prompt = DeleteProjectPrompt::Confirming { project, title };
+        Ok(())
+    }
+
+    pub fn delete_project_ctx_clicked(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.request_delete_project(turn, index)
     }
 
     pub fn close_delete_project_modal(&mut self) {

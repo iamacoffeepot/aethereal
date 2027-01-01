@@ -1866,3 +1866,96 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
 
     Ok(())
 }
+
+#[test]
+fn viewer_bridge_move_stage_tab_suspends_moved_active_tab_and_switches_or_reveals_void() -> Result<(), Unheard> {
+    // Catches `ViewerBridge::move_stage_tab` leaving a moved active Stage tab pinned and active in the old viewed
+    // project's center well instead of suspending it and switching to another open tab or revealing Void backdrop.
+    use aethereal_bloomery_pong::Pong;
+    use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet};
+    use aethereal_data::FixedStr;
+    use aethereal_ui::DefaultPin;
+
+    let mut harness = bridged()?;
+    let bus = harness.root::<StageBus>();
+    harness.add_root::<FrameProbe>(&(), FrameProbeConfig)?;
+    let frame_probe = harness.root::<FrameProbe>();
+    harness.tell(
+        bus,
+        &StageBusCommand::SetStageRect(Some(StageRect { x: 240.0, y: 40.0, width: 760.0, height: 640.0 })),
+    )?;
+
+    let pong_wasm = <Pong as DefaultPin>::WASM.to_vec();
+    let mut batch = Batch::new();
+    let pong_ref = batch.stage(&Blob(pong_wasm))?;
+    let mut stage_set = StageSet::default();
+    stage_set
+        .bundles
+        .insert(FixedStr::<64>::try_from(crate::runtime::release::PONG_STAGE_KEY).expect("pong key"), pong_ref);
+    let set_ref = batch.stage(&stage_set)?;
+    batch.event(&ACTIVE_STAGES.move_to(set_ref).into_event(), Cause::Seed)?;
+    append(&mut harness, &batch)?;
+    run(&mut harness, 16);
+
+    for _ in 0..2 {
+        harness.tell(
+            bus,
+            &StageBusCommand::Viewer(StageViewerAction::OpenStage {
+                pane: PaneId::PRIMARY,
+                project: StageId::Void,
+                actor_kind: Pong::NAME,
+            }),
+        )?;
+        run(&mut harness, 16);
+    }
+
+    let ask1 = harness.ask(bus, &ReadStageSnapshot)?;
+    run(&mut harness, 4);
+    let Answered::Yes(snap1) = harness.answer(ask1)? else {
+        panic!("ReadStageSnapshot must answer");
+    };
+    let tab1 = snap1.viewer.open_stages[0].tab_id;
+    let tab2 = snap1.viewer.open_stages[1].tab_id;
+    assert_eq!(snap1.viewer.active_stage_tab, Some(tab2));
+
+    // Move active `tab2` out of viewed Void into Project(1) -> suspends `tab2` and activates remaining `tab1`!
+    let project_1 = StageId::Project(ProjectId::new(1));
+    harness
+        .tell(bus, &StageBusCommand::Viewer(StageViewerAction::MoveStageTab { tab_id: tab2, project: project_1 }))?;
+    run(&mut harness, 12);
+
+    let ask2 = harness.ask(bus, &ReadStageSnapshot)?;
+    run(&mut harness, 4);
+    let Answered::Yes(snap2) = harness.answer(ask2)? else {
+        panic!("ReadStageSnapshot must answer");
+    };
+    assert_eq!(snap2.viewer.active_stage_tab, Some(tab1), "remaining Void tab becomes active");
+    assert!(!snap2.viewer.open_stages.iter().find(|t| t.tab_id == tab2).expect("tab2").active);
+    assert_eq!(snap2.viewer.open_stages.iter().find(|t| t.tab_id == tab2).expect("tab2").project, project_1);
+    assert!(snap2.viewer.open_stages.iter().find(|t| t.tab_id == tab1).expect("tab1").active);
+    assert_eq!(
+        harness.state(frame_probe)?.updates.last(),
+        Some(&StageFrameUpdate::SetActiveViewerPin(tab1.pin_name())),
+    );
+
+    // Move last remaining Void tab `tab1` into Project(1) -> suspends `tab1` and clears active_stage_tab to None!
+    harness
+        .tell(bus, &StageBusCommand::Viewer(StageViewerAction::MoveStageTab { tab_id: tab1, project: project_1 }))?;
+    run(&mut harness, 12);
+
+    let ask3 = harness.ask(bus, &ReadStageSnapshot)?;
+    run(&mut harness, 4);
+    let Answered::Yes(snap3) = harness.answer(ask3)? else {
+        panic!("ReadStageSnapshot must answer");
+    };
+    assert_eq!(snap3.viewer.active_stage_tab, None, "no active stage tab remains in Void");
+    assert_eq!(snap3.viewer.active_pin(), None);
+    assert!(!snap3.viewer.open_stages.iter().find(|t| t.tab_id == tab1).expect("tab1").active);
+    assert_eq!(
+        harness.state(frame_probe)?.updates.last(),
+        Some(&StageFrameUpdate::SetActivePin(StageId::Void)),
+        "moving the last active stage tab out reveals the Void backdrop"
+    );
+
+    Ok(())
+}

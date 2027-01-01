@@ -347,7 +347,7 @@ fn failed_upgrade_project_opens_directly_from_sidebar_and_port_scopes_chat_to_pr
         click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
     }
     let project_items = harness.state(desk)?.active_project_items();
-    assert!(project_items.iter().all(|item| item.id != StageId::Void), "no built-in Void row");
+    assert_eq!(project_items[0].id, StageId::Void, "General sits always-visible at index 0");
     let arcade_index = project_items
         .iter()
         .find(|item| item.id == StageId::Project(ARCADE_PROJECT))
@@ -450,9 +450,10 @@ fn archiving_or_deleting_a_project_clears_its_failed_upgrade_for_good() -> Resul
         .child(Segment::Place(3))
         .child(Segment::Place(0));
     send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: delete_trigger.format_str() })?;
-    assert!(harness.state(desk)?.delete_project_modal_open(), "Trash opens 2-choice Delete Project confirmation");
-    assert!(harness.state(desk)?.deleted_stages().is_empty(), "opening modal does not delete immediately");
-    click_desk_node(&mut harness, desk, DeskNode::DeleteProjectWithContentsBtn)?;
+    assert!(
+        !harness.state(desk)?.delete_project_modal_open(),
+        "empty failed-upgrade project deletes immediately without confirmation modal"
+    );
     assert_eq!(harness.state(desk)?.deleted_stages(), &[ARCADE_PROJECT]);
     assert_no_upgrade_shown(harness.state(desk)?, "deleted");
 
@@ -482,7 +483,11 @@ fn desk_lists_the_projects_an_earlier_launch_archived() -> Result<(), Unheard> {
     assert_eq!(listed, vec![StageId::Project(ARCADE_PROJECT)]);
     assert_eq!(state.deleted_stages(), &[RUNNER_PROJECT]);
     let active: Vec<StageId> = state.active_project_items().into_iter().map(|item| item.id).collect();
-    assert!(active.is_empty(), "no built-in Void row when all projects are archived or deleted");
+    assert_eq!(
+        active,
+        vec![StageId::Void],
+        "only General remains active when all user projects are archived or deleted"
+    );
 
     Ok(())
 }

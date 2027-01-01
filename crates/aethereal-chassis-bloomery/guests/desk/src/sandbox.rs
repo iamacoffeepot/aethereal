@@ -460,8 +460,24 @@ impl Desk {
                 }
             }
             StageViewerAction::MoveStageTab { tab_id, project } => {
+                let mut prev_project = None;
                 if let Some(tab) = self.stage_hub.viewer.open_stages.iter_mut().find(|tab| tab.tab_id == *tab_id) {
+                    prev_project = Some(tab.project);
                     tab.project = *project;
+                }
+                if prev_project.is_some_and(|prev| prev != *project)
+                    && self.stage_hub.viewer.active_stage_tab == Some(*tab_id)
+                    && *project != self.active_stage_id()
+                {
+                    let active_project = self.active_stage_id();
+                    self.stage_hub.viewer.active_stage_tab = self
+                        .stage_hub
+                        .viewer
+                        .open_stages
+                        .iter()
+                        .rev()
+                        .find(|tab| tab.tab_id != *tab_id && tab.project == active_project)
+                        .map(|tab| tab.tab_id);
                 }
             }
             StageViewerAction::CloseProjectStageTabs { pane, project } => {

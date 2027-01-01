@@ -1024,10 +1024,31 @@ impl<D: DefaultPins> ViewerBridge<D> {
     }
 
     fn move_stage_tab(&mut self, tab_id: StageTabId, project: StageId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(record) = self.state.get_stage_tab_mut(tab_id) {
+        let Some((pane, prev_project)) = self.state.get_stage_tab_mut(tab_id).map(|record| {
+            let prev = record.project;
             record.project = project;
-            self.publish_snapshot(turn)?;
+            (record.pane, prev)
+        }) else {
+            return Ok(());
+        };
+        if prev_project != project
+            && self.state.get_active_stage_tab(pane) == Some(tab_id)
+            && project != self.state.active_stage
+        {
+            self.suspend_active_stage_tab(pane, turn)?;
+            if let Some(next_tab) = self
+                .state
+                .stage_tabs
+                .iter()
+                .rev()
+                .find(|rec| rec.pane == pane && rec.project == self.state.active_stage)
+                .map(|rec| rec.tab_id)
+            {
+                self.state.set_active_stage_tab(pane, next_tab);
+                self.set_stage_tab_active(next_tab, true, turn)?;
+            }
         }
+        self.publish_snapshot(turn)?;
         Ok(())
     }
 
