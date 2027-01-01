@@ -7,7 +7,11 @@
 //! 4. Code-to-Chat `+` line pinning in `FileStage` attaching `path:line` + code snippet to the Chat composer.
 //! 5. Strict 4-theme (`Sumi`, `Obsidian`, `Kuro`, `Washi`) `Screen::inspect` layout/contrast verification.
 
-use super::{key, report_demo_stages, run};
+use super::driving::{
+    THEMES, assert_clean_audit, click_button_containing, click_desk_node, inspect, press_escape, send_sandbox,
+    type_into_node, wear,
+};
+use super::{report_demo_stages, run};
 use crate::Desk;
 use crate::runtime::SourceTools;
 use crate::tests::{Bench, BenchRendererSettings, BenchWindowsSettings, TestHost, desk_of};
@@ -16,7 +20,7 @@ use aethereal_actor::{ActorRef, Answered, Prepare, Render, Services, Tick};
 use aethereal_bloomery_acp::AcpSessions;
 use aethereal_bloomery_desk::{
     DeskNode, DrawerTab, FileStageNode, FilesPaneNode, FilesPanelMode, LensStripNode, ProjectsSidebarNode,
-    RightPanelNode, SettingsModalNode, StageLens, TitlebarNode,
+    RightPanelNode, SettingsModalNode, StageLens,
 };
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
@@ -40,106 +44,17 @@ use aethereal_render::Renderer;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Host, Inline, InlineBlocking};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Toolbox, Tools};
-use aethereal_ui::{InspectScreen, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected};
-use aethereal_window::{ControlsPlacement, KeyEvent, Windows};
+use aethereal_ui::{LayoutFindingKind, SandboxAction};
+use aethereal_window::{ControlsPlacement, Windows};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
-    Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
-}
-
-fn send_sandbox(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    action: SandboxAction,
-) -> Result<aethereal_ui::SandboxInputApplied, Unheard> {
-    let asked = harness.ask(desk, &SandboxInput { action })?;
-    let Answered::Yes(applied) = harness.answer(asked)? else {
-        return Err(Unheard::Program(String::from("SandboxInput unanswered")));
-    };
-    run(harness, 2);
-    Ok(applied)
-}
-
-fn click_path(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, path: &str) -> Result<(), Unheard> {
-    let applied = send_sandbox(harness, desk, SandboxAction::ClickPath { path: Str::copy_str(path) })?;
-    assert!(applied.applied, "expected click on `{path}` to apply");
-    Ok(())
-}
-
-fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: DeskNode) -> Result<(), Unheard> {
-    click_path(harness, desk, node.path().format_str().as_str())
-}
-
-fn type_into_node(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    node: DeskNode,
-    value: &str,
-) -> Result<(), Unheard> {
-    click_desk_node(harness, desk, node)?;
-    let applied = send_sandbox(harness, desk, SandboxAction::TypeText { text: Str::copy_str(value) })?;
-    assert!(applied.applied, "expected TypeText `{value}` to apply");
-    Ok(())
-}
-
-fn click_button_containing(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    prefix: &str,
-    label_substr: &str,
-) -> Result<String, Unheard> {
-    let report = inspect(harness, desk)?;
-    let matched = report
-        .nodes
-        .iter()
-        .filter(|node| {
-            node.path.starts_with(prefix) && node.interactive && !node.is_scroll && node.text.contains(label_substr)
-        })
-        .max_by_key(|node| node.path.len())
-        .map(|node| node.path.clone());
-    let Some(text_path) = matched else {
-        let preview: Vec<_> = report
-            .nodes
-            .iter()
-            .filter(|n| n.path.starts_with(prefix) && !n.text.is_empty())
-            .map(|n| format!("{}={:?}", n.path, n.text))
-            .collect();
-        return Err(Unheard::Program(format!(
-            "no node under `{prefix}` containing `{label_substr}`; candidates: {preview:?}"
-        )));
-    };
-    let applied = send_sandbox(harness, desk, SandboxAction::ClickPath { path: text_path.clone() })?;
-    assert!(applied.applied, "click on `{text_path}` (`{label_substr}`) did not apply");
-    Ok(text_path.to_string())
-}
-
-fn assert_clean_audit(report: &ScreenInspected, label: &str) {
-    let errors: Vec<_> = report.findings.iter().filter(|finding| finding.severity == LayoutSeverity::Error).collect();
-    assert!(errors.is_empty(), "{label}: expected zero Screen::inspect errors, got: {errors:?}");
-    let blends: Vec<_> =
-        report.findings.iter().filter(|finding| finding.kind == LayoutFindingKind::PopupSurfaceBlend).collect();
-    assert!(blends.is_empty(), "{label}: expected zero PopupSurfaceBlend findings, got: {blends:?}");
-}
-
 fn audit_all_four_themes(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, label: &str) -> Result<(), Unheard> {
-    let themes = [
-        ("Sumi", SettingsModalNode::ThemeSumiBtn),
-        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
-        ("Kuro", SettingsModalNode::ThemeKuroBtn),
-        ("Washi", SettingsModalNode::ThemeWashiBtn),
-    ];
-    for (theme_name, theme_btn) in themes {
-        click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(harness, desk, DeskNode::settings(theme_btn))?;
-        key(
-            harness,
-            KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
-        )?;
-        run(harness, 2);
+    for theme in THEMES {
+        wear(harness, desk, theme)?;
+        press_escape(harness)?;
         let report = inspect(harness, desk)?;
-        assert_clean_audit(&report, &format!("{theme_name} ({label})"));
+        assert_clean_audit(&report, &format!("{theme:?} ({label})"));
     }
     Ok(())
 }
@@ -545,7 +460,7 @@ fn multi_file_tabs_tree_search_changed_and_line_pinning_end_to_end() -> Result<(
         .map(|n| n.path.clone())
         .collect();
     assert_eq!(close_buttons.len(), 4, "all 4 open file tabs must render closable × buttons");
-    click_path(&mut harness, desk, close_buttons[3].as_str())?;
+    send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: close_buttons[3].clone() })?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.open_file_tab_count(), 3);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::File, "closing active tab focuses neighbor file tab");
@@ -778,21 +693,12 @@ layer = "board"
     assert_eq!(readme_row.kind_badge, BinaryKindBadge::None);
 
     // 1. Strict 4-theme audit of the `Files` tree with binary kind badges rendered on the right.
-    let themes = [
-        ("Sumi", SettingsModalNode::ThemeSumiBtn),
-        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
-        ("Kuro", SettingsModalNode::ThemeKuroBtn),
-        ("Washi", SettingsModalNode::ThemeWashiBtn),
-    ];
-    for (name, theme_btn) in themes {
-        click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        run(&mut harness, 2);
-        click_desk_node(&mut harness, desk, DeskNode::SettingsModal(theme_btn))?;
-        run(&mut harness, 2);
+    for theme in THEMES {
+        wear(&mut harness, desk, theme)?;
         click_desk_node(&mut harness, desk, DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn))?;
         run(&mut harness, 2);
         let report = inspect(&mut harness, desk)?;
-        assert_clean_audit(&report, &format!("Files tree with binary kind badges ({name})"));
+        assert_clean_audit(&report, &format!("Files tree with binary kind badges ({theme:?})"));
     }
 
     // 2. Clicking `bloom.toml` opens it as a plain UTF-8 text tab.

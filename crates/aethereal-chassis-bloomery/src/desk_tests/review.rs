@@ -6,18 +6,17 @@
 //!   `ColonyDeskDirective` handling (`ToolResult`, `FocusAgentChat`, `FocusAgentCode`, `OpenHumanCode`)
 //! - Strict 4-theme (`Sumi`, `Obsidian`, `Kuro`, `Washi`) `Screen::inspect` audits at `1024x700` and `1440x900`
 
+use super::driving::{THEMES, assert_clean_audit, click_desk_node, click_path, inspect, wear};
 use super::{report_demo_stages, run, sample_sabi_review_patch, sample_stage_agents};
 use crate::Desk;
 use crate::tests::{Bench, desk_of, program};
-use aethereal_actor::{ActorRef, Answered};
+use aethereal_actor::ActorRef;
 use aethereal_bloomery_agent::{
     AgentLifetime, AgentStatus, DEFAULT_AGENT_KIND_NAME, DataLink, HumanInbox, InboxEntry, InboxEntryId,
     InboxEntryKind, colony_agent_path,
 };
-use aethereal_bloomery_desk::styles::WorkbenchTheme;
 use aethereal_bloomery_desk::{
     ActiveAgent, DeskNode, DrawerTab, InboxPaneNode, InboxStageNode, RightPanelNode, SettingsModalNode, StageLens,
-    TitlebarNode,
 };
 use aethereal_bloomery_stage::{
     ColonyDeskDirective, DomainReviewCard, HeadRef, ProjectId, ReviewDomain, StageBus, StageBusCommand,
@@ -26,45 +25,7 @@ use aethereal_bloomery_stage::{
 };
 use aethereal_data::{KindName, Str};
 use aethereal_substrate::harness::{Harness, Unheard};
-use aethereal_ui::{
-    InspectScreen, ItemKey, KeyPath, LayoutFindingKind, LayoutSeverity, Resize, SandboxAction, SandboxInput,
-    ScreenInspected, Segment, Viewport,
-};
-
-fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
-    Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
-}
-
-fn send_sandbox(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    action: SandboxAction,
-) -> Result<aethereal_ui::SandboxInputApplied, Unheard> {
-    let asked = harness.ask(desk, &SandboxInput { action })?;
-    let Answered::Yes(applied) = harness.answer(asked)? else {
-        return Err(Unheard::Program(String::from("SandboxInput unanswered")));
-    };
-    run(harness, 2);
-    Ok(applied)
-}
-
-fn click_path(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, path: &KeyPath) -> Result<(), Unheard> {
-    let formatted = path.format_str();
-    let applied = send_sandbox(harness, desk, SandboxAction::ClickPath { path: formatted.clone() })?;
-    assert!(applied.applied, "expected click on `{formatted}` to apply");
-    Ok(())
-}
-
-fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: DeskNode) -> Result<(), Unheard> {
-    click_path(harness, desk, &node.path())
-}
-
-fn assert_clean_audit(report: &ScreenInspected, label: &str) {
-    let errors: Vec<_> = report.findings.iter().filter(|f| f.severity == LayoutSeverity::Error).collect();
-    assert!(errors.is_empty(), "{label}: expected zero Screen::inspect errors, got: {errors:?}");
-    let blends: Vec<_> = report.findings.iter().filter(|f| f.kind == LayoutFindingKind::PopupSurfaceBlend).collect();
-    assert!(blends.is_empty(), "{label}: expected zero PopupSurfaceBlend findings, got: {blends:?}");
-}
+use aethereal_ui::{ItemKey, Resize, Segment, Viewport};
 
 fn audit_four_themes(
     harness: &mut Harness<Bench>,
@@ -75,16 +36,9 @@ fn audit_four_themes(
 ) -> Result<(), Unheard> {
     harness.tell(desk, &Resize { viewport: Viewport::window(width, height, 1.0) })?;
     run(harness, 2);
-    for (theme, button) in [
-        (WorkbenchTheme::Sumi, SettingsModalNode::ThemeSumiBtn),
-        (WorkbenchTheme::Obsidian, SettingsModalNode::ThemeObsidianBtn),
-        (WorkbenchTheme::Kuro, SettingsModalNode::ThemeKuroBtn),
-        (WorkbenchTheme::Washi, SettingsModalNode::ThemeWashiBtn),
-    ] {
-        click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(harness, desk, DeskNode::settings(button))?;
+    for theme in THEMES {
+        wear(harness, desk, theme)?;
         click_desk_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
-        assert_eq!(harness.state(desk)?.theme(), theme);
         let report = inspect(harness, desk)?;
         assert_clean_audit(&report, &format!("{label} ({theme:?} {width}x{height})"));
     }

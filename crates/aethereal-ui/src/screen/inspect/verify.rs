@@ -125,6 +125,10 @@ pub enum UiInvariantError {
     NodeNotFound { path: Str },
     /// Target node is completely offscreen or has an empty visible rectangle.
     NodeNotVisible { path: Str, visibility: NodeVisibility },
+    /// Nothing was there to take the action, or text was typed with the focus nowhere.
+    NothingHit { action: SandboxAction },
+    /// A click aimed at the node landed on another that covers it.
+    ClickObstructed { path: Str, hit_path: Option<Str> },
     /// Expected an interactive node (`interactive == true`), but it reported `interactive == false`.
     NodeNotInteractive { path: Str },
     /// Moving the pointer over the node center did not hit the node or any of its descendants.
@@ -152,6 +156,14 @@ impl fmt::Display for UiInvariantError {
             Self::NodeNotVisible { path, visibility } => {
                 write!(f, "UI invariant failed: node `{path}` is not visible (visibility={visibility:?})")
             }
+            Self::NothingHit { action } => {
+                write!(f, "UI invariant failed: nothing was there to take {action:?}")
+            }
+            Self::ClickObstructed { path, hit_path } => write!(
+                f,
+                "UI invariant failed: clicking `{path}` was obstructed (top hit was {:?})",
+                hit_path.as_deref(),
+            ),
             Self::NodeNotInteractive { path } => {
                 write!(f, "UI invariant failed: node `{path}` reported interactive=false")
             }
@@ -307,6 +319,48 @@ pub fn check_no_layout_shift(
 pub fn assert_no_layout_shift(before: &ScreenInspected, after: &ScreenInspected, paths: &[&str]) {
     if let Err(shifts) = check_no_layout_shift(before, after, paths, DEFAULT_LAYOUT_SHIFT_TOLERANCE_PIXELS) {
         panic!("{}", format_shifts(&shifts));
+    }
+}
+
+/// Delivers `action` and verifies that it landed: that something was there to take it, that a click or hover aimed at a
+/// path reached that widget or one within it rather than one that covers it, and that typed text had a focused widget
+/// to go to.
+///
+/// [`SandboxInputApplied`] only reports these, so a test that drives a screen without reading it goes on to check a
+/// screen its input never reached.
+pub fn check_lands<D: ScreenDriver + ?Sized>(
+    driver: &mut D,
+    action: SandboxAction,
+) -> Result<SandboxInputApplied, UiInvariantError> {
+    let outcome = driver.drive(action.clone());
+    let reached = |path: &Str| outcome.hit_path.as_ref().is_some_and(|hit| path_is_same_or_descendant(hit, path));
+
+    match action {
+        _ if !outcome.applied => Err(UiInvariantError::NothingHit { action }),
+        SandboxAction::TypeText { .. } if outcome.focused_path.is_none() => {
+            Err(UiInvariantError::NothingHit { action })
+        }
+        SandboxAction::ClickPath { path } if !reached(&path) => {
+            Err(UiInvariantError::ClickObstructed { path, hit_path: outcome.hit_path })
+        }
+        SandboxAction::HoverPath { path } if !reached(&path) => {
+            Err(UiInvariantError::HoverObstructed { path, hit_path: outcome.hit_path })
+        }
+        _ => Ok(outcome),
+    }
+}
+
+/// Delivers `action`, and asserts that it landed where it was aimed.
+///
+/// # Panics
+///
+/// Panics if [`check_lands`] fails for `action`.
+#[track_caller]
+#[allow(clippy::must_use_candidate, reason = "callers may drive a screen without needing the outcome")]
+pub fn assert_lands<D: ScreenDriver + ?Sized>(driver: &mut D, action: SandboxAction) -> SandboxInputApplied {
+    match check_lands(driver, action) {
+        Ok(outcome) => outcome,
+        Err(error) => panic!("{error}"),
     }
 }
 

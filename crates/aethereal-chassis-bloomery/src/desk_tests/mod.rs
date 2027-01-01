@@ -3,6 +3,7 @@
 
 mod chat;
 mod colony;
+mod driving;
 mod files;
 mod git;
 mod interactions;
@@ -16,6 +17,9 @@ mod stress;
 mod upgrade;
 mod viewer;
 
+use self::driving::{
+    THEMES, assert_clean_audit, click, click_at, enter, hover, key, key_on, send_sandbox, type_text, wear,
+};
 use crate::Desk;
 use crate::tests::{Bench, desk_of, pin_desk, program, run, void_of, window_of};
 use aethereal_actor::ActorRef;
@@ -31,23 +35,8 @@ use aethereal_bloomery_views::{DeskId, DeskSession};
 use aethereal_data::{Str, text};
 use aethereal_render::inspect::EntryDescribed;
 use aethereal_substrate::harness::{Harness, Requested, Unheard};
-use aethereal_ui::{Focus, KeyPath, Segment};
-use aethereal_window::{KeyEvent, Keyed};
-
-/// Sends the desk `event` through the first keys its screen declares, and settles what it set going.
-fn key(harness: &mut Harness<Bench>, event: KeyEvent) -> Result<(), Unheard> {
-    let desk = desk_of(harness)?;
-    key_on(harness, desk, event)
-}
-
-/// Sends `desk` `event` through the first keys its screen declares, and settles what it set going.
-fn key_on(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, event: KeyEvent) -> Result<(), Unheard> {
-    let window = window_of(harness)?;
-    harness.tell(desk, &Keyed { window, entry: 0, event })?;
-    harness.settle();
-
-    Ok(())
-}
+use aethereal_ui::{Focus, Segment};
+use aethereal_window::KeyEvent;
 
 /// Types `text` into `desk`'s line and enters it, as a person asks the desk, and runs the cycles that lay it out.
 fn ask_on(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, text: &str) -> Result<(), Unheard> {
@@ -65,24 +54,6 @@ fn desk_session(desk: &'static str, generation: u64) -> Result<SessionId, Unhear
     DeskSession { desk: DeskId(Str::from_static(desk)), generation }
         .id()
         .map_err(|why| Unheard::Program(format!("{why}")))
-}
-
-/// Types `text` into what has the desk's focus, as the window sends the key that types it and then its text, and runs
-/// the cycles that lay out what it changed.
-fn type_text(harness: &mut Harness<Bench>, text: &str) -> Result<(), Unheard> {
-    key(harness, KeyEvent::KeyDown { code: text!("KeyA"), key: text!("a"), repeat: false })?;
-    key(harness, KeyEvent::Text { text: Str::copy_str(text) })?;
-    run(harness, 3);
-
-    Ok(())
-}
-
-/// Presses Enter, and runs the cycles that lay out what it changed.
-fn enter(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
-    key(harness, KeyEvent::KeyDown { code: text!("Enter"), key: text!("Enter"), repeat: false })?;
-    run(harness, 3);
-
-    Ok(())
 }
 
 /// Explicitly attaches `desk`'s direct chat session for legacy composer/streaming/pin tests (Desk boots with no agent).
@@ -185,88 +156,6 @@ fn the_stamp_s_blossom_rests_while_idle_and_swirls_against_its_stamens_while_wai
     let turn = state.bloom_angle();
     assert!(turn > 0.0, "the blossom turns while waiting: {turn}");
     assert_eq!(state.heart_angle(), -turn);
-
-    Ok(())
-}
-
-/// Clicks the middle of `path`, as the window delivers a press and release over it, and runs the cycles that follow.
-fn hover(harness: &mut Harness<Bench>, path: &KeyPath) -> Result<(), Unheard> {
-    use aethereal_window::{Pointed, PointerEvent};
-
-    let window = window_of(harness)?;
-    let desk = desk_of(harness)?;
-    let Some(laid) = harness.state(desk)?.ui.laid(path) else {
-        return Err(Unheard::Program(format!("hover target {path:?} was not laid out")));
-    };
-    let Some(entry) = harness.state(desk)?.ui.hit_entry(path) else {
-        return Err(Unheard::Program(format!("no hit entry for {path:?}")));
-    };
-    let middle = (laid.rect.min + laid.rect.max) * 0.5;
-    harness.tell(desk, &Pointed { window, entry, event: PointerEvent::PointerEntered })?;
-    harness.tell(desk, &Pointed { window, entry, event: PointerEvent::PointerMoved { x: middle.x, y: middle.y } })?;
-    run(harness, 2);
-    Ok(())
-}
-
-fn right_click(harness: &mut Harness<Bench>, path: &KeyPath) -> Result<(), Unheard> {
-    use aethereal_window::{Button, Hearer, Over, Pointed, PointerEvent};
-
-    let window = window_of(harness)?;
-    let desk = desk_of(harness)?;
-    let Some(laid) = harness.state(desk)?.ui.laid(path) else {
-        return Err(Unheard::Program(format!("right-click target {path:?} was not laid out")));
-    };
-    let Some(entry) = harness.state(desk)?.ui.hit_entry(path) else {
-        return Err(Unheard::Program(format!("no hit entry for {path:?}")));
-    };
-    let middle = (laid.rect.min + laid.rect.max) * 0.5;
-    let over = Over::Entry { actor: desk.protocol::<Hearer>(), entry, x: middle.x, y: middle.y };
-    harness.tell(desk, &Pointed { window, entry, event: PointerEvent::PointerMoved { x: middle.x, y: middle.y } })?;
-    harness.tell(
-        desk,
-        &Pointed {
-            window,
-            entry,
-            event: PointerEvent::PointerDown { x: middle.x, y: middle.y, button: Button::Secondary },
-        },
-    )?;
-    harness.tell(
-        desk,
-        &Pointed {
-            window,
-            entry,
-            event: PointerEvent::PointerUp { x: middle.x, y: middle.y, button: Button::Secondary, over },
-        },
-    )?;
-    run(harness, 2);
-    Ok(())
-}
-
-fn click(harness: &mut Harness<Bench>, path: &KeyPath) -> Result<(), Unheard> {
-    let desk = desk_of(harness)?;
-    let Some(laid) = harness.state(desk)?.ui.laid(path) else {
-        return Err(Unheard::Program(format!("{path:?} was not laid out")));
-    };
-    let Some(entry) = harness.state(desk)?.ui.hit_entry(path) else {
-        return Err(Unheard::Program(format!("no hit entry for {path:?}")));
-    };
-    let middle = (laid.rect.min + laid.rect.max) * 0.5;
-
-    click_at(harness, entry, middle.x, middle.y)
-}
-
-/// Presses and releases the pointer at `x`, `y` over the desk's hit entry `entry`, and runs the cycles that follow.
-fn click_at(harness: &mut Harness<Bench>, entry: u32, x: f32, y: f32) -> Result<(), Unheard> {
-    use aethereal_window::{Button, Hearer, Over, Pointed, PointerEvent};
-
-    let window = window_of(harness)?;
-    let desk = desk_of(harness)?;
-    let over = Over::Entry { actor: desk.protocol::<Hearer>(), entry, x, y };
-    harness.tell(desk, &Pointed { window, entry, event: PointerEvent::PointerMoved { x, y } })?;
-    harness.tell(desk, &Pointed { window, entry, event: PointerEvent::PointerDown { x, y, button: Button::Main } })?;
-    harness
-        .tell(desk, &Pointed { window, entry, event: PointerEvent::PointerUp { x, y, button: Button::Main, over } })?;
-    run(harness, 2);
 
     Ok(())
 }
@@ -1084,14 +973,8 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
         harness.state(desk)?.ui.has_modal_scrim(&DeskNode::SettingsModalLayer.path()),
         "Settings modal must render through native Modal scrim",
     );
-    let click_scrim = harness.ask(
-        desk,
-        &aethereal_ui::SandboxInput {
-            action: aethereal_ui::SandboxAction::ClickAt { at: aethereal_math::Vec2::new(16.0, 16.0) },
-        },
-    )?;
-    let _ = harness.answer(click_scrim)?;
-    run(&mut harness, 2);
+    let on_scrim = aethereal_math::Vec2::new(16.0, 16.0);
+    send_sandbox(&mut harness, desk, aethereal_ui::SandboxAction::ClickAt { at: on_scrim })?;
     assert!(!harness.state(desk)?.prefs_menu_open());
     assert!(!harness.state(desk)?.ui.has_modal_backdrop(&DeskNode::SettingsModalLayer.path()));
 
@@ -3671,23 +3554,13 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
         );
     }
 
-    let themes = [
-        ("Sumi", SettingsModalNode::ThemeSumiBtn),
-        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
-        ("Kuro", SettingsModalNode::ThemeKuroBtn),
-        ("Washi", SettingsModalNode::ThemeWashiBtn),
-    ];
-
     // 3. Strict 4-theme audit with the runnable App tab + 42px header active.
-    for (name, theme_btn) in themes {
-        click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
-        run(&mut harness, 2);
-        click(&mut harness, &DeskNode::SettingsModal(theme_btn).path())?;
-        run(&mut harness, 2);
+    for theme in THEMES {
+        wear(&mut harness, desk, theme)?;
         click(&mut harness, &DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn).path())?;
         run(&mut harness, 2);
         let report = harness.state(desk)?.ui.inspect(&InspectScreen::default());
-        invariants::assert_clean_audit(&report, &format!("AppStage 42px header ({name})"));
+        assert_clean_audit(&report, &format!("AppStage 42px header ({theme:?})"));
     }
 
     // 4. Closing the App tab via `×` pauses the hidden app, removes the tab, and reveals the live Void backdrop directly.
@@ -3704,15 +3577,12 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
     }
 
     // 5. Strict 4-theme audit with empty center showing live Void backdrop.
-    for (name, theme_btn) in themes {
-        click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
-        run(&mut harness, 2);
-        click(&mut harness, &DeskNode::SettingsModal(theme_btn).path())?;
-        run(&mut harness, 2);
+    for theme in THEMES {
+        wear(&mut harness, desk, theme)?;
         click(&mut harness, &DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn).path())?;
         run(&mut harness, 2);
         let report = harness.state(desk)?.ui.inspect(&InspectScreen::default());
-        invariants::assert_clean_audit(&report, &format!("EmptyCenterVoidBackdrop ({name})"));
+        assert_clean_audit(&report, &format!("EmptyCenterVoidBackdrop ({theme:?})"));
     }
 
     // 6. Expanding Pong (index 1, below General) and clicking its App stage child reopens the closable App tab cleanly.

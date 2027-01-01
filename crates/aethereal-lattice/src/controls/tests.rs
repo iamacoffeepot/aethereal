@@ -5,6 +5,7 @@
 //! and `Ghost`/`Disabled` tones enforce consistent open/close/dismiss/blocking/contrast/elevation behavior on every
 //! [`Theme`].
 
+use super::driving::{Screened, inspect, run_frames, send_action};
 use super::{
     ActionButton, ActionMenu, ActionRole, ActionState, Chosen, ChromeButton, ContextMenu, Disclosure, Dropdown,
     IconButton, MenuChosen, MenuItemSpec, MenuItems, ModalAction, ModalDialog, Options, SPINNER_PERIOD_MILLIS, Spinner,
@@ -26,14 +27,13 @@ use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_ui::prelude::*;
 use aethereal_ui::{
-    InspectScreen, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected, Target, Viewport,
+    InspectScreen, LayoutFindingKind, LayoutSeverity, SandboxAction, ScreenInspected, Target, Viewport,
 };
 use aethereal_window::{
     Button as MouseButton, InitialWindows, Mode, Opening, Over, Pointed, PointerEvent, Surface as WinSurface,
     WindowFeed, WindowId, Windows,
 };
 use core::any::Any;
-use core::time::Duration;
 use std::sync::Arc;
 
 const WIDTH: u32 = 800;
@@ -130,6 +130,12 @@ struct ContractScreen {
     modal_action: u32,
     behind_clicks: u32,
     ui: Screen,
+}
+
+impl Screened for ContractScreen {
+    fn screen(&self) -> &Screen {
+        &self.ui
+    }
 }
 
 aethereal_ui::style! {
@@ -311,33 +317,6 @@ fn boot_contract() -> Result<(Harness<Bench>, ActorRef<ContractScreen>, WindowId
     Ok((harness, actor, window))
 }
 
-fn run_frames(harness: &mut Harness<Bench>, frames: usize) {
-    harness.settle();
-    for _ in 0..frames {
-        harness.advance(Duration::from_millis(16));
-        harness.settle();
-    }
-}
-
-fn inspect(harness: &mut Harness<Bench>, actor: ActorRef<ContractScreen>) -> Result<ScreenInspected, Unheard> {
-    let asked = harness.ask(actor, &InspectScreen::default())?;
-    let Answered::Yes(report) = harness.answer(asked)? else {
-        return Err(Unheard::Program(String::from("InspectScreen unanswered")));
-    };
-    Ok(report)
-}
-
-fn send_action(
-    harness: &mut Harness<Bench>,
-    actor: ActorRef<ContractScreen>,
-    action: SandboxAction,
-) -> Result<(), Unheard> {
-    let asked = harness.ask(actor, &SandboxInput { action })?;
-    let _ = harness.answer(asked)?;
-    run_frames(harness, 3);
-    Ok(())
-}
-
 fn assert_no_audit_errors(report: &ScreenInspected, context: &str) {
     let errors: Vec<_> = report.findings.iter().filter(|f| f.severity == LayoutSeverity::Error).collect();
     assert!(errors.is_empty(), "{context}: expected zero Screen::inspect errors, got: {errors:?}");
@@ -373,36 +352,38 @@ fn verify_dropdown_contract(
 ) -> Result<(), Unheard> {
     let base = inspect(harness, actor)?;
     let drop_trigger = find_path_by_text(&base, "Alpha");
-    send_action(harness, actor, SandboxAction::ClickPath { path: drop_trigger.clone() })?;
+    send_action(harness, actor, SandboxAction::ClickPath { path: drop_trigger.clone() });
     let drop_open = inspect(harness, actor)?;
     assert_no_audit_errors(&drop_open, &format!("{theme:?} dropdown open"));
     assert!(drop_open.nodes.iter().any(|n| n.text.as_str() == "Beta"), "{theme:?}: dropdown must open");
 
-    send_action(harness, actor, SandboxAction::ClickAt { at: Vec2::new(760.0, 560.0) })?;
+    send_action(harness, actor, SandboxAction::ClickAt { at: Vec2::new(760.0, 560.0) });
     assert!(!inspect(harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Beta"));
 
-    send_action(harness, actor, SandboxAction::ClickPath { path: drop_trigger.clone() })?;
+    send_action(harness, actor, SandboxAction::ClickPath { path: drop_trigger.clone() });
     send_action(
         harness,
         actor,
         SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
-    )?;
+    );
     assert!(!inspect(harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Beta"));
 
-    send_action(harness, actor, SandboxAction::ClickPath { path: drop_trigger })?;
+    send_action(harness, actor, SandboxAction::ClickPath { path: drop_trigger });
     let reopen = inspect(harness, actor)?;
     let beta = find_path_by_text(&reopen, "Beta");
-    send_action(harness, actor, SandboxAction::ClickPath { path: beta })?;
+    send_action(harness, actor, SandboxAction::ClickPath { path: beta });
     assert_eq!(harness.state(actor)?.chosen_dropdown, 1);
     let after_beta = inspect(harness, actor)?;
     assert!(!after_beta.nodes.iter().any(|n| n.text.as_str() == "Gamma"));
 
     // Reset choice to 0 for next theme.
     let beta_trigger = find_path_by_text(&after_beta, "Beta");
-    send_action(harness, actor, SandboxAction::ClickPath { path: beta_trigger })?;
+    send_action(harness, actor, SandboxAction::ClickPath { path: beta_trigger });
     let reset = inspect(harness, actor)?;
     let alpha = find_path_by_text(&reset, "Alpha");
-    send_action(harness, actor, SandboxAction::ClickPath { path: alpha })
+    send_action(harness, actor, SandboxAction::ClickPath { path: alpha });
+
+    Ok(())
 }
 
 fn verify_menus_and_modal_contract(
@@ -413,13 +394,13 @@ fn verify_menus_and_modal_contract(
 ) -> Result<(), Unheard> {
     let base = inspect(harness, actor)?;
     let action_trigger = find_path_by_text(&base, "Actions");
-    send_action(harness, actor, SandboxAction::ClickPath { path: action_trigger })?;
+    send_action(harness, actor, SandboxAction::ClickPath { path: action_trigger });
     let menu_open = inspect(harness, actor)?;
     assert_no_audit_errors(&menu_open, &format!("{theme:?} action menu open"));
     assert!(menu_open.nodes.iter().any(|n| n.text.as_str() == "Unavailable"));
 
     let disabled_pt = find_node_center(&menu_open, "Unavailable");
-    send_action(harness, actor, SandboxAction::ClickAt { at: disabled_pt })?;
+    send_action(harness, actor, SandboxAction::ClickAt { at: disabled_pt });
     let after_disabled = inspect(harness, actor)?;
     assert!(
         after_disabled.nodes.iter().any(|n| n.text.as_str() == "Rename"),
@@ -427,7 +408,7 @@ fn verify_menus_and_modal_contract(
     );
 
     let rename = find_path_by_text(&after_disabled, "Rename");
-    send_action(harness, actor, SandboxAction::ClickPath { path: rename })?;
+    send_action(harness, actor, SandboxAction::ClickPath { path: rename });
     assert_eq!(harness.state(actor)?.chosen_action, 10);
     assert!(!inspect(harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Delete"));
 
@@ -472,13 +453,13 @@ fn verify_menus_and_modal_contract(
         harness,
         actor,
         SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
-    )?;
+    );
     assert!(!inspect(harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Delete"));
 
     // ModalDialog blocks behind clicks, passes audit across all themes, confirms & closes.
     let before_behind = harness.state(actor)?.behind_clicks;
     let modal_trigger = find_path_by_text(&inspect(harness, actor)?, "Open Modal");
-    send_action(harness, actor, SandboxAction::ClickPath { path: modal_trigger })?;
+    send_action(harness, actor, SandboxAction::ClickPath { path: modal_trigger });
     let modal_open = inspect(harness, actor)?;
     assert_no_audit_errors(&modal_open, &format!("{theme:?} modal open"));
     let modal_title =
@@ -491,17 +472,17 @@ fn verify_menus_and_modal_contract(
     );
 
     let behind_pt = find_node_center(&base, "Behind Target");
-    send_action(harness, actor, SandboxAction::ClickAt { at: behind_pt })?;
+    send_action(harness, actor, SandboxAction::ClickAt { at: behind_pt });
     assert_eq!(harness.state(actor)?.behind_clicks, before_behind, "{theme:?}: modal must block behind clicks");
 
     let cur = inspect(harness, actor)?;
     if !cur.nodes.iter().any(|n| n.text.as_str() == "Confirm Action") {
         let modal_trigger = find_path_by_text(&cur, "Open Modal");
-        send_action(harness, actor, SandboxAction::ClickPath { path: modal_trigger })?;
+        send_action(harness, actor, SandboxAction::ClickPath { path: modal_trigger });
     }
     let modal_ready = inspect(harness, actor)?;
     let confirm_btn = find_path_by_text(&modal_ready, "Confirm");
-    send_action(harness, actor, SandboxAction::ClickPath { path: confirm_btn })?;
+    send_action(harness, actor, SandboxAction::ClickPath { path: confirm_btn });
     assert_eq!(harness.state(actor)?.modal_action, 1);
     assert!(!inspect(harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Confirm Action"));
     Ok(())
@@ -542,7 +523,7 @@ fn lattice_menus_and_dropdown_support_arrow_home_end_and_enter_keyboard_selectio
     // 1. Dropdown ("Alpha", "Beta", "Gamma"): open -> ArrowDown x3 -> Enter selects "Gamma" (index 2) and closes.
     let base = inspect(&mut harness, actor)?;
     let trigger = find_path_by_text(&base, "Alpha ↓");
-    send_action(&mut harness, actor, SandboxAction::ClickPath { path: trigger })?;
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: trigger });
     assert!(inspect(&mut harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Gamma"));
 
     for key in ["ArrowDown", "ArrowDown", "ArrowDown", "Enter"] {
@@ -550,7 +531,7 @@ fn lattice_menus_and_dropdown_support_arrow_home_end_and_enter_keyboard_selectio
             &mut harness,
             actor,
             SandboxAction::Key { code: Str::from_static(key), key: Str::from_static(key) },
-        )?;
+        );
     }
     assert_eq!(harness.state(actor)?.chosen_dropdown, 2, "ArrowDown x3 + Enter selects index 2 (Gamma)");
     assert!(
@@ -560,7 +541,7 @@ fn lattice_menus_and_dropdown_support_arrow_home_end_and_enter_keyboard_selectio
 
     // 2. ActionMenu: disabled item ("Unavailable", id=11) is skipped by ArrowDown -> lands on "Delete" (id=12).
     let actions_trigger = find_path_by_text(&inspect(&mut harness, actor)?, "Actions");
-    send_action(&mut harness, actor, SandboxAction::ClickPath { path: actions_trigger })?;
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: actions_trigger });
     assert!(inspect(&mut harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Delete"));
 
     for key in ["ArrowDown", "ArrowDown", "Enter"] {
@@ -568,7 +549,7 @@ fn lattice_menus_and_dropdown_support_arrow_home_end_and_enter_keyboard_selectio
             &mut harness,
             actor,
             SandboxAction::Key { code: Str::from_static(key), key: Str::from_static(key) },
-        )?;
+        );
     }
     assert_eq!(
         harness.state(actor)?.chosen_action,
@@ -621,7 +602,7 @@ fn lattice_menus_and_dropdown_support_arrow_home_end_and_enter_keyboard_selectio
             &mut harness,
             actor,
             SandboxAction::Key { code: Str::from_static(key), key: Str::from_static(key) },
-        )?;
+        );
     }
     assert_eq!(harness.state(actor)?.chosen_context, 10, "Home + Enter selects Rename (id=10)");
     assert!(
@@ -642,7 +623,7 @@ fn tooltip_shorthand_reveals_on_hover_with_zero_contrast_or_layout_findings() ->
         run_frames(&mut harness, 3);
 
         // Move pointer away first so each theme starts a fresh hover sequence.
-        send_action(&mut harness, actor, SandboxAction::HoverAt { at: Vec2::new(1.0, 1.0) })?;
+        send_action(&mut harness, actor, SandboxAction::HoverAt { at: Vec2::new(1.0, 1.0) });
         let baseline = inspect(&mut harness, actor)?;
         let target = baseline
             .nodes
@@ -652,7 +633,7 @@ fn tooltip_shorthand_reveals_on_hover_with_zero_contrast_or_layout_findings() ->
         let center =
             Vec2::new((target.rect.min.x + target.rect.max.x) * 0.5, (target.rect.min.y + target.rect.max.y) * 0.5);
 
-        send_action(&mut harness, actor, SandboxAction::HoverAt { at: center })?;
+        send_action(&mut harness, actor, SandboxAction::HoverAt { at: center });
         let tooltip_path = KeyPath::of(&[Segment::Place(0), Segment::Place(0), Segment::Place(0)]);
         let hover = u64::try_from(index + 1).expect("hover counter fits in u64");
         harness.tell(actor, &WakeTooltip { path: tooltip_path, hover })?;

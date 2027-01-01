@@ -1,11 +1,12 @@
 //! `UiSandbox` and `Screen::inspect` invariant tests for Desk's compact 1-line Git sync strip and header `Git`
 //! trigger button inside `FilesPane` across all 4 `WorkbenchTheme` palettes (`Sumi`, `Obsidian`, `Kuro`, `Washi`).
 
-use super::{key, program, report_demo_stages, run};
+use super::driving::{THEMES, assert_clean_audit, click_desk_node, inspect, press_escape, type_into_node, wear};
+use super::{program, report_demo_stages, run};
 use crate::Desk;
 use crate::tests::{Bench, desk_of};
-use aethereal_actor::{ActorRef, Answered};
-use aethereal_bloomery_desk::{DeskNode, FilesPaneNode, RightPanelNode, SettingsModalNode, SettingsTab, TitlebarNode};
+use aethereal_actor::ActorRef;
+use aethereal_bloomery_desk::{DeskNode, FilesPaneNode, RightPanelNode, SettingsModalNode, SettingsTab};
 use aethereal_bloomery_journal::Symbol;
 use aethereal_bloomery_stage::{
     GitRemoteConfig, GitSyncDirection, StageBus, StageGitPhase, StageGitRemoteStatus, StageGitSync,
@@ -14,51 +15,6 @@ use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::git::pack::GitLinkPolicy;
 use aethereal_data::Str;
 use aethereal_substrate::harness::{Harness, Unheard};
-use aethereal_ui::{InspectScreen, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected};
-use aethereal_window::KeyEvent;
-
-fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
-    Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
-}
-
-fn send_sandbox(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    action: SandboxAction,
-) -> Result<aethereal_ui::SandboxInputApplied, Unheard> {
-    let asked = harness.ask(desk, &SandboxInput { action })?;
-    let Answered::Yes(applied) = harness.answer(asked)? else {
-        return Err(Unheard::Program(String::from("SandboxInput unanswered")));
-    };
-    run(harness, 2);
-    Ok(applied)
-}
-
-fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: DeskNode) -> Result<(), Unheard> {
-    let applied = send_sandbox(harness, desk, SandboxAction::ClickPath { path: node.path().format_str() })?;
-    assert!(applied.applied, "expected click on {} to apply", node.path().format_str());
-    Ok(())
-}
-
-fn type_into_node(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    node: DeskNode,
-    value: &str,
-) -> Result<(), Unheard> {
-    click_desk_node(harness, desk, node)?;
-    let applied = send_sandbox(harness, desk, SandboxAction::TypeText { text: Str::copy_str(value) })?;
-    assert!(applied.applied, "expected TypeText on `{value}` to apply");
-    Ok(())
-}
-
-fn assert_clean_audit(report: &ScreenInspected, label: &str) {
-    let errors: Vec<_> = report.findings.iter().filter(|finding| finding.severity == LayoutSeverity::Error).collect();
-    assert!(errors.is_empty(), "{label}: expected zero Screen::inspect errors, got: {errors:?}");
-    let blends: Vec<_> =
-        report.findings.iter().filter(|finding| finding.kind == LayoutFindingKind::PopupSurfaceBlend).collect();
-    assert!(blends.is_empty(), "{label}: expected zero PopupSurfaceBlend findings, got: {blends:?}");
-}
 
 fn audit_all_four_themes(
     harness: &mut Harness<Bench>,
@@ -66,34 +22,23 @@ fn audit_all_four_themes(
     expect_sync_bar: bool,
     state_label: &str,
 ) -> Result<(), Unheard> {
-    let themes = [
-        ("Sumi", SettingsModalNode::ThemeSumiBtn),
-        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
-        ("Kuro", SettingsModalNode::ThemeKuroBtn),
-        ("Washi", SettingsModalNode::ThemeWashiBtn),
-    ];
-    for (theme_name, theme_btn) in themes {
-        click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(harness, desk, DeskNode::settings(theme_btn))?;
-        key(
-            harness,
-            KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
-        )?;
-        run(harness, 2);
+    for theme in THEMES {
+        wear(harness, desk, theme)?;
+        press_escape(harness)?;
 
         let report = inspect(harness, desk)?;
         let configure_path = DeskNode::files(FilesPaneNode::GitConfigureBtn).path().format_str();
         assert!(
             report.nodes.iter().any(|node| node.path == configure_path),
-            "{theme_name} ({state_label}): header Git button must remain mounted",
+            "{theme:?} ({state_label}): header Git button must remain mounted",
         );
         let section_path = DeskNode::files(FilesPaneNode::GitRemoteSection).path().format_str();
         assert_eq!(
             report.nodes.iter().any(|node| node.path == section_path),
             expect_sync_bar,
-            "{theme_name} ({state_label}): git_remote_section visibility mismatch",
+            "{theme:?} ({state_label}): git_remote_section visibility mismatch",
         );
-        assert_clean_audit(&report, &format!("{theme_name} FilesPane Git strip ({state_label})"));
+        assert_clean_audit(&report, &format!("{theme:?} FilesPane Git strip ({state_label})"));
     }
     Ok(())
 }

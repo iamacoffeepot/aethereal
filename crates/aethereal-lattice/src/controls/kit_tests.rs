@@ -1,6 +1,7 @@
 //! Headless `Screen::inspect` and interaction contract tests for the structural, action-state, alert, and hover-card
 //! controls across every [`Theme`] (dark and light).
 
+use super::driving::{Driver, Screened, run_frames};
 use super::{
     ActionButton, ActionRole, ActionState, AlertTone, ChromeButton, HeaderBar, HoverCard, IconButton, InlineAlert,
     ListRow, TagBadge, Tone,
@@ -8,7 +9,7 @@ use super::{
 use crate::icons::Icon;
 use crate::palette::{Ink, Opacity, Palette, Surface, Theme};
 use crate::styles::{Spacing, mono_small, surfaced};
-use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Services, Tick, actor};
+use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Services, Tick, actor};
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::frame::Frame;
@@ -21,13 +22,11 @@ use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_ui::prelude::*;
 use aethereal_ui::{
-    PopupDismiss, SandboxAction, SandboxInput, SandboxInputApplied, ScreenDriver, ScreenInspected, Target, Viewport,
-    assert_disabled_inert, assert_interactive_hover, assert_no_layout_shift, assert_popup_dismisses,
-    assert_screen_clean,
+    PopupDismiss, SandboxAction, ScreenDriver, ScreenInspected, Target, Viewport, assert_disabled_inert,
+    assert_interactive_hover, assert_lands, assert_no_layout_shift, assert_popup_dismisses, assert_screen_clean,
 };
 use aethereal_window::{InitialWindows, Mode, Opening, Surface as WinSurface, WindowFeed, WindowId, Windows};
 use core::any::Any;
-use core::time::Duration;
 use std::sync::Arc;
 
 const WIDTH: u32 = 960;
@@ -139,6 +138,12 @@ struct KitScreen {
     alert_dismisses: u32,
     row_selected: bool,
     ui: Screen,
+}
+
+impl Screened for KitScreen {
+    fn screen(&self) -> &Screen {
+        &self.ui
+    }
 }
 
 aethereal_ui::style! {
@@ -408,34 +413,6 @@ fn boot_kit() -> Result<(Harness<KitBench>, ActorRef<KitScreen>), Unheard> {
     Ok((harness, actor))
 }
 
-fn run_frames(harness: &mut Harness<KitBench>, frames: usize) {
-    harness.settle();
-    for _ in 0..frames {
-        harness.advance(Duration::from_millis(16));
-        harness.settle();
-    }
-}
-
-struct KitDriver<'a> {
-    harness: &'a mut Harness<KitBench>,
-    actor: ActorRef<KitScreen>,
-}
-
-impl ScreenDriver for KitDriver<'_> {
-    fn screen(&mut self) -> &Screen {
-        &self.harness.state(self.actor).expect("kit screen state").ui
-    }
-
-    fn drive(&mut self, action: SandboxAction) -> SandboxInputApplied {
-        let asked = self.harness.ask(self.actor, &SandboxInput { action }).expect("ask SandboxInput");
-        let Answered::Yes(applied) = self.harness.answer(asked).expect("answer SandboxInput") else {
-            panic!("SandboxInput unanswered");
-        };
-        run_frames(self.harness, 3);
-        applied
-    }
-}
-
 fn node_rect(report: &ScreenInspected, exact_text: &str) -> Rect2 {
     report
         .nodes
@@ -485,7 +462,7 @@ fn kit_controls_pass_screen_inspect_with_zero_findings_across_dark_and_light_the
         harness.tell(actor, &SetTheme(theme))?;
         run_frames(&mut harness, 3);
 
-        let mut driver = KitDriver { harness: &mut harness, actor };
+        let mut driver = Driver { harness: &mut harness, actor };
         let base = assert_screen_clean(driver.screen());
         let open_card = SandboxAction::HoverAt { at: center_of(node_rect(&base, "Cache Details")) };
 
@@ -502,12 +479,12 @@ fn action_button_and_chrome_button_enforce_disabled_busy_and_layout_stability() 
 
     // 1. ActionButton Ready exposes hover feedback, fires click, and records baseline layout.
     let (ready_report, deploy_path, ready_rect) = {
-        let mut driver = KitDriver { harness: &mut harness, actor };
+        let mut driver = Driver { harness: &mut harness, actor };
         let ready_report = assert_screen_clean(driver.screen());
         let (deploy_path, ready_rect) = find_button_path_and_rect(&ready_report, "Deploy");
         assert!(ready_rect.height() >= 24.0, "ActionButton height must be >= 24px, got {}", ready_rect.height());
         assert_interactive_hover(&mut driver, deploy_path.as_str());
-        let _ = driver.drive(SandboxAction::ClickAt { at: center_of(ready_rect) });
+        assert_lands(&mut driver, SandboxAction::ClickAt { at: center_of(ready_rect) });
         (ready_report, deploy_path, ready_rect)
     };
     let _ = ready_rect;
@@ -517,7 +494,7 @@ fn action_button_and_chrome_button_enforce_disabled_busy_and_layout_stability() 
     harness.tell(actor, &SetActionMode(ActionMode::DisabledWithReason))?;
     run_frames(&mut harness, 3);
     {
-        let mut driver = KitDriver { harness: &mut harness, actor };
+        let mut driver = Driver { harness: &mut harness, actor };
         let disabled_reason_report = assert_screen_clean(driver.screen());
         assert_no_layout_shift(&ready_report, &disabled_reason_report, &[deploy_path.as_str()]);
         assert_disabled_inert(&mut driver, deploy_path.as_str());
@@ -528,7 +505,7 @@ fn action_button_and_chrome_button_enforce_disabled_busy_and_layout_stability() 
     harness.tell(actor, &SetActionMode(ActionMode::DisabledQuiet))?;
     run_frames(&mut harness, 3);
     {
-        let mut driver = KitDriver { harness: &mut harness, actor };
+        let mut driver = Driver { harness: &mut harness, actor };
         let disabled_quiet_report = assert_screen_clean(driver.screen());
         assert_no_layout_shift(&ready_report, &disabled_quiet_report, &[deploy_path.as_str()]);
         assert_disabled_inert(&mut driver, deploy_path.as_str());
@@ -538,7 +515,7 @@ fn action_button_and_chrome_button_enforce_disabled_busy_and_layout_stability() 
     harness.tell(actor, &SetActionMode(ActionMode::Busy))?;
     run_frames(&mut harness, 3);
     {
-        let mut driver = KitDriver { harness: &mut harness, actor };
+        let mut driver = Driver { harness: &mut harness, actor };
         let busy_report = assert_screen_clean(driver.screen());
         let (busy_path, _) = find_button_path_and_rect(&busy_report, "Deploying");
         assert_disabled_inert(&mut driver, busy_path.as_str());
@@ -558,12 +535,12 @@ fn header_bar_icon_button_list_row_and_inline_alert_enforce_interaction_contract
 
     // 1. HeaderBar trailing ActionButton and IconButton provide hover feedback and fire click; disabled IconButton is inert.
     let base_report = {
-        let mut driver = KitDriver { harness: &mut harness, actor };
+        let mut driver = Driver { harness: &mut harness, actor };
         let base_report = assert_screen_clean(driver.screen());
 
         let (refresh_path, refresh_rect) = find_button_path_and_rect(&base_report, "Refresh");
         assert_interactive_hover(&mut driver, refresh_path.as_str());
-        let _ = driver.drive(SandboxAction::ClickAt { at: center_of(refresh_rect) });
+        assert_lands(&mut driver, SandboxAction::ClickAt { at: center_of(refresh_rect) });
 
         let settings_icon = base_report
             .nodes
@@ -576,7 +553,7 @@ fn header_bar_icon_button_list_row_and_inline_alert_enforce_interaction_contract
             settings_icon.rect
         );
         assert_interactive_hover(&mut driver, settings_icon.path.as_str());
-        let _ = driver.drive(SandboxAction::ClickAt { at: center_of(settings_icon.rect) });
+        assert_lands(&mut driver, SandboxAction::ClickAt { at: center_of(settings_icon.rect) });
 
         let disabled_icon = base_report
             .nodes
@@ -602,9 +579,9 @@ fn header_bar_icon_button_list_row_and_inline_alert_enforce_interaction_contract
         (row.path.clone(), row.rect)
     };
     let selected_report = {
-        let mut driver = KitDriver { harness: &mut harness, actor };
+        let mut driver = Driver { harness: &mut harness, actor };
         assert_interactive_hover(&mut driver, active_row_path.as_str());
-        let _ = driver.drive(SandboxAction::ClickAt { at: center_of(active_row_rect) });
+        assert_lands(&mut driver, SandboxAction::ClickAt { at: center_of(active_row_rect) });
         let selected_report = assert_screen_clean(driver.screen());
         assert_no_layout_shift(&base_report, &selected_report, &[active_row_path.as_str()]);
 
@@ -635,9 +612,9 @@ fn header_bar_icon_button_list_row_and_inline_alert_enforce_interaction_contract
         dismiss_node.rect
     );
     {
-        let mut driver = KitDriver { harness: &mut harness, actor };
+        let mut driver = Driver { harness: &mut harness, actor };
         assert_interactive_hover(&mut driver, dismiss_node.path.as_str());
-        let _ = driver.drive(SandboxAction::ClickAt { at: center_of(dismiss_node.rect) });
+        assert_lands(&mut driver, SandboxAction::ClickAt { at: center_of(dismiss_node.rect) });
     }
     assert_eq!(harness.state(actor)?.alert_dismisses, 1, "Dismissible InlineAlert must raise dismiss");
 
