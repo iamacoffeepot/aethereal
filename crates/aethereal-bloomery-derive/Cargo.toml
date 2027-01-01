@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Procedural attribute macros for Bloomery guests: #[view], #[reactor] (ADR-0065), #[stage] (Bloomery ADR-0003), and #[agent] (Bloomery ADR-0005)"
+description = "Procedural attribute macros for Bloomery guests: #[program] (ADR-0064), #[view], #[reactor] (ADR-0065), #[stage] (Bloomery ADR-0003), and #[agent] (Bloomery ADR-0005)"
 
 [lib]
 proc-macro = true

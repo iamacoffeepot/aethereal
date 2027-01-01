@@ -27,6 +27,7 @@
 #![forbid(unsafe_code)]
 
 extern crate alloc;
+extern crate self as aethereal_bloomery_program;
 #[cfg(any(test, feature = "guest"))]
 extern crate std;
 
@@ -49,6 +50,7 @@ pub mod section;
 mod verify;
 mod wire;
 
+pub use aethereal_bloomery_derive::program;
 #[cfg(feature = "driver")]
 pub use driver::{
     Appending, BundleDescribed, Call, Called, CompileProgramBundle, CompiledProgramBundle, Compiling, DescribeBundle,

@@ -305,6 +305,7 @@ name = "aethereal-bloomery-program"
 version = "0.1.0"
 dependencies = [
  "aethereal-actor",
+ "aethereal-bloomery-derive",
  "aethereal-bloomery-journal",
  "aethereal-data",
  "aethereal-substrate",

@@ -1,5 +1,7 @@
 //! Procedural attribute macros for Bloomery guests:
 //!
+//! - `#[program]` (ADR-0064): generates `impl Program` from a free function or an inherent `impl` block for
+//!   `aethereal-bloomery-program`.
 //! - `#[view]` and `#[reactor]` (ADR-0065): typed `#[on]` handler dispatch for `aethereal-bloomery-reactor`.
 //! - `#[stage]` (Bloomery ADR-0003): stacked attribute above `#[actor(...)]` unifying `Stage`, `with(stage)`,
 //!   `guest!(...)`, and the `bloomery.stages` custom section for `aethereal-bloomery-stage`.
@@ -7,11 +9,29 @@
 //!   `Agent`, `with(agent)`, `guest!(...)`, and the `bloomery.agents` custom section for `aethereal-bloomery-agent`.
 
 mod agent;
+mod docs;
+mod program;
 mod reactor;
 mod stage;
 
 use proc_macro::TokenStream;
 use syn::{ItemImpl, parse_macro_input};
+
+/// Generates `impl Program` from a free function or an inherent `impl` block (ADR-0064).
+///
+/// Arguments:
+/// - `name = "program.name"` or `name = CONST_EXPR` (required)
+/// - `effects = EffectType` or `effects = (EffectA, EffectB)` (optional, sets `Mode = Sampled<(...)>`)
+/// - `sampled` (optional bare flag, mutually exclusive with `effects`, sets `Mode = Sampled<()>`)
+/// - `doc = "summary"` or `doc = CONST_EXPR` (optional; defaults to normalized `///` doc comments)
+/// - `as = CustomIdent` (optional on free functions; rejected on `impl` blocks)
+/// - `crate = path` (optional; defaults to `::aethereal_bloomery_program`)
+#[proc_macro_attribute]
+pub fn program(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attr as program::ProgramArgs);
+    let item = parse_macro_input!(item as program::ProgramItem);
+    program::expand(args, item).unwrap_or_else(syn::Error::into_compile_error).into()
+}
 
 /// Generates `impl View` and `impl OnFold<...>` for every `#[on]` method in an `impl` block (ADR-0065).
 ///
@@ -19,7 +39,8 @@ use syn::{ItemImpl, parse_macro_input};
 /// - `name = "view.name"` (required)
 /// - `query = QueryType` (required)
 /// - `answer = AnswerType` (required)
-/// - `doc = "summary"` (optional)
+/// - `doc = "summary"` or `doc = CONST_EXPR` (optional; defaults to normalized `///` doc comments)
+/// - `crate = path` (optional; defaults to `::aethereal_bloomery_reactor`)
 ///
 /// Method attributes inside the `impl` block:
 /// - `#[on]` on `fn(&mut self, event: E [, entry: &Entry [, env: &mut ViewEnv]]) -> Result<(), FaultError>` (sync or async)
@@ -38,10 +59,11 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// Arguments:
 /// - `name = "reactor.name"` (required)
-/// - `reads = (ViewA, ViewB)` (optional, defaults to `()`)
-/// - `emits = (Event<E>, ...)` (optional, defaults to `()`)
+/// - `reads = ViewType` or `reads = (ViewA, ViewB)` (optional, defaults to `()`)
+/// - `emits = EmitType` or `emits = (Event<E>, ...)` (optional, defaults to `()`)
 /// - `config = ConfigType` (optional, defaults to `()`)
-/// - `doc = "summary"` (optional)
+/// - `doc = "summary"` or `doc = CONST_EXPR` (optional; defaults to normalized `///` doc comments)
+/// - `crate = path` (optional; defaults to `::aethereal_bloomery_reactor`)
 #[proc_macro_attribute]
 pub fn reactor(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as reactor::ReactorArgs);
