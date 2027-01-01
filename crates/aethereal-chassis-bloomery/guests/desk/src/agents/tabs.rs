@@ -1,5 +1,6 @@
 //! Agent thread/capability caching, stage synchronization, open tab strip, and history popover actions for [`Desk`].
 
+use crate::agents::{CachedAgentThread, ThreadStreamCompleteness, ThreadSyncState};
 use crate::desk_state::{
     ActiveAgent, ComposerDraftKey, DraftAgentTab, InlineAgentRename, OpenAgentTab, SessionCapabilities,
 };
@@ -16,15 +17,20 @@ use aethereal_data::Str;
 use core::mem;
 
 impl Desk {
-    /// Saves the current chat's live `Thread` and outbound `queued_messages` into the ephemeral cache before leaving it.
+    /// Saves the current chat's live `Thread`, journal sync state, and outbound `queued_messages` into the ephemeral
+    /// cache before leaving it.
     pub fn stash_current_thread(&mut self) {
         let key = self.active_agent;
-        if !self.thread.is_empty() {
-            let current = mem::take(&mut self.thread);
+        let mut sync = mem::take(&mut self.drawer_cache.active_thread_sync);
+        if self.is_active_chat_running() || matches!(sync.stream, ThreadStreamCompleteness::Streaming) {
+            sync.stream = ThreadStreamCompleteness::DetachedMidTurn;
+        }
+        if !self.thread.is_empty() || sync != ThreadSyncState::default() {
+            let entry = CachedAgentThread { thread: mem::take(&mut self.thread), sync };
             if let Some((_, slot)) = self.drawer_cache.chat_threads.iter_mut().find(|(k, _)| *k == key) {
-                *slot = current;
+                *slot = entry;
             } else {
-                self.drawer_cache.chat_threads.push((key, current));
+                self.drawer_cache.chat_threads.push((key, entry));
             }
         }
         let queued = mem::take(&mut self.queued_messages);
@@ -37,7 +43,7 @@ impl Desk {
         }
     }
 
-    /// Restores a previously stashed live `Thread` for `target`, or returns an empty `Thread`.
+    /// Restores a previously stashed live `Thread` and journal sync state for `target`, or returns an empty `Thread`.
     pub fn take_cached_thread(&mut self, target: ActiveAgent) -> Thread {
         self.queued_messages =
             if let Some(pos) = self.drawer_cache.agent_queued_messages.iter().position(|(k, _)| *k == target) {
@@ -46,8 +52,11 @@ impl Desk {
                 Vec::new()
             };
         if let Some(pos) = self.drawer_cache.chat_threads.iter().position(|(k, _)| *k == target) {
-            self.drawer_cache.chat_threads.swap_remove(pos).1
+            let cached = self.drawer_cache.chat_threads.swap_remove(pos).1;
+            self.drawer_cache.active_thread_sync = cached.sync;
+            cached.thread
         } else {
+            self.drawer_cache.active_thread_sync = ThreadSyncState::default();
             Thread::default()
         }
     }

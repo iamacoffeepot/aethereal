@@ -1,12 +1,13 @@
 //! Agent switching, stage pop-out, detail fetching, ACP stream subscriptions, draft creation, and lifecycle actions.
 
+use crate::Desk;
+use crate::agents::{ThreadStreamCompleteness, ThreadSyncState, TimelineSyncWatermark};
 use crate::desk_state::{
     ActiveAgent, AgentConnectionNotice, ComposerDraftKey, DraftAgentTab, FollowedAgentSession, InlineAgentRename,
     OpenAgentStage, OpenAgentTab, PendingAgentConfig, PendingDraftBind, SessionModelChoice,
 };
 use crate::items::{EffortLevel, StageLens};
 use crate::live::DeskQuery;
-use crate::{ChatRole, Desk};
 use aethereal_actor::{Fault, Tick, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvents, SubscribeStream, UnsubscribeStream};
 use aethereal_bloomery_desk_ui::thread::Thread;
@@ -16,7 +17,7 @@ use aethereal_bloomery_stage::{
     StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageBus, StageBusCommand, StageColonyAction,
     StageId, StageThoughtLevel,
 };
-use aethereal_bloomery_views::{AgentDetail, AgentId, AgentQuery, AgentTimelineItem, AgentView, agent_wire_session_id};
+use aethereal_bloomery_views::{AgentDetail, AgentId, AgentQuery, AgentView, agent_wire_session_id};
 use aethereal_data::{Str, to_bytes};
 
 impl Desk {
@@ -186,26 +187,13 @@ impl Desk {
         let now_seconds = turn.wall_time().secs();
         self.refresh_wall_clock(turn);
         let is_running = detail.summary.phase == aethereal_bloomery_views::AgentPhase::Running;
-        let timeline_turns = detail
-            .timeline
-            .iter()
-            .filter(|item| {
-                matches!(
-                    item,
-                    AgentTimelineItem::UserTurn { .. }
-                        | AgentTimelineItem::AssistantTurn { .. }
-                        | AgentTimelineItem::StatusNote { .. }
-                )
-            })
-            .count();
-        let cached_turns = self.thread.messages().iter().filter(|msg| !matches!(msg.role, ChatRole::Tools(_))).count();
-        let missing_assistant_reply = !is_running
-            && matches!(detail.timeline.last(), Some(AgentTimelineItem::AssistantTurn { .. }))
-            && !matches!(self.thread.messages().last().map(|msg| &msg.role), Some(ChatRole::Partner));
-        if !detail.timeline.is_empty()
-            && (self.thread.is_empty() || (!is_running && (timeline_turns > cached_turns || missing_assistant_reply)))
-        {
-            self.thread = Thread::default();
+        let latest_watermark = TimelineSyncWatermark::from_timeline(&detail.timeline);
+        if super::timeline::should_restore_thread_from_timeline(
+            self.thread.is_empty(),
+            is_running,
+            self.drawer_cache.active_thread_sync,
+            latest_watermark,
+        ) {
             super::timeline::restore_thread_from_timeline(
                 &mut self.thread,
                 &detail.timeline,
@@ -213,6 +201,14 @@ impl Desk {
                 now_seconds,
                 self.now_nanos,
             );
+            self.drawer_cache.active_thread_sync = ThreadSyncState {
+                watermark: latest_watermark,
+                stream: if is_running {
+                    ThreadStreamCompleteness::DetachedMidTurn
+                } else {
+                    ThreadStreamCompleteness::Complete
+                },
+            };
         }
         if !self.thread.is_empty() {
             self.chat_open = true;

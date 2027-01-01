@@ -42,6 +42,7 @@ pub use colony::{
     ColonyCommand, ColonyMoveTargetItem, ColonyNodeId, ColonySettings, ColonyTreeChildItem, CompactionThreshold,
     EphemeralAutoArchive, IdleCacheTtl, MoveOutcome,
 };
+pub use composer::BUILTIN_SLASH_COMMANDS;
 pub use daemons::DaemonRowItem;
 pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, ArchiveUndoToast, ComposerDraft, ComposerDraftKey, DraftAgentTab,
@@ -147,7 +148,8 @@ struct DrawerViewCache {
     file_tree: drawer::FileTreeCache,
     project_search: drawer::ProjectSearchCache,
     file_branch_links: Vec<ListedLink>,
-    chat_threads: Vec<(ActiveAgent, Thread)>,
+    active_thread_sync: agents::ThreadSyncState,
+    chat_threads: Vec<(ActiveAgent, agents::CachedAgentThread)>,
     agent_capabilities: Vec<(ActiveAgent, SessionCapabilities)>,
     agent_queued_messages: Vec<(ActiveAgent, Vec<QueuedMessage>)>,
     composer_draft_key: ComposerDraftKey,

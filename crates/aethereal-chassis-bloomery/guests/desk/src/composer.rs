@@ -871,30 +871,53 @@ impl Desk {
             }
             return Ok(true);
         }
+        if trimmed.eq_ignore_ascii_case("/restore-project") {
+            let now_secs = turn.wall_time().secs();
+            self.wall_now_secs = now_secs;
+            self.chat_open = true;
+            self.thread
+                .notice(Str::from_static("Pass a numeric project id (for example `/restore-project 3`)."), now_secs);
+            self.focus_line();
+            return Ok(true);
+        }
         if let Some(arg) = trimmed.strip_prefix("/restore-project ").map(str::trim).filter(|s| !s.is_empty()) {
             let arg = arg.to_owned();
             self.restore_project_slash_command(&arg, turn)?;
             return Ok(true);
         }
+        if trimmed.eq_ignore_ascii_case("/rename") {
+            let now_secs = turn.wall_time().secs();
+            self.wall_now_secs = now_secs;
+            self.chat_open = true;
+            self.thread.notice(Str::from_static("Pass a project title (for example `/rename Arena`)."), now_secs);
+            self.focus_line();
+            return Ok(true);
+        }
         if let Some(rest) = trimmed.strip_prefix("/rename ") {
             let new_title = rest.trim();
-            if !new_title.is_empty() {
-                if let StageId::Project(project) = self.active_stage_id() {
-                    let title = Str::copy_str(new_title);
-                    if let Some(state) =
-                        self.stage_hub.stages.iter_mut().find(|item| item.id == StageId::Project(project))
-                    {
-                        state.title = title.clone();
-                    }
-                    self.send_stage_command(&StageBusCommand::RenameStage { id: project, title: title.clone() }, turn)?;
-                    self.state.type_line(String::new());
-                    self.draft_doc = Document::default();
-                    let now_secs = turn.wall_time().secs();
-                    self.wall_now_secs = now_secs;
-                    self.thread.notice(text!("Renamed stage to **{title}**."), now_secs);
-                    return Ok(true);
-                }
+            let now_secs = turn.wall_time().secs();
+            self.wall_now_secs = now_secs;
+            self.chat_open = true;
+            if new_title.is_empty() {
+                self.thread.notice(Str::from_static("Pass a project title (for example `/rename Arena`)."), now_secs);
+                self.focus_line();
+                return Ok(true);
             }
+            if let StageId::Project(project) = self.active_stage_id() {
+                let title = Str::copy_str(new_title);
+                if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == StageId::Project(project))
+                {
+                    state.title = title.clone();
+                }
+                self.send_stage_command(&StageBusCommand::RenameStage { id: project, title: title.clone() }, turn)?;
+                self.state.type_line(String::new());
+                self.draft_doc = Document::default();
+                self.thread.notice(text!("Renamed stage to **{title}**."), now_secs);
+                return Ok(true);
+            }
+            self.thread.notice(Str::from_static("Select a project stage before renaming it."), now_secs);
+            self.focus_line();
+            return Ok(true);
         }
         let action_arg = trimmed.strip_prefix("/state ").or_else(|| trimmed.strip_prefix("/action "));
         if let Some(rest) = action_arg {
@@ -953,20 +976,24 @@ impl Desk {
             self.thread.notice(Str::from_static("No active stage is open to receive stage actions."), now_secs);
             return Ok(true);
         }
+        if trimmed.eq_ignore_ascii_case("/state") || trimmed.eq_ignore_ascii_case("/action") {
+            let now_secs = turn.wall_time().secs();
+            self.wall_now_secs = now_secs;
+            self.chat_open = true;
+            self.thread.notice(Str::from_static("Pass an action name (for example `/action reset`)."), now_secs);
+            self.focus_line();
+            return Ok(true);
+        }
         if self.try_direct_agent_tool_slash_command(turn)? {
             return Ok(true);
         }
-        if trimmed.starts_with('/') && self.expand_optimize_command(trimmed).is_none() {
-            let cmd = trimmed.split_whitespace().next().unwrap_or(trimmed).to_owned();
+        if looks_like_slash_command(trimmed) && self.expand_optimize_command(trimmed).is_none() {
+            let cmd = trimmed.split_whitespace().next().unwrap_or(trimmed);
             let now_secs = turn.wall_time().secs();
             self.wall_now_secs = now_secs;
-            self.state.type_line(String::new());
-            self.draft_doc = Document::default();
             self.chat_open = true;
-            self.thread.notice(
-                text!("Unknown command `{cmd}`. Available commands: `/compact`, `/hibernate` (or any live tool offered by the selected agent)."),
-                now_secs,
-            );
+            self.thread.notice(format_unknown_slash_command_notice(cmd), now_secs);
+            self.focus_line();
             return Ok(true);
         }
         Ok(false)
@@ -1085,4 +1112,70 @@ fn sanitize_placeholder_title(raw: &str) -> Str {
     let prefix: String = single_line.chars().take(19).collect();
     let clipped = prefix.rfind(' ').filter(|&idx| idx >= 8).map_or(prefix.as_str(), |idx| &prefix[..idx]).trim_end();
     text!("{clipped}…")
+}
+
+/// Built-in slash commands supported in the Desk composer.
+pub const BUILTIN_SLASH_COMMANDS: &[&str] =
+    &["/compact", "/hibernate", "/rename", "/action", "/state", "/deleted-projects", "/restore-project", "/optimize"];
+
+/// Whether `trimmed` begins with a single-segment `/command` token rather than a filesystem path (such as
+/// `/Users/me/file.rs`) or a bare `/` separator.
+#[must_use]
+pub(crate) fn looks_like_slash_command(trimmed: &str) -> bool {
+    let Some(first_token) = trimmed.split_whitespace().next() else {
+        return false;
+    };
+    let Some(name) = first_token.strip_prefix('/') else {
+        return false;
+    };
+    !name.is_empty() && !name.contains('/')
+}
+
+/// Formats the unknown-command notice listing every built-in slash command.
+#[must_use]
+pub(crate) fn format_unknown_slash_command_notice(cmd: &str) -> Str {
+    let mut available = String::new();
+    for (idx, name) in BUILTIN_SLASH_COMMANDS.iter().enumerate() {
+        if idx > 0 {
+            available.push_str(", ");
+        }
+        available.push('`');
+        available.push_str(name);
+        available.push('`');
+    }
+    text!("Unknown command `{cmd}`. Available commands: {available} (or any live tool offered by the selected agent).")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BUILTIN_SLASH_COMMANDS, format_unknown_slash_command_notice, looks_like_slash_command};
+
+    #[test]
+    fn looks_like_slash_command_distinguishes_paths_from_commands() {
+        // Catches file paths or comments starting with `/` being intercepted as unknown slash commands.
+        assert!(!looks_like_slash_command("/Users/me/file.rs is broken"));
+        assert!(!looks_like_slash_command("/tmp/foo.log"));
+        assert!(!looks_like_slash_command("/crates/foo/src/lib.rs"));
+        assert!(!looks_like_slash_command("// line comment"));
+        assert!(!looks_like_slash_command("/"));
+        assert!(!looks_like_slash_command("/ spaced"));
+        assert!(!looks_like_slash_command("normal message /tmp/file"));
+
+        assert!(looks_like_slash_command("/bogus"));
+        assert!(looks_like_slash_command("/compcat"));
+        assert!(looks_like_slash_command("/bogus with args"));
+    }
+
+    #[test]
+    fn unknown_command_notice_lists_every_builtin_slash_command() {
+        // Catches the unknown-command notice drifting out of sync and omitting supported built-in slash commands.
+        let notice = format_unknown_slash_command_notice("/bogus");
+        for command in BUILTIN_SLASH_COMMANDS {
+            assert!(
+                notice.as_str().contains(command),
+                "unknown command notice must list `{command}`, got: {}",
+                notice.as_str()
+            );
+        }
+    }
 }
