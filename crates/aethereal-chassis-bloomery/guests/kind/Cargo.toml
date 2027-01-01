@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Universal schema-driven Envelope File Viewer and editor stage for Bloomery (ADR-0003, ADR-0004, ADR-0063)"
+description = "Universal read-only Envelope File Viewer stage for Bloomery (ADR-0003, ADR-0004, ADR-0063)"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

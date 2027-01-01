@@ -768,12 +768,7 @@ impl GenesisPreparer {
             insert_bundled(&mut programs, TREE_PROGRAMS_KEY, bundled_programs_wasm());
             insert_bundled(&mut screens, DEFAULT_SHELL_SCREEN, bundled_shell_wasm());
             insert_bundled(&mut screens, BACKDROP_SCREEN, bundled_backdrop_wasm());
-            insert_bundled(&mut stages, PONG_STAGE_KEY, bundled_pong_wasm());
-            insert_bundled(&mut stages, SANDBOX_STAGE_KEY, bundled_sandbox_wasm());
-            insert_bundled(&mut stages, ICHOR_STAGE_KEY, bundled_ichor_wasm());
-            insert_bundled(&mut stages, KIND_STAGE_KEY, bundled_kind_wasm());
-            insert_bundled(&mut stages, KIND_STAGE_KEY, bundled_kind_wasm());
-            insert_bundled(&mut stages, PATCH_STAGE_KEY, bundled_patch_wasm());
+            stages = bundled_stages();
             insert_bundled(&mut agents, STARTER_AGENTS_KEY, bundled_agents_wasm());
             (bundled_views_wasm(), bundled_reactors_wasm())
         } else {
@@ -828,15 +823,11 @@ impl GenesisPreparer {
     ) -> Result<BundledRefreshPrepared, Fault> {
         let mut programs = BTreeMap::new();
         let mut screens = BTreeMap::new();
-        let mut stages = BTreeMap::new();
+        let stages = bundled_stages();
         let mut agents = BTreeMap::new();
         insert_bundled(&mut programs, TREE_PROGRAMS_KEY, bundled_programs_wasm());
         insert_bundled(&mut screens, DEFAULT_SHELL_SCREEN, bundled_shell_wasm());
         insert_bundled(&mut screens, BACKDROP_SCREEN, bundled_backdrop_wasm());
-        insert_bundled(&mut stages, PONG_STAGE_KEY, bundled_pong_wasm());
-        insert_bundled(&mut stages, SANDBOX_STAGE_KEY, bundled_sandbox_wasm());
-        insert_bundled(&mut stages, ICHOR_STAGE_KEY, bundled_ichor_wasm());
-        insert_bundled(&mut stages, PATCH_STAGE_KEY, bundled_patch_wasm());
         insert_bundled(&mut agents, STARTER_AGENTS_KEY, bundled_agents_wasm());
 
         let input = BundledRefreshInput {
@@ -912,6 +903,17 @@ impl GenesisPreparer {
             upgraded_programs,
         })
     }
+}
+
+/// Collects every bundled stage `.wasm` included in this build so genesis and refresh never drift apart.
+fn bundled_stages() -> BTreeMap<FixedStr<64>, Vec<u8>> {
+    let mut stages = BTreeMap::new();
+    insert_bundled(&mut stages, PONG_STAGE_KEY, bundled_pong_wasm());
+    insert_bundled(&mut stages, SANDBOX_STAGE_KEY, bundled_sandbox_wasm());
+    insert_bundled(&mut stages, ICHOR_STAGE_KEY, bundled_ichor_wasm());
+    insert_bundled(&mut stages, KIND_STAGE_KEY, bundled_kind_wasm());
+    insert_bundled(&mut stages, PATCH_STAGE_KEY, bundled_patch_wasm());
+    stages
 }
 
 fn insert_bundled(target: &mut BTreeMap<FixedStr<64>, Vec<u8>>, key: &str, wasm: Option<&[u8]>) {
@@ -1266,5 +1268,94 @@ mod tests {
             .expect("updated AgentSet staged in refresh batch");
         assert_eq!(upgraded_agents.bundles.get(&custom_agent_key).copied(), Some(custom_blob_ref));
         assert_ne!(upgraded_agents.bundles.get(&starter_key).copied(), Some(stale_starter_ref));
+    }
+
+    #[cfg(feature = "bundled")]
+    #[test]
+    fn prepare_refresh_installs_missing_kind_stage_key_into_existing_stage_set() {
+        // Catches `prepare_refresh` omitting `KIND_STAGE_KEY` from its bundled stages map so existing journals never
+        // receive `KindViewer` in `ACTIVE_STAGES`.
+        use super::{KIND_STAGE_KEY, PONG_STAGE_KEY, bundled_pong_wasm, bundled_stages};
+        use aethereal_bloomery_stage::StageSet;
+
+        let pong_key = FixedStr::<64>::try_from(PONG_STAGE_KEY).expect("pong key");
+        let kind_key = FixedStr::<64>::try_from(KIND_STAGE_KEY).expect("kind key");
+        let pong_bytes = bundled_pong_wasm().expect("bundled pong").to_vec();
+        let legacy_stages = BTreeMap::from([(pong_key, pong_bytes)]);
+        let version = ReleaseVersion::parse("0.1.0").expect("valid version");
+
+        let genesis = prepare_genesis_from_archive(
+            &TreeArchive::new(),
+            version,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &legacy_stages,
+            &BTreeMap::new(),
+            None,
+            None,
+            100,
+        )
+        .expect("legacy genesis without KindViewer prepares");
+
+        let (legacy_set_ref, legacy_set) = genesis
+            .batch
+            .artifacts()
+            .iter()
+            .find_map(|staged| {
+                (staged.reference().kind_key() == <StageSet as aethereal_data::Kind>::KEY)
+                    .then(|| {
+                        aethereal_bloomery_program::unpack::<StageSet>(staged.payload())
+                            .ok()
+                            .map(|set| (staged.reference(), set))
+                    })
+                    .flatten()
+            })
+            .expect("legacy StageSet staged in genesis batch");
+        assert!(
+            !legacy_set.bundles.contains_key(&kind_key),
+            "legacy StageSet fixture must start without KIND_STAGE_KEY"
+        );
+
+        let all_bundled = bundled_stages();
+        assert!(
+            all_bundled.contains_key(&kind_key),
+            "bundled_stages() used by prepare_refresh must include KIND_STAGE_KEY"
+        );
+
+        let refreshed = prepare_bundled_refresh(&BundledRefreshInput {
+            current_release: None,
+            current_active_reactors: None,
+            current_stages: Some(&legacy_set),
+            current_active_stages: Some(legacy_set_ref.digest()),
+            current_agents: None,
+            current_active_agents: None,
+            keeps_deploys: true,
+            version,
+            programs_wasm: &BTreeMap::new(),
+            screens_wasm: &BTreeMap::new(),
+            stages_wasm: &all_bundled,
+            agents_wasm: &BTreeMap::new(),
+            views_wasm: None,
+            reactors_wasm: None,
+            started_millis: 200,
+        })
+        .expect("bundled refresh prepares")
+        .expect("missing KIND_STAGE_KEY must trigger a StageSet refresh");
+        assert!(refreshed.refreshed_stages, "refresh must mark refreshed_stages = true");
+
+        let upgraded_set: StageSet = refreshed
+            .batch
+            .artifacts()
+            .iter()
+            .find_map(|staged| {
+                (staged.reference().kind_key() == <StageSet as aethereal_data::Kind>::KEY)
+                    .then(|| aethereal_bloomery_program::unpack::<StageSet>(staged.payload()).ok())
+                    .flatten()
+            })
+            .expect("updated StageSet staged in refresh batch");
+        assert!(
+            upgraded_set.bundles.contains_key(&kind_key),
+            "prepare_refresh must install KIND_STAGE_KEY into ACTIVE_STAGES"
+        );
     }
 }

@@ -1,893 +1,831 @@
-//! Flat UI row projection turning an [`EnvelopeDocument`] tree into virtualized, keyed [`EditorRow`] items.
+//! Flat 3-column (`FIELD` | `TYPE` | `VALUE`) tree projection turning a decoded [`EnvelopeDocument`]
+//! into virtualized, keyed [`TreeRow`] items with expand/collapse and live search filtering.
 
-use super::codec::{integer_name, type_label};
-use super::{EnumPayload, EnvelopeDocument, NodePath, OptionalValue, PathStep, StructLayoutKind, ValueNode};
-use aethereal_data::{Float, SchemaNode, SchemaNodes, Str, text};
-use aethereal_lattice::controls::Options;
+use super::decode::{TypeCategory, detect_color_swatch, integer_name, type_label};
+use super::{EnumPayload, EnvelopeDocument, NamedField, OptionalValue, StructLayoutKind, ValueNode};
+use aethereal_data::{Float, Fnv, SchemaNodes, Str, text};
+use aethereal_render::text::Colour;
 use std::collections::BTreeSet;
 
-/// One inline numeric cell rendered inside a compact vector/tuple row (`Vec2`, `Vec3`, `Vec4`, `[f32; 3]`, `[u8; 4]`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompactCell {
-    pub index: u32,
-    pub label: Str,
-    pub value: String,
-    pub invalid: bool,
+/// Optional inline color swatch carried by a [`TreeRow`] without using `Option<Colour>`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum SwatchFill {
+    #[default]
+    Empty,
+    Colour(Colour),
 }
 
-/// Interactive control layout for one projected row in [`KindViewer`](crate::KindViewer).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowKind {
-    Section,
-    Bool,
-    Text,
-    Enum,
-    Optional,
-    CompactVector,
-    MapKey,
+/// Expansion state of one projected [`TreeRow`], eliminating impossible `(leaf, collapsed)` combinations.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RowExpansion {
+    #[default]
+    Leaf,
+    Expanded {
+        key: u64,
+    },
+    Collapsed {
+        key: u64,
+    },
 }
 
-/// Whether this row can be removed from a parent dynamic collection (`Vec`, `Set`, `Map`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemovableSlot {
-    Fixed,
-    Removable { parent_path: NodePath, index: usize },
-}
-
-/// Action routing entry paired 1-to-1 with each [`EditorRow::id`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RowTarget {
-    pub path: NodePath,
-    pub collapse_key: u64,
-    pub removable: RemovableSlot,
-    pub map_entry_index: usize,
-}
-
-/// One projected flat row rendered inside [`KindViewer`](crate::KindViewer)'s scrollable schema editor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EditorRow {
+/// One projected flat row rendered inside [`KindViewer`](crate::KindViewer)'s 3-column `Tree` table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeRow {
     pub id: u64,
     pub key: u64,
     pub depth: u32,
-    pub kind: RowKind,
-    pub label: Str,
+    pub name: Str,
     pub type_badge: Str,
-    pub summary: Str,
-    pub collapsed: bool,
-    pub can_add: bool,
-    pub can_remove: bool,
-    pub bool_value: bool,
-    pub text_value: String,
-    pub placeholder: Str,
-    pub invalid: bool,
-    pub error_message: Str,
-    pub variant_options: Options,
-    pub chosen_variant: u32,
-    pub compact_cells: Vec<CompactCell>,
+    pub type_category: TypeCategory,
+    pub value: Str,
+    pub value_muted: bool,
+    pub swatch: SwatchFill,
+    pub expansion: RowExpansion,
 }
 
-impl EditorRow {
+impl TreeRow {
+    /// Returns whether this row is nested below depth 0.
     #[must_use]
-    pub const fn is_section(&self) -> bool {
-        matches!(self.kind, RowKind::Section)
+    pub const fn is_indented(&self) -> bool {
+        self.depth > 0
     }
 
+    /// Returns whether this row represents an expandable container.
     #[must_use]
-    pub const fn is_bool(&self) -> bool {
-        matches!(self.kind, RowKind::Bool)
+    pub const fn is_expandable(&self) -> bool {
+        !matches!(self.expansion, RowExpansion::Leaf)
     }
 
+    /// Returns whether this row carries an inline color swatch.
     #[must_use]
-    pub const fn is_text(&self) -> bool {
-        matches!(self.kind, RowKind::Text | RowKind::MapKey)
+    pub const fn has_swatch(&self) -> bool {
+        matches!(self.swatch, SwatchFill::Colour(_))
     }
 
+    /// Returns the swatch color when present, or `Colour::CLEAR` when absent.
     #[must_use]
-    pub const fn is_enum(&self) -> bool {
-        matches!(self.kind, RowKind::Enum)
-    }
-
-    #[must_use]
-    pub const fn is_optional(&self) -> bool {
-        matches!(self.kind, RowKind::Optional)
-    }
-
-    #[must_use]
-    pub const fn is_compact_vector(&self) -> bool {
-        matches!(self.kind, RowKind::CompactVector)
-    }
-
-    #[must_use]
-    pub const fn is_map_key(&self) -> bool {
-        matches!(self.kind, RowKind::MapKey)
-    }
-
-    #[must_use]
-    pub const fn disclosure_glyph(&self) -> &'static str {
-        if self.collapsed {
-            "▸"
-        } else {
-            "▾"
+    pub const fn swatch_colour(&self) -> Colour {
+        match self.swatch {
+            SwatchFill::Empty => Colour::CLEAR,
+            SwatchFill::Colour(colour) => colour,
         }
     }
 
+    /// Returns the container collapse key, if expandable.
     #[must_use]
-    pub const fn bool_label(&self) -> &'static str {
-        if self.bool_value {
-            "true"
-        } else {
-            "false"
+    pub const fn collapse_key(&self) -> Option<u64> {
+        match self.expansion {
+            RowExpansion::Leaf => None,
+            RowExpansion::Expanded { key } | RowExpansion::Collapsed { key } => Some(key),
         }
     }
 
+    /// Disclosure chevron shown in the `FIELD` column (`▾` expanded, `▸` collapsed, blank on leaves).
     #[must_use]
-    pub const fn option_label(&self) -> &'static str {
-        if self.bool_value {
-            "Some"
-        } else {
-            "None"
+    pub const fn chevron_glyph(&self) -> &'static str {
+        match self.expansion {
+            RowExpansion::Leaf => "",
+            RowExpansion::Expanded { .. } => "▾",
+            RowExpansion::Collapsed { .. } => "▸",
         }
     }
 }
 
-/// Projects `doc` into visible flat rows and parallel target records, honoring `collapsed` section keys.
+/// Projected rows and full set of container collapse keys for [`KindViewer`](crate::KindViewer)'s `Tree` tab.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TreeProjection {
+    pub rows: Vec<TreeRow>,
+    pub all_collapse_keys: Vec<u64>,
+}
+
+/// Projects `doc` into aligned 3-column [`TreeRow`] items honoring `collapsed` keys and case-insensitive `filter_query`.
+///
+/// When `filter_query` is non-empty, nested containers are traversed regardless of `collapsed` so matching descendants
+/// remain discoverable without losing the user's stored `collapsed` state.
 #[must_use]
-pub fn project_rows(doc: &EnvelopeDocument, collapsed: &BTreeSet<u64>) -> (Vec<EditorRow>, Vec<RowTarget>) {
-    let mut ctx = Projector { schema: &doc.schema, collapsed, rows: Vec::new(), targets: Vec::new() };
-    let root_path = NodePath::default();
-    let root_label = doc.root_name.clone();
-    ctx.visit(&doc.root, &root_path, root_label, Str::empty(), 0, RemovableSlot::Fixed, true);
-    (ctx.rows, ctx.targets)
+pub fn project_rows(doc: &EnvelopeDocument, collapsed: &BTreeSet<u64>, filter_query: &str) -> TreeProjection {
+    let query = filter_query.trim().to_ascii_lowercase();
+    let filtering = !query.is_empty();
+    let mut ctx =
+        Projector { schema: &doc.schema, collapsed, filtering, rows: Vec::new(), all_collapse_keys: Vec::new() };
+    ctx.visit_root(&doc.root, &doc.root_name);
+
+    if filtering {
+        ctx.rows.retain(|row| row_matches(row, &query));
+        for (idx, row) in ctx.rows.iter_mut().enumerate() {
+            row.id = idx as u64;
+        }
+    }
+
+    TreeProjection { rows: ctx.rows, all_collapse_keys: ctx.all_collapse_keys }
+}
+
+fn row_matches(row: &TreeRow, needle: &str) -> bool {
+    row.name.as_str().to_ascii_lowercase().contains(needle)
+        || row.type_badge.as_str().to_ascii_lowercase().contains(needle)
+        || row.value.as_str().to_ascii_lowercase().contains(needle)
 }
 
 struct Projector<'a> {
     schema: &'a SchemaNodes,
     collapsed: &'a BTreeSet<u64>,
-    rows: Vec<EditorRow>,
-    targets: Vec<RowTarget>,
+    filtering: bool,
+    rows: Vec<TreeRow>,
+    all_collapse_keys: Vec<u64>,
 }
 
 impl Projector<'_> {
-    fn push_row(&mut self, mut row: EditorRow, target: RowTarget) {
-        let id = self.rows.len() as u64;
-        row.id = id;
+    fn push_row(&mut self, mut row: TreeRow) {
+        row.id = self.rows.len() as u64;
         self.rows.push(row);
-
-        self.targets.push(target);
     }
 
-    #[allow(clippy::too_many_arguments, reason = "tree traversal carries node metadata and parent slot")]
+    fn record_container(&mut self, key: u64) -> (bool, RowExpansion) {
+        self.all_collapse_keys.push(key);
+        let is_collapsed = !self.filtering && self.collapsed.contains(&key);
+        let expansion = if is_collapsed {
+            RowExpansion::Collapsed { key }
+        } else {
+            RowExpansion::Expanded { key }
+        };
+        (is_collapsed, expansion)
+    }
+
+    fn visit_root(&mut self, root: &ValueNode, root_name: &Str) {
+        let root_key = hash_step(0, b"root");
+        match root {
+            ValueNode::Struct { layout: StructLayoutKind::Named, fields, .. } if !fields.is_empty() => {
+                if detect_color_swatch(root).is_some() || root.is_compact_vector() {
+                    self.visit(root, root_key, root_name.clone(), Str::empty(), TypeCategory::Container, 0);
+                    return;
+                }
+                for (idx, field) in fields.iter().enumerate() {
+                    let key = hash_index(root_key, idx);
+                    self.visit(&field.value, key, field.name.clone(), Str::empty(), TypeCategory::Container, 0);
+                }
+            }
+            ValueNode::Struct { layout: StructLayoutKind::Single, fields, name } if fields.len() == 1 => {
+                let inner = &fields[0].value;
+                match inner {
+                    ValueNode::Sequence { items, .. } | ValueNode::Set { items, .. } if !items.is_empty() => {
+                        for (idx, item) in items.iter().enumerate() {
+                            let key = hash_index(root_key, idx);
+                            let label = sequence_item_label(idx, item);
+                            self.visit(item, key, label, Str::empty(), TypeCategory::Container, 0);
+                        }
+                    }
+                    ValueNode::Struct { layout: StructLayoutKind::Named, fields: inner_fields, .. }
+                        if !inner_fields.is_empty() =>
+                    {
+                        for (idx, field) in inner_fields.iter().enumerate() {
+                            let key = hash_index(root_key, idx);
+                            self.visit(&field.value, key, field.name.clone(), Str::empty(), TypeCategory::Container, 0);
+                        }
+                    }
+                    _ => {
+                        self.visit(inner, root_key, root_name.clone(), name.clone(), TypeCategory::Container, 0);
+                    }
+                }
+            }
+            ValueNode::Sequence { items, .. } | ValueNode::Set { items, .. } if !items.is_empty() => {
+                for (idx, item) in items.iter().enumerate() {
+                    let key = hash_index(root_key, idx);
+                    let label = sequence_item_label(idx, item);
+                    self.visit(item, key, label, Str::empty(), TypeCategory::Container, 0);
+                }
+            }
+            _ => {
+                self.visit(root, root_key, root_name.clone(), Str::empty(), TypeCategory::Container, 0);
+            }
+        }
+    }
+
     fn visit(
         &mut self,
         node: &ValueNode,
-        path: &NodePath,
+        key: u64,
         label: Str,
         wrapper_badge: Str,
+        wrapper_category: TypeCategory,
         depth: u32,
-        removable: RemovableSlot,
-        is_root: bool,
     ) {
-        // Unwrap single-field newtype structs (`Materials(Vec<Material>)`, `BoneId(u32)`) cleanly while keeping their
-        // domain type name as the type badge.
         if let ValueNode::Struct { name, layout: StructLayoutKind::Single, fields } = node {
             if let Some(only) = fields.first() {
-                let badge = if wrapper_badge.is_empty() {
-                    name.clone()
+                let badge = pick_badge(wrapper_badge, name.clone());
+                let cat = if is_primitive_like(&only.value) {
+                    TypeCategory::Primitive
                 } else {
-                    wrapper_badge
+                    TypeCategory::Container
                 };
-                let child_path = path.child(PathStep::Field(0));
-                self.visit(&only.value, &child_path, label, badge, depth, removable, is_root);
-
+                self.visit(&only.value, key, label, badge, cat, depth);
                 return;
             }
         }
 
-        let key = path.stable_key();
-        let can_remove = matches!(removable, RemovableSlot::Removable { .. });
+        if let Some(swatch) = detect_color_swatch(node) {
+            let default_badge = match node {
+                ValueNode::Struct { name, .. } => name.clone(),
+                _ => Str::from_static("Colour"),
+            };
+            self.push_row(TreeRow {
+                id: 0,
+                key,
+                depth,
+                name: label,
+                type_badge: pick_badge(wrapper_badge, default_badge),
+                type_category: TypeCategory::Container,
+                value: swatch.formatted,
+                value_muted: false,
+                swatch: SwatchFill::Colour(swatch.colour),
+                expansion: RowExpansion::Leaf,
+            });
+            return;
+        }
 
-        if node.is_compact_numeric_group() {
-            self.visit_compact_vector(node, path, key, label, wrapper_badge, depth, removable);
+        if node.is_compact_vector() {
+            let badge = pick_badge(wrapper_badge, self.vector_type_badge(node));
+            let value = format_compact_vector(node);
+            self.push_row(TreeRow {
+                id: 0,
+                key,
+                depth,
+                name: label,
+                type_badge: badge,
+                type_category: TypeCategory::Container,
+                value,
+                value_muted: false,
+                swatch: SwatchFill::Empty,
+                expansion: RowExpansion::Leaf,
+            });
             return;
         }
 
         match node {
             ValueNode::Bool(flag) => {
-                let badge = pick_badge(wrapper_badge, Str::from_static("bool"));
-                self.push_row(
-                    EditorRow {
-                        id: 0,
-                        key,
-                        depth,
-                        kind: RowKind::Bool,
-                        label,
-                        type_badge: badge,
-                        summary: Str::empty(),
-                        collapsed: false,
-                        can_add: false,
-                        can_remove,
-                        bool_value: *flag,
-                        text_value: String::new(),
-                        placeholder: Str::empty(),
-                        invalid: false,
-                        error_message: Str::empty(),
-                        variant_options: Options::default(),
-                        chosen_variant: 0,
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
+                self.push_leaf(
+                    key,
+                    depth,
+                    label,
+                    pick_badge(wrapper_badge, Str::from_static("bool")),
+                    TypeCategory::Primitive,
+                    Str::from_static(if *flag {
+                        "true"
+                    } else {
+                        "false"
+                    }),
+                    false,
                 );
             }
-            ValueNode::Integer { kind, text: raw, valid } => {
-                let badge = pick_badge(wrapper_badge, Str::from_static(integer_name(*kind)));
-                let err = valid.error_message().map_or_else(Str::empty, Str::copy_str);
-                self.push_row(
-                    EditorRow {
-                        id: 0,
-                        key,
-                        depth,
-                        kind: RowKind::Text,
-                        label,
-                        type_badge: badge,
-                        summary: Str::empty(),
-                        collapsed: false,
-                        can_add: false,
-                        can_remove,
-                        bool_value: false,
-                        text_value: raw.clone(),
-                        placeholder: Str::from_static("0"),
-                        invalid: valid.is_invalid(),
-                        error_message: err,
-                        variant_options: Options::default(),
-                        chosen_variant: 0,
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
+            ValueNode::Integer { kind, text: raw } => {
+                self.push_leaf(
+                    key,
+                    depth,
+                    label,
+                    pick_badge(wrapper_badge, Str::from_static(integer_name(*kind))),
+                    TypeCategory::Primitive,
+                    raw.clone(),
+                    false,
                 );
             }
-            ValueNode::Float { kind, text: raw, valid } => {
-                let default_badge = match kind {
+            ValueNode::Float { kind, text: raw } => {
+                let badge = match kind {
                     Float::F32 => Str::from_static("f32"),
                     Float::F64 => Str::from_static("f64"),
                 };
-                let badge = pick_badge(wrapper_badge, default_badge);
-                let err = valid.error_message().map_or_else(Str::empty, Str::copy_str);
-                self.push_row(
-                    EditorRow {
-                        id: 0,
-                        key,
-                        depth,
-                        kind: RowKind::Text,
-                        label,
-                        type_badge: badge,
-                        summary: Str::empty(),
-                        collapsed: false,
-                        can_add: false,
-                        can_remove,
-                        bool_value: false,
-                        text_value: raw.clone(),
-                        placeholder: Str::from_static("0.0"),
-                        invalid: valid.is_invalid(),
-                        error_message: err,
-                        variant_options: Options::default(),
-                        chosen_variant: 0,
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
+                self.push_leaf(
+                    key,
+                    depth,
+                    label,
+                    pick_badge(wrapper_badge, badge),
+                    TypeCategory::Primitive,
+                    format_float_display(raw.as_str()),
+                    false,
                 );
             }
-            ValueNode::Text(raw) => {
-                let badge = pick_badge(wrapper_badge, Str::from_static("str"));
-                self.push_row(
-                    EditorRow {
-                        id: 0,
-                        key,
-                        depth,
-                        kind: RowKind::Text,
-                        label,
-                        type_badge: badge,
-                        summary: Str::empty(),
-                        collapsed: false,
-                        can_add: false,
-                        can_remove,
-                        bool_value: false,
-                        text_value: raw.clone(),
-                        placeholder: Str::from_static("empty"),
-                        invalid: false,
-                        error_message: Str::empty(),
-                        variant_options: Options::default(),
-                        chosen_variant: 0,
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
+            ValueNode::Text(s) => {
+                self.push_leaf(
+                    key,
+                    depth,
+                    label,
+                    pick_badge(wrapper_badge, Str::from_static("Str")),
+                    TypeCategory::Primitive,
+                    text!("\"{s}\""),
+                    false,
                 );
             }
-            ValueNode::Bytes { hex, valid } => {
-                let badge = pick_badge(wrapper_badge, Str::from_static("bytes (hex)"));
-                let err = valid.error_message().map_or_else(Str::empty, Str::copy_str);
-                self.push_row(
-                    EditorRow {
-                        id: 0,
-                        key,
-                        depth,
-                        kind: RowKind::Text,
-                        label,
-                        type_badge: badge,
-                        summary: Str::empty(),
-                        collapsed: false,
-                        can_add: false,
-                        can_remove,
-                        bool_value: false,
-                        text_value: hex.clone(),
-                        placeholder: Str::from_static("hex bytes"),
-                        invalid: valid.is_invalid(),
-                        error_message: err,
-                        variant_options: Options::default(),
-                        chosen_variant: 0,
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
+            ValueNode::Bytes { hex } => {
+                let badge = pick_badge(wrapper_badge, Str::from_static("Bytes"));
+                let value = if hex.is_empty() {
+                    Str::from_static("(empty)")
+                } else {
+                    hex.clone()
+                };
+                self.push_leaf(key, depth, label, badge, TypeCategory::Primitive, value, hex.is_empty());
+            }
+            ValueNode::ByteArray { length, hex } => {
+                let badge = pick_badge(wrapper_badge, text!("[u8; {length}]"));
+                self.push_leaf(key, depth, label, badge, TypeCategory::Primitive, hex.clone(), false);
+            }
+            ValueNode::JsonText(raw) => {
+                self.push_leaf(
+                    key,
+                    depth,
+                    label,
+                    pick_badge(wrapper_badge, Str::from_static("Json")),
+                    TypeCategory::Primitive,
+                    raw.clone(),
+                    false,
                 );
             }
-            ValueNode::ByteArray { length, hex, valid } => {
-                let badge = pick_badge(wrapper_badge, text!("[u8; {length}] hex"));
-                let err = valid.error_message().map_or_else(Str::empty, Str::copy_str);
-                self.push_row(
-                    EditorRow {
-                        id: 0,
-                        key,
-                        depth,
-                        kind: RowKind::Text,
-                        label,
-                        type_badge: badge,
-                        summary: Str::empty(),
-                        collapsed: false,
-                        can_add: false,
-                        can_remove,
-                        bool_value: false,
-                        text_value: hex.clone(),
-                        placeholder: text!("{} hex chars", length * 2),
-                        invalid: valid.is_invalid(),
-                        error_message: err,
-                        variant_options: Options::default(),
-                        chosen_variant: 0,
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
-                );
-            }
-            ValueNode::JsonText { text: raw, valid } => {
-                let badge = pick_badge(wrapper_badge, Str::from_static("json"));
-                let err = valid.error_message().map_or_else(Str::empty, Str::copy_str);
-                self.push_row(
-                    EditorRow {
-                        id: 0,
-                        key,
-                        depth,
-                        kind: RowKind::Text,
-                        label,
-                        type_badge: badge,
-                        summary: Str::empty(),
-                        collapsed: false,
-                        can_add: false,
-                        can_remove,
-                        bool_value: false,
-                        text_value: raw.clone(),
-                        placeholder: Str::from_static("null"),
-                        invalid: valid.is_invalid(),
-                        error_message: err,
-                        variant_options: Options::default(),
-                        chosen_variant: 0,
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
-                );
-            }
-            ValueNode::Optional { inner_node, state, .. } => {
-                let badge = pick_badge(wrapper_badge, text!("Option<{}>", type_label(self.schema, *inner_node, 0)));
-                let is_some = matches!(state, OptionalValue::Present(_));
-                self.push_row(
-                    EditorRow {
-                        id: 0,
-                        key,
-                        depth,
-                        kind: RowKind::Optional,
-                        label: label.clone(),
-                        type_badge: badge,
-                        summary: Str::empty(),
-                        collapsed: false,
-                        can_add: false,
-                        can_remove,
-                        bool_value: is_some,
-                        text_value: String::new(),
-                        placeholder: Str::empty(),
-                        invalid: false,
-                        error_message: Str::empty(),
-                        variant_options: Options::default(),
-                        chosen_variant: 0,
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
-                );
-                if let OptionalValue::Present(inner) = state {
-                    let child_path = path.child(PathStep::OptionInner);
-                    self.visit(
-                        inner,
-                        &child_path,
-                        Str::from_static("value"),
-                        Str::empty(),
-                        depth + 1,
-                        RemovableSlot::Fixed,
-                        false,
-                    );
-                }
+            ValueNode::Optional { inner_node, state } => {
+                self.visit_option(key, label, wrapper_badge, depth, *inner_node, state);
             }
             ValueNode::Sequence { element_node, items } => {
-                let elem_type = type_label(self.schema, *element_node, 0);
-                let badge = pick_badge(wrapper_badge, text!("Vec<{elem_type}>"));
-                let summary = count_label(items.len(), "item", "items");
-                let is_collapsed = !is_root && self.collapsed.contains(&key);
-                self.push_row(
-                    EditorRow {
-                        id: 0,
-                        key,
-                        depth,
-                        kind: RowKind::Section,
-                        label,
-                        type_badge: badge,
-                        summary,
-                        collapsed: is_collapsed,
-                        can_add: true,
-                        can_remove,
-                        bool_value: false,
-                        text_value: String::new(),
-                        placeholder: Str::empty(),
-                        invalid: false,
-                        error_message: Str::empty(),
-                        variant_options: Options::default(),
-                        chosen_variant: 0,
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
-                );
-                if !is_collapsed {
-                    for (idx, item) in items.iter().enumerate() {
-                        let item_path = path.child(PathStep::Index(idx));
-                        self.visit(
-                            item,
-                            &item_path,
-                            text!("[{idx}]"),
-                            Str::empty(),
-                            depth + 1,
-                            RemovableSlot::Removable { parent_path: path.clone(), index: idx },
-                            false,
-                        );
-                    }
-                }
+                let default_badge = text!("Vec<{}>", type_label(self.schema, *element_node, 0));
+                self.visit_list(key, label, pick_badge(wrapper_badge, default_badge), depth, items);
             }
             ValueNode::Set { element_node, items } => {
-                let elem_type = type_label(self.schema, *element_node, 0);
-                let badge = pick_badge(wrapper_badge, text!("Set<{elem_type}>"));
-                let summary = count_label(items.len(), "item", "items");
-                let is_collapsed = !is_root && self.collapsed.contains(&key);
-                self.push_row(
-                    EditorRow {
-                        id: 0,
-                        key,
-                        depth,
-                        kind: RowKind::Section,
-                        label,
-                        type_badge: badge,
-                        summary,
-                        collapsed: is_collapsed,
-                        can_add: true,
-                        can_remove,
-                        bool_value: false,
-                        text_value: String::new(),
-                        placeholder: Str::empty(),
-                        invalid: false,
-                        error_message: Str::empty(),
-                        variant_options: Options::default(),
-                        chosen_variant: 0,
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
-                );
-                if !is_collapsed {
-                    for (idx, item) in items.iter().enumerate() {
-                        let item_path = path.child(PathStep::Index(idx));
-                        self.visit(
-                            item,
-                            &item_path,
-                            text!("[{idx}]"),
-                            Str::empty(),
-                            depth + 1,
-                            RemovableSlot::Removable { parent_path: path.clone(), index: idx },
-                            false,
-                        );
-                    }
-                }
+                let default_badge = text!("Set<{}>", type_label(self.schema, *element_node, 0));
+                self.visit_list(key, label, pick_badge(wrapper_badge, default_badge), depth, items);
             }
-            ValueNode::Array { element_node, length, items, .. } => {
-                let elem_type = type_label(self.schema, *element_node, 0);
-                let badge = pick_badge(wrapper_badge, text!("[{elem_type}; {length}]"));
-                let summary = text!("fixed ({length})");
-                let is_collapsed = !is_root && self.collapsed.contains(&key);
-                self.push_row(
-                    EditorRow {
-                        id: 0,
-                        key,
-                        depth,
-                        kind: RowKind::Section,
-                        label,
-                        type_badge: badge,
-                        summary,
-                        collapsed: is_collapsed,
-                        can_add: false,
-                        can_remove,
-                        bool_value: false,
-                        text_value: String::new(),
-                        placeholder: Str::empty(),
-                        invalid: false,
-                        error_message: Str::empty(),
-                        variant_options: Options::default(),
-                        chosen_variant: 0,
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
-                );
-                if !is_collapsed {
-                    for (idx, item) in items.iter().enumerate() {
-                        let item_path = path.child(PathStep::Index(idx));
-                        self.visit(
-                            item,
-                            &item_path,
-                            text!("[{idx}]"),
-                            Str::empty(),
-                            depth + 1,
-                            RemovableSlot::Fixed,
-                            false,
-                        );
-                    }
-                }
+            ValueNode::Array { element_node, length, items } => {
+                let default_badge = text!("[{}; {length}]", type_label(self.schema, *element_node, 0));
+                self.visit_list(key, label, pick_badge(wrapper_badge, default_badge), depth, items);
             }
             ValueNode::Map { key_node, value_node, entries } => {
-                let key_type = type_label(self.schema, *key_node, 0);
-                let val_type = type_label(self.schema, *value_node, 0);
-                let badge = pick_badge(wrapper_badge, text!("Map<{key_type}, {val_type}>"));
-                let summary = count_label(entries.len(), "entry", "entries");
-                let is_collapsed = !is_root && self.collapsed.contains(&key);
-                self.push_row(
-                    EditorRow {
-                        id: 0,
+                let default_badge = text!(
+                    "Map<{}, {}>",
+                    type_label(self.schema, *key_node, 0),
+                    type_label(self.schema, *value_node, 0)
+                );
+                let badge = pick_badge(wrapper_badge, default_badge);
+                if entries.is_empty() {
+                    self.push_leaf(
                         key,
                         depth,
-                        kind: RowKind::Section,
                         label,
-                        type_badge: badge,
-                        summary,
-                        collapsed: is_collapsed,
-                        can_add: true,
-                        can_remove,
-                        bool_value: false,
-                        text_value: String::new(),
-                        placeholder: Str::empty(),
-                        invalid: false,
-                        error_message: Str::empty(),
-                        variant_options: Options::default(),
-                        chosen_variant: 0,
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
-                );
+                        badge,
+                        TypeCategory::Container,
+                        Str::from_static("{ 0 entries }"),
+                        true,
+                    );
+                    return;
+                }
+                let (is_collapsed, expansion) = self.record_container(key);
+                let summary = if entries.len() == 1 {
+                    Str::from_static("{ 1 entry }")
+                } else {
+                    text!("{{ {} entries }}", entries.len())
+                };
+                self.push_row(TreeRow {
+                    id: 0,
+                    key,
+                    depth,
+                    name: label,
+                    type_badge: badge,
+                    type_category: TypeCategory::Container,
+                    value: summary,
+                    value_muted: true,
+                    swatch: SwatchFill::Empty,
+                    expansion,
+                });
                 if !is_collapsed {
                     for (idx, entry) in entries.iter().enumerate() {
-                        let entry_key_id = key.wrapping_mul(31).wrapping_add(idx as u64).wrapping_add(17);
-                        let err = entry.key_valid.error_message().map_or_else(Str::empty, Str::copy_str);
-                        self.push_row(
-                            EditorRow {
-                                id: 0,
-                                key: entry_key_id,
-                                depth: depth + 1,
-                                kind: RowKind::MapKey,
-                                label: text!("key[{idx}]"),
-                                type_badge: key_type.clone(),
-                                summary: Str::empty(),
-                                collapsed: false,
-                                can_add: false,
-                                can_remove: true,
-                                bool_value: false,
-                                text_value: entry.key_text.clone(),
-                                placeholder: Str::from_static("key"),
-                                invalid: entry.key_valid.is_invalid(),
-                                error_message: err,
-                                variant_options: Options::default(),
-                                chosen_variant: 0,
-                                compact_cells: Vec::new(),
-                            },
-                            RowTarget {
-                                path: path.clone(),
-                                collapse_key: entry_key_id,
-                                removable: RemovableSlot::Removable { parent_path: path.clone(), index: idx },
-                                map_entry_index: idx,
-                            },
-                        );
-                        let val_path = path.child(PathStep::MapValue(idx));
+                        let entry_key = hash_index(key, idx);
                         self.visit(
                             &entry.value,
-                            &val_path,
-                            Str::from_static("value"),
+                            entry_key,
+                            entry.key.clone(),
                             Str::empty(),
-                            depth + 2,
-                            RemovableSlot::Fixed,
-                            false,
+                            TypeCategory::Container,
+                            depth + 1,
                         );
                     }
                 }
             }
             ValueNode::Tuple { elements } => {
                 let badge = pick_badge(wrapper_badge, text!("tuple({})", elements.len()));
-                let summary = count_label(elements.len(), "item", "items");
-                let is_collapsed = !is_root && self.collapsed.contains(&key);
-                self.push_row(
-                    EditorRow {
-                        id: 0,
-                        key,
-                        depth,
-                        kind: RowKind::Section,
-                        label,
-                        type_badge: badge,
-                        summary,
-                        collapsed: is_collapsed,
-                        can_add: false,
-                        can_remove,
-                        bool_value: false,
-                        text_value: String::new(),
-                        placeholder: Str::empty(),
-                        invalid: false,
-                        error_message: Str::empty(),
-                        variant_options: Options::default(),
-                        chosen_variant: 0,
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
-                );
+                if elements.is_empty() {
+                    self.push_leaf(key, depth, label, badge, TypeCategory::Container, Str::from_static("()"), true);
+                    return;
+                }
+                let (is_collapsed, expansion) = self.record_container(key);
+                let summary = text!("( {} items )", elements.len());
+                self.push_row(TreeRow {
+                    id: 0,
+                    key,
+                    depth,
+                    name: label,
+                    type_badge: badge,
+                    type_category: TypeCategory::Container,
+                    value: summary,
+                    value_muted: true,
+                    swatch: SwatchFill::Empty,
+                    expansion,
+                });
                 if !is_collapsed {
                     for (idx, elem) in elements.iter().enumerate() {
-                        let elem_path = path.child(PathStep::Index(idx));
-                        self.visit(
-                            elem,
-                            &elem_path,
-                            text!("[{idx}]"),
-                            Str::empty(),
-                            depth + 1,
-                            RemovableSlot::Fixed,
-                            false,
-                        );
+                        let elem_key = hash_index(key, idx);
+                        self.visit(elem, elem_key, text!("[{idx}]"), Str::empty(), TypeCategory::Container, depth + 1);
                     }
                 }
             }
             ValueNode::Struct { name, fields, .. } => {
                 let badge = pick_badge(wrapper_badge, name.clone());
-                let summary = count_label(fields.len(), "field", "fields");
-                let is_collapsed = !is_root && self.collapsed.contains(&key);
-                self.push_row(
-                    EditorRow {
-                        id: 0,
-                        key,
-                        depth,
-                        kind: RowKind::Section,
-                        label,
-                        type_badge: badge,
-                        summary,
-                        collapsed: is_collapsed,
-                        can_add: false,
-                        can_remove,
-                        bool_value: false,
-                        text_value: String::new(),
-                        placeholder: Str::empty(),
-                        invalid: false,
-                        error_message: Str::empty(),
-                        variant_options: Options::default(),
-                        chosen_variant: 0,
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
-                );
+                let cat = if fields.is_empty() {
+                    wrapper_category
+                } else {
+                    TypeCategory::Container
+                };
+                if fields.is_empty() {
+                    self.push_leaf(key, depth, label, badge, cat, Str::from_static("{ 0 fields }"), true);
+                    return;
+                }
+                let (is_collapsed, expansion) = self.record_container(key);
+                let summary = format_struct_summary(fields);
+                self.push_row(TreeRow {
+                    id: 0,
+                    key,
+                    depth,
+                    name: label,
+                    type_badge: badge,
+                    type_category: TypeCategory::Container,
+                    value: summary,
+                    value_muted: true,
+                    swatch: SwatchFill::Empty,
+                    expansion,
+                });
                 if !is_collapsed {
                     for (idx, field) in fields.iter().enumerate() {
-                        let field_path = path.child(PathStep::Field(idx));
+                        let field_key = hash_index(key, idx);
                         self.visit(
                             &field.value,
-                            &field_path,
+                            field_key,
                             field.name.clone(),
                             Str::empty(),
+                            TypeCategory::Container,
                             depth + 1,
-                            RemovableSlot::Fixed,
-                            false,
                         );
                     }
                 }
             }
-            ValueNode::Enum { name, schema_node, active_variant, payload } => {
-                let badge = pick_badge(wrapper_badge, name.clone());
-                let variant_options = match self.schema.node(*schema_node) {
-                    Some(SchemaNode::Enum { variants, .. }) => {
-                        variants.iter().map(|v| v.name.clone()).collect::<Options>()
-                    }
-                    _ => Options::default(),
-                };
-                self.push_row(
-                    EditorRow {
-                        id: 0,
-                        key,
-                        depth,
-                        kind: RowKind::Enum,
-                        label,
-                        type_badge: badge,
-                        summary: Str::empty(),
-                        collapsed: false,
-                        can_add: false,
-                        can_remove,
-                        bool_value: false,
-                        text_value: String::new(),
-                        placeholder: Str::empty(),
-                        invalid: false,
-                        error_message: Str::empty(),
-                        variant_options,
-                        chosen_variant: u32::try_from(*active_variant).unwrap_or(0),
-                        compact_cells: Vec::new(),
-                    },
-                    RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
-                );
-                match payload {
-                    EnumPayload::Unit => {}
-                    EnumPayload::Single(inner) => {
-                        let inner_path = path.child(PathStep::EnumSingle);
-                        self.visit(
-                            inner,
-                            &inner_path,
-                            Str::from_static("value"),
-                            Str::empty(),
-                            depth + 1,
-                            RemovableSlot::Fixed,
-                            false,
-                        );
-                    }
-                    EnumPayload::Unnamed(items) => {
-                        for (idx, item) in items.iter().enumerate() {
-                            let item_path = path.child(PathStep::EnumUnnamed(idx));
-                            self.visit(
-                                item,
-                                &item_path,
-                                text!("[{idx}]"),
-                                Str::empty(),
-                                depth + 1,
-                                RemovableSlot::Fixed,
-                                false,
-                            );
-                        }
-                    }
-                    EnumPayload::Named(fields) => {
-                        for (idx, field) in fields.iter().enumerate() {
-                            let field_path = path.child(PathStep::EnumNamed(idx));
-                            self.visit(
-                                &field.value,
-                                &field_path,
-                                field.name.clone(),
-                                Str::empty(),
-                                depth + 1,
-                                RemovableSlot::Fixed,
-                                false,
-                            );
-                        }
-                    }
-                }
+            ValueNode::Enum { name, variant_name, payload } => {
+                self.visit_enum(key, label, pick_badge(wrapper_badge, name.clone()), depth, variant_name, payload);
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments, reason = "compact vector row builder takes full row metadata")]
-    fn visit_compact_vector(
+    #[allow(clippy::too_many_arguments, reason = "leaf row builder takes all flat cell fields")]
+    fn push_leaf(
         &mut self,
-        node: &ValueNode,
-        path: &NodePath,
+        key: u64,
+        depth: u32,
+        name: Str,
+        type_badge: Str,
+        type_category: TypeCategory,
+        value: Str,
+        value_muted: bool,
+    ) {
+        self.push_row(TreeRow {
+            id: 0,
+            key,
+            depth,
+            name,
+            type_badge,
+            type_category,
+            value,
+            value_muted,
+            swatch: SwatchFill::Empty,
+            expansion: RowExpansion::Leaf,
+        });
+    }
+
+    fn visit_list(&mut self, key: u64, label: Str, badge: Str, depth: u32, items: &[ValueNode]) {
+        if items.is_empty() {
+            self.push_leaf(key, depth, label, badge, TypeCategory::Container, Str::from_static("[ 0 items ]"), true);
+            return;
+        }
+        let (is_collapsed, expansion) = self.record_container(key);
+        let summary = if items.len() == 1 {
+            Str::from_static("[ 1 item ]")
+        } else {
+            text!("[ {} items ]", items.len())
+        };
+        self.push_row(TreeRow {
+            id: 0,
+            key,
+            depth,
+            name: label,
+            type_badge: badge,
+            type_category: TypeCategory::Container,
+            value: summary,
+            value_muted: true,
+            swatch: SwatchFill::Empty,
+            expansion,
+        });
+        if !is_collapsed {
+            for (idx, item) in items.iter().enumerate() {
+                let item_key = hash_index(key, idx);
+                let item_label = sequence_item_label(idx, item);
+                self.visit(item, item_key, item_label, Str::empty(), TypeCategory::Container, depth + 1);
+            }
+        }
+    }
+
+    fn visit_option(
+        &mut self,
         key: u64,
         label: Str,
         wrapper_badge: Str,
         depth: u32,
-        removable: RemovableSlot,
+        inner_node: u32,
+        state: &OptionalValue,
     ) {
-        let mut cells = Vec::new();
-        let mut first_error = Str::empty();
-        let default_badge = match node {
-            ValueNode::Struct { name, fields, .. } => {
-                for (idx, field) in fields.iter().enumerate() {
-                    let (val, invalid, err) = leaf_cell_parts(&field.value);
-                    if first_error.is_empty() && !err.is_empty() {
-                        first_error = text!("{}: {err}", field.name);
-                    }
-                    cells.push(CompactCell { index: idx as u32, label: field.name.clone(), value: val, invalid });
-                }
-                name.clone()
+        let badge = pick_badge(wrapper_badge, text!("Option<{}>", type_label(self.schema, inner_node, 0)));
+        match state {
+            OptionalValue::Absent => {
+                self.push_leaf(key, depth, label, badge, TypeCategory::Container, Str::from_static("None"), true);
             }
-            ValueNode::Array { element_node, length, items, .. } => {
-                let elem_type = type_label(self.schema, *element_node, 0);
-                for (idx, item) in items.iter().enumerate() {
-                    let (val, invalid, err) = leaf_cell_parts(item);
-                    let axis = compact_axis_name(idx, items.len());
-                    if first_error.is_empty() && !err.is_empty() {
-                        first_error = text!("{axis}: {err}");
-                    }
-                    cells.push(CompactCell { index: idx as u32, label: Str::from_static(axis), value: val, invalid });
+            OptionalValue::Present(inner) => {
+                if let Some(inline) = format_inline_scalar(inner) {
+                    self.push_leaf(key, depth, label, badge, TypeCategory::Container, text!("Some({inline})"), false);
+                    return;
                 }
-                text!("[{elem_type}; {length}]")
-            }
-            ValueNode::Tuple { elements } => {
-                for (idx, elem) in elements.iter().enumerate() {
-                    let (val, invalid, err) = leaf_cell_parts(elem);
-                    let axis = compact_axis_name(idx, elements.len());
-                    if first_error.is_empty() && !err.is_empty() {
-                        first_error = text!("{axis}: {err}");
-                    }
-                    cells.push(CompactCell { index: idx as u32, label: Str::from_static(axis), value: val, invalid });
+                let (is_collapsed, expansion) = self.record_container(key);
+                self.push_row(TreeRow {
+                    id: 0,
+                    key,
+                    depth,
+                    name: label,
+                    type_badge: badge,
+                    type_category: TypeCategory::Container,
+                    value: Str::from_static("Some(...)"),
+                    value_muted: true,
+                    swatch: SwatchFill::Empty,
+                    expansion,
+                });
+                if !is_collapsed {
+                    let child_key = hash_step(key, b"some");
+                    self.visit(
+                        inner,
+                        child_key,
+                        Str::from_static("value"),
+                        Str::empty(),
+                        TypeCategory::Container,
+                        depth + 1,
+                    );
                 }
-                text!("tuple({})", elements.len())
             }
+        }
+    }
+
+    fn visit_enum(&mut self, key: u64, label: Str, badge: Str, depth: u32, variant_name: &Str, payload: &EnumPayload) {
+        match payload {
+            EnumPayload::Unit => {
+                self.push_leaf(key, depth, label, badge, TypeCategory::Enum, variant_name.clone(), false);
+            }
+            EnumPayload::Single(inner) => {
+                if let Some(inline) = format_inline_scalar(inner) {
+                    self.push_leaf(
+                        key,
+                        depth,
+                        label,
+                        badge,
+                        TypeCategory::Enum,
+                        text!("{variant_name}({inline})"),
+                        false,
+                    );
+                    return;
+                }
+                let (is_collapsed, expansion) = self.record_container(key);
+                self.push_row(TreeRow {
+                    id: 0,
+                    key,
+                    depth,
+                    name: label,
+                    type_badge: badge,
+                    type_category: TypeCategory::Enum,
+                    value: text!("{variant_name}(...)"),
+                    value_muted: true,
+                    swatch: SwatchFill::Empty,
+                    expansion,
+                });
+                if !is_collapsed {
+                    let child_key = hash_step(key, b"single");
+                    self.visit(
+                        inner,
+                        child_key,
+                        Str::from_static("0"),
+                        Str::empty(),
+                        TypeCategory::Container,
+                        depth + 1,
+                    );
+                }
+            }
+            EnumPayload::Unnamed(items) => {
+                let (is_collapsed, expansion) = self.record_container(key);
+                let summary = text!("{variant_name}({} items)", items.len());
+                self.push_row(TreeRow {
+                    id: 0,
+                    key,
+                    depth,
+                    name: label,
+                    type_badge: badge,
+                    type_category: TypeCategory::Enum,
+                    value: summary,
+                    value_muted: true,
+                    swatch: SwatchFill::Empty,
+                    expansion,
+                });
+                if !is_collapsed {
+                    for (idx, item) in items.iter().enumerate() {
+                        let item_key = hash_index(key, idx);
+                        self.visit(item, item_key, text!("{idx}"), Str::empty(), TypeCategory::Container, depth + 1);
+                    }
+                }
+            }
+            EnumPayload::Named(fields) => {
+                let (is_collapsed, expansion) = self.record_container(key);
+                let summary = text!("{variant_name} {}", format_struct_summary(fields));
+                self.push_row(TreeRow {
+                    id: 0,
+                    key,
+                    depth,
+                    name: label,
+                    type_badge: badge,
+                    type_category: TypeCategory::Enum,
+                    value: summary,
+                    value_muted: true,
+                    swatch: SwatchFill::Empty,
+                    expansion,
+                });
+                if !is_collapsed {
+                    for (idx, field) in fields.iter().enumerate() {
+                        let field_key = hash_index(key, idx);
+                        self.visit(
+                            &field.value,
+                            field_key,
+                            field.name.clone(),
+                            Str::empty(),
+                            TypeCategory::Container,
+                            depth + 1,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn vector_type_badge(&self, node: &ValueNode) -> Str {
+        match node {
+            ValueNode::Struct { name, .. } => name.clone(),
+            ValueNode::Array { element_node, length, .. } => {
+                text!("[{}; {length}]", type_label(self.schema, *element_node, 0))
+            }
+            ValueNode::Tuple { elements } => text!("tuple({})", elements.len()),
             _ => Str::empty(),
-        };
-
-        let can_remove = matches!(removable, RemovableSlot::Removable { .. });
-        let badge = pick_badge(wrapper_badge, default_badge);
-        let invalid = !first_error.is_empty();
-        self.push_row(
-            EditorRow {
-                id: 0,
-                key,
-                depth,
-                kind: RowKind::CompactVector,
-                label,
-                type_badge: badge,
-                summary: Str::empty(),
-                collapsed: false,
-                can_add: false,
-                can_remove,
-                bool_value: false,
-                text_value: String::new(),
-                placeholder: Str::empty(),
-                invalid,
-                error_message: first_error,
-                variant_options: Options::default(),
-                chosen_variant: 0,
-                compact_cells: cells,
-            },
-            RowTarget { path: path.clone(), collapse_key: key, removable, map_entry_index: 0 },
-        );
+        }
     }
 }
 
-fn leaf_cell_parts(node: &ValueNode) -> (String, bool, Str) {
+fn is_primitive_like(node: &ValueNode) -> bool {
+    matches!(
+        node,
+        ValueNode::Bool(_)
+            | ValueNode::Integer { .. }
+            | ValueNode::Float { .. }
+            | ValueNode::Text(_)
+            | ValueNode::Bytes { .. }
+            | ValueNode::ByteArray { .. }
+            | ValueNode::JsonText(_)
+    )
+}
+
+fn format_inline_scalar(node: &ValueNode) -> Option<Str> {
+    if let Some(swatch) = detect_color_swatch(node) {
+        return Some(swatch.hex);
+    }
+    if node.is_compact_vector() {
+        return Some(format_compact_vector(node));
+    }
     match node {
-        ValueNode::Integer { text: raw, valid, .. } | ValueNode::Float { text: raw, valid, .. } => {
-            let err = valid.error_message().map_or_else(Str::empty, Str::copy_str);
-            (raw.clone(), valid.is_invalid(), err)
+        ValueNode::Bool(flag) => Some(Str::from_static(if *flag {
+            "true"
+        } else {
+            "false"
+        })),
+        ValueNode::Integer { text: raw, .. } => Some(raw.clone()),
+        ValueNode::Float { text: raw, .. } => Some(format_float_display(raw.as_str())),
+        ValueNode::Text(s) => Some(text!("\"{s}\"")),
+        ValueNode::Bytes { hex } | ValueNode::ByteArray { hex, .. } => Some(hex.clone()),
+        ValueNode::Enum { variant_name, payload: EnumPayload::Unit, .. } => Some(variant_name.clone()),
+        ValueNode::Struct { layout: StructLayoutKind::Single, fields, .. } if fields.len() == 1 => {
+            format_inline_scalar(&fields[0].value)
         }
-        _ => (String::new(), false, Str::empty()),
+        _ => None,
     }
 }
 
-const fn compact_axis_name(index: usize, len: usize) -> &'static str {
-    if len <= 4 {
-        match index {
-            0 => "x",
-            1 => "y",
-            2 => "z",
-            3 => "w",
-            _ => "n",
+fn format_compact_vector(node: &ValueNode) -> Str {
+    let mut out = String::from("(");
+    match node {
+        ValueNode::Struct { fields, .. } => {
+            for (idx, field) in fields.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(", ");
+                }
+                append_numeric(&mut out, &field.value);
+            }
         }
-    } else {
-        "n"
+        ValueNode::Array { items, .. } | ValueNode::Tuple { elements: items } => {
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(", ");
+                }
+                append_numeric(&mut out, item);
+            }
+        }
+        _ => {}
     }
+    out.push(')');
+    Str::from_owned(out)
+}
+
+fn append_numeric(out: &mut String, node: &ValueNode) {
+    match node {
+        ValueNode::Integer { text: raw, .. } => out.push_str(raw.as_str()),
+        ValueNode::Float { text: raw, .. } => out.push_str(format_float_display(raw.as_str()).as_str()),
+        _ => {}
+    }
+}
+
+fn format_float_display(raw: &str) -> Str {
+    if let Ok(val) = raw.parse::<f64>() {
+        if val.is_finite() {
+            let formatted = format!("{val:.2}");
+            if formatted.parse::<f64>().is_ok_and(|rounded| (rounded - val).abs() < 1e-6) {
+                return Str::from_owned(formatted);
+            }
+        }
+    }
+    Str::copy_str(raw)
+}
+
+fn format_struct_summary(fields: &[NamedField]) -> Str {
+    let count = if fields.len() == 1 {
+        Str::from_static("{ 1 field }")
+    } else {
+        text!("{{ {} fields }}", fields.len())
+    };
+    let mut previews = Vec::new();
+    for field in fields {
+        if previews.len() >= 2 {
+            break;
+        }
+        match &field.value {
+            ValueNode::Enum { variant_name, payload: EnumPayload::Unit, .. } => {
+                previews.push(variant_name.clone());
+            }
+            ValueNode::Float { text: raw, .. } => {
+                previews.push(text!("{}={}", field.name, format_float_display(raw.as_str())));
+            }
+            ValueNode::Integer { text: raw, .. } => {
+                previews.push(text!("{}={raw}", field.name));
+            }
+            ValueNode::Bool(flag) => {
+                previews.push(text!("{}={flag}", field.name));
+            }
+            _ => {}
+        }
+    }
+    if previews.is_empty() {
+        count
+    } else {
+        let mut out = String::from(count.as_str());
+        out.push_str("  ");
+        for (idx, piece) in previews.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(piece.as_str());
+        }
+        Str::from_owned(out)
+    }
+}
+
+fn sequence_item_label(index: usize, item: &ValueNode) -> Str {
+    if let ValueNode::Struct { fields, .. } = item {
+        for candidate in ["id", "name"] {
+            if let Some(field) = fields.iter().find(|f| f.name.as_str() == candidate) {
+                if let ValueNode::Text(label) = &field.value {
+                    if !label.is_empty() {
+                        return text!("[{index}] {label}");
+                    }
+                }
+            }
+        }
+    }
+    text!("[{index}]")
 }
 
 fn pick_badge(wrapper: Str, fallback: Str) -> Str {
@@ -898,10 +836,10 @@ fn pick_badge(wrapper: Str, fallback: Str) -> Str {
     }
 }
 
-fn count_label(count: usize, singular: &str, plural: &str) -> Str {
-    if count == 1 {
-        text!("1 {singular}")
-    } else {
-        text!("{count} {plural}")
-    }
+fn hash_step(parent: u64, tag: &[u8]) -> u64 {
+    Fnv::new().bytes(&parent.to_le_bytes()).bytes(tag).finish()
+}
+
+fn hash_index(parent: u64, index: usize) -> u64 {
+    Fnv::new().bytes(&parent.to_le_bytes()).bytes(&(index as u64).to_le_bytes()).finish()
 }

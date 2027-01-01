@@ -1,9 +1,10 @@
-//! Universal schema-driven File Viewer and editor stage for any self-describing ADR-0063
+//! Universal read-only File Viewer stage for any self-describing ADR-0063
 //! [`Envelope`](aethereal_data::Envelope) file (Bloomery ADR-0003, ADR-0004).
 //!
 //! [`KindViewer`] declares `input = AnyEnvelope` so specialized domain viewers (such as `SculptViewer`) remain higher
 //! priority while `KindViewer` serves as both the default viewer for every other `Envelope` file (`materials.bin`,
-//! `likeness.bin`, `form.bin`, `rig.bin`, and custom game data) and an alternate inspector for specialized envelopes.
+//! `likeness.bin`, `form.bin`, `rig.bin`, and custom game data) and an alternate inspector for specialized envelopes,
+//! offering read-only `[Tree | Code | JSON]` views.
 
 #![forbid(unsafe_code)]
 #![allow(
