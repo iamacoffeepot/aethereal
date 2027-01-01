@@ -3,8 +3,85 @@
 use crate::items::AgentStageTimelineItem;
 use aethereal_bloomery_desk_ui::thread::{Moment, Thread};
 use aethereal_bloomery_desk_ui::tool_group::{Reported, ToolStatus};
+use aethereal_bloomery_journal::Seq;
 use aethereal_bloomery_views::{AgentDetail, AgentTimelineItem};
 use aethereal_data::{Str, text};
+
+/// Journal sequence watermark of the latest [`AgentTimelineItem`] reflected in a chat thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum TimelineSyncWatermark {
+    /// No journal timeline entries have been applied to this thread yet.
+    #[default]
+    Empty,
+    /// Journal timeline entries up through this sequence number are reflected in this thread.
+    At(Seq),
+}
+
+impl TimelineSyncWatermark {
+    /// Returns the watermark representing the highest sequence number present in `timeline`.
+    #[must_use]
+    pub fn from_timeline(timeline: &[AgentTimelineItem]) -> Self {
+        timeline.iter().map(AgentTimelineItem::seq).max().map_or(Self::Empty, Self::At)
+    }
+
+    /// Whether `latest` contains journal entries newer than this watermark.
+    #[must_use]
+    pub const fn is_behind(self, latest: Self) -> bool {
+        match (self, latest) {
+            (_, Self::Empty) => false,
+            (Self::Empty, Self::At(_)) => true,
+            (Self::At(applied), Self::At(incoming)) => incoming.value() > applied.value(),
+        }
+    }
+}
+
+/// Whether live ACP streaming for a thread ran uninterrupted or was detached while a turn was in flight.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ThreadStreamCompleteness {
+    /// Thread matches an uninterrupted stream or has been synchronized cleanly from the durable journal.
+    #[default]
+    Complete,
+    /// Live ACP chunks or tool events are streaming into an active foreground turn.
+    Streaming,
+    /// The user switched away while a turn was in flight (or opened an already-running turn), so live ACP chunks
+    /// may have been missed and the thread must reconcile against the durable journal once idle.
+    DetachedMidTurn,
+}
+
+/// Per-thread journal timeline watermark and live-stream completeness state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ThreadSyncState {
+    pub watermark: TimelineSyncWatermark,
+    pub stream: ThreadStreamCompleteness,
+}
+
+/// Cached per-agent chat thread paired with its journal timeline synchronization metadata.
+#[derive(Debug, Default)]
+pub(crate) struct CachedAgentThread {
+    pub thread: Thread,
+    pub sync: ThreadSyncState,
+}
+
+/// Decides whether `apply_agent_detail` should rebuild the displayed thread from `detail.timeline` instead of
+/// keeping the currently cached or live-streamed messages.
+#[must_use]
+pub(crate) const fn should_restore_thread_from_timeline(
+    thread_is_empty: bool,
+    is_running: bool,
+    sync: ThreadSyncState,
+    latest: TimelineSyncWatermark,
+) -> bool {
+    if matches!(latest, TimelineSyncWatermark::Empty) {
+        return false;
+    }
+    if thread_is_empty {
+        return true;
+    }
+    if is_running {
+        return false;
+    }
+    sync.watermark.is_behind(latest) || matches!(sync.stream, ThreadStreamCompleteness::DetachedMidTurn)
+}
 
 pub fn build_stage_timeline_items(detail: &AgentDetail) -> Vec<AgentStageTimelineItem> {
     detail
@@ -193,7 +270,10 @@ pub fn auto_title_from_prompt(prompt: &str) -> Str {
 
 #[cfg(test)]
 mod tests {
-    use super::restore_thread_from_timeline;
+    use super::{
+        ThreadStreamCompleteness, ThreadSyncState, TimelineSyncWatermark, restore_thread_from_timeline,
+        should_restore_thread_from_timeline,
+    };
     use crate::items::{format_exact_utc, format_time_ago};
     use aethereal_bloomery_desk_ui::thread::Thread;
     use aethereal_bloomery_journal::Seq;
@@ -272,5 +352,54 @@ mod tests {
         assert_eq!(format_exact_utc(stamps[0]), format_exact_utc(first_prompt_seconds));
         assert_ne!(format_exact_utc(stamps[0]), format_exact_utc(now_seconds));
         assert_eq!(format_exact_utc(stamps[2]), format_exact_utc(first_reply_seconds));
+    }
+
+    #[test]
+    fn should_restore_reconciles_detached_mid_turn_and_advancing_journal_seq() {
+        // Catches keeping truncated streamed prose when switching back after a background turn completes,
+        // and catches rebuilding an already-synced idle thread when switching tabs with no new journal entries.
+        let seq_two = TimelineSyncWatermark::At(Seq::new(2));
+        let seq_four = TimelineSyncWatermark::At(Seq::new(4));
+
+        assert!(
+            should_restore_thread_from_timeline(
+                false,
+                false,
+                ThreadSyncState { watermark: seq_two, stream: ThreadStreamCompleteness::DetachedMidTurn },
+                seq_four,
+            ),
+            "detached mid-turn thread must restore when agent finishes at a newer seq"
+        );
+        assert!(
+            should_restore_thread_from_timeline(
+                false,
+                false,
+                ThreadSyncState { watermark: seq_two, stream: ThreadStreamCompleteness::Complete },
+                seq_four,
+            ),
+            "idle cached thread behind journal seq must restore even if it already ended in partner prose"
+        );
+        assert!(
+            !should_restore_thread_from_timeline(
+                false,
+                false,
+                ThreadSyncState { watermark: seq_four, stream: ThreadStreamCompleteness::Complete },
+                seq_four,
+            ),
+            "already-synced idle thread must not needlessly rebuild at the same seq"
+        );
+        assert!(
+            !should_restore_thread_from_timeline(
+                false,
+                true,
+                ThreadSyncState { watermark: seq_two, stream: ThreadStreamCompleteness::DetachedMidTurn },
+                seq_four,
+            ),
+            "non-empty thread must not be wiped while the turn is still running"
+        );
+        assert!(
+            should_restore_thread_from_timeline(true, true, ThreadSyncState::default(), seq_two,),
+            "empty thread must restore existing journal history even while a turn is running"
+        );
     }
 }

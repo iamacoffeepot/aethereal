@@ -1,5 +1,6 @@
 //! Live [`AcpStreamEvent`] handling and authentication notice formatting for [`Desk`].
 
+use crate::agents::ThreadStreamCompleteness;
 use crate::desk_state::{AgentConnectionNotice, SessionModelChoice};
 use crate::{Desk, Reported, ToolStatus};
 use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
@@ -36,21 +37,25 @@ impl Desk {
         match event.event {
             StreamEvent::Update(SessionUpdate::AgentMessageChunk { text: chunk, .. }) => {
                 if !chunk.is_empty() {
+                    self.mark_live_thread_streaming();
                     self.thread.stream(chunk, now_seconds);
                     self.chat_open = true;
                 }
             }
             StreamEvent::Update(SessionUpdate::ToolCall { tool_call_id, name, title, status, raw_input, .. }) => {
+                self.mark_live_thread_streaming();
                 let status = status.as_deref().map_or(ToolStatus::Running, ToolStatus::of_acp);
                 let reported = Reported { name, title: Some(title), input: raw_input };
                 self.thread.tool_began(tool_call_id, &reported, status, self.moment(now_seconds));
             }
             StreamEvent::Update(SessionUpdate::ToolCallUpdate { tool_call_id, name, title, status, .. }) => {
+                self.mark_live_thread_streaming();
                 let status = status.as_deref().map(ToolStatus::of_acp);
                 let reported = Reported { name, title, input: None };
                 self.thread.tool_moved(tool_call_id, &reported, status, self.moment(now_seconds));
             }
             StreamEvent::PermissionDenied { tool_call_id, tool, .. } => {
+                self.mark_live_thread_streaming();
                 self.thread.tool_denied(tool_call_id, &tool, self.moment(now_seconds));
                 self.chat_open = true;
             }
@@ -102,6 +107,12 @@ impl Desk {
             StreamEvent::Update(_) | StreamEvent::StderrLine(_) => {}
         }
         self.sync_chat_clock_timer(turn)
+    }
+
+    fn mark_live_thread_streaming(&mut self) {
+        if matches!(self.drawer_cache.active_thread_sync.stream, ThreadStreamCompleteness::Complete) {
+            self.drawer_cache.active_thread_sync.stream = ThreadStreamCompleteness::Streaming;
+        }
     }
 }
 

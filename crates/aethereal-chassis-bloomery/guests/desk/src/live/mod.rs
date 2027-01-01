@@ -337,6 +337,9 @@ impl Desk {
     /// Ends the turn being worked on, the agent's whole reply `committed`.
     pub fn end_turn(&mut self, committed: Str, now_seconds: u64) {
         self.thread.end_turn(committed, self.moment(now_seconds));
+        if matches!(self.drawer_cache.active_thread_sync.stream, crate::agents::ThreadStreamCompleteness::Streaming) {
+            self.drawer_cache.active_thread_sync.stream = crate::agents::ThreadStreamCompleteness::Complete;
+        }
         self.state.settle();
     }
 

@@ -525,6 +525,7 @@ impl Desk {
         ) {
             self.active_agent = crate::ActiveAgent::Agent(new_id);
             self.thread = aethereal_bloomery_desk_ui::Thread::default();
+            self.drawer_cache.active_thread_sync = crate::agents::ThreadSyncState::default();
         }
     }
 

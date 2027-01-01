@@ -726,3 +726,290 @@ fn restoring_agent_timeline_preserves_recorded_timestamps_and_utc_hover_labels()
 
     Ok(())
 }
+
+#[cfg(feature = "bundled")]
+#[test]
+fn switching_chats_mid_reply_restores_completed_reply_by_journal_seq() -> Result<(), Unheard> {
+    // Catches switching away from an agent mid-sentence leaving truncated streamed prose permanently after the
+    // background turn completes, because `apply_agent_detail` compared bubble counts instead of journal `Seq`.
+    use crate::runtime::ACTIVE_REACTORS;
+    use crate::runtime::release::bundled_views_wasm;
+    use crate::tests::program_with_guests;
+    use aethereal_actor::WallTime;
+    use aethereal_bloomery_desk::{ActiveAgent, ChatRole, ColonyCommand};
+    use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, HeadRef, Journal};
+    use aethereal_bloomery_llm::{AgentProfileName, SessionView, TurnCompleted, TurnStopReason, UserPrompted};
+    use aethereal_bloomery_reactor::{QueryView, ReactorSet, Reactors, View as _, ViewQueried, ViewRef};
+    use aethereal_bloomery_views::{
+        AgentAnswer, AgentConfig, AgentCreated, AgentId, AgentModelChoice, AgentPhase, AgentQuery, AgentRole,
+        AgentScope, AgentThoughtLevel, AgentView, GenesisView, agent_wire_session_id,
+    };
+    use aethereal_data::{from_bytes, to_bytes};
+    use std::collections::BTreeMap;
+
+    let mut harness = program_with_guests()?;
+    let journal = harness.root::<Journal>();
+    let reactors_actor = harness.root::<Reactors>();
+    let desk = desk_of(&mut harness)?;
+
+    let append_one = |harness: &mut Harness<Bench>, batch: Batch, wall_millis: u64| -> Result<(), Unheard> {
+        harness.set_wall_time(WallTime::from_millis(wall_millis));
+        let head_ask = harness.ask(journal, &GetHead)?;
+        let Answered::Yes(HeadIs { head }) = harness.answer(head_ask)? else {
+            return Err(Unheard::Program(String::from("journal did not return head")));
+        };
+        let handle = harness.put(to_bytes(&batch).expect("encode batch"))?;
+        let ask = harness.ask(journal, &Append { expect_head: head, batch: handle })?;
+        assert!(matches!(harness.answer(ask)?, Answered::Yes(Appended::Committed { .. })));
+        Ok(())
+    };
+
+    let wait_for_agent_timeline = |harness: &mut Harness<Bench>,
+                                   agent_id: AgentId,
+                                   expected_len: usize,
+                                   expected_phase: AgentPhase|
+     -> Result<(), Unheard> {
+        harness.wait_until(|h| {
+            h.settle_blocking();
+            let query = h.put(to_bytes(&AgentQuery::ById { agent_id, max_timeline: 16 }).expect("encode query"))?;
+            let ask = h.ask(reactors_actor, &QueryView { view: AgentView::NAME, query })?;
+            let Answered::Yes(ViewQueried::Answer { payload, .. }) = h.answer(ask)? else {
+                return Ok(None);
+            };
+            let bytes = h.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
+            let Ok(AgentAnswer::Detail(Some(detail))) = from_bytes::<AgentAnswer>(&bytes, &mut Budget::new(1 << 22))
+            else {
+                return Ok(None);
+            };
+            Ok((detail.timeline.len() == expected_len && detail.summary.phase == expected_phase).then_some(()))
+        })
+    };
+
+    let views_bytes = bundled_views_wasm().expect("bundled views wasm");
+    let mut setup_batch = Batch::new();
+    let bundle = setup_batch.stage(&Blob(views_bytes.to_vec())).expect("stage views wasm");
+    let mut reactors = ReactorSet::default();
+    for name in [GenesisView::NAME, SessionView::NAME, AgentView::NAME] {
+        reactors.views.insert(name, ViewRef { bundle, name });
+    }
+    let reactors_ref = setup_batch.stage(&reactors).expect("stage ReactorSet");
+    setup_batch.event(&ACTIVE_REACTORS.move_to(reactors_ref).into_event(), Cause::Seed).expect("stage ACTIVE_REACTORS");
+    append_one(&mut harness, setup_batch, 1_750_000_000_000)?;
+
+    let agent_a = AgentId::new(11);
+    let agent_b = AgentId::new(12);
+    let session_a = agent_wire_session_id(agent_a.session(1)).expect("agent A session");
+    let session_b = agent_wire_session_id(agent_b.session(1)).expect("agent B session");
+
+    let mut create_batch = Batch::new();
+    for (agent_id, session, title) in [(agent_a, &session_a, "Agent Alpha"), (agent_b, &session_b, "Agent Beta")] {
+        create_batch
+            .event(
+                &AgentCreated {
+                    agent_id,
+                    session: session.clone(),
+                    generation: 1,
+                    branch: HeadRef::DeskAgent(agent_id),
+                    role: AgentRole::Agent,
+                    scope: AgentScope::General,
+                    title: Str::from_static(title),
+                    config: AgentConfig {
+                        profile: AgentProfileName::parse("agy").expect("profile"),
+                        model: AgentModelChoice::ProviderDefault,
+                        thought_level: AgentThoughtLevel::ProviderDefault,
+                    },
+                    initial_prompt: None,
+                    initial_media: Vec::new(),
+                    system_prompt: Str::empty(),
+                },
+                Cause::Seed,
+            )
+            .expect("stage AgentCreated");
+    }
+    append_one(&mut harness, create_batch, 1_750_000_010_000)?;
+
+    let t1_prompt_seconds = 1_750_000_060_u64;
+    let t1_reply_seconds = 1_750_000_090_u64;
+    let t2_prompt_seconds = 1_750_000_120_u64;
+    let t2_reply_seconds = 1_750_000_180_u64;
+
+    let mut b1 = Batch::new();
+    b1.event(
+        &UserPrompted {
+            session: session_a.clone(),
+            content: Str::from_static("First question"),
+            attachments: Vec::new(),
+        },
+        Cause::Seed,
+    )
+    .expect("stage turn 1 prompt");
+    append_one(&mut harness, b1, t1_prompt_seconds * 1000)?;
+
+    let mut b2 = Batch::new();
+    b2.event(
+        &TurnCompleted {
+            session: session_a.clone(),
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: Str::from_static("First complete reply"),
+            slots: BTreeMap::new(),
+        },
+        Cause::Seed,
+    )
+    .expect("stage turn 1 reply");
+    append_one(&mut harness, b2, t1_reply_seconds * 1000)?;
+    wait_for_agent_timeline(&mut harness, agent_a, 2, AgentPhase::Idle)?;
+
+    // Open Agent A so Desk syncs turn 1 and subscribes to Agent A's ACP stream.
+    harness.set_wall_time(WallTime::from_millis((t1_reply_seconds + 5) * 1000));
+    harness.tell(desk, &ColonyCommand::SelectAgent(ActiveAgent::Agent(agent_a)))?;
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        run(h, 1);
+        Ok((h.state(desk)?.thread.len() == 2).then_some(()))
+    })?;
+
+    // Start turn 2 on Agent A: record UserPrompted and stream partial prose mid-sentence.
+    let mut b3 = Batch::new();
+    b3.event(
+        &UserPrompted {
+            session: session_a.clone(),
+            content: Str::from_static("Explain the full architecture"),
+            attachments: Vec::new(),
+        },
+        Cause::Seed,
+    )
+    .expect("stage turn 2 prompt");
+    append_one(&mut harness, b3, t2_prompt_seconds * 1000)?;
+    wait_for_agent_timeline(&mut harness, agent_a, 3, AgentPhase::Running)?;
+
+    submit_prompt(&mut harness, desk, "Explain the full architecture")?;
+    send_agent_text(&mut harness, &session_a, "Hello, here is")?;
+    run(&mut harness, 2);
+
+    {
+        let mid_state = harness.state(desk)?;
+        assert_eq!(
+            mid_state.thread.len(),
+            4,
+            "Agent A must show user prompt + partial streamed reply before switching"
+        );
+        assert_eq!(mid_state.thread.messages()[3].role, ChatRole::Partner);
+        assert_eq!(mid_state.thread.messages()[3].text.rope().to_string(), "Hello, here is");
+    }
+
+    // Switch to Agent B mid-reply; Desk stashes Agent A's truncated thread and unsubscribes from Agent A's stream.
+    harness.tell(desk, &ColonyCommand::SelectAgent(ActiveAgent::Agent(agent_b)))?;
+    run(&mut harness, 3);
+    assert_eq!(harness.state(desk)?.active_agent, ActiveAgent::Agent(agent_b));
+
+    // Agent A finishes turn 2 in the background while Desk is viewing Agent B.
+    let full_reply = "Hello, here is the complete explanation with every detail.";
+    let mut b4 = Batch::new();
+    b4.event(
+        &TurnCompleted {
+            session: session_a,
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: Str::from_static(full_reply),
+            slots: BTreeMap::new(),
+        },
+        Cause::Seed,
+    )
+    .expect("stage turn 2 reply");
+    append_one(&mut harness, b4, t2_reply_seconds * 1000)?;
+    wait_for_agent_timeline(&mut harness, agent_a, 4, AgentPhase::Idle)?;
+
+    // Switch back to Agent A: `apply_agent_detail` must replace the truncated partial prose with the full reply.
+    harness.set_wall_time(WallTime::from_millis((t2_reply_seconds + 10) * 1000));
+    harness.tell(desk, &ColonyCommand::SelectAgent(ActiveAgent::Agent(agent_a)))?;
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        run(h, 1);
+        let state = h.state(desk)?;
+        let last_text = state.thread.messages().last().map(|msg| msg.text.rope().to_string()).unwrap_or_default();
+        Ok((last_text == full_reply).then_some(()))
+    })?;
+
+    let restored = harness.state(desk)?;
+    assert_eq!(restored.thread.len(), 4);
+    assert_eq!(restored.thread.messages()[3].text.rope().to_string(), full_reply);
+    let stamps: Vec<u64> = restored.thread.messages().iter().map(|msg| msg.sent_wall_secs).collect();
+    assert_eq!(stamps, vec![t1_prompt_seconds, t1_reply_seconds, t2_prompt_seconds, t2_reply_seconds]);
+
+    Ok(())
+}
+
+#[test]
+fn composer_slash_paths_send_normally_and_unknown_commands_preserve_draft() -> Result<(), Unheard> {
+    // Catches: (1) file paths starting with `/` being rejected and deleted as unknown slash commands,
+    // (2) unknown `/command` typos wiping the user's composer draft instead of leaving it editable, and
+    // (3) the unknown-command notice omitting built-in slash commands.
+    use aethereal_bloomery_desk::{ActiveAgent, BUILTIN_SLASH_COMMANDS, ChatRole, ColonyCommand};
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    harness.tell(desk, &ColonyCommand::SelectAgent(ActiveAgent::Main))?;
+    run(&mut harness, 2);
+
+    // 1. Valid built-in slash command executes locally and clears the composer draft.
+    click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::Prompt))?;
+    type_text(&mut harness, "/deleted-projects")?;
+    enter(&mut harness)?;
+    run(&mut harness, 2);
+    {
+        let state = harness.state(desk)?;
+        assert!(!state.is_waiting(), "valid local slash command must not open an LLM turn");
+        assert!(state.state().draft().is_empty(), "valid local slash command must clear the composer draft");
+        assert!(
+            state.thread.messages().iter().any(|msg| msg.text.rope().to_string().contains("No soft-deleted projects")),
+            "valid /deleted-projects command must post its local notice"
+        );
+    }
+
+    // 2. Unknown single-segment `/bogus` command lists every built-in command and preserves the draft.
+    type_text(&mut harness, "/bogus")?;
+    enter(&mut harness)?;
+    run(&mut harness, 2);
+    {
+        let state = harness.state(desk)?;
+        assert!(!state.is_waiting(), "unknown slash command must not start an LLM turn");
+        assert_eq!(state.state().draft(), "/bogus", "unknown slash command must preserve the composer draft");
+        let notice = state.thread.messages().last().expect("unknown command notice").text.rope().to_string();
+        assert!(notice.contains("Unknown command `/bogus`"), "notice must name the unknown command, got: {notice}");
+        for command in BUILTIN_SLASH_COMMANDS {
+            assert!(
+                notice.contains(command),
+                "unknown command notice must list built-in command `{command}`, got: {notice}"
+            );
+        }
+    }
+
+    // 3. Message beginning with a path like `/Users/me/file.rs is broken` submits as a normal chat message.
+    harness.tell(desk, &ColonyCommand::SelectAgent(ActiveAgent::None))?;
+    run(&mut harness, 2);
+    click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::Prompt))?;
+    type_text(&mut harness, "/Users/me/file.rs is broken")?;
+    enter(&mut harness)?;
+    run(&mut harness, 2);
+    {
+        let state = harness.state(desk)?;
+        assert!(state.state().draft().is_empty(), "submitted path message must clear the composer draft");
+        let user_messages: Vec<String> = state
+            .thread
+            .messages()
+            .iter()
+            .filter(|msg| msg.role == ChatRole::User)
+            .map(|msg| msg.text.rope().to_string())
+            .collect();
+        assert_eq!(
+            user_messages,
+            vec![String::from("/Users/me/file.rs is broken")],
+            "path-prefixed message must submit as a normal User message"
+        );
+        assert!(
+            !state.thread.messages().iter().any(|msg| msg.text.rope().to_string().contains("Unknown command")),
+            "path-prefixed message must not trigger an unknown command notice"
+        );
+    }
+
+    Ok(())
+}
