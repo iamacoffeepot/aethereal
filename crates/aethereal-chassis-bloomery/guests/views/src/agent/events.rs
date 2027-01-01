@@ -19,6 +19,9 @@ pub struct AgentCreated {
     pub title: Str,
     pub config: AgentConfig,
     pub initial_prompt: Option<Str>,
+    /// Staged media attachments (viewport screenshots, step-recording frames) traveling with `initial_prompt`.
+    #[migrate(default)]
+    pub initial_media: Vec<MediaRef>,
     /// System prompt from the agent's own `#[agent(prompt = "...")]` / archetype definition (never project-driven).
     #[migrate(default)]
     pub system_prompt: Str,

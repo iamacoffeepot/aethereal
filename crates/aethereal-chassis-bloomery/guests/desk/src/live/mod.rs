@@ -17,7 +17,7 @@ use crate::{Desk, Moment};
 use aethereal_actor::{Beginning, Bytes, Fault, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, QueryProfileModels};
 use aethereal_bloomery_journal::{Journal, Listen, Ref};
-use aethereal_bloomery_llm::{AgentProfileName, SessionCancelled, SessionId};
+use aethereal_bloomery_llm::{AgentProfileName, MediaRef, SessionCancelled, SessionId};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View};
 use aethereal_bloomery_stage::{
     AgentId, StageBus, StageBusCommand, StageRect, SubscribeColonyDirectives, SubscribeObserver,
@@ -126,6 +126,42 @@ pub enum AppendPhase {
     Appending,
 }
 
+/// Prompt payload held while an annotated viewport PNG is captured and staged before dispatch.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "bloomery.desk.pending_prompt_submission")]
+pub enum PendingPromptSubmission {
+    /// Legacy plain-Desk session prompt appended directly as [`DeskRequested`].
+    Desk(DeskRequested),
+    /// Active agent prompt dispatched via `StageAgentAction::Prompt`.
+    Agent {
+        agent_id: AgentId,
+        content: Str,
+        sources: Vec<aethereal_ui::SourceLocation>,
+        media: Vec<MediaRef>,
+        stroke_count: u32,
+        pin_count: u32,
+    },
+    /// First prompt to a Draft agent tab dispatched via `StageAgentAction::Create`.
+    Draft { draft_id: u64, title_prompt: Str, content: Str, media: Vec<MediaRef>, stroke_count: u32, pin_count: u32 },
+    /// Queued message waiting for its annotated viewport screenshot to finish capturing and staging.
+    Queued { queued_id: u64, dispatch_when_ready: bool, stroke_count: u32, pin_count: u32 },
+}
+
+impl PendingPromptSubmission {
+    pub(super) const fn has_markup(&self) -> bool {
+        match self {
+            Self::Desk(requested) => !requested.strokes.is_empty() || !requested.pins.is_empty(),
+            Self::Agent { stroke_count, pin_count, .. }
+            | Self::Draft { stroke_count, pin_count, .. }
+            | Self::Queued { stroke_count, pin_count, .. } => *stroke_count > 0 || *pin_count > 0,
+        }
+    }
+
+    pub(super) const fn is_queued(&self) -> bool {
+        matches!(self, Self::Queued { .. })
+    }
+}
+
 /// Where [`Desk`]'s annotated-viewport screenshot capture pipeline stands.
 #[derive(Debug, Clone, PartialEq, Default, Plain)]
 #[kind(name = "bloomery.desk.capture_phase")]
@@ -134,12 +170,38 @@ pub enum CapturePhase {
     Idle,
     Capturing {
         user_message_id: u64,
-        requested: DeskRequested,
+        submission: PendingPromptSubmission,
     },
     Staging {
         user_message_id: u64,
-        requested: DeskRequested,
+        submission: PendingPromptSubmission,
     },
+}
+
+impl CapturePhase {
+    pub(super) const fn is_idle_or_queued(&self) -> bool {
+        match self {
+            Self::Idle => true,
+            Self::Capturing { submission, .. } | Self::Staging { submission, .. } => submission.is_queued(),
+        }
+    }
+
+    pub(super) fn mark_queued_dispatch(&mut self, id: u64) -> bool {
+        match self {
+            Self::Capturing {
+                submission: PendingPromptSubmission::Queued { queued_id, dispatch_when_ready, .. },
+                ..
+            }
+            | Self::Staging {
+                submission: PendingPromptSubmission::Queued { queued_id, dispatch_when_ready, .. },
+                ..
+            } if *queued_id == id => {
+                *dispatch_when_ready = true;
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Which session is the desk's.
@@ -215,6 +277,11 @@ impl DeskLink {
     #[must_use]
     pub const fn tools_revision(&self) -> u64 {
         self.tools_revision
+    }
+
+    /// Marks an in-flight queued screenshot capture for `id` so it dispatches immediately once staged.
+    pub fn mark_queued_capture_dispatch(&mut self, id: u64) -> bool {
+        self.capture_phase.mark_queued_dispatch(id)
     }
 }
 

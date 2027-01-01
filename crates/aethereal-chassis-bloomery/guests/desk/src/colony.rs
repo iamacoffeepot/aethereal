@@ -2744,6 +2744,7 @@ impl Desk {
                 model: Str::empty(),
                 thought_level: StageThoughtLevel::ProviderDefault,
                 initial_prompt: None,
+                initial_media: Vec::new(),
                 system_prompt,
             }),
             turn,

@@ -974,7 +974,10 @@ impl Desk {
 
     /// Pops and dispatches the front queued outbound message once an active turn settles naturally.
     pub fn dispatch_next_queued(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.queued_messages.is_empty() {
+        let Some(front) = self.queued_messages.first() else {
+            return Ok(());
+        };
+        if self.link.mark_queued_capture_dispatch(front.id) {
             return Ok(());
         }
         let next = self.queued_messages.remove(0);
@@ -1002,7 +1005,7 @@ impl Desk {
             self.sent_attachments = next.attachments;
             self.tool = ToolMode::None;
             turn.subscribe::<Tick>();
-            self.initialize_draft_on_first_send(draft_id, &next.text, &outbound_prompt, turn)?;
+            self.initialize_draft_on_first_send(draft_id, &next.text, &outbound_prompt, next.media, turn)?;
             return Ok(());
         }
         if let Some(agent_id) = self.active_agent.agent_id() {
@@ -1030,7 +1033,8 @@ impl Desk {
             self.tool = ToolMode::None;
             turn.subscribe::<Tick>();
             self.presubscribe_agent_prompt_session(agent_id, turn)?;
-            let action = aethereal_bloomery_stage::StageAgentAction::Prompt { agent_id, content, sources };
+            let action =
+                aethereal_bloomery_stage::StageAgentAction::Prompt { agent_id, content, media: next.media, sources };
             self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
             return Ok(());
         }

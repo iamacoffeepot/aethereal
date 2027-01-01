@@ -10,7 +10,7 @@ use aethereal_bloomery_acp::{
     AcpSessions, BindSessionStage, HibernateSession, SessionConfig, SessionStage, SetSessionConfig, ThoughtLevel,
 };
 use aethereal_bloomery_journal::{HeadRef, StageId};
-use aethereal_bloomery_llm::{AgentProfileName, SessionId};
+use aethereal_bloomery_llm::{AgentProfileName, MediaRef, SessionId};
 use aethereal_bloomery_programs::{
     AgentSnapshotList, AgentSpawned, AgentToolSnapshot, AgentTranscript, AgentTranscriptEntry, ListAgents,
     ReadAgentTranscript, SpawnAgent,
@@ -100,6 +100,7 @@ pub fn handle_spawn_agent(
         title: title_str.clone(),
         config: config.clone(),
         initial_prompt: Some(Str::copy_str(prompt)),
+        initial_media: Vec::new(),
         system_prompt: Str::empty(),
     };
     let output = AgentSpawned {
@@ -189,18 +190,26 @@ pub fn handle_stage_agent_action(
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     let pending = match action {
-        StageAgentAction::Create { title, scope, profile, model, thought_level, initial_prompt, system_prompt } => {
-            create_stage_agent_event(
-                bridge,
-                &title,
-                scope,
-                &profile,
-                &model,
-                thought_level,
-                initial_prompt,
-                system_prompt,
-            )
-        }
+        StageAgentAction::Create {
+            title,
+            scope,
+            profile,
+            model,
+            thought_level,
+            initial_prompt,
+            initial_media,
+            system_prompt,
+        } => create_stage_agent_event(
+            bridge,
+            &title,
+            scope,
+            &profile,
+            &model,
+            thought_level,
+            initial_prompt,
+            initial_media,
+            system_prompt,
+        ),
         StageAgentAction::Rename { agent_id, title } => {
             let trimmed = title.as_str().trim();
             (!trimmed.is_empty()).then(|| {
@@ -222,8 +231,8 @@ pub fn handle_stage_agent_action(
         StageAgentAction::SwitchConfig { agent_id, profile, model, thought_level } => {
             return handle_switch_config(bridge, agent_id, &profile, &model, thought_level, turn);
         }
-        StageAgentAction::Prompt { agent_id, content, sources } => {
-            return handle_prompt_agent(bridge, agent_id, content, sources, turn);
+        StageAgentAction::Prompt { agent_id, content, media, sources } => {
+            return handle_prompt_agent(bridge, agent_id, content, media, sources, turn);
         }
         StageAgentAction::OpenGeneration { agent_id, reason } => open_stage_generation_event(bridge, agent_id, reason),
         StageAgentAction::Compact { agent_id } => {
@@ -331,10 +340,11 @@ fn handle_prompt_agent(
     bridge: &mut QueueBridge,
     id: AgentId,
     content: Str,
+    media: Vec<MediaRef>,
     sources: Vec<aethereal_ui::SourceLocation>,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
-    if content.as_str().trim().is_empty() {
+    if content.as_str().trim().is_empty() && media.is_empty() {
         return Ok(());
     }
     if let Some(state) = effective_agent_state(bridge, id) {
@@ -365,7 +375,7 @@ fn handle_prompt_agent(
     bridge.pending_events.push_back(PendingJournalEvent::AgentPrompted(Box::new(AgentPrompted {
         agent_id: id,
         content,
-        media: Vec::new(),
+        media,
         sources: element_sources,
     })));
     bridge.pump_journal_append(turn)
@@ -427,6 +437,7 @@ fn create_stage_agent_event(
     model: &Str,
     thought_level: StageThoughtLevel,
     initial_prompt: Option<Str>,
+    initial_media: Vec<MediaRef>,
     system_prompt: Str,
 ) -> Option<PendingJournalEvent> {
     let trimmed_title = title.as_str().trim();
@@ -448,6 +459,7 @@ fn create_stage_agent_event(
         title: title_str,
         config,
         initial_prompt: initial_prompt.filter(|p| !p.as_str().trim().is_empty()),
+        initial_media,
         system_prompt,
     };
     Some(PendingJournalEvent::AgentCreated { event: Box::new(event), held: None, output: None })

@@ -1,11 +1,12 @@
 //! Viewport and step-recording screenshot capture pipeline for [`Desk`].
 
-use super::{CapturePhase, DeskStageMedia, DeskToolCall};
+use super::{CapturePhase, DeskStageMedia, DeskToolCall, PendingPromptSubmission};
 use crate::Desk;
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_bloomery_journal::{Blob, Journal, Stage as StageArtifact, StagePayload, Staged};
 use aethereal_bloomery_llm::{MediaRef, MediaType};
-use aethereal_bloomery_views::{DeskRequested, format_attachment_badge};
+use aethereal_bloomery_stage::{StageAgentAction, StageBusCommand};
+use aethereal_bloomery_views::format_attachment_badge;
 use aethereal_data::Str;
 use aethereal_render::{CAPTURE_WAIT_NANOS, Capture};
 use aethereal_tools::{CallTool, Called, Caller, ToolSpec as _, Tools};
@@ -83,21 +84,20 @@ impl Desk {
     }
 
     /// Starts an annotated-viewport `capture_frame` when markup is present and `capture_frame` is offered; otherwise
-    /// clears markup and enqueues `requested` directly.
+    /// clears markup and dispatches `submission` directly.
     pub fn submit_or_capture(
         &mut self,
         user_message_id: u64,
-        requested: DeskRequested,
+        submission: PendingPromptSubmission,
         window: Option<WindowId>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let has_markup = !requested.strokes.is_empty() || !requested.pins.is_empty();
-        if has_markup && self.link.has_capture_tool {
+        if submission.has_markup() && self.link.has_capture_tool && !self.is_sandbox() {
             if let Some(window) = window {
                 let capture = Capture { window, crop: None, longest: Some(CAPTURE_LONGEST_PIXELS) };
                 if let Some(input) = Self::put_encoded(&capture, turn) {
                     self.flush_in_flight_capture(turn)?;
-                    self.link.capture_phase = CapturePhase::Capturing { user_message_id, requested };
+                    self.link.capture_phase = CapturePhase::Capturing { user_message_id, submission };
                     let call = CallTool {
                         tool: Str::from_static(Capture::NAME),
                         revision: self.link.tools_revision,
@@ -113,18 +113,18 @@ impl Desk {
         }
 
         self.clear_submitted_markup();
-        self.enqueue_request(requested, turn)
+        self.dispatch_submission(submission, turn)
     }
 
     /// Handles `Tools::CallTool` reply for `capture_frame`: clears the viewport markup and stages the PNG blob in
-    /// `Journal`, or degrades cleanly to submitting without media.
+    /// `Journal`, or degrades cleanly to dispatching without the captured screenshot.
     pub fn on_capture_called(&mut self, answered: Answered<Called>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let CapturePhase::Capturing { user_message_id, requested } = mem::take(&mut self.link.capture_phase) else {
+        let CapturePhase::Capturing { user_message_id, submission } = mem::take(&mut self.link.capture_phase) else {
             return Ok(());
         };
         self.clear_submitted_markup();
         if let Answered::Yes(Called::Image { png, .. }) = answered {
-            self.link.capture_phase = CapturePhase::Staging { user_message_id, requested };
+            self.link.capture_phase = CapturePhase::Staging { user_message_id, submission };
             turn.to(path::<Journal>(()))
                 .ask(&StageArtifact { payload: StagePayload::Bytes(png) }, &DeskStageMedia::Prompt)?;
             return Ok(());
@@ -139,13 +139,13 @@ impl Desk {
             Answered::Yes(Called::Output(_) | Called::Image { .. }) => {}
         }
 
-        self.enqueue_request(requested, turn)
+        self.dispatch_submission(submission, turn)
     }
 
-    /// Handles `Journal::Stage` reply for the captured PNG blob: attaches the [`MediaRef`] and appends
-    /// [`DeskRequested`].
+    /// Handles `Journal::Stage` reply for the captured PNG blob: attaches the [`MediaRef`] and dispatches the
+    /// held submission.
     pub fn on_media_staged(&mut self, answered: &Answered<Staged>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let CapturePhase::Staging { user_message_id, mut requested } = mem::take(&mut self.link.capture_phase) else {
+        let CapturePhase::Staging { user_message_id, mut submission } = mem::take(&mut self.link.capture_phase) else {
             return Ok(());
         };
         let staged_blob = match answered {
@@ -153,23 +153,74 @@ impl Desk {
             _ => None,
         };
         if let Some(data) = staged_blob {
-            requested.media.push(MediaRef { data, media_type: MediaType::ImagePng });
-            let badge = format_attachment_badge(requested.strokes.len(), requested.pins.len(), requested.media.len());
-            self.sent_attachments = badge.clone();
-            self.thread.attach(user_message_id, badge);
+            let media_ref = MediaRef { data, media_type: MediaType::ImagePng };
+            match &mut submission {
+                PendingPromptSubmission::Desk(requested) => {
+                    requested.media.push(media_ref);
+                    let badge =
+                        format_attachment_badge(requested.strokes.len(), requested.pins.len(), requested.media.len());
+                    self.sent_attachments = badge.clone();
+                    self.thread.attach(user_message_id, badge);
+                }
+                PendingPromptSubmission::Agent { media, stroke_count, pin_count, .. }
+                | PendingPromptSubmission::Draft { media, stroke_count, pin_count, .. } => {
+                    media.push(media_ref);
+                    let strokes = usize::try_from(*stroke_count).unwrap_or(usize::MAX);
+                    let pins = usize::try_from(*pin_count).unwrap_or(usize::MAX);
+                    let badge = format_attachment_badge(strokes, pins, media.len());
+                    self.sent_attachments = badge.clone();
+                    self.thread.attach(user_message_id, badge);
+                }
+                PendingPromptSubmission::Queued { queued_id, stroke_count, pin_count, .. } => {
+                    if let Some(queued) = self.queued_messages.iter_mut().find(|item| item.id == *queued_id) {
+                        queued.media.push(media_ref);
+                        let strokes = usize::try_from(*stroke_count).unwrap_or(usize::MAX);
+                        let pins = usize::try_from(*pin_count).unwrap_or(usize::MAX);
+                        queued.attachments = format_attachment_badge(strokes, pins, queued.media.len());
+                    }
+                }
+            }
         } else {
             turn.log(Level::Warn, format_args!("viewport screenshot staging failed: {answered:?}"));
         }
 
-        self.enqueue_request(requested, turn)
+        self.dispatch_submission(submission, turn)
     }
 
-    /// Enqueues any in-flight captured request without media if a newer capture supersedes it.
+    /// Dispatches one finalized [`PendingPromptSubmission`] to `Journal` or `StageBus`.
+    fn dispatch_submission(
+        &mut self,
+        submission: PendingPromptSubmission,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match submission {
+            PendingPromptSubmission::Desk(requested) => self.enqueue_request(requested, turn),
+            PendingPromptSubmission::Agent { agent_id, content, sources, media, .. } => {
+                self.presubscribe_agent_prompt_session(agent_id, turn)?;
+                let action = StageAgentAction::Prompt { agent_id, content, media, sources };
+                self.send_stage_command(&StageBusCommand::Agent(action), turn)
+            }
+            PendingPromptSubmission::Draft { draft_id, title_prompt, content, media, .. } => {
+                self.initialize_draft_on_first_send(draft_id, &title_prompt, &content, media, turn)
+            }
+            PendingPromptSubmission::Queued { queued_id, dispatch_when_ready, .. } => {
+                if dispatch_when_ready {
+                    if let Some(pos) = self.queued_messages.iter().position(|item| item.id == queued_id) {
+                        let queued = self.queued_messages.remove(pos);
+                        self.dispatch_queued_message(queued, turn)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Dispatches any in-flight captured submission without the superseded screenshot if a newer capture begins.
     fn flush_in_flight_capture(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match mem::take(&mut self.link.capture_phase) {
             CapturePhase::Idle => Ok(()),
-            CapturePhase::Capturing { requested, .. } | CapturePhase::Staging { requested, .. } => {
-                self.enqueue_request(requested, turn)
+            CapturePhase::Capturing { submission, .. } | CapturePhase::Staging { submission, .. } => {
+                self.dispatch_submission(submission, turn)
             }
         }
     }

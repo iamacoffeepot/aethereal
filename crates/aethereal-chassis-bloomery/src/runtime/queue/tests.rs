@@ -1564,6 +1564,7 @@ fn queue_bridge_handles_switch_config_compact_and_runtime_lru_cap() -> Result<()
             model: Str::empty(),
             thought_level: StageThoughtLevel::High,
             initial_prompt: None,
+            initial_media: Vec::new(),
             system_prompt: Str::empty(),
         }),
     )?;
@@ -1759,6 +1760,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
             model: Str::from_static("gemini-2.5-pro"),
             thought_level: StageThoughtLevel::High,
             initial_prompt: Some(Str::from_static("Build piano score inspector")),
+            initial_media: Vec::new(),
             system_prompt: Str::empty(),
         }),
     )?;
@@ -1782,6 +1784,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
         &StageBusCommand::Agent(StageAgentAction::Prompt {
             agent_id,
             content: Str::from_static("Continue after stop"),
+            media: Vec::new(),
             sources: Vec::new(),
         }),
     )?;
@@ -1813,6 +1816,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
         &StageBusCommand::Agent(StageAgentAction::Prompt {
             agent_id,
             content: Str::from_static("Urgent queued follow-up"),
+            media: Vec::new(),
             sources: Vec::new(),
         }),
     )?;

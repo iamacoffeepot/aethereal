@@ -57,7 +57,7 @@ impl Desk {
     ) -> Result<(), Fault> {
         let now_seconds = turn.wall_time().secs();
         self.wall_now_secs = now_seconds;
-        if !matches!(self.link.capture_phase, CapturePhase::Idle) {
+        if !self.link.capture_phase.is_idle_or_queued() {
             self.link.capture_phase = CapturePhase::Idle;
             self.clear_submitted_markup();
         }

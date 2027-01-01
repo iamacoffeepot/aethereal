@@ -6,14 +6,15 @@ use crate::items::{
     CHIP_PAYLOAD_MASK, DrawerTab, PIN_CHIP_TAG, QueuedMessage, REC_CHIP_TAG, STROKE_CHIP_TAG,
     strip_one_token_from_draft, strip_token_from_draft,
 };
+use crate::live::PendingPromptSubmission;
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::canvas::ToolMode;
 use aethereal_bloomery_desk_ui::state::Submission;
-use aethereal_bloomery_stage::{AgentId, StageAgentAction, StageBusCommand};
+use aethereal_bloomery_llm::MediaRef;
+use aethereal_bloomery_stage::AgentId;
 use aethereal_bloomery_views::{DeskRequested, format_markup_prompt};
 use aethereal_data::{Str, text};
 use aethereal_ui::markdown::Document;
-use core::mem;
 
 #[aethereal_ui::events]
 impl Desk {
@@ -21,6 +22,13 @@ impl Desk {
         let Some(pos) = self.queued_messages.iter().position(|item| item.id == id) else {
             return Ok(());
         };
+        if self.link.mark_queued_capture_dispatch(id) {
+            if self.is_waiting() {
+                self.interrupt_active_turn(turn)?;
+            }
+            self.focus_line();
+            return Ok(());
+        }
         let queued = self.queued_messages.remove(pos);
         if self.is_waiting() {
             self.interrupt_active_turn(turn)?;
@@ -107,11 +115,13 @@ impl Desk {
             }
             let attachments = self.format_attachments();
             let text = self.compose_outbound_text();
-            let strokes = mem::take(&mut self.strokes);
+            let strokes = self.strokes.clone();
             let pins = self.picked_pins();
             let pin_sources = self.picked_pin_sources();
             let pin_viewers = self.picked_pin_viewers();
             let media = self.collect_recording_media();
+            let stroke_count = u32::try_from(strokes.len()).unwrap_or(u32::MAX);
+            let pin_count = u32::try_from(pins.len()).unwrap_or(u32::MAX);
             let id = self.next_queued_message_id;
             self.next_queued_message_id = self.next_queued_message_id.saturating_add(1);
             self.queued_messages.push(QueuedMessage {
@@ -126,8 +136,11 @@ impl Desk {
             });
             self.state.type_line(String::new());
             self.draft_doc = Document::default();
-            self.clear_submitted_markup();
             self.tool = ToolMode::None;
+            self.pen_preview.clear();
+            let submission =
+                PendingPromptSubmission::Queued { queued_id: id, dispatch_when_ready: false, stroke_count, pin_count };
+            self.submit_or_capture(0, submission, self.window.id(), turn)?;
             return Ok(());
         }
 
@@ -155,10 +168,10 @@ impl Desk {
             self.draft_doc = Document::default();
             let user_id = self.thread.asked(sent_text.clone(), attachments.clone(), now_secs);
             if let ActiveAgent::Draft(draft_id) = self.active_agent {
-                return self.submit_to_draft(draft_id, &sent_text, attachments, turn);
+                return self.submit_to_draft(draft_id, user_id, &sent_text, attachments, recording_media, turn);
             }
             if let ActiveAgent::Agent(agent_id) = self.active_agent {
-                return self.prompt_agent(agent_id, &sent_text, attachments, turn);
+                return self.prompt_agent(agent_id, user_id, &sent_text, attachments, recording_media, turn);
             }
             let session = match self.request_session(turn)? {
                 Ok(session) => session,
@@ -183,18 +196,20 @@ impl Desk {
             self.tool = ToolMode::None;
             self.pen_preview.clear();
             turn.subscribe::<Tick>();
-            self.submit_or_capture(user_id, requested, self.window.id(), turn)?;
+            self.submit_or_capture(user_id, PendingPromptSubmission::Desk(requested), self.window.id(), turn)?;
         }
 
         Ok(())
     }
 
-    /// Sends the active agent what was typed, with the viewport markup, and clears both from the composer.
+    /// Sends the active agent what was typed, with viewport markup screenshots and recording media.
     fn prompt_agent(
         &mut self,
         agent_id: AgentId,
+        user_id: u64,
         sent_text: &Str,
         attachments: Str,
+        recording_media: Vec<MediaRef>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let pins = self.picked_pins();
@@ -230,27 +245,33 @@ impl Desk {
                 viewport: self.ui.logical_size(),
                 strokes,
                 pins,
-                media: Vec::new(),
+                media: recording_media,
                 pin_sources,
                 pin_viewers,
             };
             self.clear_submitted_markup();
             return self.submit_sandbox_prompt(&requested, turn);
         }
-        self.clear_submitted_markup();
-        self.presubscribe_agent_prompt_session(agent_id, turn)?;
-        let action = StageAgentAction::Prompt { agent_id, content, sources };
-        self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+        let submission = PendingPromptSubmission::Agent {
+            agent_id,
+            content,
+            sources,
+            media: recording_media,
+            stroke_count: u32::try_from(strokes.len()).unwrap_or(u32::MAX),
+            pin_count: u32::try_from(pins.len()).unwrap_or(u32::MAX),
+        };
         turn.subscribe::<Tick>();
-        Ok(())
+        self.submit_or_capture(user_id, submission, self.window.id(), turn)
     }
 
-    /// Forwards viewport markup and promotes a pending draft tab into a live agent on first send.
+    /// Forwards viewport markup screenshots and recording media while promoting a pending draft tab into a live agent.
     fn submit_to_draft(
         &mut self,
         draft_id: u64,
+        user_id: u64,
         sent_text: &Str,
         attachments: Str,
+        recording_media: Vec<MediaRef>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let pins = self.picked_pins();
@@ -271,7 +292,6 @@ impl Desk {
         self.sent_attachments = attachments;
         self.tool = ToolMode::None;
         self.pen_preview.clear();
-        self.clear_submitted_markup();
         if self.is_sandbox() {
             let requested = DeskRequested {
                 session: aethereal_bloomery_views::DeskSession::first(self.id.clone()),
@@ -279,15 +299,23 @@ impl Desk {
                 viewport: self.ui.logical_size(),
                 strokes,
                 pins,
-                media: Vec::new(),
+                media: recording_media.clone(),
                 pin_sources,
                 pin_viewers,
             };
-            self.initialize_draft_on_first_send(draft_id, sent_text, &content, turn)?;
+            self.clear_submitted_markup();
+            self.initialize_draft_on_first_send(draft_id, sent_text, &content, recording_media, turn)?;
             return self.submit_sandbox_prompt(&requested, turn);
         }
-        self.initialize_draft_on_first_send(draft_id, sent_text, &content, turn)?;
+        let submission = PendingPromptSubmission::Draft {
+            draft_id,
+            title_prompt: sent_text.clone(),
+            content,
+            media: recording_media,
+            stroke_count: u32::try_from(strokes.len()).unwrap_or(u32::MAX),
+            pin_count: u32::try_from(pins.len()).unwrap_or(u32::MAX),
+        };
         turn.subscribe::<Tick>();
-        Ok(())
+        self.submit_or_capture(user_id, submission, self.window.id(), turn)
     }
 }

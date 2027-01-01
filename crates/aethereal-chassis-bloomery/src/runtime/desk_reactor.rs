@@ -799,6 +799,7 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         title: Str::from_static("Polish review markdown"),
         config: config.clone(),
         initial_prompt: Some(Str::from_static("Render markdown in review screen.")),
+        initial_media: Vec::new(),
         system_prompt: Str::empty(),
     };
     let open_session = |seq: u64, created: &AgentCreated| -> SessionOpened {
@@ -869,6 +870,7 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         title: Str::from_static("Main"),
         config,
         initial_prompt: None,
+        initial_media: Vec::new(),
         system_prompt: Str::empty(),
     };
     let main_opened = open_session(2, &main_created);
@@ -1626,6 +1628,7 @@ fn agent_created_and_agent_prompted_resolve_crate_relative_and_reexported_desk_s
         title: Str::from_static("Button color"),
         config: config.clone(),
         initial_prompt: Some(Str::from_static(draft_prompt)),
+        initial_media: Vec::new(),
         system_prompt: Str::empty(),
     };
     let mut run = ReactorRun::new();
@@ -1879,6 +1882,7 @@ fn remote_user_stage_markup_enrichment_resolves_remote_guest_crate_rather_than_d
             thought_level: AgentThoughtLevel::Medium,
         },
         initial_prompt: Some(Str::from_static(draft_prompt)),
+        initial_media: Vec::new(),
         system_prompt: Str::empty(),
     };
 
@@ -1991,6 +1995,7 @@ fn agent_session_seeds_from_project_head_binds_hidden_owned_branch_and_blocks_fo
             thought_level: AgentThoughtLevel::ProviderDefault,
         },
         initial_prompt: None,
+        initial_media: Vec::new(),
         system_prompt: Str::empty(),
     };
 
@@ -2154,6 +2159,7 @@ fn agent_system_prompt_comes_strictly_from_agent_card_not_project_folder() {
             thought_level: AgentThoughtLevel::ProviderDefault,
         },
         initial_prompt: Some(Str::from_static("Check build status.")),
+        initial_media: Vec::new(),
         system_prompt: Str::from_static("CARD_ONLY_PROMPT: Monitor Sabi builds and report failures concisely."),
     };
 
@@ -2367,4 +2373,158 @@ fn build_program_returns_cached_hit_for_unchanged_or_reverted_tree_without_recom
         }
         other => panic!("expected Completed cache hit, got {other:?}"),
     }
+}
+
+#[test]
+fn agent_created_and_agent_prompted_forward_media_attachments_to_user_prompted() {
+    // Catches `DeskReactor::agent_created` dropping `initial_media` (or `agent_prompted` dropping `media`) when
+    // emitting `UserPrompted`, which would strip viewport and step-recording PNGs before they reach ACP.
+    use aethereal_bloomery_journal::Blob;
+    use aethereal_bloomery_llm::{AgentProfileName, MediaRef, MediaType, UserPrompted};
+    use aethereal_bloomery_reactor::{ReactorResume, ReactorRun, ReactorStep, ViewQueryReply};
+    use aethereal_bloomery_reactors::DeskReactor;
+    use aethereal_bloomery_views::{
+        ActiveAgentsHead, AgentAnswer, AgentConfig, AgentCreated, AgentDetail, AgentId, AgentModelChoice, AgentPhase,
+        AgentPrompted, AgentRole, AgentRosterState, AgentScope, AgentSummary, AgentThoughtLevel, BranchSnapshot,
+        GenesisSnapshot,
+    };
+    use aethereal_data::{Str, text};
+
+    let programs = staged(&Blob(b"programs".to_vec()));
+    let main_tree = tree("main");
+    let main = Commit { tree: main_tree, parents: Vec::new(), message: text!("genesis"), author: None };
+    let main_ref = staged(&main);
+    let release = Release {
+        version: ReleaseVersion::parse("0.1.0").expect("version"),
+        source: main_ref,
+        programs: BTreeMap::from([(FixedStr::try_from(TREE_PROGRAMS_KEY).expect("key"), programs)]),
+        screens: BTreeMap::new(),
+        reactors: staged(&ReactorSet::default()),
+    };
+    let release_ref = staged(&release);
+    let artifacts = BTreeMap::from([(release_ref.digest(), read(&release)), (main_ref.digest(), read(&main))]);
+    let genesis = GenesisSnapshot {
+        release: Some(release_ref),
+        main_source: Some(main_ref),
+        active_agents: ActiveAgentsHead::Unset,
+        desk: None,
+    };
+    let config = AgentConfig {
+        profile: AgentProfileName::parse("agy").expect("profile"),
+        model: AgentModelChoice::ProviderDefault,
+        thought_level: AgentThoughtLevel::Medium,
+    };
+    let media_a = MediaRef { media_type: MediaType::ImagePng, data: staged(&Blob(b"shot-a".to_vec())) };
+    let media_b = MediaRef { media_type: MediaType::ImagePng, data: staged(&Blob(b"shot-b".to_vec())) };
+    let media_c = MediaRef { media_type: MediaType::ImagePng, data: staged(&Blob(b"shot-c".to_vec())) };
+
+    let created = AgentCreated {
+        agent_id: AgentId::new(14),
+        session: aethereal_bloomery_views::agent_wire_session_id(AgentId::new(14).session(1)).expect("sid"),
+        generation: 1,
+        branch: aethereal_bloomery_journal::HeadRef::DeskAgent(AgentId::new(14)),
+        role: AgentRole::Agent,
+        scope: AgentScope::General,
+        title: Str::from_static("Screenshot reviewer"),
+        config: config.clone(),
+        initial_prompt: Some(Str::from_static("Inspect the highlighted area")),
+        initial_media: vec![media_a, media_b],
+        system_prompt: Str::empty(),
+    };
+    let mut run = ReactorRun::new();
+    let mut step = run.start::<DeskReactor>(entry(1, &created));
+    let mut q = 0u32;
+    let done = loop {
+        match step {
+            ReactorStep::Query(_) => {
+                q += 1;
+                let reply = match q {
+                    1 => ViewQueryReply::Fault(text!("no such session")),
+                    2 => answer(&genesis),
+                    3 => answer(&BranchSnapshot { heads: Vec::new() }),
+                    other => panic!("unexpected query #{other}"),
+                };
+                step = run.resume(ReactorResume::Answers(vec![reply]));
+            }
+            ReactorStep::Read(refs) => {
+                let payloads = refs.iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
+                step = run.resume(ReactorResume::Artifacts(payloads));
+            }
+            done @ ReactorStep::Done { .. } => break done,
+            other => panic!("unexpected step: {other:?}"),
+        }
+    };
+    let created_prompts = emitted::<UserPrompted>(done);
+    assert_eq!(created_prompts.len(), 1);
+    assert_eq!(
+        created_prompts[0].attachments,
+        vec![media_a, media_b],
+        "AgentCreated.initial_media must travel into emitted UserPrompted.attachments"
+    );
+
+    let summary = AgentSummary {
+        agent_id: AgentId::new(14),
+        role: AgentRole::Agent,
+        scope: AgentScope::General,
+        system_prompt: Str::empty(),
+        title: Str::from_static("Screenshot reviewer"),
+        session: aethereal_bloomery_views::agent_wire_session_id(AgentId::new(14).session(1)).expect("sid"),
+        generation: 1,
+        branch: aethereal_bloomery_journal::HeadRef::DeskAgent(AgentId::new(14)),
+        base_commit: Some(main_ref),
+        phase: AgentPhase::Idle,
+        pinned: false,
+        sticky: false,
+        roster_state: AgentRosterState::Active,
+        effective_bucket: AgentRosterState::Active,
+        config,
+        behind_main: false,
+        open_patch_count: 0,
+        last_activity_seq: Seq::new(1),
+        created_at_seq: Seq::new(1),
+        updated_at_seq: Seq::new(1),
+        detail: Str::empty(),
+    };
+    let prompted = AgentPrompted {
+        agent_id: AgentId::new(14),
+        content: Str::from_static("Check this second screenshot"),
+        media: vec![media_c],
+        sources: Vec::new(),
+    };
+    let mut run2 = ReactorRun::new();
+    let mut step2 = run2.start::<DeskReactor>(entry(2, &prompted));
+    let mut q2 = 0u32;
+    let done2 = loop {
+        match step2 {
+            ReactorStep::Query(_) => {
+                q2 += 1;
+                let reply = match q2 {
+                    1 => answer(&AgentAnswer::Detail(Some(AgentDetail {
+                        summary: summary.clone(),
+                        timeline: Vec::new(),
+                        generations: Vec::new(),
+                        patches: Vec::new(),
+                    }))),
+                    2 => ViewQueryReply::Fault(text!("no such session")),
+                    3 => answer(&genesis),
+                    4 => answer(&BranchSnapshot { heads: Vec::new() }),
+                    other => panic!("unexpected query #{other}"),
+                };
+                step2 = run2.resume(ReactorResume::Answers(vec![reply]));
+            }
+            ReactorStep::Read(refs) => {
+                let payloads = refs.iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
+                step2 = run2.resume(ReactorResume::Artifacts(payloads));
+            }
+            done @ ReactorStep::Done { .. } => break done,
+            other => panic!("unexpected step: {other:?}"),
+        }
+    };
+    let prompted_out = emitted::<UserPrompted>(done2);
+    assert_eq!(prompted_out.len(), 1);
+    assert_eq!(
+        prompted_out[0].attachments,
+        vec![media_c],
+        "AgentPrompted.media must travel into emitted UserPrompted.attachments"
+    );
 }
