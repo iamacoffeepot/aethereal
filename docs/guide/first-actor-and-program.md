@@ -39,8 +39,10 @@ mail: no shared mutable state, no blocking calls, and no ad-hoc threads.
 ## Complete example
 
 Two roots: `Counter` increments a count on each `Next` request; `Greeter` declares `depends(Counter)` so it can reach
-`Counter` through `path::<Counter>(())` without passing references through config. Because `Greeter` holds an
-in-flight `Held<Greeting>` while waiting for `Counter`, `Greeter` derives `Bound`.
+`Counter` through `path::<Counter>(())` without passing references through config. `Greeter` cannot answer until
+`Counter` has, so it holds its request and puts the `Held<Greeting>` in the context of its ask, `PendingGreet`. The
+engine keeps that context and hands it back with the answer, so `Greeter` keeps no table of who is waiting.
+`PendingGreet` derives `Bound` because it carries a `Held`.
 
 ```rust
 use aethereal_actor::{Answered, Fault, Held, Later, Turn, actor, path};
@@ -91,12 +93,12 @@ impl Counter {
     }
 }
 
-/// Carried across the async ask to `Counter` so `Greeter` knows who to answer.
-#[derive(Debug, Plain)]
+/// What the engine keeps for `Greeter` until `Counter` answers: the request to answer, and whom to greet.
+#[derive(Debug, Bound)]
 #[kind(name = "aether.guide.first.pending_greet")]
 struct PendingGreet {
+    held: Held<Greeting>,
     who: Str,
-    ticket: u64,
 }
 
 #[derive(Debug, Default, Plain)]
@@ -104,39 +106,29 @@ struct PendingGreet {
 #[settings]
 struct GreeterConfig;
 
-#[derive(Debug, Default, Bound, Bootstrap)]
+#[derive(Debug, Default, Plain, Bootstrap)]
 #[kind(name = "aether.guide.first.greeter")]
-struct Greeter {
-    next_ticket: u64,
-    waiting: Vec<(u64, Held<Greeting>)>,
-}
+struct Greeter;
 
 #[actor(depends(Counter))]
 impl Greeter {
     fn begin(_: GreeterConfig) -> Result<Self, Fault> {
-        Ok(Self::default())
+        Ok(Self)
     }
 
     #[request]
     fn greet(&mut self, Greet { who }: Greet, turn: &mut Turn<'_, Self>) -> Result<Later<Greeting>, Fault> {
-        let ticket = self.next_ticket;
-        self.next_ticket += 1;
         let (held, later) = turn.hold();
-        self.waiting.push((ticket, held));
-        turn.to(path::<Counter>(())).ask(&Next, &PendingGreet { who, ticket })?;
+        turn.to(path::<Counter>(())).ask(&Next, &PendingGreet { held, who })?;
         Ok(later)
     }
 
     #[answer]
     fn counted(
         &mut self,
-        (answered, PendingGreet { who, ticket }): (Answered<Count>, PendingGreet),
+        (answered, PendingGreet { held, who }): (Answered<Count>, PendingGreet),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(pos) = self.waiting.iter().position(|(t, _)| *t == ticket) else {
-            return Ok(());
-        };
-        let (_, held) = self.waiting.swap_remove(pos);
         let text = match answered {
             Answered::Yes(Count(n)) => text!("hello #{n}, {who}"),
             Answered::No(_) => text!("hello, {who}"),
