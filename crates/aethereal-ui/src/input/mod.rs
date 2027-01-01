@@ -21,7 +21,7 @@ use crate::fonts::Measuring;
 use crate::style::Style;
 use crate::widget::Laid;
 use aethereal_data::{Plain, Str};
-use aethereal_math::Vec2;
+use aethereal_math::{Rect2, Vec2};
 use aethereal_window::Button;
 pub use aethereal_window::KeyCode;
 
@@ -259,6 +259,25 @@ impl<'input, 'fonts> Input<'input, 'fonts> {
     /// Raises `raised`, which calls its screen's method once the input is taken in.
     pub fn raise<E: Event>(&mut self, raised: Raised<E>) {
         self.raised.push(raised.erase());
+    }
+
+    /// Hands `take` the input as a widget drawn within this one, in its content box `content`, would have it: what it
+    /// asks of the clipboard and the selection is asked for this widget, and what it raises is dropped, as it stands in
+    /// no tree and raises nothing of its own.
+    pub fn within<T>(&mut self, content: Rect2, take: impl FnOnce(&mut Input<'_, 'fonts>) -> T) -> T {
+        let mut dropped = Vec::new();
+        let mut input = Input {
+            style: self.style,
+            laid: Laid { content, ..self.laid },
+            origin: self.origin,
+            held: self.held,
+            measuring: self.measuring,
+            raised: &mut dropped,
+            clips: self.clips,
+            selecting: self.selecting,
+        };
+
+        take(&mut input)
     }
 
     /// Number of events already raised during this input pass.
