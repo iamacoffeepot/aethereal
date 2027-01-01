@@ -53,6 +53,7 @@ mod native {
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
     use aethereal_chassis_headless::native::{Invocation, Invoked, Launched, NativeLayers};
+    use aethereal_daemons::{Daemons, DaemonsTools};
     use aethereal_data::config::RootSettings;
     use aethereal_data::{Plain, Str};
     use aethereal_files::{Files, ListMountsTool, ReadTool};
@@ -211,6 +212,8 @@ mod native {
             .root::<Files>()
             .root::<Library>()
             .root::<Tools>()
+            .root::<Daemons>()
+            .root::<DaemonsTools>()
             .root::<Tcp>()
             .root::<Tls>()
             .root::<Http>()

@@ -1,16 +1,18 @@
 //! Interactive 3D Ichor Sculpt viewer stage (`input = SculptContents`, ADR-0009).
 
 use crate::state::{
-    DEFAULT_BOUNDS, INITIAL_STAGE_SIZE, PREVIEW_DETAIL, PREVIEW_ENTITY, RenderStage, SavedViewState,
+    BakerLink, DEFAULT_BOUNDS, INITIAL_STAGE_SIZE, PREVIEW_DETAIL, PREVIEW_ENTITY, RenderStage, SavedViewState,
     build_sculpt_preview_character, format_pin_uv, mood_label, stage_fault, studio_palette, viewport_key_path,
 };
-use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Portability, Reply, Tick, Turn, Upgrades, actor, path};
+use aethereal_actor::{
+    Answered, Anywhere, Beginning, Ended, Fault, Portability, Reply, Tick, Turn, Upgrades, actor, path, path_as,
+};
 use aethereal_bloomery_stage::{OpenTarget, PinContext, ProbePin, ProbePinReply, StageRect, ViewerTargetKind, stage};
 use aethereal_data::{Bound, Budget, FilePath, Plain, Str, from_envelope_bytes, text};
 use aethereal_files::{FileRead, Files, ReadFile};
-use aethereal_ichor_mesh::{BakerConfig, Sculpt, SculptContents};
+use aethereal_ichor_mesh::{BakerDaemon, Baking, Sculpt, SculptContents};
 use aethereal_ichor_render::{
-    BakerSource, Enter, Entered, Grounded, Look, Output, Replace, Replaced, Stage as IchorStage, StageConfig,
+    BakerSource, Enter, Entered, Grounded, Look, Output, Replace, Replaced, SetBaker, Stage as IchorStage, StageConfig,
     StageTarget, StorybookMood,
 };
 use aethereal_ichor_sdf::RigidPose;
@@ -61,6 +63,8 @@ pub struct SculptViewer {
     #[upgrade(required)]
     stage: RenderStage,
     #[upgrade(required)]
+    baker: BakerLink,
+    #[upgrade(required)]
     palette: Palette,
     active: bool,
     dark: bool,
@@ -95,6 +99,18 @@ impl SculptViewer {
     fn dispatch_stage_command(&self, command: &StageCommand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let RenderStage::Live(stage_ref) = self.stage {
             send_stage_command(stage_ref, command, turn)?;
+        }
+        Ok(())
+    }
+
+    fn try_reconnect_baker(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let candidate = turn.found(&path_as::<BakerDaemon, Baking>(()));
+        if let Some(baker) = self.baker.finish_probe(candidate) {
+            turn.watch(baker);
+            if let RenderStage::Live(stage_ref) = self.stage {
+                turn.to(stage_ref).send(&SetBaker { baker })?;
+            }
+            return Ok(());
         }
         Ok(())
     }
@@ -135,13 +151,17 @@ impl SculptViewer {
     parent = Anywhere,
     key = u64,
     with(aethereal_ui::screen),
-    depends(Files),
+    depends(Files, BakerDaemon as Baking),
     spawns(IchorStage)
 )]
 impl SculptViewer {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.subscribe::<Tick>();
         let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;
+        let baker = turn
+            .found(&path_as::<BakerDaemon, Baking>(()))
+            .ok_or_else(|| stage_fault(Str::from_static("BakerDaemon is not running")))?;
+        turn.watch(baker);
         let render_stage = if turn.found(&path::<Renderer>(())).is_some() {
             let spawned = turn
                 .spawn::<IchorStage>(
@@ -150,7 +170,7 @@ impl SculptViewer {
                         target: StageTarget::Texture { size: INITIAL_STAGE_SIZE, format: TextureFormat::Rgba8Srgb },
                         mood: StorybookMood::MorningAtelierPaper,
                         look: Look::default(),
-                        baker: BakerSource::Owned(BakerConfig::default()),
+                        baker: BakerSource::At(baker),
                     },
                 )
                 .map_err(|refused| stage_fault(text!("{refused}")))?;
@@ -165,6 +185,7 @@ impl SculptViewer {
             ui,
             viewport: IchorViewport::new(state),
             stage: render_stage,
+            baker: BakerLink::Connected(baker),
             palette: studio_palette(true),
             active: true,
             dark: true,
@@ -258,11 +279,18 @@ impl SculptViewer {
         if let Some(ref path_entry) = self.current_path {
             fields.push((Str::from_static("file_path"), Str::copy_str(path_entry.as_str())));
         }
+        let status_detail = self.viewport.state().asset().detail();
+        if !status_detail.is_empty() {
+            fields.push((Str::from_static("status"), status_detail));
+        }
         Ok(Reply::Now(ProbePinReply { context: Some(PinContext { summary, fields }) }))
     }
 
     #[on]
     fn tick(&mut self, tick: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.baker.should_retry_on_tick(tick.delta_nanos) {
+            self.try_reconnect_baker(turn)?;
+        }
         if !self.active {
             return Ok(());
         }
@@ -410,6 +438,14 @@ impl SculptViewer {
     #[answer]
     fn on_grounded(&mut self, (answered, laying): (Answered<Grounded>, Laying)) -> Result<(), Fault> {
         self.viewport.state_mut().grounded(&answered, laying);
+        Ok(())
+    }
+
+    #[ended]
+    fn on_ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.baker.handle_ended(&ended) {
+            self.try_reconnect_baker(turn)?;
+        }
         Ok(())
     }
 }
