@@ -1,6 +1,7 @@
 //! The fonts the render root keeps (ADR-0052): its own three, compiled in, its proportional and monospace fonts each a
-//! face for every weight and slant and its math font one face, each face falling back to its own colour emoji font,
-//! compiled in too, the math font to its proportional font's regular face first, and each an actor made, each a face of its own and
+//! face for every weight and slant and its math font one face, each face falling back to its own colour emoji font and
+//! then its monochrome symbol font, both compiled in too, the math font to its proportional font's regular face first,
+//! and each an actor made, each a face of its own and
 //! the faces of its fallbacks, fixed as it was made. A face is read once and shared, by every font made from it and
 //! every text laid out in it, so a text keeps drawing, and is written, after a font it is set in is released, and a
 //! font keeps its fallbacks after they are released. Each face's metrics are encoded once, as a blob kept for the
@@ -49,19 +50,25 @@ pub const MONO_BOLD_ITALIC: &[u8] = include_bytes!("../../../../fonts/IBMPlexMon
 /// letters in each style are Unicode's mathematical alphanumeric symbols, so it has no other face.
 pub const MATH: &[u8] = include_bytes!("../../../../fonts/LibertinusMath-Regular.ttf");
 
-/// The renderer's own colour emoji font, the fallback of every face of its own three: Noto Color Emoji (SIL OFL), its
-/// glyphs PNG images in `CBDT` (ADR-0052).
+/// The renderer's own colour emoji font, the first fallback of `Sans` and `Mono` and after `Sans` regular for `Math`:
+/// Noto Color Emoji (SIL OFL), its glyphs PNG images in `CBDT` (ADR-0052).
 pub const EMOJI: &[u8] = include_bytes!("../../../../fonts/NotoColorEmoji.ttf");
 
+/// The renderer's own monochrome symbol font, the fallback of every face of its own three after `EMOJI`: Noto Sans
+/// Symbols 2 Regular (SIL OFL), covering geometric shapes (`▾`, `▸`), dingbats (`✗`), and keyboard symbols (ADR-0052).
+pub const SYMBOLS: &[u8] = include_bytes!("../../../../fonts/NotoSansSymbols2-Regular.ttf");
+
 /// Which font a glyph is of, as the atlas keys it: a face of one of the renderer's own, by its weight and slant, its
-/// math font, its emoji font, or one read from bytes, numbered as it was read, a number no other is given again. A font made from one
-/// of the renderer's own is keyed as that face, so its glyphs are the ones already in the atlas.
+/// math font, its emoji font, its symbol fallback font, or one read from bytes, numbered as it was read, a number no
+/// other is given again. A font made from one of the renderer's own is keyed as that face, so its glyphs are the ones
+/// already in the atlas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FontKey {
     Sans(Weight, Slant),
     Mono(Weight, Slant),
     Math,
     Emoji,
+    Symbols,
     Read(u64),
 }
 
@@ -90,10 +97,11 @@ pub enum Own {
     Read { font: Arc<font::Font>, metrics: Bytes },
 }
 
-/// One of the renderer's ten compiled-in bundled fonts, cached once per process on first use.
+/// One of the renderer's eleven compiled-in bundled fonts, cached once per process on first use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BundledFont {
     Emoji,
+    Symbols,
     SansRegular,
     SansBold,
     SansItalic,
@@ -116,12 +124,14 @@ static BUNDLED_CACHE: [OnceLock<CachedBundled>; BundledFont::COUNT] = [const { O
 
 impl BundledFont {
     /// Total number of compiled-in bundled font slots.
-    const COUNT: usize = 10;
+    const COUNT: usize = 11;
 
-    /// All bundled font slots in dependency order (`Emoji` before faces that fall back to it, `SansRegular` before `Math`).
+    /// All bundled font slots in dependency order (`Emoji` and `Symbols` before faces that fall back to them,
+    /// `SansRegular` before `Math`).
     #[cfg(test)]
     const ALL: [Self; Self::COUNT] = [
         Self::Emoji,
+        Self::Symbols,
         Self::SansRegular,
         Self::SansBold,
         Self::SansItalic,
@@ -137,15 +147,16 @@ impl BundledFont {
     const fn index(self) -> usize {
         match self {
             Self::Emoji => 0,
-            Self::SansRegular => 1,
-            Self::SansBold => 2,
-            Self::SansItalic => 3,
-            Self::SansBoldItalic => 4,
-            Self::MonoRegular => 5,
-            Self::MonoBold => 6,
-            Self::MonoItalic => 7,
-            Self::MonoBoldItalic => 8,
-            Self::Math => 9,
+            Self::Symbols => 1,
+            Self::SansRegular => 2,
+            Self::SansBold => 3,
+            Self::SansItalic => 4,
+            Self::SansBoldItalic => 5,
+            Self::MonoRegular => 6,
+            Self::MonoBold => 7,
+            Self::MonoItalic => 8,
+            Self::MonoBoldItalic => 9,
+            Self::Math => 10,
         }
     }
 
@@ -170,6 +181,7 @@ impl BundledFont {
     const fn font_key(self) -> FontKey {
         match self {
             Self::Emoji => FontKey::Emoji,
+            Self::Symbols => FontKey::Symbols,
             Self::SansRegular => FontKey::Sans(Weight::Regular, Slant::Upright),
             Self::SansBold => FontKey::Sans(Weight::Bold, Slant::Upright),
             Self::SansItalic => FontKey::Sans(Weight::Regular, Slant::Italic),
@@ -186,6 +198,7 @@ impl BundledFont {
     const fn bytes(self) -> &'static [u8] {
         match self {
             Self::Emoji => EMOJI,
+            Self::Symbols => SYMBOLS,
             Self::SansRegular => SANS,
             Self::SansBold => SANS_BOLD,
             Self::SansItalic => SANS_ITALIC,
@@ -220,11 +233,18 @@ impl BundledFont {
     }
 }
 
+/// Installation state of one compiled-in bundled font slot in [`Faces`].
+#[derive(Default)]
+enum BundledSlot {
+    #[default]
+    Unloaded,
+    Installed(Typeface),
+}
+
 /// The fonts kept: the renderer's own bundled faces (installed lazily on first use from the process-wide font cache),
 /// those actors made, by id, and how many fonts have been read from bytes, which numbers the next.
 pub struct Faces {
-    emoji: Option<Face>,
-    bundled: [Option<Typeface>; BundledFont::COUNT],
+    bundled: [BundledSlot; BundledFont::COUNT],
     pub made: Made<Typeface>,
     read: u64,
 }
@@ -355,7 +375,7 @@ impl Faces {
     /// this renderer on first request via [`Self::missing_for_face`] and [`Self::install_bundled`].
     #[must_use]
     pub fn lazy() -> Self {
-        Self { emoji: None, bundled: [const { None }; BundledFont::COUNT], made: Made::default(), read: 0 }
+        Self { bundled: [const { BundledSlot::Unloaded }; BundledFont::COUNT], made: Made::default(), read: 0 }
     }
 
     /// The renderer's own fonts, all installed up front with their metrics put as blobs by `put`, using the
@@ -404,12 +424,28 @@ impl Faces {
         }
     }
 
+    /// Returns the installed typeface for a bundled font slot, if already loaded.
+    const fn bundled_typeface(&self, which: BundledFont) -> Option<&Typeface> {
+        match &self.bundled[which.index()] {
+            BundledSlot::Unloaded => None,
+            BundledSlot::Installed(typeface) => Some(typeface),
+        }
+    }
+
+    /// Returns the installed own face for a bundled font slot, if already loaded.
+    const fn bundled_own(&self, which: BundledFont) -> Option<&Face> {
+        match &self.bundled[which.index()] {
+            BundledSlot::Unloaded => None,
+            BundledSlot::Installed(typeface) => Some(&typeface.own),
+        }
+    }
+
     /// Appends any unloaded bundled fonts required by `face` into `missing`, preserving dependency order and uniqueness.
     fn push_missing_for_face(&self, face: text::Face, missing: &mut Vec<BundledFont>) {
         let Some(slot) = BundledFont::for_face(face) else {
             return;
         };
-        if self.bundled[slot.index()].is_some() {
+        if self.bundled_typeface(slot).is_some() {
             return;
         }
         let mut push_unique = |which: BundledFont| {
@@ -417,10 +453,13 @@ impl Faces {
                 missing.push(which);
             }
         };
-        if self.emoji.is_none() {
+        if self.bundled_own(BundledFont::Emoji).is_none() {
             push_unique(BundledFont::Emoji);
         }
-        if slot == BundledFont::Math && self.bundled[BundledFont::SansRegular.index()].is_none() {
+        if self.bundled_own(BundledFont::Symbols).is_none() {
+            push_unique(BundledFont::Symbols);
+        }
+        if slot == BundledFont::Math && self.bundled_own(BundledFont::SansRegular).is_none() {
             push_unique(BundledFont::SansRegular);
         }
         push_unique(slot);
@@ -429,31 +468,40 @@ impl Faces {
     /// Installs one bundled font face whose metrics blob `metrics` was put by the caller.
     pub fn install_bundled(&mut self, which: BundledFont, metrics: Bytes) {
         let own = Face { key: which.font_key(), font: which.font(), metrics };
-        if which == BundledFont::Emoji {
-            self.emoji = Some(own);
-            return;
-        }
         let fallbacks = match which {
+            BundledFont::Emoji | BundledFont::Symbols => Vec::new(),
             BundledFont::Math => {
-                let mut list = Vec::with_capacity(2);
-                if let Some(sans) = &self.bundled[BundledFont::SansRegular.index()] {
-                    list.push(sans.own.clone());
+                let mut list = Vec::with_capacity(3);
+                if let Some(sans) = self.bundled_own(BundledFont::SansRegular) {
+                    list.push(sans.clone());
                 }
-                if let Some(emoji) = &self.emoji {
+                if let Some(emoji) = self.bundled_own(BundledFont::Emoji) {
                     list.push(emoji.clone());
+                }
+                if let Some(symbols) = self.bundled_own(BundledFont::Symbols) {
+                    list.push(symbols.clone());
                 }
                 list
             }
-            _ => self.emoji.clone().into_iter().collect(),
+            _ => {
+                let mut list = Vec::with_capacity(2);
+                if let Some(emoji) = self.bundled_own(BundledFont::Emoji) {
+                    list.push(emoji.clone());
+                }
+                if let Some(symbols) = self.bundled_own(BundledFont::Symbols) {
+                    list.push(symbols.clone());
+                }
+                list
+            }
         };
-        self.bundled[which.index()] = Some(Typeface { own, fallbacks });
+        self.bundled[which.index()] = BundledSlot::Installed(Typeface { own, fallbacks });
     }
 
     /// The typeface that draws `face`, [resolved](text::Face::resolved): none when it names a font not made, or
     /// released.
     pub fn typeface(&self, face: text::Face) -> Option<&Typeface> {
         if let Some(slot) = BundledFont::for_face(face) {
-            return self.bundled[slot.index()].as_ref();
+            return self.bundled_typeface(slot);
         }
         let Font::Made(id) = face.resolved().font else {
             return None;
@@ -474,8 +522,8 @@ impl Faces {
     /// The font made of `own` with the fallbacks `fallbacks` name, to keep: the face of one of the renderer's own
     /// shared, its glyphs the ones in the atlas, and each fallback's own face, so it does not change when they are
     /// released, and their fallbacks are not tried. A font made of one of the renderer's own falls back last to the
-    /// renderer's emoji font, as that one does, and one made of its math font to its proportional font's regular face,
-    /// then its emoji font.
+    /// renderer's emoji and symbol fonts, as that one does, and one made of its math font to its proportional font's
+    /// regular face, then its emoji and symbol fonts.
     ///
     /// # Errors
     ///
@@ -484,13 +532,9 @@ impl Faces {
     pub fn make(&mut self, own: Own, fallbacks: &[FontId]) -> Result<Typeface, FontNotMade> {
         let mut fallbacks = self.fallbacks(fallbacks)?;
         let own = match own {
-            Own::Sans => {
-                self.bundled[BundledFont::SansRegular.index()].as_ref().ok_or(FontNotMade::Unstored)?.own.clone()
-            }
-            Own::Mono => {
-                self.bundled[BundledFont::MonoRegular.index()].as_ref().ok_or(FontNotMade::Unstored)?.own.clone()
-            }
-            Own::Math => self.bundled[BundledFont::Math.index()].as_ref().ok_or(FontNotMade::Unstored)?.own.clone(),
+            Own::Sans => self.bundled_own(BundledFont::SansRegular).ok_or(FontNotMade::Unstored)?.clone(),
+            Own::Mono => self.bundled_own(BundledFont::MonoRegular).ok_or(FontNotMade::Unstored)?.clone(),
+            Own::Math => self.bundled_own(BundledFont::Math).ok_or(FontNotMade::Unstored)?.clone(),
             Own::Read { font, metrics } => {
                 self.read += 1;
                 Face { key: FontKey::Read(self.read), font, metrics }
@@ -498,14 +542,16 @@ impl Faces {
         };
         match own.key {
             FontKey::Sans(..) | FontKey::Mono(..) => {
-                let emoji = self.emoji.as_ref().ok_or(FontNotMade::Unstored)?;
+                let emoji = self.bundled_own(BundledFont::Emoji).ok_or(FontNotMade::Unstored)?;
+                let symbols = self.bundled_own(BundledFont::Symbols).ok_or(FontNotMade::Unstored)?;
                 fallbacks.push(emoji.clone());
+                fallbacks.push(symbols.clone());
             }
             FontKey::Math => {
-                let math = self.bundled[BundledFont::Math.index()].as_ref().ok_or(FontNotMade::Unstored)?;
+                let math = self.bundled_typeface(BundledFont::Math).ok_or(FontNotMade::Unstored)?;
                 fallbacks.extend(math.fallbacks.iter().cloned());
             }
-            FontKey::Emoji | FontKey::Read(_) => {}
+            FontKey::Emoji | FontKey::Symbols | FontKey::Read(_) => {}
         }
 
         Ok(Typeface { own, fallbacks })

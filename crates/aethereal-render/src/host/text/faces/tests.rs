@@ -184,7 +184,7 @@ fn the_renderer_s_own_fonts_draw_an_emoji_from_its_emoji_font_after_the_fallback
 
     assert_eq!(drawn, [Some((FontKey::Emoji, false)); 2]);
     let order: Vec<FontKey> = kept(&faces, over_noto).fallbacks.iter().map(|face| face.key).collect();
-    assert_eq!(order, [FontKey::Read(1), FontKey::Emoji]);
+    assert_eq!(order, [FontKey::Read(1), FontKey::Emoji, FontKey::Symbols]);
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn the_renderer_s_math_font_reads_and_draws_the_characters_math_is_set_in_from_i
 
     assert_eq!(drawn, vec![Some((FontKey::Math, false)); characters.len()]);
     let order: Vec<FontKey> = math.fallbacks.iter().map(|face| face.key).collect();
-    assert_eq!(order, [FontKey::Sans(Weight::Regular, Slant::Upright), FontKey::Emoji]);
+    assert_eq!(order, [FontKey::Sans(Weight::Regular, Slant::Upright), FontKey::Emoji, FontKey::Symbols]);
     assert_eq!(drawn_by(math, '\u{1f600}'), Some((FontKey::Emoji, false)));
     let fields = characters.iter().filter_map(|&character| math.own.font.metrics().glyph(character));
     let generated = fields.filter(|&glyph| math.own.font.msdf(glyph, 48.0, 4).is_some()).count();
@@ -273,7 +273,7 @@ fn lazy_faces_install_only_requested_bundled_fonts_and_share_cached_arcs() {
     assert!(first.typeface(text::Face::regular(Font::Math)).is_none());
 
     let missing = first.missing_for_face(text::Face::regular(Font::Sans));
-    assert_eq!(missing, vec![BundledFont::Emoji, BundledFont::SansRegular]);
+    assert_eq!(missing, vec![BundledFont::Emoji, BundledFont::Symbols, BundledFont::SansRegular]);
     for which in missing {
         let metrics = puts.pinned(which.encoded_metrics().to_vec(), Maker::Chassis).expect("metrics blob fits");
         first.install_bundled(which, metrics);
@@ -291,4 +291,105 @@ fn lazy_faces_install_only_requested_bundled_fonts_and_share_cached_arcs() {
     let first_sans = first.typeface(text::Face::regular(Font::Sans)).expect("Sans installed");
     let second_sans = second.typeface(text::Face::regular(Font::Sans)).expect("Sans installed");
     assert!(Arc::ptr_eq(&first_sans.own.font, &second_sans.own.font), "bundled font Arc is shared across renderers");
+}
+
+#[test]
+fn sans_and_mono_cover_geometric_triangles_and_common_symbols_without_missing_glyphs() {
+    // Catches geometric disclosure triangles (`▾`, `▸`) and common UI/text symbols missing from IBM Plex and Noto Color
+    // Emoji drawing as `.notdef` tofu boxes, a broken MSDF outline in the bundled symbol fallback, or the symbol font
+    // placed ahead of emoji so colour emoji (`👍`, `❤`, `⭐`, `⚠`) regress to monochrome outlines.
+    let faces = faces();
+    let symbol_fallback_chars = [
+        '\u{25be}', // ▾
+        '\u{25b8}', // ▸
+        '\u{25b4}', // ▴
+        '\u{25c2}', // ◂
+        '\u{25bc}', // ▼
+        '\u{25b2}', // ▲
+        '\u{25cf}', // ●
+        '\u{25cb}', // ○
+        '\u{2717}', // ✗
+        '\u{2715}', // ✕
+        '\u{2605}', // ★
+        '\u{2606}', // ☆
+        '\u{2318}', // ⌘
+        '\u{2325}', // ⌥
+        '\u{232b}', // ⌫
+        '\u{23ce}', // ⏎
+    ];
+    let common_chars = [
+        '\u{25be}', '\u{25b8}', '\u{25b4}', '\u{25c2}', '\u{25bc}', '\u{25b6}', '\u{25c0}', '\u{2713}', '\u{2717}',
+        '\u{2022}', '\u{2026}', '\u{2192}', '\u{2190}', '\u{2194}', '\u{25cf}', '\u{25cb}', '\u{2318}', '\u{2325}',
+    ];
+    let colour_emoji = ['\u{1f600}', '\u{1f44d}', '\u{2764}', '\u{2b50}', '\u{26a0}'];
+
+    for font in [Font::Sans, Font::Mono] {
+        for weight in [Weight::Regular, Weight::Bold] {
+            for slant in [Slant::Upright, Slant::Italic] {
+                let face = text::Face { font, weight, slant };
+                let Some(typeface) = faces.typeface(face) else {
+                    panic!("{face:?} is kept");
+                };
+
+                let fallback_order: Vec<FontKey> = typeface.fallbacks.iter().map(|entry| entry.key).collect();
+                assert_eq!(fallback_order, [FontKey::Emoji, FontKey::Symbols]);
+
+                for &character in &symbol_fallback_chars {
+                    assert_eq!(
+                        drawn_by(typeface, character),
+                        Some((FontKey::Symbols, false)),
+                        "{face:?} should draw U+{:04X} from Symbols",
+                        u32::from(character)
+                    );
+                }
+                for &character in &colour_emoji {
+                    assert_eq!(
+                        drawn_by(typeface, character),
+                        Some((FontKey::Emoji, false)),
+                        "{face:?} should keep colour emoji U+{:04X} in Emoji",
+                        u32::from(character)
+                    );
+                }
+
+                let sample: String = common_chars.iter().copied().collect();
+                let runs = [Run::new(aethereal_data::Str::copy_str(&sample), Colour::WHITE)];
+                let Ok(held) = faces.text(font, &runs) else {
+                    panic!("every face is kept");
+                };
+                let Ok(laid) = held.lay_out(16.0, &runs, (Wrap::None, Align::Left)) else {
+                    panic!("every face is held");
+                };
+                assert!(laid.missing.is_empty(), "{font:?} reported missing glyphs: {:?}", laid.missing);
+                assert!(
+                    laid.glyphs.iter().all(|glyph| glyph.glyph != font::GlyphId::MISSING),
+                    "{font:?} resolved a `.notdef` glyph"
+                );
+            }
+        }
+    }
+
+    let mono_box_chars = ['\u{2500}', '\u{2502}', '\u{250c}', '\u{2514}', '\u{251c}'];
+    let Some(mono) = faces.typeface(text::Face::regular(Font::Mono)) else {
+        panic!("Mono is kept");
+    };
+    for &character in &mono_box_chars {
+        assert_eq!(
+            drawn_by(mono, character),
+            Some((FontKey::Mono(Weight::Regular, Slant::Upright), false)),
+            "Mono should draw box-drawing U+{:04X} natively",
+            u32::from(character)
+        );
+    }
+
+    let symbols = BundledFont::Symbols.font();
+    for &character in &symbol_fallback_chars {
+        let Some(glyph) = symbols.metrics().glyph(character) else {
+            panic!("Symbols cmap missing U+{:04X}", u32::from(character));
+        };
+        assert!(
+            symbols.msdf(glyph, 48.0, 4).is_some(),
+            "Symbols outline for U+{:04X} failed MSDF generation",
+            u32::from(character)
+        );
+    }
 }
