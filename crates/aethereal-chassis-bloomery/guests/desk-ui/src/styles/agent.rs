@@ -193,6 +193,8 @@ pub fn agent_rename_input(theme: WorkbenchTheme) -> Style {
     let palette = chrome(theme);
     Style {
         grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
         height: Length::Pixels(24.0),
         padding: pad(8.0, 8.0, 3.0, 3.0),
         radius: 4.0,

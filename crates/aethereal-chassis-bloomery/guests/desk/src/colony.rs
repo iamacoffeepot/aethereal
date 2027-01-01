@@ -3,10 +3,12 @@
 //! colony guardrails for [`Desk`](crate::Desk) (Bloomery ADR-0007).
 
 use crate::Desk;
-use crate::desk_state::{ActiveAgent, SessionModelChoice};
+use crate::DeskNode;
+use crate::desk_state::{ActiveAgent, InlineAgentRename, SessionModelChoice};
 use crate::items::{
     DRAFT_TAB_TAG, DrawerTab, EffortLevel, NewAgentArchetypeItem, NewAgentContinueItem, StageLens, stage_display_name,
 };
+use crate::view::ProjectsSidebarNode;
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::styles::{self, WorkbenchTheme};
@@ -18,7 +20,10 @@ use aethereal_bloomery_stage::{
 };
 use aethereal_data::{Plain, Str, text};
 use aethereal_render::text::Colour;
-use aethereal_ui::prelude::SvgSource;
+use aethereal_ui::prelude::{ItemKey, SvgSource};
+
+/// High-bit tag identifying agent rows inside `colony_children_list` keys.
+pub const COLONY_AGENT_ROW_KEY_TAG: u64 = 3_u64 << 56;
 
 /// Zero-color-collision agent lifecycle state (Bloomery ADR-0007 §2.3).
 ///
@@ -98,6 +103,23 @@ impl AgentLifecycleState {
             Self::Done { .. } => "Done",
             Self::Paused => "Paused",
             Self::Error => "Error",
+        }
+    }
+
+    /// Concise human-friendly tooltip copy explaining this lifecycle state and persistence mode.
+    #[must_use]
+    pub const fn tooltip_label(self, persistence: AgentPersistence) -> &'static str {
+        match self {
+            Self::Thinking => "Thinking — working on a turn",
+            Self::Reflex => "Reflex — running 0-token Rust actor hooks",
+            Self::NeedsYou => "Needs you — waiting for your input",
+            Self::Paused => "Paused — turn execution paused",
+            Self::Error => "Error — last turn or actor faulted",
+            Self::Done { .. } => "Done — completed",
+            Self::Resting => match persistence {
+                AgentPersistence::Persistent => "Persistent — stays alive across turns",
+                AgentPersistence::Ephemeral => "Ephemeral — auto-archives after idle",
+            },
         }
     }
 
@@ -481,6 +503,7 @@ pub struct ColonyTreeChildItem {
     pub icon: SvgSource,
     pub icon_colour: Colour,
     pub motion: marks::MarkMotion,
+    pub status_tooltip: Str,
     pub show_attention_dot: bool,
     pub attention_dot_colour: Colour,
     pub meta: Str,
@@ -489,6 +512,7 @@ pub struct ColonyTreeChildItem {
     pub is_running: bool,
     pub is_paused: bool,
     pub can_move: bool,
+    pub renaming: bool,
 }
 
 /// View projection for one destination project option inside a Stage or root Agent's right-click `"Move to"` menu.
@@ -1282,6 +1306,7 @@ impl Desk {
                             styles::chrome(self.theme).ink_muted
                         },
                         motion: marks::MarkMotion::Static,
+                        status_tooltip: Str::from_static("Stage — open stage tab"),
                         show_attention_dot: false,
                         attention_dot_colour: Colour::CLEAR,
                         meta: Str::empty(),
@@ -1290,6 +1315,7 @@ impl Desk {
                         is_running: false,
                         is_paused: false,
                         can_move: false,
+                        renaming: false,
                     });
                 }
             }
@@ -1317,6 +1343,7 @@ impl Desk {
                     styles::chrome(self.theme).ink_muted
                 },
                 motion: marks::MarkMotion::Static,
+                status_tooltip: Str::from_static("Stage — open stage tab"),
                 show_attention_dot: false,
                 attention_dot_colour: Colour::CLEAR,
                 meta: Str::empty(),
@@ -1325,6 +1352,7 @@ impl Desk {
                 is_running: false,
                 is_paused: false,
                 can_move: has_move_targets,
+                renaming: false,
             });
         }
 
@@ -1388,7 +1416,7 @@ impl Desk {
         let is_root = depth <= 1;
 
         out.push(ColonyTreeChildItem {
-            key: (3_u64 << 56) | u64::from(agent.id.raw()),
+            key: COLONY_AGENT_ROW_KEY_TAG | u64::from(agent.id.raw()),
             is_stage: false,
             is_agent: true,
             stage_tab_id: 0,
@@ -1403,6 +1431,7 @@ impl Desk {
             icon: lifecycle.icon(persistence),
             icon_colour: lifecycle.colour(self.theme),
             motion: lifecycle.motion(),
+            status_tooltip: Str::from_static(lifecycle.tooltip_label(persistence)),
             show_attention_dot: attention.is_some(),
             attention_dot_colour: attention.map_or(Colour::CLEAR, |lvl| lvl.colour(self.theme)),
             has_meta: !countdown.is_empty(),
@@ -1411,6 +1440,7 @@ impl Desk {
             is_running: matches!(lifecycle, AgentLifecycleState::Thinking),
             is_paused: matches!(lifecycle, AgentLifecycleState::Paused),
             can_move: is_root && has_move_targets,
+            renaming: self.agent_rename.is_editing_agent(agent.id),
         });
 
         if has_children && expanded {
@@ -1523,6 +1553,70 @@ impl Desk {
         } else {
             styles::chrome(self.theme).ink_muted
         }
+    }
+
+    /// Tooltip copy explaining the active agent's lifecycle icon inside the Chat header switcher.
+    #[must_use]
+    pub fn active_agent_switcher_tooltip(&self) -> Str {
+        if let Some(agent) = self.active_agent_summary() {
+            let lifecycle = self.agent_lifecycle_state(agent);
+            let persistence = self.agent_persistence(agent.id);
+            return Str::from_static(lifecycle.tooltip_label(persistence));
+        }
+        let lifecycle = if self.is_waiting() {
+            AgentLifecycleState::Thinking
+        } else {
+            AgentLifecycleState::Resting
+        };
+        Str::from_static(lifecycle.tooltip_label(AgentPersistence::Persistent))
+    }
+
+    /// Whether `scope` belongs to `General` or a currently live (non-archived, non-deleted) project.
+    #[must_use]
+    pub fn agent_belongs_to_live_scope(&self, scope: StageAgentScope) -> bool {
+        match scope {
+            StageAgentScope::General => true,
+            StageAgentScope::Project(project) => {
+                let stage = StageId::Project(project);
+                let live_roster = !self.is_stage_archived(stage) && !self.is_stage_deleted(stage);
+                let exists = self.all_project_entries().iter().any(|(id, _, _)| *id == stage);
+                live_roster && exists
+            }
+        }
+    }
+
+    /// Whether `agent_id` currently has a visible row in the left Projects Sidebar tree.
+    #[must_use]
+    pub fn is_agent_visible_in_projects_sidebar(&self, agent_id: AgentId) -> bool {
+        if !self.projects_sidebar_visible() {
+            return false;
+        }
+        let Some(agent) = self.stage_hub.agents.iter().find(|entry| entry.id == agent_id) else {
+            return false;
+        };
+        if matches!(agent.roster, StageAgentRoster::Archived | StageAgentRoster::Deleted) {
+            return false;
+        }
+        if !self.agent_belongs_to_live_scope(agent.scope) {
+            return false;
+        }
+        let stage = match agent.scope {
+            StageAgentScope::General => StageId::Void,
+            StageAgentScope::Project(project) => StageId::Project(project),
+        };
+        if !self.is_project_expanded(stage) {
+            return false;
+        }
+        let mut cursor = self.agent_parent_id(agent_id);
+        let mut depth = 0_u8;
+        while let Some(parent_id) = cursor {
+            if depth >= 8 || self.drawer_cache.colony.is_agent_collapsed(parent_id) {
+                return false;
+            }
+            cursor = self.agent_parent_id(parent_id);
+            depth += 1;
+        }
+        true
     }
 
     /// Whether the contextual `Keep` hairline button should show in the Chat header (ephemeral active agent).
@@ -2218,6 +2312,7 @@ impl Desk {
             .iter()
             .rev()
             .filter(|agent| !matches!(agent.roster, StageAgentRoster::Archived | StageAgentRoster::Deleted))
+            .filter(|agent| self.agent_belongs_to_live_scope(agent.scope))
             .filter(|agent| match active_project {
                 Some(project) => agent.scope == StageAgentScope::Project(project),
                 None => true,
@@ -2230,6 +2325,7 @@ impl Desk {
                     id: u64::from(agent.id.raw()),
                     title: agent.title.clone(),
                     status_label: Str::from_static(lifecycle.short_label()),
+                    status_tooltip: Str::from_static(lifecycle.tooltip_label(persistence)),
                     icon: lifecycle.icon(persistence),
                     icon_colour: lifecycle.colour(self.theme),
                     motion: lifecycle.motion(),
@@ -2493,6 +2589,34 @@ impl Desk {
         } else {
             self.select_stage_tab(turn, stage_tab_id)
         }
+    }
+
+    /// Starts inline renaming right on an agent's tree row from its right-click context menu.
+    pub fn start_colony_agent_rename(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        project_index: u64,
+        raw_agent_id: u64,
+    ) -> Result<(), Fault> {
+        self.close_popovers();
+        let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
+        let Some(summary) = self.stage_hub.agents.iter().find(|entry| entry.id == agent_id).cloned() else {
+            return Ok(());
+        };
+        let target_stage = match summary.scope {
+            StageAgentScope::General => StageId::Void,
+            StageAgentScope::Project(project) => StageId::Project(project),
+        };
+        self.ensure_project_expanded(target_stage);
+        self.colony_tree_agent_clicked(turn, raw_agent_id)?;
+        self.agent_rename = InlineAgentRename::Editing { agent_id, draft: Str::empty() };
+        let input_path = DeskNode::ProjectsSidebar(ProjectsSidebarNode::TreeAgentRenameInput(
+            ItemKey::from(project_index),
+            ItemKey::from(COLONY_AGENT_ROW_KEY_TAG | raw_agent_id),
+        ))
+        .path();
+        self.ui.focus(&input_path);
+        Ok(())
     }
 
     pub fn colony_tree_agent_clicked(&mut self, turn: &mut Turn<'_, Self>, raw_agent_id: u64) -> Result<(), Fault> {

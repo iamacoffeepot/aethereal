@@ -145,8 +145,10 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                             source: self.mark_git_branch(),
                             fit: PictureFit::Contain,
                         }
-                        Text { style: file_branch_label(self.theme), "{self.file_branch_label()}" }
+                        Text { name: file_branch_label, style: file_branch_label(self.theme), "{self.file_branch_label()}" }
+                        Column { style: spacer }
                         Svg { ..,
+                            name: file_branch_chevron,
                             style: tool_chevron(self.chevron_colour()),
                             source: self.icon(Icon::ChevronDown),
                             fit: PictureFit::Contain,

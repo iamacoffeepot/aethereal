@@ -271,6 +271,7 @@ pub struct NewAgentContinueItem {
     pub id: u64,
     pub title: Str,
     pub status_label: Str,
+    pub status_tooltip: Str,
     pub icon: aethereal_ui::prelude::SvgSource,
     pub icon_colour: Colour,
     pub motion: aethereal_bloomery_desk_ui::marks::MarkMotion,

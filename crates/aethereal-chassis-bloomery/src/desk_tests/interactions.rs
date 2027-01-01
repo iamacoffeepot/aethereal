@@ -360,9 +360,10 @@ fn chat_tabs_scroll_with_readable_min_width_sequential_names_draft_menu_and_hist
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    // Open 6 new draft tabs without sending.
-    for _ in 0..6 {
+    // Open 6 new non-empty draft tabs without sending.
+    for index in 1..=6 {
         click_node(&mut harness, DeskNode::chat(ChatPaneNode::AgentNewBtn))?;
+        type_text(&mut harness, &format!("Draft {index}"))?;
     }
     run(&mut harness, 2);
 

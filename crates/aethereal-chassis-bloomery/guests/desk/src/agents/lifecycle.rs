@@ -30,12 +30,16 @@ impl Desk {
             return Ok(());
         }
 
+        let prev_agent = self.active_agent;
         self.stash_current_thread();
         self.stash_current_capabilities();
         self.unsubscribe_followed_agent_stream(turn)?;
         self.active_agent = target;
         self.remember_project_agent(project, target);
         self.switch_composer_draft(ComposerDraftKey { project, agent: target });
+        if let ActiveAgent::Draft(prev_draft_id) = prev_agent {
+            self.prune_empty_draft_if_abandoned(prev_draft_id);
+        }
         self.agent_notice = AgentConnectionNotice::Healthy;
         self.selected_profile = Str::empty();
         self.selected_model = SessionModelChoice::ProviderDefault;
@@ -278,17 +282,66 @@ impl Desk {
         Ok(())
     }
 
+    /// Whether local draft `draft_id` on `project` currently has an empty composer draft and no pending submission.
+    #[must_use]
+    pub fn is_draft_composer_empty(&self, project: StageId, draft_id: u64) -> bool {
+        let awaiting_bind = matches!(
+            self.pending_draft_bind,
+            PendingDraftBind::Awaiting { draft_id: awaiting, .. } if awaiting == draft_id
+        );
+        if awaiting_bind {
+            return false;
+        }
+        let key = ComposerDraftKey { project, agent: ActiveAgent::Draft(draft_id) };
+        if self.drawer_cache.composer_draft_key == key {
+            return self.state.draft().trim().is_empty();
+        }
+        self.drawer_cache
+            .composer_drafts
+            .iter()
+            .find(|(existing, _)| *existing == key)
+            .is_none_or(|(_, draft)| draft.text.as_str().trim().is_empty())
+    }
+
+    /// Removes `draft_id` when it is no longer active, was never submitted, and has no typed composer draft.
+    pub fn prune_empty_draft_if_abandoned(&mut self, draft_id: u64) {
+        if self.active_agent == ActiveAgent::Draft(draft_id) {
+            return;
+        }
+        let Some(project) = self.draft_agent_tabs.iter().find(|tab| tab.id == draft_id).map(|tab| tab.project) else {
+            return;
+        };
+        if !self.is_draft_composer_empty(project, draft_id) {
+            return;
+        }
+        self.draft_agent_tabs.retain(|tab| tab.id != draft_id);
+        self.open_agent_tabs.retain(|tab| *tab != OpenAgentTab::Draft(draft_id));
+        self.project_active_agent.retain(|(_, active)| *active != ActiveAgent::Draft(draft_id));
+        self.discard_composer_draft(ActiveAgent::Draft(draft_id));
+    }
+
     /// Opens a fresh local Draft agent tab scoped to the active project, pre-filled with the sticky last-used
     /// `(provider, model, effort)`, immediately activates it, and focuses the composer without spawning an ACP session
-    /// until the first message is sent.
+    /// until the first message is sent. Reuses the active draft when it is already an empty draft on this project.
     pub fn create_new_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let project = self.active_stage_id();
+        if let ActiveAgent::Draft(current_draft_id) = self.active_agent {
+            let same_project =
+                self.draft_agent_tabs.iter().any(|tab| tab.id == current_draft_id && tab.project == project);
+            if same_project && self.is_draft_composer_empty(project, current_draft_id) {
+                self.close_popovers();
+                self.chat_open = true;
+                self.focus_line();
+                return Ok(());
+            }
+        }
+        let prev_agent = self.active_agent;
         self.close_popovers();
         self.stash_current_thread();
         self.stash_current_capabilities();
         self.unsubscribe_followed_agent_stream(turn)?;
         let draft_id = self.next_draft_agent_id;
         self.next_draft_agent_id = self.next_draft_agent_id.saturating_add(1);
-        let project = self.active_stage_id();
         let title = self.next_sequential_draft_title(project);
         let profile = if self.last_used_agent_config.profile.is_empty() {
             let effective = self.effective_profile_name();
@@ -318,6 +371,9 @@ impl Desk {
         self.active_agent = ActiveAgent::Draft(draft_id);
         self.remember_project_agent(project_key, ActiveAgent::Draft(draft_id));
         self.switch_composer_draft(ComposerDraftKey { project: project_key, agent: ActiveAgent::Draft(draft_id) });
+        if let ActiveAgent::Draft(prev_draft_id) = prev_agent {
+            self.prune_empty_draft_if_abandoned(prev_draft_id);
+        }
         self.selected_profile = profile.clone();
         self.selected_model = model;
         self.effort = effort;
@@ -586,6 +642,9 @@ impl Desk {
                     (!trimmed.is_empty()).then(|| StageAgentAction::Rename { agent_id, title: Str::copy_str(trimmed) });
                 self.agent_rename.cancel();
                 if let Some(rename) = action {
+                    if let Some(agent) = self.stage_hub.agents.iter_mut().find(|entry| entry.id == agent_id) {
+                        agent.title = Str::copy_str(trimmed);
+                    }
                     self.send_stage_command(&StageBusCommand::Agent(rename), turn)?;
                 }
                 self.settle_focus();

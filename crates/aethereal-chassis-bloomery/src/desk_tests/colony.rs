@@ -355,6 +355,7 @@ fn unified_tree_horizon_general_group_attention_bubbling_archive_and_move_invari
         .child(Segment::Place(2))
         .child(Segment::Item(ItemKey::new(overseer_key)))
         .child(Segment::Place(0))
+        .child(Segment::Place(0))
         .child(Segment::Place(1));
     click(&mut harness, &overseer_disclosure)?;
     run(&mut harness, 2);
@@ -1617,7 +1618,8 @@ fn context_menu_move_to_moves_agents_and_stages_across_three_scopes_and_clears_m
             .path()
             .child(Segment::Item(ItemKey::new(owner_idx)))
             .child(Segment::Place(2))
-            .child(Segment::Item(ItemKey::new(child_key)));
+            .child(Segment::Item(ItemKey::new(child_key)))
+            .child(Segment::Place(0));
         let child_label_btn = child_popup.child(Segment::Place(0)).child(Segment::Place(label_place));
         super::right_click(harness, &child_label_btn)?;
         run(harness, 2);
@@ -1705,6 +1707,410 @@ fn context_menu_move_to_moves_agents_and_stages_across_three_scopes_and_clears_m
             );
         }
     }
+
+    Ok(())
+}
+
+#[test]
+fn dropdown_chevrons_sit_flush_at_right_edge_new_project_sits_below_tree_and_row_hovers_unify() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::FilesPaneNode;
+    use aethereal_bloomery_desk::styles::{
+        WorkbenchTheme, colony_tree_select_btn, project_action_btn, project_select_btn, tree_disclosure_btn,
+        tree_project_add_btn,
+    };
+    use aethereal_render::text::Colour;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    seed_colony_agents(&mut harness, desk)?;
+    resize_viewport(&mut harness, desk, 1280, 760)?;
+
+    // 1. + New Project button sits at the bottom of the projects tree inside Scroll, below header and project list.
+    let header_rect = harness
+        .state(desk)?
+        .ui
+        .laid(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsHeaderTitle).path())
+        .expect("projects_header_title laid")
+        .rect;
+    let list_rect = harness
+        .state(desk)?
+        .ui
+        .laid(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList).path())
+        .expect("projects_sidebar_list laid")
+        .rect;
+    let new_btn_rect = harness
+        .state(desk)?
+        .ui
+        .laid(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())
+        .expect("projects_new_btn laid")
+        .rect;
+    assert!(
+        new_btn_rect.min.y >= list_rect.max.y - 1.0 && new_btn_rect.min.y > header_rect.max.y + 20.0,
+        "+ New Project button ({new_btn_rect:?}) must sit directly below projects_sidebar_list ({list_rect:?}), not in top header ({header_rect:?})"
+    );
+
+    // 2. Agent switcher chevron sits flush at the right edge of agent_switcher_btn, well past a short label.
+    let switcher_rect = harness
+        .state(desk)?
+        .ui
+        .laid(&DeskNode::chat(ChatPaneNode::AgentSwitcherBtn).path())
+        .expect("agent_switcher_btn laid")
+        .rect;
+    let switcher_label_rect = harness
+        .state(desk)?
+        .ui
+        .laid(&DeskNode::chat(ChatPaneNode::AgentSwitcherLabel).path())
+        .expect("agent_switcher_label laid")
+        .rect;
+    let switcher_chevron_rect = harness
+        .state(desk)?
+        .ui
+        .laid(&DeskNode::chat(ChatPaneNode::AgentSwitcherChevron).path())
+        .expect("agent_switcher_chevron laid")
+        .rect;
+    assert!(
+        switcher_rect.max.x - switcher_chevron_rect.max.x <= 14.0,
+        "agent_switcher_chevron ({switcher_chevron_rect:?}) must sit flush at right edge of agent_switcher_btn ({switcher_rect:?})"
+    );
+    assert!(
+        switcher_chevron_rect.min.x > switcher_label_rect.max.x + 20.0,
+        "agent_switcher_chevron ({switcher_chevron_rect:?}) must not sit glued after short label ({switcher_label_rect:?})"
+    );
+
+    // 3. Files branch dropdown chevron sits flush at the right edge of file_branch_btn, well past a short branch label.
+    let pong_idx = harness
+        .state(desk)?
+        .active_project_items()
+        .into_iter()
+        .find(|item| item.id == StageId::Project(ProjectId::new(1)))
+        .expect("project 1 row")
+        .index;
+    let pong_row_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+        .path()
+        .child(Segment::Item(ItemKey::new(pong_idx)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1));
+    click(&mut harness, &pong_row_btn)?;
+    run(&mut harness, 3);
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
+    harness.settle_blocking();
+    run(&mut harness, 4);
+
+    let branch_rect = harness
+        .state(desk)?
+        .ui
+        .laid(&DeskNode::files(FilesPaneNode::FileBranchBtn).path())
+        .expect("file_branch_btn laid")
+        .rect;
+    let branch_label_rect = harness
+        .state(desk)?
+        .ui
+        .laid(&DeskNode::files(FilesPaneNode::FileBranchLabel).path())
+        .expect("file_branch_label laid")
+        .rect;
+    let branch_chevron_rect = harness
+        .state(desk)?
+        .ui
+        .laid(&DeskNode::files(FilesPaneNode::FileBranchChevron).path())
+        .expect("file_branch_chevron laid")
+        .rect;
+    assert!(
+        branch_rect.max.x - branch_chevron_rect.max.x <= 14.0,
+        "file_branch_chevron ({branch_chevron_rect:?}) must sit flush at right edge of file_branch_btn ({branch_rect:?})"
+    );
+    assert!(
+        branch_chevron_rect.min.x > branch_label_rect.max.x + 20.0,
+        "file_branch_chevron ({branch_chevron_rect:?}) must not sit glued after short branch label ({branch_label_rect:?})"
+    );
+
+    // 4. Inner buttons inside hovered tree rows suppress press::shade double-hover overlays.
+    for (name, style) in [
+        ("project_select_btn", project_select_btn()),
+        ("colony_tree_select_btn", colony_tree_select_btn()),
+        ("tree_disclosure_btn", tree_disclosure_btn()),
+        ("tree_project_add_btn", tree_project_add_btn(WorkbenchTheme::Sumi)),
+        ("project_action_btn", project_action_btn()),
+    ] {
+        assert_eq!(style.hover_background, Some(Colour::CLEAR), "{name} must keep hover_background clear");
+        assert_eq!(style.press_background, Some(Colour::CLEAR), "{name} must keep press_background clear");
+    }
+
+    // 5. Tooltip explanations cover every lifecycle state + persistence combination and stage rows.
+    assert_eq!(
+        AgentLifecycleState::Thinking.tooltip_label(AgentPersistence::Persistent),
+        "Thinking — working on a turn"
+    );
+    assert_eq!(
+        AgentLifecycleState::Reflex.tooltip_label(AgentPersistence::Persistent),
+        "Reflex — running 0-token Rust actor hooks"
+    );
+    assert_eq!(
+        AgentLifecycleState::NeedsYou.tooltip_label(AgentPersistence::Persistent),
+        "Needs you — waiting for your input"
+    );
+    assert_eq!(
+        AgentLifecycleState::Paused.tooltip_label(AgentPersistence::Persistent),
+        "Paused — turn execution paused"
+    );
+    assert_eq!(
+        AgentLifecycleState::Error.tooltip_label(AgentPersistence::Persistent),
+        "Error — last turn or actor faulted"
+    );
+    assert_eq!(
+        AgentLifecycleState::Done { remaining_seconds: 120 }.tooltip_label(AgentPersistence::Ephemeral),
+        "Done — completed"
+    );
+    assert_eq!(
+        AgentLifecycleState::Resting.tooltip_label(AgentPersistence::Persistent),
+        "Persistent — stays alive across turns"
+    );
+    assert_eq!(
+        AgentLifecycleState::Resting.tooltip_label(AgentPersistence::Ephemeral),
+        "Ephemeral — auto-archives after idle"
+    );
+
+    let children = harness.state(desk)?.colony_children_for(StageId::Project(ProjectId::new(1)), pong_idx);
+    let stage_child = children.iter().find(|child| child.is_stage).expect("stage child row");
+    assert_eq!(stage_child.status_tooltip.as_str(), "Stage — open stage tab");
+    let architect_child = children.iter().find(|child| child.agent_id == 2).expect("Architect agent row");
+    assert_eq!(architect_child.status_tooltip.as_str(), "Persistent — stays alive across turns");
+    let builder_child = children.iter().find(|child| child.agent_id == 3).expect("Builder agent row");
+    assert_eq!(builder_child.status_tooltip.as_str(), "Thinking — working on a turn");
+
+    // 6. Clicking + New Project creates a new project immediately without opening inline project rename.
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabChat))?;
+    run(&mut harness, 2);
+    let projects_before = harness.state(desk)?.active_project_items().len();
+    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;
+    run(&mut harness, 3);
+    let after_create = harness.state(desk)?;
+    assert_eq!(after_create.active_project_items().len(), projects_before + 1);
+    assert!(
+        after_create.active_project_items().iter().all(|item| !item.renaming),
+        "+ New Project must create immediately with default name (no auto-inline rename)"
+    );
+
+    audit_four_themes_at_viewport(&mut harness, desk, 1280, 760, "desk-ux-cleanup")?;
+    Ok(())
+}
+
+#[test]
+fn agent_context_menu_rename_edits_inline_in_tree_and_commits_on_enter() -> Result<(), Unheard> {
+    use aethereal_bloomery_stage::{ReadStageSnapshot, StageBusCommand};
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    let target_agent = AgentId::new(42);
+    harness.tell(
+        bus,
+        &StageQueueSync {
+            agents: vec![make_agent(42, "Scout", StageAgentScope::Project(ProjectId::new(1)), StageAgentPhase::Idle)],
+            available_profiles: vec![Str::from_static("claude")],
+            ..Default::default()
+        },
+    )?;
+    harness.tell(bus, &StageBusCommand::SelectStage(StageId::Project(ProjectId::new(1))))?;
+    run(&mut harness, 4);
+
+    let pong_idx = harness
+        .state(desk)?
+        .active_project_items()
+        .into_iter()
+        .find(|item| item.id == StageId::Project(ProjectId::new(1)))
+        .expect("project 1 row")
+        .index;
+    let pong_row_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+        .path()
+        .child(Segment::Item(ItemKey::new(pong_idx)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1));
+    click(&mut harness, &pong_row_btn)?;
+    run(&mut harness, 3);
+    let scout_key = (3_u64 << 56) | u64::from(target_agent.raw());
+    let scout_popup = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+        .path()
+        .child(Segment::Item(ItemKey::new(pong_idx)))
+        .child(Segment::Place(2))
+        .child(Segment::Item(ItemKey::new(scout_key)))
+        .child(Segment::Place(0));
+    let scout_label_btn = scout_popup.child(Segment::Place(0)).child(Segment::Place(5));
+
+    super::right_click(&mut harness, &scout_label_btn)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.ui.popup_open(&scout_popup), "right-click opens agent context menu");
+
+    let popup_prefix = scout_popup.format_str();
+    super::viewer::click_button_containing_in(&mut harness, desk, popup_prefix.as_str(), "Rename")?;
+    run(&mut harness, 2);
+
+    let editing_state = harness.state(desk)?;
+    assert!(editing_state.is_renaming_agent(), "clicking Rename enters inline agent rename mode");
+    assert!(
+        !editing_state.show_chat_agent_rename_bar(),
+        "Chat rename bar must stay hidden while editing inline on the visible tree row"
+    );
+    let tree_children = editing_state.colony_children_for(StageId::Project(ProjectId::new(1)), pong_idx);
+    let scout_row = tree_children.iter().find(|child| child.agent_id == 42).expect("Scout row in tree");
+    assert!(scout_row.renaming, "target tree row flips into inline rename bar");
+    let tree_input = DeskNode::ProjectsSidebar(ProjectsSidebarNode::TreeAgentRenameInput(
+        ItemKey::from(pong_idx),
+        ItemKey::from(scout_key),
+    ))
+    .path();
+    assert!(editing_state.ui.laid(&tree_input).is_some(), "inline tree rename input must be laid out");
+
+    type_text(&mut harness, "Navigator")?;
+    super::enter(&mut harness)?;
+    run(&mut harness, 4);
+
+    let after_rename = harness.state(desk)?;
+    assert!(!after_rename.is_renaming_agent(), "Enter commits and closes inline agent rename");
+    let renamed_row = after_rename
+        .colony_children_for(StageId::Project(ProjectId::new(1)), pong_idx)
+        .into_iter()
+        .find(|child| child.agent_id == 42)
+        .expect("renamed agent row");
+    assert_eq!(renamed_row.title.as_str(), "Navigator", "tree row reflects committed agent title");
+
+    let asked = harness.ask(bus, &ReadStageSnapshot)?;
+    run(&mut harness, 3);
+    let Answered::Yes(snap) = harness.answer(asked)? else {
+        panic!("ReadStageSnapshot must answer");
+    };
+    let persisted = snap.agents.iter().find(|agent| agent.id == target_agent).expect("agent on StageBus");
+    assert_eq!(persisted.title.as_str(), "Navigator", "StageBus persisted renamed agent title");
+    Ok(())
+}
+
+#[test]
+fn orphaned_project_agents_never_leak_into_continue_or_history_and_empty_drafts_prune() -> Result<(), Unheard> {
+    use aethereal_bloomery_stage::{ProjectRosterChanged, ProjectRosterState, StageBusCommand};
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    // Project 1 is live; Project 2 will be archived; Project 99 does not exist in stages (deleted/orphaned).
+    harness.tell(
+        bus,
+        &StageQueueSync {
+            agents: vec![
+                make_agent(101, "LiveAgent", StageAgentScope::Project(ProjectId::new(1)), StageAgentPhase::Idle),
+                make_agent(
+                    102,
+                    "ArchivedProjAgent",
+                    StageAgentScope::Project(ProjectId::new(2)),
+                    StageAgentPhase::Idle,
+                ),
+                make_agent(103, "DefaultAgent", StageAgentScope::Project(ProjectId::new(99)), StageAgentPhase::Idle),
+            ],
+            available_profiles: vec![Str::from_static("claude")],
+            ..Default::default()
+        },
+    )?;
+    harness.tell(
+        bus,
+        &StageBusCommand::SetProjectRoster(ProjectRosterChanged {
+            project: ProjectId::new(2),
+            state: ProjectRosterState::Archived,
+        }),
+    )?;
+    harness.tell(bus, &StageBusCommand::SelectStage(StageId::Void))?;
+    run(&mut harness, 4);
+
+    // 1. Continue list and history popover on General/Void must exclude archived and deleted/missing projects.
+    let continue_titles: Vec<Str> =
+        harness.state(desk)?.new_agent_continue_items().into_iter().map(|item| item.title).collect();
+    assert!(continue_titles.contains(&Str::from_static("LiveAgent")), "live project agent appears in Continue");
+    assert!(
+        !continue_titles.contains(&Str::from_static("ArchivedProjAgent")),
+        "agent from archived project must never leak into Continue: {continue_titles:?}"
+    );
+    assert!(
+        !continue_titles.contains(&Str::from_static("DefaultAgent")),
+        "orphaned agent from deleted/missing project must never leak into Continue: {continue_titles:?}"
+    );
+
+    let history_titles: Vec<Str> =
+        harness.state(desk)?.project_history_popover_items().into_iter().map(|item| item.title).collect();
+    assert!(
+        !history_titles.contains(&Str::from_static("ArchivedProjAgent"))
+            && !history_titles.contains(&Str::from_static("DefaultAgent")),
+        "history popover must never leak archived/deleted project agents: {history_titles:?}"
+    );
+
+    // 2. Clicking + repeatedly without typing reuses a single empty DraftAgentTab (never spawns zombies).
+    click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::AgentNewBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::AgentNewBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::AgentNewBtn))?;
+    run(&mut harness, 2);
+    assert_eq!(
+        harness.state(desk)?.draft_agent_tabs().len(),
+        1,
+        "repeated + clicks without typing must reuse the existing empty draft"
+    );
+
+    // 3. Switching away from an empty DraftAgentTab to another project via UI click prunes it immediately.
+    let pong_idx = harness
+        .state(desk)?
+        .active_project_items()
+        .into_iter()
+        .find(|item| item.id == StageId::Project(ProjectId::new(1)))
+        .expect("project 1 row")
+        .index;
+    let pong_row_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+        .path()
+        .child(Segment::Item(ItemKey::new(pong_idx)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1));
+    click(&mut harness, &pong_row_btn)?;
+    run(&mut harness, 3);
+    assert!(
+        harness.state(desk)?.draft_agent_tabs().is_empty(),
+        "switching away from an empty DraftAgentTab to another project must prune it"
+    );
+
+    // 4. Opening a draft on Project 1 and switching back to LiveAgent without typing prunes it cleanly.
+    click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::AgentNewBtn))?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.draft_agent_tabs().len(), 1);
+    let live_key = (3_u64 << 56) | 101_u64;
+    let live_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+        .path()
+        .child(Segment::Item(ItemKey::new(pong_idx)))
+        .child(Segment::Place(2))
+        .child(Segment::Item(ItemKey::new(live_key)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(5));
+    click(&mut harness, &live_btn)?;
+    run(&mut harness, 2);
+    assert!(
+        harness.state(desk)?.draft_agent_tabs().is_empty(),
+        "switching away from an empty DraftAgentTab to a live agent must prune it"
+    );
+
+    // 5. A non-empty draft with typed composer text IS preserved when switching away.
+    click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::AgentNewBtn))?;
+    run(&mut harness, 2);
+    type_text(&mut harness, "Keep this draft prompt")?;
+    click(&mut harness, &live_btn)?;
+    run(&mut harness, 2);
+    assert_eq!(
+        harness.state(desk)?.draft_agent_tabs().len(),
+        1,
+        "a DraftAgentTab with typed composer text must be preserved when switching away"
+    );
 
     Ok(())
 }

@@ -196,12 +196,14 @@ aethereal_ui::style! {
             width: 1.0,
             colour: if open { chrome(theme).accent_border } else { chrome(theme).drawer_card_border },
         },
+        columns: vec![Track::Share(1.0)],
         align_items: Alignment::Center,
-        justify_content: Distribute::Start,
+        justify_items: Alignment::Stretch,
     }
     /// Inner row of `file_branch_btn`.
     pub file_branch_row {
         width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
         gap: gap(6.0, 0.0),
         align_items: Alignment::Center,
     }
@@ -210,7 +212,6 @@ aethereal_ui::style! {
         font: Font::Mono,
         font_size: 11.5,
         colour: chrome(theme).ink_primary,
-        grow: 1.0,
         shrink: 1.0,
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Ellipsis,

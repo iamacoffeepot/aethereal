@@ -27,11 +27,11 @@ use crate::styles::{
     stage_upgrade_action_row, stage_upgrade_action_text, stage_upgrade_card, stage_upgrade_card_body,
     stage_upgrade_card_header, stage_upgrade_card_meta, stage_upgrade_card_title, stage_upgrade_card_wrap,
     stage_upgrade_diag_line, stage_upgrade_diag_scroll, stage_upgrade_diag_toggle, stage_upgrade_diag_toggle_text,
-    stamp_layer, stamp_slot, status_dot, thinking_blossom, thinking_bubble, thinking_dot, thinking_dots, thinking_row,
-    thinking_text, time_label, time_label_hit, tiny_glyph_slot, tip_box, tip_detail, tip_text, tool_chevron, tool_dot,
-    tool_group, tool_header, tool_header_row, tool_header_stack, tool_header_text, tool_list, tool_name,
-    tool_outcome_pill, tool_outcome_text, tool_pill, tool_pill_arrow, tool_pill_item, tool_pill_text, tool_pill_trail,
-    tool_row, tool_row_slot, tool_status_dot, tool_tip, tool_word, void_hero_blossom,
+    stamp_layer, stamp_slot, status_dot, status_mark_tip, thinking_blossom, thinking_bubble, thinking_dot,
+    thinking_dots, thinking_row, thinking_text, time_label, time_label_hit, tiny_glyph_slot, tip_box, tip_detail,
+    tip_text, tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_stack, tool_header_text,
+    tool_list, tool_name, tool_outcome_pill, tool_outcome_text, tool_pill, tool_pill_arrow, tool_pill_item,
+    tool_pill_text, tool_pill_trail, tool_row, tool_row_slot, tool_status_dot, tool_tip, tool_word, void_hero_blossom,
 };
 use aethereal_bloomery_desk_ui::marks::AgentStatusMark;
 use aethereal_lattice::icons::Icon;
@@ -266,18 +266,25 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                         press_background: self.sidebar_press_bg(),
                     },
                     Row { style: project_row_inner,
-                        AgentStatusMark {
-                            style: colony_icon_slot(self.active_agent_switcher_icon_colour()),
-                            source: self.active_agent_switcher_icon(),
-                            fit: PictureFit::Contain,
-                            motion: self.active_agent_switcher_motion(),
+                        Tooltip { side: Side::Above, delay: self.tip_delay(), style: status_mark_tip,
+                            AgentStatusMark {
+                                style: colony_icon_slot(self.active_agent_switcher_icon_colour()),
+                                source: self.active_agent_switcher_icon(),
+                                fit: PictureFit::Contain,
+                                motion: self.active_agent_switcher_motion(),
+                            }
+                            Column { style: tip_box(self.theme),
+                                Text { style: tip_text(self.theme), text: self.active_agent_switcher_tooltip() }
+                            }
                         }
                         Text {
+                            name: agent_switcher_label,
                             style: agent_dropdown_label(self.theme, true),
                             "{self.active_agent_switcher_label()}"
                         }
                         Column { style: spacer }
                         Svg { ..,
+                            name: agent_switcher_chevron,
                             style: tool_chevron(self.chevron_colour()),
                             source: self.icon(Icon::ChevronDown),
                             fit: PictureFit::Contain,
@@ -577,12 +584,13 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
         }
         Row {
             name: agent_rename_bar,
-            show: self.is_renaming_agent(),
+            show: self.show_chat_agent_rename_bar(),
             style: agent_rename_bar(self.theme),
-            TextInput {
+            TextInput { ..,
                 name: agent_rename_input,
                 style: agent_rename_input(self.theme),
                 text: self.agent_rename_draft(),
+                placeholder: self.agent_rename_placeholder(),
                 most_lines: 1,
                 enter: Enter::Submits,
                 change => self.typed_agent_rename(),
@@ -734,11 +742,16 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                             style: new_agent_continue_row(self.theme),
                             click => self.select_agent(recent.id),
                             Row { style: project_row_inner,
-                                AgentStatusMark {
-                                    style: colony_icon_slot(recent.icon_colour),
-                                    source: recent.icon,
-                                    fit: PictureFit::Contain,
-                                    motion: recent.motion,
+                                Tooltip { side: Side::Above, delay: self.tip_delay(), style: status_mark_tip,
+                                    AgentStatusMark {
+                                        style: colony_icon_slot(recent.icon_colour),
+                                        source: recent.icon,
+                                        fit: PictureFit::Contain,
+                                        motion: recent.motion,
+                                    }
+                                    Column { style: tip_box(self.theme),
+                                        Text { style: tip_text(self.theme), text: recent.status_tooltip }
+                                    }
                                 }
                                 Text { style: new_agent_continue_title(self.theme), text: recent.title }
                                 Column { style: spacer }

@@ -3482,6 +3482,7 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
         .child(Segment::Place(2))
         .child(Segment::Item(aethereal_ui::ItemKey::new(app_child.key)))
         .child(Segment::Place(0))
+        .child(Segment::Place(0))
         .child(Segment::Place(4));
     click(&mut harness, &app_child_btn)?;
     run(&mut harness, 2);
