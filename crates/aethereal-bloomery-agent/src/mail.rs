@@ -80,12 +80,40 @@ impl AgentStatus {
     }
 }
 
+/// Whether a [`DataLink`] points to a reviewable [`Patch`] artifact in the journal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Plain, Migrate)]
+#[kind(name = "bloomery.agent.data_link_patch")]
+pub enum DataLinkPatch {
+    /// Generic ADR-0063 artifact blob with no associated [`Patch`] record.
+    #[default]
+    None,
+    /// Reviewable [`Patch`] artifact stored at this journal reference.
+    Patch(Ref<Patch>),
+}
+
+impl DataLinkPatch {
+    /// Returns `true` when this link points to a reviewable [`Patch`].
+    #[must_use]
+    pub const fn is_patch(self) -> bool {
+        matches!(self, Self::Patch(_))
+    }
+
+    /// Referenced [`Patch`] artifact when [`Self::Patch`].
+    #[must_use]
+    pub const fn patch_ref(self) -> Option<Ref<Patch>> {
+        match self {
+            Self::None => None,
+            Self::Patch(patch) => Some(patch),
+        }
+    }
+}
+
 /// Typed ADR-0063 data reference attached to colony mail, prompts, or human inbox entries (Bloomery ADR-0005,
 /// ADR-0006).
 ///
 /// Carrying `kind_key` beside the content-addressed `blob` lets Desk and Stages open any attachment directly in
 /// whatever `Stage` declares `type Input = T`. When the attachment refers to a reviewable [`Patch`], `patch` carries
-/// its typed [`Ref<Patch>`].
+/// [`DataLinkPatch::Patch`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.agent.data_link")]
 pub struct DataLink {
@@ -96,14 +124,14 @@ pub struct DataLink {
     /// Short human-readable label displayed on the link chip.
     pub label: Str,
     /// Typed [`Patch`] reference when this link points to a reviewable patch artifact.
-    pub patch: Option<Ref<Patch>>,
+    pub patch: DataLinkPatch,
 }
 
 impl DataLink {
     /// Constructs a typed data link for kind `K` pointing to `blob`.
     #[must_use]
     pub const fn for_kind<K: Kind>(blob: Ref<Blob>, label: Str) -> Self {
-        Self { kind_key: K::KEY, blob, label, patch: None }
+        Self { kind_key: K::KEY, blob, label, patch: DataLinkPatch::None }
     }
 
     /// Whether this link targets an ADR-0063 artifact of kind `K`.
@@ -115,19 +143,19 @@ impl DataLink {
     /// Constructs a typed data link from an explicit [`KindKey`] and `blob`.
     #[must_use]
     pub const fn from_key(kind_key: KindKey, blob: Ref<Blob>, label: Str) -> Self {
-        Self { kind_key, blob, label, patch: None }
+        Self { kind_key, blob, label, patch: DataLinkPatch::None }
     }
 
     /// Constructs a typed data link from an [`ErasedRef`]'s kind key paired with its payload `blob`.
     #[must_use]
     pub const fn from_erased(artifact: ErasedRef, blob: Ref<Blob>, label: Str) -> Self {
-        Self { kind_key: artifact.kind_key(), blob, label, patch: None }
+        Self { kind_key: artifact.kind_key(), blob, label, patch: DataLinkPatch::None }
     }
 
     /// Constructs a typed data link referencing a reviewable [`Patch`] and its unified diff blob.
     #[must_use]
     pub const fn for_patch(patch: Ref<Patch>, diff_blob: Ref<Blob>, label: Str) -> Self {
-        Self { kind_key: Patch::KEY, blob: diff_blob, label, patch: Some(patch) }
+        Self { kind_key: Patch::KEY, blob: diff_blob, label, patch: DataLinkPatch::Patch(patch) }
     }
 }
 
@@ -298,6 +326,34 @@ impl AgentIdentity {
     }
 }
 
+/// Bootstrap prompt delivered to a newly spawned child agent after startup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "bloomery.agent.initial_prompt")]
+pub enum InitialPrompt {
+    /// Child starts resting with no initial prompt.
+    #[default]
+    None,
+    /// Child receives this bootstrap prompt once registered.
+    Text(Str),
+}
+
+impl InitialPrompt {
+    /// Prompt text slice when [`Self::Text`].
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::None => None,
+            Self::Text(prompt) => Some(prompt.as_str()),
+        }
+    }
+
+    /// Returns `true` when an initial prompt is configured.
+    #[must_use]
+    pub const fn is_present(&self) -> bool {
+        matches!(self, Self::Text(_))
+    }
+}
+
 /// Specification for spawning a child agent under the calling agent (Bloomery ADR-0005 §2.2, §2.5).
 #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.agent.spawn_spec")]
@@ -308,27 +364,27 @@ pub struct SpawnAgentSpec {
     pub label: Str,
     /// Lifetime policy (`Ephemeral` by default for agent-spawned one-off workers).
     pub lifetime: AgentLifetime,
-    /// Optional initial prompt delivered to the child once registered.
-    pub initial_prompt: Option<Str>,
+    /// Initial prompt delivered to the child once registered.
+    pub initial_prompt: InitialPrompt,
 }
 
 impl SpawnAgentSpec {
     /// Constructs an ephemeral child spawn specification for `archetype` with `label`.
     #[must_use]
     pub const fn ephemeral(archetype: KindName, label: Str) -> Self {
-        Self { archetype, label, lifetime: AgentLifetime::Ephemeral, initial_prompt: None }
+        Self { archetype, label, lifetime: AgentLifetime::Ephemeral, initial_prompt: InitialPrompt::None }
     }
 
     /// Constructs a persistent child spawn specification for `archetype` with `label`.
     #[must_use]
     pub const fn persistent(archetype: KindName, label: Str) -> Self {
-        Self { archetype, label, lifetime: AgentLifetime::Persistent, initial_prompt: None }
+        Self { archetype, label, lifetime: AgentLifetime::Persistent, initial_prompt: InitialPrompt::None }
     }
 
     /// Sets the initial prompt delivered to the child after startup.
     #[must_use]
     pub fn with_prompt(mut self, prompt: Str) -> Self {
-        self.initial_prompt = Some(prompt);
+        self.initial_prompt = InitialPrompt::Text(prompt);
         self
     }
 }
@@ -361,7 +417,7 @@ impl PromptRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Patch, PatchId};
+    use crate::{Patch, PatchId, PatchPreviewWasm, PatchReviewCard};
     use aethereal_bloomery_journal::{Batch, HeadRef, Seq};
     use aethereal_data::{Budget, from_bytes, to_bytes};
 
@@ -378,14 +434,14 @@ mod tests {
             summary: Str::from_static("Fix frame pacing"),
             diff_blob,
             build_ids: vec![Seq::new(42)],
-            review_card: None,
+            review_card: PatchReviewCard::Absent,
             sabi_evidence: Vec::new(),
-            preview_wasm: None,
+            preview_wasm: PatchPreviewWasm::Absent,
         };
         let patch_ref = batch.stage(&patch).expect("stage patch");
         let link = DataLink::for_patch(patch_ref, diff_blob, Str::from_static("Frame pacing patch"));
         assert_eq!(link.kind_key, Patch::KEY);
-        assert_eq!(link.patch, Some(patch_ref));
+        assert_eq!(link.patch, DataLinkPatch::Patch(patch_ref));
 
         let mail = AgentMail::new(Recipient::Agent(AgentId::new(4)), Str::from_static("Ready for review"))
             .with_attachment(link)

@@ -6,10 +6,11 @@
 
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Held, Reply, Turn, actor, path};
 use aethereal_bloomery_agent::{
-    AgentBus, AgentBusConfig, AgentBusEvent, AgentControl, AgentId, AgentIdentity, AgentMail, AgentSessionId,
-    AgentStatus, AgentToolsSnapshot, BindAgentActor, CodeSource, DataLink, DeliverIdentity, DeliverMail, DeliverTimer,
-    DeliverTurnDone, HeadRef, HumanInbox, InboxEntryId, InboxEntryKind, Patch, PatchId, ReadAgentTools, ReadHumanInbox,
-    Recipient, SessionScope, SubscribeColonyBridge, SupervisionScope, TimerToken, TurnDone,
+    AgentBinding, AgentBus, AgentBusConfig, AgentBusEvent, AgentControl, AgentId, AgentIdentity, AgentMail,
+    AgentSessionId, AgentStatus, AgentToolsSnapshot, BindAgentActor, CodeSource, DataLink, DeliverIdentity,
+    DeliverMail, DeliverTimer, DeliverTurnDone, HeadRef, HumanInbox, InboxEntryId, InboxEntryKind, Patch, PatchId,
+    PatchPreviewWasm, PatchReviewCard, ReadAgentTools, ReadHumanInbox, Recipient, SessionScope, SubscribeColonyBridge,
+    SupervisionScope, TimerToken, ToolsEndpoint, TurnDone,
 };
 use aethereal_bloomery_agents::{
     AutoReplyUpdate, AutoTriagePolicy, BuildMedic, BuildMedicConfig, DefaultAgent, DefaultAgentConfig,
@@ -176,7 +177,7 @@ struct RecordedEvents {
     prompts: Vec<Str>,
     statuses: Vec<(AgentStatus, Str)>,
     human_mail_count: u32,
-    code_sources: Vec<(Option<AgentId>, CodeSource)>,
+    code_sources: Vec<(AgentBinding, CodeSource)>,
     session_tool_names: Vec<Str>,
     colony_tool_names: Vec<Str>,
 }
@@ -198,7 +199,7 @@ struct AgentsProbe {
     prompts: Vec<Str>,
     statuses: Vec<(AgentStatus, Str)>,
     human_mail_count: u32,
-    code_sources: Vec<(Option<AgentId>, CodeSource)>,
+    code_sources: Vec<(AgentBinding, CodeSource)>,
     session_tool_names: Vec<Str>,
     colony_tool_names: Vec<Str>,
     scopes: TestScopes,
@@ -316,7 +317,7 @@ impl AgentsProbe {
             turn.answer(held, &AgentToolResult::Error(Str::from_static("ReadAgentTools failed")))?;
             return Ok(());
         };
-        let Some(worker) = snapshot.worker else {
+        let ToolsEndpoint::Offered(worker) = snapshot.worker else {
             turn.answer(held, &AgentToolResult::Error(Str::from_static("no offered tool worker")))?;
             return Ok(());
         };
@@ -426,9 +427,9 @@ fn human_actor_ingests_typed_entries_and_serves_inbox_tools() -> Result<(), Unhe
         summary: Str::from_static("Tighten frame pacing"),
         diff_blob,
         build_ids: vec![Seq::new(12)],
-        review_card: None,
+        review_card: PatchReviewCard::Absent,
         sabi_evidence: Vec::new(),
-        preview_wasm: None,
+        preview_wasm: PatchPreviewWasm::Absent,
     };
     let patch_ref = batch.stage(&patch).expect("stage patch");
 
@@ -906,9 +907,9 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     assert_eq!(
         recorded.code_sources,
         vec![
-            (Some(agent_id), CodeSource::Branch(branch_a)),
-            (Some(agent_id), CodeSource::Branch(branch_b)),
-            (Some(agent_id), CodeSource::Inherit),
+            (AgentBinding::Bound(agent_id), CodeSource::Branch(branch_a)),
+            (AgentBinding::Bound(agent_id), CodeSource::Branch(branch_b)),
+            (AgentBinding::Bound(agent_id), CodeSource::Inherit),
         ]
     );
 

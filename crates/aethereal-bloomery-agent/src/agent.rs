@@ -615,6 +615,56 @@ pub struct ReadAgentTools {
     pub target: AgentId,
 }
 
+/// Whether an actor path on [`AgentBus`] has been bound to a durable host-assigned [`AgentId`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[kind(name = "bloomery.agent.binding")]
+pub enum AgentBinding {
+    /// Live actor registered on [`AgentBus`] without a durable [`AgentId`] binding yet.
+    #[default]
+    Unbound,
+    /// Live actor is bound to this durable host-assigned [`AgentId`].
+    Bound(AgentId),
+}
+
+impl AgentBinding {
+    /// Bound durable [`AgentId`] when [`Self::Bound`].
+    #[must_use]
+    pub const fn agent_id(self) -> Option<AgentId> {
+        match self {
+            Self::Unbound => None,
+            Self::Bound(id) => Some(id),
+        }
+    }
+
+    /// Returns `true` when bound to a durable [`AgentId`].
+    #[must_use]
+    pub const fn is_bound(self) -> bool {
+        matches!(self, Self::Bound(_))
+    }
+}
+
+/// Live [`Tooling`] protocol endpoint state for an agent's offered tools on [`AgentBus`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.agent.tools_endpoint")]
+pub enum ToolsEndpoint {
+    /// Agent currently offers no tools (never offered or explicitly withdrawn).
+    #[default]
+    Withdrawn,
+    /// Agent actively serves tool calls through this [`Tooling`] protocol endpoint.
+    Offered(ProtocolRef<Tooling>),
+}
+
+impl ToolsEndpoint {
+    /// Live [`Tooling`] protocol endpoint when [`Self::Offered`].
+    #[must_use]
+    pub const fn worker(self) -> Option<ProtocolRef<Tooling>> {
+        match self {
+            Self::Withdrawn => None,
+            Self::Offered(worker) => Some(worker),
+        }
+    }
+}
+
 /// Live snapshot of tools offered by one agent on [`AgentBus`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.agent.tools_snapshot")]
@@ -625,8 +675,8 @@ pub struct AgentToolsSnapshot {
     pub session_tools: Vec<ToolSheet>,
     /// Colony-shared tool sheets visible to peer agents.
     pub colony_tools: Vec<ToolSheet>,
-    /// Live [`Tooling`] worker endpoint when active.
-    pub worker: Option<ProtocolRef<Tooling>>,
+    /// Live [`Tooling`] worker endpoint state (`Offered` or `Withdrawn`).
+    pub worker: ToolsEndpoint,
 }
 
 /// Queries the current [`HumanInbox`] buffered by [`AgentBus`]. Answered with [`HumanInbox`].
@@ -641,42 +691,42 @@ pub enum AgentBusEvent {
     /// An agent actor registered with [`AgentBus`].
     Registered {
         actor: ActorPath,
-        agent_id: Option<AgentId>,
+        agent_id: AgentBinding,
         label: Str,
         default_prompt: Str,
         subscriptions: Vec<KindKey>,
     },
     /// An agent requested a prompt turn on its own ACP session.
-    PromptRequested { actor: ActorPath, agent_id: Option<AgentId>, request: PromptRequest },
+    PromptRequested { actor: ActorPath, agent_id: AgentBinding, request: PromptRequest },
     /// An agent requested interrupting its active LLM turn.
-    InterruptRequested { actor: ActorPath, agent_id: Option<AgentId> },
+    InterruptRequested { actor: ActorPath, agent_id: AgentBinding },
     /// An agent requested compacting its own ACP session transcript.
-    CompactRequested { actor: ActorPath, agent_id: Option<AgentId> },
+    CompactRequested { actor: ActorPath, agent_id: AgentBinding },
     /// An agent requested hibernating its own ACP subprocess.
-    HibernateRequested { actor: ActorPath, agent_id: Option<AgentId> },
+    HibernateRequested { actor: ActorPath, agent_id: AgentBinding },
     /// An agent sent mail to a peer agent or to [`Recipient::Human`].
-    MailSent { actor: ActorPath, sender_id: Option<AgentId>, recipient: Recipient, mail: AgentMail },
+    MailSent { actor: ActorPath, sender_id: AgentBinding, recipient: Recipient, mail: AgentMail },
     /// An agent's live offered tools changed (or were withdrawn).
     ToolsChanged {
         actor: ActorPath,
-        agent_id: Option<AgentId>,
+        agent_id: AgentBinding,
         revision: u64,
         session_tools: Vec<ToolSheet>,
         colony_tools: Vec<ToolSheet>,
-        worker: Option<ProtocolRef<Tooling>>,
+        worker: ToolsEndpoint,
     },
     /// An agent's tool offer was refused during validation.
-    ToolsRefused { actor: ActorPath, agent_id: Option<AgentId>, reason: Str },
+    ToolsRefused { actor: ActorPath, agent_id: AgentBinding, reason: Str },
     /// An agent requested spawning a child agent.
-    SpawnRequested { actor: ActorPath, parent_id: Option<AgentId>, spec: SpawnAgentSpec },
+    SpawnRequested { actor: ActorPath, parent_id: AgentBinding, spec: SpawnAgentSpec },
     /// An agent scheduled a delayed self-wakeup timer.
-    TimerScheduled { actor: ActorPath, agent_id: Option<AgentId>, delay_millis: u64, token: TimerToken },
+    TimerScheduled { actor: ActorPath, agent_id: AgentBinding, delay_millis: u64, token: TimerToken },
     /// An agent reported a status update.
-    StatusReported { actor: ActorPath, agent_id: Option<AgentId>, status: AgentStatus, detail: Str },
+    StatusReported { actor: ActorPath, agent_id: AgentBinding, status: AgentStatus, detail: Str },
     /// An agent requested changing its live code source (`Inherit` or `Branch(head)`).
-    CodeSourceChanged { actor: ActorPath, agent_id: Option<AgentId>, source: CodeSource },
+    CodeSourceChanged { actor: ActorPath, agent_id: AgentBinding, source: CodeSource },
     /// A registered agent actor terminated and was cleaned up.
-    Unregistered { actor: ActorPath, agent_id: Option<AgentId> },
+    Unregistered { actor: ActorPath, agent_id: AgentBinding },
 }
 
 type ColonyBridgeHearing = (AgentBusEvent,);
@@ -717,8 +767,8 @@ pub struct AgentBus {
 }
 
 impl AgentBus {
-    fn agent_id_for_path(&self, actor_path: &ActorPath) -> Option<AgentId> {
-        self.bindings.get(actor_path).copied()
+    fn binding_for_path(&self, actor_path: &ActorPath) -> AgentBinding {
+        self.bindings.get(actor_path).copied().map_or(AgentBinding::Unbound, AgentBinding::Bound)
     }
 
     fn path_for_actor_id(&self, actor_id: ActorId) -> Option<ActorPath> {
@@ -737,9 +787,9 @@ impl AgentBus {
         Ok(())
     }
 
-    fn sender_identity(&self, turn: &Turn<'_, Self>) -> Option<(ActorPath, Option<AgentId>)> {
+    fn sender_identity(&self, turn: &Turn<'_, Self>) -> Option<(ActorPath, AgentBinding)> {
         let actor_path = turn.path_of(*turn.from()).or_else(|| self.path_for_actor_id(turn.from().id()))?;
-        let agent_id = self.agent_id_for_path(&actor_path);
+        let agent_id = self.binding_for_path(&actor_path);
         Some((actor_path, agent_id))
     }
 }
@@ -770,7 +820,7 @@ impl AgentBus {
         let Some(actor_path) = turn.path_of(who.into()) else {
             return Ok(());
         };
-        let agent_id = self.agent_id_for_path(&actor_path);
+        let agent_id = self.binding_for_path(&actor_path);
         self.registered.retain(|entry| entry.actor.id() != who.id() && entry.path != actor_path);
         self.registered.push(RegisteredAgent {
             actor: who,
@@ -834,7 +884,7 @@ impl AgentBus {
             return Ok(());
         };
         let mut mail = send.mail;
-        if let Some(id) = sender_id {
+        if let AgentBinding::Bound(id) = sender_id {
             mail.sender = Recipient::Agent(id);
         }
 
@@ -845,7 +895,7 @@ impl AgentBus {
                 }
             }
             Recipient::Human => {
-                let kind = if mail.attachments.iter().any(|link| link.patch.is_some()) {
+                let kind = if mail.attachments.iter().any(|link| link.patch.is_patch()) {
                     InboxEntryKind::Patch
                 } else {
                     InboxEntryKind::Message
@@ -902,7 +952,7 @@ impl AgentBus {
                 revision,
                 session_tools,
                 colony_tools,
-                worker: Some(worker),
+                worker: ToolsEndpoint::Offered(worker),
             },
             turn,
         )
@@ -925,7 +975,7 @@ impl AgentBus {
                 revision,
                 session_tools: Vec::new(),
                 colony_tools: Vec::new(),
-                worker: None,
+                worker: ToolsEndpoint::Withdrawn,
             },
             turn,
         )
@@ -1052,7 +1102,7 @@ impl AgentBus {
             revision: entry.revision,
             session_tools: entry.session_tools.clone(),
             colony_tools: entry.colony_tools.clone(),
-            worker: Some(entry.worker),
+            worker: ToolsEndpoint::Offered(entry.worker),
         })
     }
 
@@ -1069,7 +1119,7 @@ impl AgentBus {
             return Ok(());
         };
         let removed = self.registered.remove(pos);
-        let agent_id = self.agent_id_for_path(&removed.path);
+        let agent_id = self.binding_for_path(&removed.path);
         let had_tools = self.offered_tools.remove(&removed.path).is_some();
         if had_tools {
             self.next_tools_revision = self.next_tools_revision.saturating_add(1);
@@ -1081,7 +1131,7 @@ impl AgentBus {
                     revision,
                     session_tools: Vec::new(),
                     colony_tools: Vec::new(),
-                    worker: None,
+                    worker: ToolsEndpoint::Withdrawn,
                 },
                 turn,
             )?;
@@ -1391,7 +1441,7 @@ mod tests {
             let Answered::Yes(snapshot) = answered else {
                 return Err(Fault::new(&ProbeErr(Str::from_static("ReadAgentTools ask failed")))?);
             };
-            let Some(worker) = snapshot.worker else {
+            let ToolsEndpoint::Offered(worker) = snapshot.worker else {
                 return Err(Fault::new(&ProbeErr(Str::from_static("watchdog did not offer tools")))?);
             };
             let PendingToolCall::Waiting { budget, .. } = &self.pending_tool else {
@@ -1519,7 +1569,7 @@ mod tests {
         let spec = SpawnAgentSpec::ephemeral(Watchdog::NAME, Str::from_static("Helper"))
             .with_prompt(Str::from_static("Check shader"));
         assert_eq!(spec.lifetime, AgentLifetime::Ephemeral);
-        assert_eq!(spec.initial_prompt.as_deref(), Some("Check shader"));
+        assert_eq!(spec.initial_prompt.as_str(), Some("Check shader"));
         Ok(())
     }
 }

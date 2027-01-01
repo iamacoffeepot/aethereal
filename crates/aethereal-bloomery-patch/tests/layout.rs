@@ -6,7 +6,8 @@
 
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Reply, Services, Tick, actor};
 use aethereal_bloomery_agent::{
-    AgentId, DataLink, HeadRef, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId, Recipient,
+    AgentId, DataLink, HeadRef, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm,
+    PatchReviewCard, Recipient,
 };
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
 use aethereal_bloomery_journal::{Batch, Blob, Seq};
@@ -306,9 +307,9 @@ fn sample_load_patch() -> LoadPatch {
         summary: Str::from_static("Pool scratch render targets across frames"),
         diff_blob,
         build_ids: vec![Seq::new(101), Seq::new(102)],
-        review_card: None,
+        review_card: PatchReviewCard::Absent,
         sabi_evidence: Vec::new(),
-        preview_wasm: None,
+        preview_wasm: PatchPreviewWasm::Absent,
     };
     let cost = CostSummary {
         entries: vec![CostEntrySummary {
@@ -388,9 +389,9 @@ fn sample_inbox() -> HumanInbox {
         summary: Str::from_static("Wire InboxStage"),
         diff_blob,
         build_ids: vec![Seq::new(200)],
-        review_card: None,
+        review_card: PatchReviewCard::Absent,
         sabi_evidence: Vec::new(),
-        preview_wasm: None,
+        preview_wasm: PatchPreviewWasm::Absent,
     };
     let patch_ref = batch.stage(&patch).expect("stage patch");
 

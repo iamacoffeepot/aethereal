@@ -4,17 +4,21 @@
 use super::bus::{
     AgentBridge, AgentBridgeConfig, AgentBridgeSettings, BindAgentActorPath, BindAgentSession, CodeBuildResult,
     CodeInheritance, ControlAgent, ControlAgentResult, CortexRequest, CreateRootAgent, CreateRootResult, KeepAgent,
-    OpenCodeBranch, OpenCodeBranchResult, PromoteCodeBranch, PromoteCodeBranchResult, QueryCodeInheritance,
-    QueryColonyState, ReadColonyInbox, RecordCodeBuild, RecordCodeBuildResult, RestoreAgent, RestoreAgentResult,
-    SelectAgent, SendHumanMail, SweepEphemeralArchives, UpdateAgentModel, UpdateAgentModelResult,
+    OpenCodeBranch, OpenCodeBranchResult, PromoteCodeBranch, PromoteCodeBranchResult, PromotionPatchRef,
+    QueryCodeInheritance, QueryColonyState, ReadColonyInbox, RecordCodeBuild, RecordCodeBuildResult, RestoreAgent,
+    RestoreAgentResult, SelectAgent, SendHumanMail, SweepEphemeralArchives, UpdateAgentModel, UpdateAgentModelResult,
 };
 use super::code::{
-    AgentSelfIdentity, CodeError, PromotionTarget, ResolvedCodeSource, agent_self_identity, complete_code_promotion,
-    effective_code_source, format_self_identity_header, nearest_code_ancestor, open_code_branch, plan_code_promotion,
-    record_compile_failure, record_good_wasm,
+    AgentSelfIdentity, CodeError, DiagnosticAttachment, PromotionTarget, PromotionTargetRequest, ResolvedCodeSource,
+    agent_self_identity, complete_code_promotion, effective_code_source, format_self_identity_header,
+    nearest_code_ancestor, open_code_branch, plan_code_promotion, record_compile_failure, record_good_wasm,
 };
 use super::policy::{CircuitBreaker, CircuitBreakerDecision, CompactionPolicy, CompactionTable};
-use super::roster::{AgentRoster, EphemeralArchivePolicy, EphemeralTimerState, RootAgentSpec, RosterError};
+use super::roster::{
+    AgentLineage, AgentRoster, ArchiveState, EffortSelection, EffortUpdate, EphemeralArchivePolicy,
+    EphemeralTimerState, KnownGoodWasm, ModelSelection, ModelUpdate, ProviderConstraint, RootAgentSpec, RosterError,
+    SelectedAgent,
+};
 use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal};
 use aethereal_acp::{Acp, AcpSettings};
 use aethereal_actor::section as declared;
@@ -33,7 +37,8 @@ use aethereal_bloomery_agent::agent::{
 use aethereal_bloomery_agent::manifest::section as agent_section;
 use aethereal_bloomery_agent::{
     ACTIVE_AGENTS, AGENT_SECTION_NAME, AgentBus, AgentBusConfig, AgentControl, AgentLifetime, AgentMail, AgentSet,
-    AgentStatus, CodeSource, DefaultAgent, InboxEntryId, InboxEntryKind, Recipient, SpawnAgentSpec, TimerToken, agent,
+    AgentStatus, CodeSource, DefaultAgent, InboxEntryId, InboxEntryKind, Recipient, SpawnAgentSpec, TimerToken,
+    ToolsEndpoint, agent,
 };
 use aethereal_bloomery_journal::{
     AgentId, Append, Appended, Batch, Blob, Cause, HeadMoved, HeadRef, Journal, JournalSettings, Seq,
@@ -421,17 +426,17 @@ fn nearest_ancestor_code_branch_inheritance_and_monotonic_promotion_prevent_gran
 
     // Skipping Parent straight to engine/main MUST be refused!
     assert_eq!(
-        plan_code_promotion(&roster, child, Some(&HeadRef::EngineMain)),
+        plan_code_promotion(&roster, child, &PromotionTargetRequest::Explicit(HeadRef::EngineMain)),
         Err(CodeError::PromotionSkippedAncestor {
             agent: child,
             requested_target: HeadRef::EngineMain,
-            required_ancestor: Some(parent),
-            required_target: parent_branch.clone(),
+            required_target: PromotionTarget::AncestorBranch { owner: parent, branch: parent_branch.clone() },
         })
     );
 
     // Promoting Child monotonically into Parent clears Child's override; Child & Grandchild now inherit Parent's branch.
-    let plan = plan_code_promotion(&roster, child, Some(&parent_branch)).expect("monotonic child promotion");
+    let plan = plan_code_promotion(&roster, child, &PromotionTargetRequest::Explicit(parent_branch.clone()))
+        .expect("monotonic child promotion");
     assert_eq!(plan.target, PromotionTarget::AncestorBranch { owner: parent, branch: parent_branch.clone() });
     assert_eq!(complete_code_promotion(&mut roster, child), Ok(child_branch));
     assert_eq!(
@@ -444,8 +449,8 @@ fn nearest_ancestor_code_branch_inheritance_and_monotonic_promotion_prevent_gran
     );
 
     // Now Parent has no code-owning ancestor, so Parent promotes to HumanInbox -> engine/main.
-    let parent_plan =
-        plan_code_promotion(&roster, parent, Some(&HeadRef::EngineMain)).expect("parent promotes to main");
+    let parent_plan = plan_code_promotion(&roster, parent, &PromotionTargetRequest::Explicit(HeadRef::EngineMain))
+        .expect("parent promotes to main");
     assert_eq!(parent_plan.target, PromotionTarget::HumanInboxEngineMain);
     assert_eq!(complete_code_promotion(&mut roster, parent), Ok(parent_branch));
     assert_eq!(effective_code_source(&roster, parent), Ok(ResolvedCodeSource::EngineMain));
@@ -481,7 +486,7 @@ fn ephemeral_timer_resets_and_holds_on_select_and_keep_cancels_auto_archive() {
     assert_eq!(deadline_b, Some(61_000));
 
     // Selecting worker A holds its timer indefinitely while viewed.
-    assert_eq!(roster.select_agent(Some(worker_a), 50_000), Ok(None));
+    assert_eq!(roster.select_agent(SelectedAgent::Selected(worker_a), 50_000), Ok(None));
     assert_eq!(roster.get(worker_a).expect("worker A").ephemeral_timer, EphemeralTimerState::HeldBySelection);
 
     // Keep promotes worker B to Persistent and permanently disables auto-archive.
@@ -493,18 +498,20 @@ fn ephemeral_timer_resets_and_holds_on_select_and_keep_cancels_auto_archive() {
     assert!(roster.sweep_ephemeral_archives(120_000).is_empty());
 
     // Deselecting worker A at t=120_000ms restarts a full fresh 60s countdown (180_000ms).
-    assert_eq!(roster.select_agent(None, 120_000), Ok(Some((worker_a, 180_000))));
+    assert_eq!(roster.select_agent(SelectedAgent::None, 120_000), Ok(Some((worker_a, 180_000))));
     assert!(roster.sweep_ephemeral_archives(179_999).is_empty());
 
     // At t=180_000ms worker A auto-archives, while worker B stays persistent and live.
     assert_eq!(roster.sweep_ephemeral_archives(180_000), vec![worker_a]);
-    assert!(roster.get(worker_a).expect("worker A").archived);
-    assert!(!roster.get(worker_b).expect("worker B").archived);
+    assert_eq!(roster.get(worker_a).expect("worker A").archive_state, ArchiveState::ArchivedDirectly);
+    assert_eq!(roster.get(worker_b).expect("worker B").archive_state, ArchiveState::Active);
+    assert_eq!(roster.get(root).expect("root").lineage, AgentLineage::Root);
+    assert_eq!(roster.get(worker_a).expect("worker A").lineage, AgentLineage::Child { parent: root });
 
     // Restoring worker A unarchives it cleanly as Persistent.
     assert_eq!(roster.restore_agent(worker_a, false), Ok(vec![worker_a]));
     let restored = roster.get(worker_a).expect("restored worker A");
-    assert!(!restored.archived);
+    assert_eq!(restored.archive_state, ArchiveState::Active);
     assert_eq!(restored.lifetime, AgentLifetime::Persistent);
     assert_eq!(restored.status, AgentStatus::Resting);
 }
@@ -533,12 +540,22 @@ fn max_depth_and_locked_provider_invariants_are_enforced_strictly() {
 
     // Model and effort mutate cleanly within the locked provider; switching providers is rejected.
     roster
-        .update_model_and_effort(d1, Some(&claude), Some(model("claude-sonnet-4-6")), Some(ThoughtLevel::High))
+        .update_model_and_effort(
+            d1,
+            &ProviderConstraint::Expect(claude.clone()),
+            ModelUpdate::Set(model("claude-sonnet-4-6")),
+            EffortUpdate::Set(ThoughtLevel::High),
+        )
         .expect("update model and effort within locked provider");
-    assert_eq!(roster.get(d1).expect("d1").model, Some(model("claude-sonnet-4-6")));
-    assert_eq!(roster.get(d1).expect("d1").effort, Some(ThoughtLevel::High));
+    assert_eq!(roster.get(d1).expect("d1").model, ModelSelection::Explicit(model("claude-sonnet-4-6")));
+    assert_eq!(roster.get(d1).expect("d1").effort, EffortSelection::Explicit(ThoughtLevel::High));
     assert_eq!(
-        roster.update_model_and_effort(d1, Some(&gemini), Some(model("gemini-2.5-pro")), None),
+        roster.update_model_and_effort(
+            d1,
+            &ProviderConstraint::Expect(gemini.clone()),
+            ModelUpdate::Set(model("gemini-2.5-pro")),
+            EffortUpdate::Keep,
+        ),
         Err(RosterError::ProviderLocked { agent: d1, locked: claude, requested: gemini })
     );
 }
@@ -566,17 +583,19 @@ fn compaction_table_resolves_model_override_before_provider_and_global_defaults(
         CompactionPolicy { compact_after_tokens: 180_000, idle_hibernate_seconds: 600, compact_before_hibernate: true },
     );
 
-    let resolved_sonnet = table.policy_for(&claude, Some(&sonnet));
+    let explicit_sonnet = ModelSelection::Explicit(sonnet);
+    let explicit_haiku = ModelSelection::Explicit(haiku);
+    let resolved_sonnet = table.policy_for(&claude, &explicit_sonnet);
     assert_eq!(resolved_sonnet.compact_after_tokens, 180_000);
     assert_eq!(resolved_sonnet.idle_hibernate_seconds, 600);
-    assert!(!table.should_compact(&claude, Some(&sonnet), 179_999));
-    assert!(table.should_compact(&claude, Some(&sonnet), 180_000));
+    assert!(!table.should_compact(&claude, &explicit_sonnet, 179_999));
+    assert!(table.should_compact(&claude, &explicit_sonnet, 180_000));
 
-    let resolved_haiku = table.policy_for(&claude, Some(&haiku));
+    let resolved_haiku = table.policy_for(&claude, &explicit_haiku);
     assert_eq!(resolved_haiku.compact_after_tokens, 150_000);
     assert_eq!(resolved_haiku.idle_hibernate_seconds, 240);
 
-    let resolved_gemini = table.policy_for(&gemini, None);
+    let resolved_gemini = table.policy_for(&gemini, &ModelSelection::ProviderDefault);
     assert_eq!(resolved_gemini.compact_after_tokens, 100_000);
     assert_eq!(resolved_gemini.idle_hibernate_seconds, 300);
 }
@@ -610,12 +629,12 @@ fn compile_failure_retains_last_known_good_wasm_isolates_siblings_and_posts_inbo
         Str::from_static("error[E0425]: cannot find value `missing`"),
         42_000,
         InboxEntryId::new(9),
-        None,
+        DiagnosticAttachment::None,
     )
     .expect("record compile failure");
 
-    assert_eq!(report.retained_wasm, Some(good_wasm));
-    assert_eq!(roster.get(worker).expect("worker").last_known_good_wasm, Some(good_wasm));
+    assert_eq!(report.retained_wasm, KnownGoodWasm::Verified(good_wasm));
+    assert_eq!(roster.get(worker).expect("worker").last_known_good_wasm, KnownGoodWasm::Verified(good_wasm));
     assert_eq!(roster.get(worker).expect("worker").status, AgentStatus::Error);
     assert_eq!(roster.get(parent).expect("parent").status, AgentStatus::Resting);
     assert_eq!(roster.get(sibling).expect("sibling").status, AgentStatus::Resting);
@@ -827,7 +846,7 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
             outcome: CodeBuildResult::Failed {
                 source_branch: HeadRef::Branch(Str::from_static("child-code")),
                 diagnostic: Str::from_static("syntax error in on_mail"),
-                attachment: None,
+                attachment: DiagnosticAttachment::None,
             },
         },
     )?;
@@ -835,14 +854,14 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
     let Answered::Yes(RecordCodeBuildResult::RolledBack { report }) = harness.answer(fail_res)? else {
         panic!("expected RolledBack");
     };
-    assert_eq!(report.retained_wasm, Some(good_wasm));
+    assert_eq!(report.retained_wasm, KnownGoodWasm::Verified(good_wasm));
 
     let code_q = harness.ask(bridge, &QueryCodeInheritance { agent_id: child_id })?;
     harness.settle();
     let Answered::Yes(CodeInheritance::Resolved { last_known_good_wasm, .. }) = harness.answer(code_q)? else {
         panic!("expected CodeInheritance::Resolved");
     };
-    assert_eq!(last_known_good_wasm, Some(good_wasm));
+    assert_eq!(last_known_good_wasm, KnownGoodWasm::Verified(good_wasm));
 
     let inbox_q = harness.ask(bridge, &ReadColonyInbox)?;
     harness.settle();
@@ -857,11 +876,11 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
         bridge,
         &PromoteCodeBranch {
             agent_id: child_id,
-            requested_target: Some(HeadRef::EngineMain),
+            requested_target: PromotionTargetRequest::Explicit(HeadRef::EngineMain),
             summary: Str::from_static("Promote child reflex"),
             diff_blob,
             build_ids: Vec::new(),
-            patch_ref: None,
+            patch_ref: PromotionPatchRef::Unstaged,
         },
     )?;
     harness.settle();
@@ -879,6 +898,24 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
     };
     assert_eq!(affected, vec![root_id, child_id, grandchild_id]);
 
+    let archived_state_q = harness.ask(bridge, &QueryColonyState)?;
+    harness.settle();
+    let Answered::Yes(archived_state) = harness.answer(archived_state_q)? else {
+        panic!("QueryColonyState after archive failed");
+    };
+    assert_eq!(
+        archived_state.agents.iter().find(|a| a.agent_id == root_id).expect("root").archive_state,
+        ArchiveState::ArchivedDirectly
+    );
+    assert_eq!(
+        archived_state.agents.iter().find(|a| a.agent_id == child_id).expect("child").archive_state,
+        ArchiveState::ArchivedWithParent(root_id)
+    );
+    assert_eq!(
+        archived_state.agents.iter().find(|a| a.agent_id == grandchild_id).expect("grandchild").archive_state,
+        ArchiveState::ArchivedWithParent(root_id)
+    );
+
     let restore_q = harness.ask(bridge, &RestoreAgent { agent_id: root_id, restore_subtree: true })?;
     harness.settle();
     let Answered::Yes(RestoreAgentResult::Restored { agents }) = harness.answer(restore_q)? else {
@@ -889,9 +926,9 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
     // 7. Ephemeral hold-on-select + Keep via bridge commands.
     harness.tell(grandchild_ref, &MarkDone)?;
     harness.settle();
-    harness.tell(bridge, &SelectAgent { agent_id: Some(grandchild_id) })?;
+    harness.tell(bridge, &SelectAgent { selected: SelectedAgent::Selected(grandchild_id) })?;
     harness.tell(bridge, &KeepAgent { agent_id: grandchild_id })?;
-    harness.tell(bridge, &SelectAgent { agent_id: None })?;
+    harness.tell(bridge, &SelectAgent { selected: SelectedAgent::None })?;
     harness.tell(bridge, &SweepEphemeralArchives)?;
     harness.settle();
 
@@ -900,8 +937,9 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
     let Answered::Yes(end_state) = harness.answer(end_q)? else {
         panic!("QueryColonyState failed");
     };
+    assert_eq!(end_state.selected, SelectedAgent::None);
     let g_final = end_state.agents.iter().find(|a| a.agent_id == grandchild_id).expect("grandchild");
-    assert!(!g_final.archived);
+    assert_eq!(g_final.archive_state, ArchiveState::Active);
     assert_eq!(g_final.lifetime, AgentLifetime::Persistent);
 
     // 8. Model update within locked provider succeeds, provider switch refused.
@@ -909,9 +947,9 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
         bridge,
         &UpdateAgentModel {
             agent_id: root_id,
-            provider: Some(profile("claude")),
-            model: Some(model("claude-opus-4-6")),
-            effort: Some(ThoughtLevel::High),
+            provider: ProviderConstraint::Expect(profile("claude")),
+            model: ModelUpdate::Set(model("claude-opus-4-6")),
+            effort: EffortUpdate::Set(ThoughtLevel::High),
         },
     )?;
     harness.settle();
@@ -921,9 +959,9 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
         bridge,
         &UpdateAgentModel {
             agent_id: root_id,
-            provider: Some(profile("gemini")),
-            model: Some(model("gemini-2.5-pro")),
-            effort: None,
+            provider: ProviderConstraint::Expect(profile("gemini")),
+            model: ModelUpdate::Set(model("gemini-2.5-pro")),
+            effort: EffortUpdate::Keep,
         },
     )?;
     harness.settle();
@@ -1156,8 +1194,8 @@ fn stage_bus_colony_actions_drive_agent_bridge_and_direct_zero_token_tools() -> 
                 label: Str::from_static("Probe"),
                 lifetime: AgentLifetime::Ephemeral,
                 provider: profile("claude"),
-                model: Some(model("claude-sonnet")),
-                effort: None,
+                model: ModelSelection::Explicit(model("claude-sonnet")),
+                effort: EffortSelection::ProviderDefault,
                 code_source: CodeSource::Inherit,
             },
         },
@@ -1261,8 +1299,8 @@ fn self_identity_header_maps_builtin_archetypes_and_code_branches() {
             label: Str::from_static("Build Medic"),
             lifetime: AgentLifetime::Persistent,
             provider: claude.clone(),
-            model: None,
-            effort: None,
+            model: ModelSelection::ProviderDefault,
+            effort: EffortSelection::ProviderDefault,
             code_source: CodeSource::Branch(HeadRef::Project(aethereal_bloomery_journal::ProjectId::new(3))),
         })
         .expect("spawn medic");
@@ -1272,8 +1310,8 @@ fn self_identity_header_maps_builtin_archetypes_and_code_branches() {
             label: Str::from_static("Human"),
             lifetime: AgentLifetime::Persistent,
             provider: claude,
-            model: None,
-            effort: None,
+            model: ModelSelection::ProviderDefault,
+            effort: EffortSelection::ProviderDefault,
             code_source: CodeSource::Inherit,
         })
         .expect("spawn human");
@@ -1383,7 +1421,7 @@ impl DirectWorkerCaller {
             turn.answer(held, &Called::Refused(Str::from_static("ReadAgentTools failed")))?;
             return Ok(());
         };
-        let Some(worker) = snap.worker else {
+        let ToolsEndpoint::Offered(worker) = snap.worker else {
             turn.answer(held, &Called::Refused(Str::from_static("agent has no live Tooling worker")))?;
             return Ok(());
         };
@@ -1720,7 +1758,7 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
         };
         harness.settle();
         if let Ok(Answered::Yes(CodeInheritance::Resolved { last_known_good_wasm, .. })) = harness.answer(q) {
-            if last_known_good_wasm == Some(wasm_1_ref) {
+            if last_known_good_wasm == KnownGoodWasm::Verified(wasm_1_ref) {
                 if let Ok(res) = call_agent_worker_directly(
                     &mut harness,
                     agent_a,

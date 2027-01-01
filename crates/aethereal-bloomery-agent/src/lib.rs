@@ -21,16 +21,19 @@ pub use aethereal_bloomery_derive::agent;
 pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, StageId};
 pub use aethereal_tools::{ToolSheet, ToolSpec, Tooling, tools};
 pub use agent::{
-    Agent, AgentActor, AgentBus, AgentBusConfig, AgentBusEvent, AgentGuest, AgentToolsSnapshot, BindAgentActor,
-    CompactSelf, DefaultAgent, DefaultAgentConfig, DeliverControl, DeliverIdentity, DeliverMail, DeliverTimer,
-    DeliverTurnDone, HibernateSelf, InterruptSelf, MAX_AGENT_TOOLS_PER_AGENT, OfferAgentTools, PromptSelf,
-    RESERVED_AGENT_TOOL_NAMES, ReadAgentTools, ReadHumanInbox, RegisterAgent, ReportStatus, ScheduleSelf, SendMail,
-    SetCodeSource, SpawnChild, SubscribeColonyBridge, WithdrawAgentTools,
+    Agent, AgentActor, AgentBinding, AgentBus, AgentBusConfig, AgentBusEvent, AgentGuest, AgentToolsSnapshot,
+    BindAgentActor, CompactSelf, DefaultAgent, DefaultAgentConfig, DeliverControl, DeliverIdentity, DeliverMail,
+    DeliverTimer, DeliverTurnDone, HibernateSelf, InterruptSelf, MAX_AGENT_TOOLS_PER_AGENT, OfferAgentTools,
+    PromptSelf, RESERVED_AGENT_TOOL_NAMES, ReadAgentTools, ReadHumanInbox, RegisterAgent, ReportStatus, ScheduleSelf,
+    SendMail, SetCodeSource, SpawnChild, SubscribeColonyBridge, ToolsEndpoint, WithdrawAgentTools,
 };
-pub use inbox::{HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId};
+pub use inbox::{
+    HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm, PatchReviewCard,
+};
 pub use mail::{
     AgentControl, AgentIdentity, AgentLifetime, AgentMail, AgentStatus, AgentTimer, CodeSource, DataLink,
-    MailAttachment, PromptRequest, Recipient, SessionScope, SpawnAgentSpec, SupervisionScope, TimerToken, TurnDone,
+    DataLinkPatch, InitialPrompt, MailAttachment, PromptRequest, Recipient, SessionScope, SpawnAgentSpec,
+    SupervisionScope, TimerToken, TurnDone,
 };
 pub use manifest::{
     ACTIVE_AGENTS, AGENT_SECTION_NAME, AgentBundleManifest, AgentManifest, AgentManifestError, AgentSet,

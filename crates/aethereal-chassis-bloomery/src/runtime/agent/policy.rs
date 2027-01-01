@@ -1,6 +1,7 @@
 //! Per-`(provider, model)` context compaction and idle prompt-cache TTL policy, plus the autonomous agent-to-agent
 //! turn circuit breaker (Bloomery ADR-0005 §2.5, §2.7).
 
+use super::roster::ModelSelection;
 use aethereal_bloomery_agent::{InboxEntry, InboxEntryId, InboxEntryKind, Recipient};
 use aethereal_bloomery_journal::AgentId;
 use aethereal_bloomery_llm::{AgentProfileName, ModelId};
@@ -98,8 +99,8 @@ impl CompactionTable {
 
     /// Resolves the effective [`CompactionPolicy`] for `(provider, model)`.
     #[must_use]
-    pub fn policy_for(&self, provider: &AgentProfileName, model: Option<&ModelId>) -> CompactionPolicy {
-        if let Some(model) = model {
+    pub fn policy_for(&self, provider: &AgentProfileName, model: &ModelSelection) -> CompactionPolicy {
+        if let ModelSelection::Explicit(model) = model {
             let key = CompactionKey::new(provider.clone(), model.clone());
             if let Some(policy) = self.overrides.get(&key) {
                 return *policy;
@@ -114,7 +115,7 @@ impl CompactionTable {
 
     /// Convenience check returning whether `context_tokens` triggers compaction for `(provider, model)`.
     #[must_use]
-    pub fn should_compact(&self, provider: &AgentProfileName, model: Option<&ModelId>, context_tokens: u64) -> bool {
+    pub fn should_compact(&self, provider: &AgentProfileName, model: &ModelSelection, context_tokens: u64) -> bool {
         self.policy_for(provider, model).should_compact(context_tokens)
     }
 }

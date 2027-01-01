@@ -49,6 +49,17 @@ pub struct UnpublishedAgentModule {
     pub wasm: Bytes,
 }
 
+/// Observed or loaded [`AgentSet`] artifact reference tracked by [`AgentBundleLoader`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Plain)]
+#[kind(name = "bloomery.agent_bridge.agent_set_ref")]
+pub enum AgentSetRef {
+    /// No [`AgentSet`] head has been observed or loaded yet.
+    #[default]
+    Unseen,
+    /// Pointing at this content-addressed [`AgentSet`] artifact.
+    At(Ref<AgentSet>),
+}
+
 /// Whether `Library::PublishBytes` is currently publishing an [`AgentSet`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.agent_publishing")]
@@ -64,8 +75,8 @@ pub enum AgentPublishing {
 pub struct AgentBundleLoader {
     pub scanned_seq: Seq,
     pub scanning_heads: bool,
-    pub latest_agent_set: Option<Ref<AgentSet>>,
-    pub loaded_agent_set: Option<Ref<AgentSet>>,
+    pub latest_agent_set: AgentSetRef,
+    pub loaded_agent_set: AgentSetRef,
     pub agent_set_generation: u64,
     pub pending_bundles_remaining: u32,
     pub pending_bundles: Vec<LoadedAgentBundle>,
@@ -80,8 +91,8 @@ impl Default for AgentBundleLoader {
         Self {
             scanned_seq: Seq::ZERO,
             scanning_heads: false,
-            latest_agent_set: None,
-            loaded_agent_set: None,
+            latest_agent_set: AgentSetRef::Unseen,
+            loaded_agent_set: AgentSetRef::Unseen,
             agent_set_generation: 0,
             pending_bundles_remaining: 0,
             pending_bundles: Vec::new(),

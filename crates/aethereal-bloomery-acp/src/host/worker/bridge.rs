@@ -11,7 +11,7 @@ use crate::tools::{
     ListStageTools, MOST_AGENTS, OfferedTool, SendAgentMail, SpawnAgent, StageToolList,
 };
 use aethereal_actor::{Bytes, Fault, ProtocolRef, Reply, Turn};
-use aethereal_bloomery_agent::{AgentLifetime, AgentMail, DefaultAgent, Recipient, SpawnAgentSpec};
+use aethereal_bloomery_agent::{AgentLifetime, AgentMail, DefaultAgent, InitialPrompt, Recipient, SpawnAgentSpec};
 use aethereal_bloomery_journal::AgentId;
 use aethereal_data::{Bound, Budget, Json, Kind, Str, text, to_bytes};
 use aethereal_tools::{Call, Called, Caller, Output, ToolAnswer, ToolError, ToolSheet, Tooling, tools};
@@ -189,6 +189,7 @@ impl AcpSession {
         let number = self.number();
         let (held, later) = turn.hold();
         let due = turn.now() + FORWARDED_CALL_TIMEOUT;
+        let initial_prompt = initial_prompt.map_or(InitialPrompt::None, InitialPrompt::Text);
         let request = ColonySpawnAgent { parent, spec: SpawnAgentSpec { archetype, label, lifetime, initial_prompt } };
         turn.to(dispatcher).within(due).ask(&request, &ColonySpawnCalling { number })?;
         self.colony_calls.insert(number, PendingColonyCall::SpawnAgent { held });
