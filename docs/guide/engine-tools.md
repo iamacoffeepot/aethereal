@@ -26,6 +26,8 @@ when listing more than 8 (`Toolbox<((A, B, C, D, E, F, G, H), (I, J)), Tools>`).
 | `TargetTool` | `aethereal-render` | `read_target` | `Renderer` |
 | `CaptureTool` | `aethereal-render` | `capture_frame` | `Pacer`, `Renderer` |
 | `RecordTool` | `aethereal-render` | `record_clip` | `Pacer`, `Renderer`, `Files` |
+| `DaemonsTools` | `aethereal-daemons` (`host`) | `list_daemons`, `start_daemon`, `stop_daemon`, `restart_daemon` | `Daemons` (provides `ProtocolRef<DaemonsControl>`) |
+| `ScreensTools` | `aethereal-ui` (`board`) | `pin_screen`, `unpin_screen`, `reorder_screen`, `list_screens`, `inspect_screen`, `drive_screen` | `Screens<D>` (provides `ProtocolRef<BoardControl>`) |
 
 Remember to also list `Tools` itself (the holder) before `Toolbox<…, Tools>`, and `Tcp` + `Link` if the engine links to
 a hub.

@@ -256,7 +256,7 @@ fn hub(dir: &Dir) -> Result<(Harness<Headless>, u16, ProtocolRef<Tooling>), Unhe
         .root::<Processes>();
     let mut harness = Harness::of(program)?;
     harness.add_root::<Stand>(&(), StandConfig)?;
-    harness.add_root::<Toolbox<(EngineTools,), Stand>>(&(), ToolboxConfig)?;
+    harness.add_root::<Toolbox<(EngineTools,), Stand>>(&(), ToolboxConfig::default())?;
     let (engines, stand) = (harness.root::<Engines>(), harness.root::<Stand>());
     let port = harness.wait_until(|harness| {
         let port = harness.state(engines)?.port();

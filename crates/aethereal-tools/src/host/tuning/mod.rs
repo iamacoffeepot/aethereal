@@ -241,6 +241,12 @@ impl<L: TunableList> TuningTool<L> {
 }
 
 impl<L: TunableList> Tool for TuningTool<L> {
+    type Needs = ();
+
+    fn config((): ()) -> Self::Config {
+        TuningToolConfig
+    }
+
     /// `list_tuning` says which roots are listed, which only `L` knows.
     fn sheets() -> Vec<ToolSheet> {
         let roots = L::listed();

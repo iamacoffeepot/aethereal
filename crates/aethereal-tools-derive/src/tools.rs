@@ -710,6 +710,12 @@ fn host_impl(item: &ItemImpl) -> TokenStream {
     let (impl_generics, _, where_clause) = item.generics.split_for_impl();
     quote! {
         impl #impl_generics ::aethereal_tools::Tool for #self_ty #where_clause {
+            type Needs = ();
+
+            fn config((): ()) -> Self::Config {
+                ::core::default::Default::default()
+            }
+
             fn sheets() -> ::aethereal_tools::__derive::Vec<::aethereal_tools::ToolSheet> {
                 Self::tool_sheets()
             }

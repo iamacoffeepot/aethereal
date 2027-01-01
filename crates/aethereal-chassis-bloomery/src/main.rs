@@ -70,7 +70,7 @@ mod native {
     use aethereal_tcp::Tcp;
     use aethereal_tls::Tls;
     use aethereal_tools::{EngineStatsTool, LogsTool, RecentStallsTool, Toolbox, Tools};
-    use aethereal_ui::{BoardPinFilter, Screens, SetActiveBoardPin, SetBoardViewport, UiSandbox};
+    use aethereal_ui::{BoardPinFilter, Screens, ScreensTools, SetActiveBoardPin, SetBoardViewport, UiSandbox};
     use aethereal_wasi::{Wasi, WasiSettings};
     use aethereal_window::{InputTool, Mode, PickFile, ReadClipboard, SaveFile, WindowTool, Windows, WriteClipboard};
     use core::error::Error;
@@ -213,7 +213,6 @@ mod native {
             .root::<Library>()
             .root::<Tools>()
             .root::<Daemons>()
-            .root::<DaemonsTools>()
             .root::<Tcp>()
             .root::<Tls>()
             .root::<Http>()
@@ -246,6 +245,7 @@ mod native {
                     (CaptureTool, RecordTool, TargetTool, StatsTool, BuildSandboxTool),
                     (BuildTools, SourceTools, QueueBridge, EngineStatsTool),
                     (RecentStallsTool, GitBridge, ReactorTools, ReadTool, ListMountsTool),
+                    (DaemonsTools, ScreensTools),
                 ),
                 Tools,
             >>()

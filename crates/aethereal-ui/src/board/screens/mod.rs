@@ -44,7 +44,6 @@ use aethereal_render::Renderer;
 use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::frame::Frame;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_tools::{Offer, Offered, Tools, Unlisted};
 use aethereal_window::{self as window, Event, InitialWindow, InitialWindows};
 use core::marker::PhantomData;
 use core::ops::Range;
@@ -56,11 +55,6 @@ use std::collections::BTreeMap;
 pub struct ScreensConfig {
     pub window: InitialWindow,
 }
-
-/// Context kept for offering [`ScreensTools`] to `Tools`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ui.screens_offering")]
-pub struct Offering;
 
 /// Context kept while forwarding [`InspectScreen`] to a live pinned screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -139,21 +133,21 @@ struct Pin {
     path: ActorPath,
 }
 
-/// Bootstraps [`Screens`] on the program's first window.
+/// Bootstraps [`Screens`] on the program's first window and provides its [`BoardControl`] capability.
 impl<H: Host, D: DefaultPins> Bootstrap<H> for Screens<D> {
     const SECTION: &'static str = "screens";
     type Settings = ();
     type Needs = (InitialWindows,);
-    type Provides = ();
+    type Provides = (ProtocolRef<BoardControl>,);
 
     async fn bootstrap(
         (): (),
         (windows,): (InitialWindows,),
         cx: &mut Bootstrapping<'_, H, Self>,
-    ) -> Result<(), Unbuilt> {
-        cx.begin(&(), ScreensConfig { window: windows.first() })?;
+    ) -> Result<Self::Provides, Unbuilt> {
+        let board = cx.begin(&(), ScreensConfig { window: windows.first() })?;
 
-        Ok(())
+        Ok((board.protocol(),))
     }
 }
 
@@ -352,18 +346,12 @@ impl<D> Screens<D> {
     }
 }
 
-#[actor(depends(Renderer, Tools, Library), spawns(Pinned, ScreensTools))]
+#[actor(depends(Renderer, Library), spawns(Pinned))]
 impl<D: DefaultPins> Screens<D> {
-    /// Subscribes to the window, spawns and offers [`ScreensTools`], submits any bundled [`DefaultPins`] to
-    /// `Library`, and sends an empty initial draw list.
+    /// Subscribes to the window, submits any bundled [`DefaultPins`] to `Library`, and sends an empty initial draw
+    /// list.
     fn begin(config: ScreensConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(config.window.actor()).send(&window::Subscribe)?;
-        let board = turn.me().protocol();
-        let Ok(worker) = turn.spawn::<ScreensTools>(&(), ScreensToolsConfig { board }) else {
-            return Err(Fault::new(&Unlisted::Unspawned(Str::copy_str(ScreensTools::NAME.as_str())))?);
-        };
-        let offer = Offer { tools: ScreensTools::tool_sheets(), worker: worker.protocol() };
-        turn.to(path::<Tools>(())).ask(&offer, &Offering)?;
         let specs = D::specs();
         let defaults = if specs.is_empty() {
             DefaultsState::Ready
@@ -441,22 +429,6 @@ impl<D: DefaultPins> Screens<D> {
         }
         self.active_board_pin = msg.filter;
         self.send_draw_list(turn)
-    }
-
-    /// Logs if `Tools` refused the offer of [`ScreensTools`].
-    #[answer]
-    #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
-    #[allow(clippy::unused_self, reason = "handler takes &mut self")]
-    fn offered(
-        &mut self,
-        (answered, Offering): (Answered<Offered>, Offering),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        if answered != Answered::Yes(Offered::Yes) {
-            turn.log(Level::Error, format_args!("Screens tools were not held: {answered:?}"));
-        }
-
-        Ok(())
     }
 
     /// Once `Library` has taken the board's bundled defaults (after `Code`), pins each default screen in its declared

@@ -112,7 +112,7 @@ impl GitRig {
         let journal = JournalConfig { most_artifact_bytes: 1 << 20, most_batch_events: 64, most_read_entries: 256 };
         harness.add_root::<Journal>(&(), journal)?;
         harness.add_root::<GitRemote>(&(), RemoteActorConfig::default())?;
-        harness.add_root::<Toolbox<(GitBridge,), Tools>>(&(), ToolboxConfig)?;
+        harness.add_root::<Toolbox<(GitBridge,), Tools>>(&(), ToolboxConfig::default())?;
         Steps::engine(harness.host()).record_jobs();
 
         let tools = harness.root::<Tools>();

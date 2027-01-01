@@ -375,7 +375,7 @@ pub mod booting {
     use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, InlineBlocking, Unbuilt};
     use aethereal_tcp::{Tcp, TcpSettings};
     use aethereal_tools::{EngineStatsTool, LogsTool, RecentStallsTool, Toolbox, Tools};
-    use aethereal_ui::{BoardReply, DefaultPin, PinName, Screens, UnpinScreen};
+    use aethereal_ui::{BoardReply, DefaultPin, PinName, Screens, ScreensTools, UnpinScreen};
     use aethereal_window::Windows;
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -471,7 +471,7 @@ pub mod booting {
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
             .root::<Screens<Board>>()
-            .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, SourceTools), Tools>>()
+            .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, SourceTools, ScreensTools), Tools>>()
             .root_with::<Boot<Board>>(boot_settings)
             .draws::<(Screens<Board>,)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
@@ -2011,7 +2011,7 @@ pub mod booting {
             .root::<crate::StageBus>()
             .root::<BootProbe>()
             .root::<Screens<Board>>()
-            .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool), Tools>>();
+            .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, ScreensTools), Tools>>();
         if let Some(mode) = stub_mode {
             let built = program
                 .root::<RebuildToolsStub>()
@@ -2789,7 +2789,7 @@ pub mod booting {
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
             .root::<Screens<Board>>()
-            .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool), Tools>>()
+            .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, ScreensTools), Tools>>()
             .root_with::<Boot<Board>>(BootSettings::default())
             .draws::<(Screens<Board>, BootSplash)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
@@ -2899,7 +2899,7 @@ pub mod booting {
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
             .root::<Screens<Board>>()
-            .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool), Tools>>()
+            .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, ScreensTools), Tools>>()
             .root_with::<Boot<Board>>(BootSettings::default())
             .draws::<(Screens<Board>, BootSplash)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;

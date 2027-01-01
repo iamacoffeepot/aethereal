@@ -21,7 +21,7 @@ use aethereal_render::{Gpu, Renderer, RendererConfig};
 use aethereal_substrate::harness::{Asked, Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Jobs, Unbuilt};
 use aethereal_tools::{CallTool, Called, Caller, Done, ListTools, Toolbox, Tools};
-use aethereal_ui::{DefaultPin, ListScreens, PinLayer, PinName, PinnedScreen, ScreenList, Screens};
+use aethereal_ui::{DefaultPin, ListScreens, PinLayer, PinName, PinnedScreen, ScreenList, Screens, ScreensTools};
 use aethereal_window::{Event, InitialWindows, Mode, Opening, Surface, WindowFeed, Windows};
 use core::any::Any;
 use core::time::Duration;
@@ -129,7 +129,7 @@ fn guest_screens() -> Result<Harness<Desk>, Unheard> {
         .root::<Renderer>()
         .root::<Tools>()
         .root::<Screens<(Overlay,)>>()
-        .root::<Toolbox<(LibraryTool,), Tools>>();
+        .root::<Toolbox<(LibraryTool, ScreensTools), Tools>>();
     let mut harness = Harness::of(program)?;
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))) as Arc<dyn Jobs>);
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));

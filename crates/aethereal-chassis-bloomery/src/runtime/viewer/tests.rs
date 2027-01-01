@@ -33,8 +33,8 @@ use aethereal_math::Vec2;
 use aethereal_render::Renderer;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Inline, InlineBlocking};
-use aethereal_tools::Tools;
-use aethereal_ui::{Screens, Unpin};
+use aethereal_tools::{Toolbox, Tools};
+use aethereal_ui::{Screens, ScreensTools, Unpin};
 use aethereal_window::Windows;
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
@@ -533,12 +533,12 @@ fn started(vault: &Arc<dyn Vault>, files: BenchFilesSettings) -> Result<Harness<
         .root::<Library>()
         .root::<Tools>()
         .root::<Daemons>()
-        .root::<DaemonsTools>()
         .root::<Journal>()
         .root::<Reactors>()
         .root::<JournalMount>()
         .root::<StageBus>()
         .root::<Screens>()
+        .root::<Toolbox<(DaemonsTools, ScreensTools), Tools>>()
         .root_with::<ViewerBridge<()>>(ViewerBridgeSettings::default())
         .draws::<(Screens,)>()
         .build()
@@ -2092,13 +2092,13 @@ fn ichor_publish_auto_starts_baker_daemon_shared_by_viewers_and_reconnects_on_re
         .root::<Library>()
         .root::<Tools>()
         .root::<Daemons>()
-        .root::<DaemonsTools>()
         .root::<DaemonsControlBridge>()
         .root::<Journal>()
         .root::<Reactors>()
         .root::<JournalMount>()
         .root::<StageBus>()
         .root::<Screens>()
+        .root::<Toolbox<(DaemonsTools, ScreensTools), Tools>>()
         .root_with::<ViewerBridge<()>>(ViewerBridgeSettings::default())
         .draws::<(Screens,)>()
         .build()

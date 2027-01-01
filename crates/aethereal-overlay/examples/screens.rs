@@ -24,7 +24,7 @@ use aethereal_render::{CaptureTool, RecordTool, Renderer, StatsTool, TargetTool}
 use aethereal_substrate::{EngineSettings, Host};
 use aethereal_tcp::Tcp;
 use aethereal_tools::{LogsTool, Toolbox, Tools};
-use aethereal_ui::Screens;
+use aethereal_ui::{Screens, ScreensTools};
 use aethereal_window::{InputTool, Mode, ReadClipboard, WindowTool, Windows, WriteClipboard};
 use core::error::Error;
 use core::num::{NonZeroU32, NonZeroUsize};
@@ -91,7 +91,7 @@ fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
         .root::<Toolbox<
             (
                 (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
-                (CaptureTool, RecordTool, TargetTool, StatsTool),
+                (CaptureTool, RecordTool, TargetTool, StatsTool, ScreensTools),
             ),
             Tools,
         >>()

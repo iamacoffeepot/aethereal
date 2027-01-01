@@ -1,23 +1,18 @@
-//! Management tools for [`Daemons`] (`list_daemons`, `start_daemon`, `stop_daemon`, `restart_daemon`), mirroring
-//! `ScreensTools` (ADR-0053, ADR-0075).
+//! Management tools for [`Daemons`] (`list_daemons`, `start_daemon`, `stop_daemon`, `restart_daemon`), listed in a
+//! program's [`Toolbox`](aethereal_tools::Toolbox) (ADR-0037, ADR-0053, ADR-0075).
 
 use crate::{
     DaemonList, DaemonRestarted, DaemonSpec, DaemonStarted, DaemonStopped, Daemons, DaemonsControl, DaemonsQuery,
     ListDaemons, RestartDaemon, RestartDaemonInput, RestartResult, StartDaemon, StartDaemonInput, StartResult,
     StopDaemon, StopDaemonInput, StopResult,
 };
-use aethereal_actor::{Answered, Beginning, Fault, Level, ProtocolRef, Reply, Turn, actor, path, path_as};
-use aethereal_data::{Bound, Plain, text};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_tools::{Called, ForwardedCall, Offer, Offered, Tools, tools};
+use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, ProtocolRef, Reply, Turn, actor, path_as};
+use aethereal_data::{Bound, text};
+use aethereal_tools::{Called, ForwardedCall, Tool, ToolSheet, Tooling, tools};
+use alloc::vec::Vec;
 
 /// Maximum input payload bytes accepted by a daemon management tool call.
 const INPUT_BYTES: usize = 64 * 1024;
-
-/// Context kept while offering [`DaemonsTools`] to `Tools`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.daemons.tools_offering")]
-pub struct DaemonsToolsOffering;
 
 /// Configuration for [`DaemonsTools`]: the capability-gated [`ProtocolRef<DaemonsControl>`] provided by
 /// `Daemons::bootstrap`.
@@ -27,7 +22,22 @@ pub struct DaemonsToolsConfig {
     pub control: ProtocolRef<DaemonsControl>,
 }
 
-/// Opt-in companion worker offering `list_daemons`, `start_daemon`, `stop_daemon`, and `restart_daemon` to `Tools`.
+/// Companion [`Toolbox`](aethereal_tools::Toolbox) worker offering `list_daemons`, `start_daemon`, `stop_daemon`, and
+/// `restart_daemon` using the [`ProtocolRef<DaemonsControl>`] provided by [`Daemons`].
+///
+/// Listing `DaemonsTools` in a `Toolbox` without listing `Daemons` earlier fails to compile:
+///
+/// ```compile_fail,E0277
+/// use aethereal_daemons::DaemonsTools;
+/// use aethereal_substrate::{Bootstraps, Host};
+/// use aethereal_tools::{Toolbox, Tools};
+///
+/// fn assert_bootstraps<H: Host, B: Bootstraps<H, I>, I: 'static>() {}
+///
+/// fn missing_daemons<H: Host>() {
+///     assert_bootstraps::<H, (Toolbox<(DaemonsTools,), Tools>, (Tools, ())), _>();
+/// }
+/// ```
 #[derive(Bound)]
 #[kind(name = "aether.daemons.tools")]
 pub struct DaemonsTools {
@@ -35,28 +45,10 @@ pub struct DaemonsTools {
 }
 
 #[tools(flagged, async)]
-#[actor(depends(Daemons as DaemonsQuery, Tools))]
+#[actor(parent = Anywhere, depends(Daemons as DaemonsQuery))]
 impl DaemonsTools {
-    fn begin(config: DaemonsToolsConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        let offer = Offer { tools: Self::tool_sheets(), worker: turn.me().protocol() };
-        turn.to(path::<Tools>(())).ask(&offer, &DaemonsToolsOffering)?;
-
+    fn begin(config: DaemonsToolsConfig) -> Result<Self, Fault> {
         Ok(Self { control: config.control })
-    }
-
-    #[answer]
-    fn offered(
-        &mut self,
-        (answered, _): (Answered<Offered>, DaemonsToolsOffering),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        match answered {
-            Answered::Yes(Offered::Yes) => {}
-            Answered::Yes(refused) => turn.log(Level::Warn, text!("Tools refused DaemonsTools offer: {refused:?}")),
-            Answered::No(why) => turn.log(Level::Warn, text!("Tools did not answer DaemonsTools offer: {why:?}")),
-        }
-
-        Ok(())
     }
 
     #[answer]
@@ -143,20 +135,18 @@ impl DaemonsTools {
     }
 }
 
-/// Bootstraps [`DaemonsTools`] using the [`ProtocolRef<DaemonsControl>`] provided by [`Daemons`].
-impl<H: Host> Bootstrap<H> for DaemonsTools {
-    const SECTION: &'static str = "daemons_tools";
-    type Settings = ();
+impl Tool for DaemonsTools {
     type Needs = (ProtocolRef<DaemonsControl>,);
-    type Provides = ();
 
-    async fn bootstrap(
-        (): Self::Settings,
-        (control,): Self::Needs,
-        cx: &mut Bootstrapping<'_, H, Self>,
-    ) -> Result<Self::Provides, Unbuilt> {
-        cx.begin(&(), DaemonsToolsConfig { control })?;
+    fn config((control,): Self::Needs) -> DaemonsToolsConfig {
+        DaemonsToolsConfig { control }
+    }
 
-        Ok(())
+    fn sheets() -> Vec<ToolSheet> {
+        Self::tool_sheets()
+    }
+
+    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
+        me.protocol()
     }
 }

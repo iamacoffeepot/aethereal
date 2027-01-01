@@ -38,4 +38,4 @@ pub use spec::{
     DaemonsSettings, DependencyRestart, HolderSummary, RestartPolicy, StopMode,
 };
 #[cfg(feature = "host")]
-pub use tools::{DaemonsTools, DaemonsToolsConfig, DaemonsToolsOffering};
+pub use tools::{DaemonsTools, DaemonsToolsConfig};
