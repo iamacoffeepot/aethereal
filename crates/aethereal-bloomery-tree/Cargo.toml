@@ -35,6 +35,9 @@ git = ["dep:miniz_oxide"]
 # Fetching from and pushing to Git remotes over Smart HTTP (ADR-0068, §5): the `git::remote` actors, over the HTTP
 # capability and the journal's root. Off by default, so a program guest builds the Git edge without the actor runtime.
 git-http = ["git", "dep:aethereal-actor", "dep:aethereal-http", "dep:aethereal-substrate", "dep:aethereal-tcp", "aethereal-bloomery-journal/actor"]
+# A Git server's side of Smart HTTP, played by the tests of what fetches from one and pushes to it: a test's, never a
+# program's.
+scripted = ["git"]
 # The tree programs (ADR-0068, §6): reading, listing, editing, and diffing trees as pure programs, offered to sessions
 # and run by the driver. Off by default, so the core depends on the journal's vocabulary alone.
 programs = ["dep:aethereal-bloomery-program", "dep:regex-automata", "aethereal-data/json"]

@@ -13,11 +13,11 @@ use aethereal_data::{ActorPath, Bound, PathSegment, Plain, Str, bounded, text};
 use aethereal_secrets::{
     MemorySecretStore, SecretError, SecretInput, SecretName, SecretPolicy, SecretRetention, SecretScope, SecretStore,
 };
-use aethereal_substrate::harness::{Asked, Bench, Harness, Requested, Steps, Unheard};
+use aethereal_substrate::harness::{Asked, Bench, Harness, Steps, Unheard};
 use aethereal_substrate::{Engine, Inline, Jobs};
-use aethereal_tcp::{Connect as TcpConnect, SocketAddress, Tcp, TcpConfig};
-use aethereal_tls::scripted::{Carrying, Deliver, Record, ScriptedConnector, Wire, WireConfig};
-use aethereal_tls::{Carried, Tls, TlsConfig, TlsConnector, TlsFailure, TlsSettings};
+use aethereal_tcp::{Tcp, TcpConfig};
+use aethereal_tls::scripted::{Carrying, Record, ScriptedConnector, Served};
+use aethereal_tls::{Tls, TlsConfig, TlsConnector, TlsFailure, TlsSettings};
 use core::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
@@ -93,16 +93,11 @@ impl Follower {
     }
 }
 
-/// Where each test's wire reached.
-const PEER: SocketAddress = SocketAddress::V4 { octets: [192, 0, 2, 7], port: 443 };
-
 /// A bare engine running `Tcp` and the HTTP root, and `Tls` when the test runs it, its connections carried by the
 /// outside, its sessions made by a scripted connector.
 struct Rig {
     harness: Harness<Bench>,
     http: ActorRef<Http>,
-    /// How many bytes written to each wire the test has read.
-    read: usize,
 }
 
 /// Whether a rig runs `Tls`.
@@ -148,34 +143,32 @@ impl Rig {
         }
         let http = harness.root::<Http>();
 
-        Ok(Self { harness, http, read: 0 })
+        Ok(Self { harness, http })
     }
 
-    /// Asks the root to connect to `example.test` at `port` over TLS, and answers the dial `Tls` asks with a wire.
-    fn dial(&mut self, port: u16) -> Result<(Asked<Connected>, ActorRef<Wire>), Unheard> {
+    /// Asks the root to connect to `example.test` at `port` over TLS, and answers the dial `Tls` asks with a wire: what
+    /// was asked, and the server at the wire's far end.
+    fn dial(&mut self, port: u16) -> Result<(Asked<Connected>, Served), Unheard> {
         let asked =
             self.harness.ask(self.http, &Connect { peer: Peer::Tls { host: bounded!("example.test"), port } })?;
-        let dial: Requested<TcpConnect> = self.harness.asked()?;
-        assert_eq!((dial.request.host.as_str(), dial.request.port), ("example.test", port), "`Tls` dials the server");
-        self.harness.add_root::<Wire>(&0, WireConfig)?;
-        let wire = keyed(&mut self.harness, 0);
-        self.harness.reply(dial, &Carried { transport: Wire::transport(wire), peer: PEER })?;
+        let (served, dial) = Served::accept(&mut self.harness, 0)?;
+        assert_eq!((dial.host.as_str(), dial.port), ("example.test", port), "`Tls` dials the server");
         self.harness.settle();
 
-        Ok((asked, wire))
+        Ok((asked, served))
     }
 
     /// Connects to `example.test` at `port` over TLS, its server finishing the handshake picking HTTP/1.1: the client,
-    /// and its wire.
-    fn client(&mut self, port: u16) -> Result<(ActorRef<Client>, ActorRef<Wire>), Unheard> {
-        let (asked, wire) = self.dial(port)?;
-        self.deliver(wire, &[Record::ServerDone { alpn: String::from("http/1.1") }])?;
+    /// and its server.
+    fn client(&mut self, port: u16) -> Result<(ActorRef<Client>, Served), Unheard> {
+        let (asked, served) = self.dial(port)?;
+        served.shake(&mut self.harness)?;
+        self.settle_jobs();
         let Answered::Yes(Connected::Open { client }) = self.harness.answer(asked)? else {
             panic!("the client stood up");
         };
-        let _handshake = self.written(wire)?;
 
-        Ok((client, wire))
+        Ok((client, served))
     }
 
     /// Settles the engine across a job: a job run inline finishes as it is handed out, at the end of a step, and its
@@ -187,43 +180,25 @@ impl Rig {
         self.harness.settle();
     }
 
-    /// The records written to `wire` since last read, settled first, across a job.
-    fn written(&mut self, wire: ActorRef<Wire>) -> Result<Vec<Record>, Unheard> {
+    /// The plaintext written to `served` since last read, settled first, across a job.
+    fn sent(&mut self, served: &mut Served) -> Result<String, Unheard> {
         self.settle_jobs();
-        let written = self.harness.state(wire)?.written().to_vec();
-        let records =
-            Record::decode_all(&written[self.read..]).unwrap_or_else(|_| panic!("whole records were written"));
-        self.read = written.len();
-
-        Ok(records)
-    }
-
-    /// The plaintext written to `wire` since last read: what its records of data carry.
-    fn sent(&mut self, wire: ActorRef<Wire>) -> Result<String, Unheard> {
-        let sent: Vec<u8> = self
-            .written(wire)?
-            .into_iter()
-            .flat_map(|record| match record {
-                Record::Data(bytes) => bytes,
-                _ => Vec::new(),
-            })
-            .collect();
+        let sent = served.plaintext(&mut self.harness)?;
 
         Ok(String::from_utf8_lossy(&sent).into_owned())
     }
 
-    /// Delivers `records` over `wire` as one chunk, and settles, across a job.
-    fn deliver(&mut self, wire: ActorRef<Wire>, records: &[Record]) -> Result<(), Unheard> {
-        let bytes = self.harness.put(Record::encode_all(records))?;
-        self.harness.tell(wire, &Deliver { bytes })?;
+    /// Delivers `records` from `served` as one chunk, and settles, across a job.
+    fn deliver(&mut self, served: &Served, records: &[Record]) -> Result<(), Unheard> {
+        served.deliver(&mut self.harness, records)?;
         self.settle_jobs();
 
         Ok(())
     }
 
-    /// Delivers the server's `text` over `wire` as application data.
-    fn reply(&mut self, wire: ActorRef<Wire>, text: &str) -> Result<(), Unheard> {
-        self.deliver(wire, &[Record::Data(text.as_bytes().to_vec())])
+    /// Delivers the server's `text` from `served` as application data.
+    fn reply(&mut self, served: &Served, text: &str) -> Result<(), Unheard> {
+        self.deliver(served, &[Record::Data(text.as_bytes().to_vec())])
     }
 
     /// A `GET` of `path`, with no body.
@@ -250,14 +225,14 @@ fn a_fetch_over_tls_names_its_host_without_the_default_port() -> Result<(), Unhe
     // named without it does not match, or one that leaves out a port that is not the default.
     for (port, host) in [(443, "example.test"), (8443, "example.test:8443")] {
         let mut rig = Rig::new(Runs::Tls)?;
-        let (client, wire) = rig.client(port)?;
+        let (client, mut served) = rig.client(port)?;
         let request = rig.get("/v1/models")?;
 
         let fetched = rig.harness.ask(client, &Fetch::new(request))?;
 
-        let sent = rig.sent(wire)?;
+        let sent = rig.sent(&mut served)?;
         assert!(sent.starts_with(&format!("GET /v1/models HTTP/1.1\r\nhost: {host}\r\n")), "{sent}");
-        rig.reply(wire, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi")?;
+        rig.reply(&served, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi")?;
         let Answered::Yes(Fetched::Whole(reply)) = rig.harness.answer(fetched)? else {
             panic!("the fetch was answered whole");
         };
@@ -272,23 +247,26 @@ fn a_response_over_tls_streams_as_it_arrives_and_the_connection_is_kept_for_the_
     // Catches a body over TLS held until it is whole, and a connection over TLS closed after one response, so each
     // request pays a handshake.
     let mut rig = Rig::new(Runs::Tls)?;
-    let (client, wire) = rig.client(443)?;
+    let (client, mut served) = rig.client(443)?;
     let request = rig.get("/stream")?;
     rig.harness.add_root::<Follower>(&0, FollowerConfig { client: client.protocol(), request, auth: None })?;
     let follower = keyed::<Follower>(&mut rig.harness, 0);
-    assert!(rig.sent(wire)?.starts_with("GET /stream HTTP/1.1\r\n"));
+    assert!(rig.sent(&mut served)?.starts_with("GET /stream HTTP/1.1\r\n"));
 
-    rig.reply(wire, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhello\r\n")?;
+    rig.reply(&served, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhello\r\n")?;
     let state = rig.harness.state(follower)?;
     assert_eq!((state.status, &state.body[..], &state.followed), (200, &b"hello"[..], &Followed::Following));
-    rig.reply(wire, "6\r\n world\r\n0\r\n\r\n")?;
+    rig.reply(&served, "6\r\n world\r\n0\r\n\r\n")?;
     let state = rig.harness.state(follower)?;
     assert_eq!((&state.body[..], &state.followed), (&b"hello world"[..], &Followed::Ended(Finished::Whole)));
 
     let request = rig.get("/again")?;
     let fetched = rig.harness.ask(client, &Fetch::new(request))?;
-    assert!(rig.sent(wire)?.starts_with("GET /again HTTP/1.1\r\n"), "the second request goes on the same connection");
-    rig.reply(wire, "HTTP/1.1 204 No Content\r\n\r\n")?;
+    assert!(
+        rig.sent(&mut served)?.starts_with("GET /again HTTP/1.1\r\n"),
+        "the second request goes on the same connection"
+    );
+    rig.reply(&served, "HTTP/1.1 204 No Content\r\n\r\n")?;
     let Answered::Yes(Fetched::Whole(reply)) = rig.harness.answer(fetched)? else {
         panic!("the second fetch was answered whole");
     };
@@ -302,9 +280,9 @@ fn a_response_over_tls_streams_as_it_arrives_and_the_connection_is_kept_for_the_
 fn a_failed_handshake_is_answered_with_why() -> Result<(), Unheard> {
     // Catches a refused certificate answered as a refused connection, which a caller would retry as a network fault.
     let mut rig = Rig::new(Runs::Tls)?;
-    let (asked, wire) = rig.dial(443)?;
+    let (asked, served) = rig.dial(443)?;
 
-    rig.deliver(wire, &[Record::Reject(TlsFailure::CertificateRejected)])?;
+    rig.deliver(&served, &[Record::Reject(TlsFailure::CertificateRejected)])?;
 
     let rejected = Connected::Unreached(Unreached::Tls(TlsFailure::CertificateRejected));
     assert_eq!(rig.harness.answer(asked)?, Answered::Yes(rejected));
@@ -402,16 +380,16 @@ fn a_secret_is_sent_in_the_header_it_names_over_tls_in_the_scope_of_the_server_d
     for (port, scoped) in [(443, "https:example.test"), (8443, "https:example.test:8443")] {
         for (auth, line) in &auths {
             let mut rig = Rig::with_store(store(SECRET, &[scoped]))?;
-            let (client, wire) = rig.client(port)?;
+            let (client, mut served) = rig.client(port)?;
             let request = rig.get("/v1/messages")?;
 
             let fetched = rig.harness.ask(client, &Fetch::authenticated(request, auth.clone()))?;
 
-            let sent = rig.sent(wire)?;
+            let sent = rig.sent(&mut served)?;
             assert!(sent.starts_with("GET /v1/messages HTTP/1.1\r\nhost: example.test"), "{sent}");
             assert!(sent.ends_with(&format!("\r\n{line}\r\n")), "{sent}");
             assert_eq!(sent.matches("\r\n\r\n").count(), 1, "one head ends once: {sent}");
-            rig.reply(wire, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")?;
+            rig.reply(&served, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")?;
             let Answered::Yes(Fetched::Whole(reply)) = rig.harness.answer(fetched)? else {
                 panic!("the fetch was answered whole");
             };
@@ -426,13 +404,13 @@ fn a_secret_is_sent_in_the_header_it_names_over_tls_in_the_scope_of_the_server_d
 fn a_secret_is_sent_as_basic_credentials_in_base64() -> Result<(), Unheard> {
     // Catches credentials written without the username or its `:`, or with the secret unencoded.
     let mut rig = Rig::with_store(store(SECRET, &["https:example.test"]))?;
-    let (client, wire) = rig.client(443)?;
+    let (client, mut served) = rig.client(443)?;
     let request = rig.get("/v2/")?;
 
     let _fetched =
         rig.harness.ask(client, &Fetch::authenticated(request, SecretAuth::basic(text!("bot"), api_key())))?;
 
-    let sent = rig.sent(wire)?;
+    let sent = rig.sent(&mut served)?;
     let line = format!("\r\nauthorization: Basic {}\r\n\r\n", in_base64(b"bot:sk-ant/test+key=42"));
     assert!(sent.ends_with(&line), "{sent}");
 
@@ -466,16 +444,16 @@ fn a_secret_the_store_does_not_lend_sends_nothing_and_says_why() -> Result<(), U
             Some(store) => Rig::with_store(store)?,
             None => Rig::new(Runs::Tls)?,
         };
-        let (client, wire) = rig.client(port)?;
+        let (client, mut served) = rig.client(port)?;
         let request = rig.get("/v1/messages")?;
 
         let fetched = rig.refused(client, request, auth)?;
 
         assert!(matches!(fetched, Fetched::Failed(Failure::Auth(failed)) if failed == why), "{why:?}: {fetched:?}");
-        assert_eq!(rig.sent(wire)?, "", "nothing was sent");
+        assert_eq!(rig.sent(&mut served)?, "", "nothing was sent");
         let request = rig.get("/again")?;
         let _again = rig.harness.ask(client, &Fetch::new(request))?;
-        assert!(rig.sent(wire)?.starts_with("GET /again HTTP/1.1\r\n"), "the client takes the next request");
+        assert!(rig.sent(&mut served)?.starts_with("GET /again HTTP/1.1\r\n"), "the client takes the next request");
     }
 
     Ok(())
@@ -506,7 +484,7 @@ fn a_request_whose_secret_would_write_what_it_did_not_mean_is_refused_before_the
     ];
     for (headers, auth, name) in cases {
         let mut rig = Rig::new(Runs::Tls)?;
-        let (client, wire) = rig.client(443)?;
+        let (client, mut served) = rig.client(443)?;
         let mut request = rig.get("/v1/messages")?;
         request.headers = headers.to_vec();
 
@@ -514,7 +492,7 @@ fn a_request_whose_secret_would_write_what_it_did_not_mean_is_refused_before_the
 
         let why = Unwritable::Header { name };
         assert!(matches!(&fetched, Fetched::Failed(Failure::Unwritable(failed)) if *failed == why), "{fetched:?}");
-        assert_eq!(rig.sent(wire)?, "", "nothing was sent");
+        assert_eq!(rig.sent(&mut served)?, "", "nothing was sent");
     }
 
     Ok(())
@@ -527,7 +505,7 @@ fn a_secret_echoed_in_a_response_is_scrubbed_in_every_form_and_a_compressed_body
     // hands it to the asker; a form of it, Base64 or percent-encoded, left in; a compressed body scrubbed, which
     // corrupts it and catches nothing; and a client left waiting on the scrub, so the next request is refused busy.
     let mut rig = Rig::with_store(store(SECRET, &["https:example.test"]))?;
-    let (client, wire) = rig.client(443)?;
+    let (client, mut served) = rig.client(443)?;
     let echoed =
         format!("bad key {} b64={} url={}", "sk-ant/test+key=42", in_base64(SECRET), "sk-ant%2Ftest%2Bkey%3D42");
     let gzipped = "\u{1f}\u{8b}sk-ant/test+key=42";
@@ -544,9 +522,9 @@ fn a_secret_echoed_in_a_response_is_scrubbed_in_every_form_and_a_compressed_body
     for (response, body) in responses {
         let request = rig.get("/v1/messages")?;
         let fetched = rig.harness.ask(client, &Fetch::authenticated(request, SecretAuth::bearer(api_key())))?;
-        let _head = rig.sent(wire)?;
+        let _head = rig.sent(&mut served)?;
 
-        rig.reply(wire, &response)?;
+        rig.reply(&served, &response)?;
 
         let Answered::Yes(Fetched::Whole(reply)) = rig.harness.answer(fetched)? else {
             panic!("the fetch was answered whole");
@@ -562,21 +540,21 @@ fn a_streamed_response_to_an_authenticated_request_is_scrubbed_part_by_part_in_o
     // Catches a stream's request sent without its secret, a part sent on before it is scrubbed, parts reordered or
     // lost while one is scrubbed, and a stream whose end is lost when its last part is scrubbed.
     let mut rig = Rig::with_store(store(SECRET, &["https:example.test"]))?;
-    let (client, wire) = rig.client(443)?;
+    let (client, mut served) = rig.client(443)?;
     let request = rig.get("/v1/messages")?;
     let auth = Some(SecretAuth::bearer(api_key()));
     rig.harness.add_root::<Follower>(&0, FollowerConfig { client: client.protocol(), request, auth })?;
     let follower = keyed::<Follower>(&mut rig.harness, 0);
-    let sent = rig.sent(wire)?;
+    let sent = rig.sent(&mut served)?;
     assert!(sent.ends_with("\r\nauthorization: Bearer sk-ant/test+key=42\r\n\r\n"), "{sent}");
 
-    rig.reply(wire, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n19\r\ndata: sk-ant/test+key=42\n\r\n")?;
+    rig.reply(&served, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n19\r\ndata: sk-ant/test+key=42\n\r\n")?;
     let state = rig.harness.state(follower)?;
     assert_eq!(
         (state.status, &state.body[..], &state.followed),
         (200, &b"data: [REDACTED]\n"[..], &Followed::Following)
     );
-    rig.reply(wire, "6\r\ndone\n\n\r\n0\r\n\r\n")?;
+    rig.reply(&served, "6\r\ndone\n\n\r\n0\r\n\r\n")?;
 
     let state = rig.harness.state(follower)?;
     assert_eq!(

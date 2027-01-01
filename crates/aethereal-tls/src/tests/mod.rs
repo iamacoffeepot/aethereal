@@ -6,20 +6,19 @@ mod handshake;
 mod open;
 mod root;
 
-use crate::scripted::{Carrying, Deliver, Hang, Record, ScriptedConnector, Wire, WireConfig};
-use crate::{AlpnProtocol, Carried, Connect, Connected, Tls, TlsConfig, TlsConnector, TlsDialed, TlsSettings};
+use crate::scripted::{Carrying, Hang, Record, ScriptedConnector, Served};
+use crate::{AlpnProtocol, Connect, Connected, Tls, TlsConfig, TlsConnector, TlsDialed, TlsSettings};
 use aethereal_actor::{
     Actor, ActorRef, Answered, Beginning, Declared, Fault, JobId, JobType, Number, Part, ProtocolRef, Root, Services,
     Sleep, Streamed, Streams, Table, Taken, Time, Timer, Turn, actor,
 };
 use aethereal_data::{ActorPath, Bound, KindId, PathSegment, Plain, bounded};
-use aethereal_substrate::harness::{Asked, Bench, Harness, Requested, Steps, Unheard};
+use aethereal_substrate::harness::{Asked, Bench, Harness, Steps, Unheard};
 use aethereal_substrate::{Engine, Inline, Jobs, Taken as Handed};
-use aethereal_tcp::{Connect as TcpConnect, Framing, HungUp, Read, Reading, SocketAddress, Tcp, TcpConfig};
+use aethereal_tcp::{Framing, HungUp, Read, Reading, Tcp, TcpConfig};
 use core::mem;
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::task::{Context, Poll, Waker};
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// A timer whose every time has come: what a sleep the test lets go of is driven on.
@@ -257,13 +256,9 @@ struct Rig {
     harness: Harness<Bench>,
     jobs: Arc<HeldSleeps>,
     tls: ActorRef<Tls>,
-    /// The wires made, by key, and how many of the bytes each was written the test has read.
-    wires: BTreeMap<u64, usize>,
+    /// The key of the next wire.
     next: u64,
 }
-
-/// Where a test's wire reached.
-const PEER: SocketAddress = SocketAddress::V4 { octets: [192, 0, 2, 7], port: 443 };
 
 impl Rig {
     /// The rig, with `settings`, sessions made by `connector`.
@@ -287,7 +282,7 @@ impl Rig {
         harness.add_root::<Tls>(&(), TlsConfig::carried(settings, harness.protocol::<Carrying>()))?;
         let tls = harness.root::<Tls>();
 
-        Ok(Self { harness, jobs, tls, wires: BTreeMap::new(), next: 0 })
+        Ok(Self { harness, jobs, tls, next: 0 })
     }
 
     /// The rig with the test's settings, sessions made by a scripted connector.
@@ -309,66 +304,50 @@ impl Rig {
         self.harness.ask(self.tls, connect)
     }
 
-    /// Waits for the root to ask its carrier to dial, and answers with a new wire.
-    fn carry(&mut self) -> Result<ActorRef<Wire>, Unheard> {
-        let asked: Requested<TcpConnect> = self.harness.asked()?;
-        let key = self.next;
+    /// Waits for the root to ask its carrier to dial, and answers with the server of a new wire.
+    fn carry(&mut self) -> Result<Served, Unheard> {
+        let (served, _) = Served::accept(&mut self.harness, self.next)?;
         self.next += 1;
-        self.harness.add_root::<Wire>(&key, WireConfig)?;
-        let wire = self.wire(key);
-        self.wires.insert(key, 0);
-        self.harness.reply(asked, &Carried { transport: Wire::transport(wire), peer: PEER })?;
         self.harness.settle();
 
-        Ok(wire)
+        Ok(served)
     }
 
-    /// The wire keyed `key`.
-    fn wire(&mut self, key: u64) -> ActorRef<Wire> {
-        keyed(&mut self.harness, key)
-    }
-
-    /// The records written to `wire` since last read, settled first.
-    fn written(&mut self, wire: ActorRef<Wire>, key: u64) -> Result<Vec<Record>, Unheard> {
+    /// The records written to `served` since last read, settled first.
+    fn written(&mut self, served: &mut Served) -> Result<Vec<Record>, Unheard> {
         self.harness.settle();
-        let read = self.wires.get(&key).copied().unwrap_or(0);
-        let written = self.harness.state(wire)?.written().to_vec();
-        self.wires.insert(key, written.len());
 
-        Ok(Record::decode_all(&written[read..]).unwrap_or_else(|_| panic!("the client wrote whole records")))
+        served.records(&mut self.harness)
     }
 
-    /// Delivers `records` over `wire` as one chunk of ciphertext, and settles.
-    fn deliver(&mut self, wire: ActorRef<Wire>, records: &[Record]) -> Result<(), Unheard> {
-        let bytes = self.harness.put(Record::encode_all(records))?;
-        self.harness.tell(wire, &Deliver { bytes })?;
+    /// Delivers `records` from `served` as one chunk of ciphertext, and settles.
+    fn deliver(&mut self, served: &Served, records: &[Record]) -> Result<(), Unheard> {
+        served.deliver(&mut self.harness, records)?;
         self.harness.settle();
 
         Ok(())
     }
 
-    /// Ends `wire`'s read stream `how`, once what was delivered is read, and settles.
-    fn hang(&mut self, wire: ActorRef<Wire>, how: HungUp) -> Result<(), Unheard> {
-        self.harness.tell(wire, &Hang { how })?;
+    /// Ends the read stream of `served`'s wire `how`, once what was delivered is read, and settles.
+    fn hang(&mut self, served: &Served, how: HungUp) -> Result<(), Unheard> {
+        self.harness.tell(served.wire, &Hang { how })?;
         self.harness.settle();
 
         Ok(())
     }
 
-    /// Connects to `host` with `framing`, carried over a new wire keyed as answered, whose server finishes the
-    /// handshake picking HTTP/1.1: the connection, its wire and its wire's key.
-    fn open(&mut self, framing: Framing) -> Result<(ActorRef<TlsDialed>, ActorRef<Wire>, u64), Unheard> {
+    /// Connects to `host` with `framing`, carried over a new wire whose server finishes the handshake picking HTTP/1.1:
+    /// the connection, and its server.
+    fn open(&mut self, framing: Framing) -> Result<(ActorRef<TlsDialed>, Served), Unheard> {
         let asked = self.ask(&Self::connect_to("example.test", framing))?;
-        let key = self.next;
-        let wire = self.carry()?;
-        let _hello = self.written(wire, key)?;
-        self.deliver(wire, &[Record::ServerDone { alpn: String::from("http/1.1") }])?;
+        let mut served = self.carry()?;
+        served.shake(&mut self.harness)?;
         let Answered::Yes(Connected::Open { connection, .. }) = self.harness.answer(asked)? else {
             panic!("the connection opened");
         };
-        let _finished = self.written(wire, key)?;
+        let _handshake = self.written(&mut served)?;
 
-        Ok((connection, wire, key))
+        Ok((connection, served))
     }
 
     /// A reader of `connection`, keyed `key`, with `window` and taking as `taking`, its stream opened and settled.
