@@ -408,7 +408,9 @@ fn only_a_type_the_program_declares_is_native_not_a_guests_of_its_id_nor_the_out
 fn actor_with_multiple_libraries_joins_handles_and_depends_into_one_declaration() {
     // Catches `#[actor(with(a, b))]` dropping handlers or dependencies from either library or losing narrowed
     // protocol reliances when composing two library handler modules beside an actor's own handlers (ADR-0059).
-    use crate::{Anyone, Beginning, Carries, Fault, Handles, Listed, ProtocolPath, Takes, Turn, actor, path, protocol};
+    use crate::{
+        Anyone, Beginning, Carries, Fault, Handles, Listed, ProtocolPath, Takes, Turn, actor, path, path_as, protocol,
+    };
     use aethereal_data::Plain;
 
     #[derive(Plain)]
@@ -506,7 +508,7 @@ fn actor_with_multiple_libraries_joins_handles_and_depends_into_one_declaration(
     impl Composed {
         fn begin(actor: Self, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
             turn.to(path::<DepA>(())).send(&Ping)?;
-            turn.to(path::<DepB>(()).protocol::<PingProto>()).send(&Ping)?;
+            turn.to(path_as::<DepB, PingProto>(())).send(&Ping)?;
             Ok(actor)
         }
 

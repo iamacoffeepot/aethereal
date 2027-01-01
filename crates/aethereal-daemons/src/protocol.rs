@@ -71,8 +71,8 @@ pub enum DaemonEvent {
     Upgraded { id: DaemonId, running: Digest, head: Digest },
 }
 
-/// Ambient read-only query protocol served at `path::<Daemons>(())` for any actor declaring
-/// `depends(Daemons: DaemonsQuery)`.
+/// Ambient read-only query protocol served at `path_as::<Daemons, DaemonsQuery>(())` for any actor declaring
+/// `depends(Daemons as DaemonsQuery)`.
 #[protocol(
     ListDaemons(answers = DaemonList),
     SubscribeDaemons,

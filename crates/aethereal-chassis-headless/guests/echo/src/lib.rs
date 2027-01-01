@@ -26,7 +26,7 @@ use aethereal_actor::{
     ActorRef, Answered, Anywhere, Beginning, BlobId, Bytes, Ended, Ending, EngineStats, Entry, ErasedActorRef, Fault,
     Given, Handle, Held, How, Job, JobId, Later, Level, Origin, Portability, ProtocolRef, Recursive, Refused, Relying,
     Resource, Runner, Running, Spawn, Speaks, Start, Stop, Tick, Turn, Unanswered, Upgrade, Upgrades, Within, actor,
-    parent, path, protocol,
+    parent, path, path_as, protocol,
 };
 use aethereal_data::{
     ActorPath, Bound, Decode, DecodeError, Encode, EncodeError, KindId, KindName, Plain, Schema, Shape, Str, Writer,
@@ -1914,10 +1914,10 @@ pub struct CompatNarrowGuest {
     keeper: ActorPath,
 }
 
-#[actor(depends(CompatRoot: CompatProto))]
+#[actor(depends(CompatRoot as CompatProto))]
 impl CompatNarrowGuest {
     fn begin(ring: Ring, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        let narrowed = path::<CompatRoot>(()).protocol::<CompatProto>();
+        let narrowed = path_as::<CompatRoot, CompatProto>(());
         let bonus = u64::from(turn.found(&narrowed).is_some());
         turn.to(narrowed).ask_bare(&CompatAsk { n: 20 + bonus })?;
 

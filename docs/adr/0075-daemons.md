@@ -30,7 +30,7 @@ Introduce a new crate **`aethereal-daemons`** providing a single sealed kernel r
 
 Dynamic shared actors declare **`parent = Daemons, replaceable`** (ADR-0076):
 
-- **Singleton daemons (`#[actor(parent = Daemons, replaceable)]`, `key = ()`):** addressable anywhere via `path::<MyDaemon>(())` and declared in `#[actor(depends(MyDaemon))]` (or narrowed `depends(MyDaemon: MyProto)` / future `as` syntax, ADR-0059). `Seat::reaching` resolves the logical binding and automatically enforces both existence (`Refused::Missing`) and protocol compatibility (`Refused::Incompatible`) whenever a dependent spawns.
+- **Singleton daemons (`#[actor(parent = Daemons, replaceable)]`, `key = ()`):** addressable anywhere via `path::<MyDaemon>(())` and declared in `#[actor(depends(MyDaemon))]` (or narrowed `depends(MyDaemon as MyProto)`, ADR-0059). `Seat::reaching` resolves the logical binding and automatically enforces both existence (`Refused::Missing`) and protocol compatibility (`Refused::Incompatible`) whenever a dependent spawns.
 - **Instanced (keyed) daemons (`#[actor(parent = Daemons, key = K, replaceable)]`):** addressable via `path::<MyDaemon>(key)`. The instance's identity lives in its logical key `K` (readable inside `begin` and turns via `turn.key()`, with the monotonic generation readable via `turn.generation()`), rather than being duplicated in `Config`. As with `Windows` → `Window(id)`, keyed paths are resolved dynamically at runtime (`turn.found` / `ask`).
 
 ```text
@@ -112,7 +112,7 @@ To spawn heterogeneous daemons without forcing a single config or key type acros
   - On `Restart`, `Daemons` always waits for `Ended(old)` in step `N` before spawning `new`, so `Tools` clears `old`'s tools in step `N` and `new`'s `Offer` succeeds in step `N+1` with zero `Offered::Taken` race.
   - Extend `aethereal-tools` with **`ReplaceOffer`** (atomic same-worker replacement of tool sheets for a `worker: ProtocolRef<Tooling>`) so hot-upgraded daemons can add, edit, or withdraw tools after `take_over` with zero flicker.
 - **Control vs. query authority (capability-gated, zero ACL tables):**
-  - **`DaemonsQuery`** (`List`, `Subscribe`) is readable at ambient `path::<Daemons>(())` by any actor declaring `depends(Daemons: DaemonsQuery)`.
+  - **`DaemonsQuery`** (`List`, `Subscribe`) is readable at ambient `path_as::<Daemons, DaemonsQuery>(())` by any actor declaring `depends(Daemons as DaemonsQuery)`.
   - **`DaemonsControl`** (`Start`, `StartBatch`, `Stop`, `Restart`) is capability-gated: `Daemons::bootstrap` returns `Provides = (ProtocolRef<DaemonsControl>,)` (or serves control through a dedicated host-held child controller), so only roots/hosts that explicitly receive `ProtocolRef<DaemonsControl>` (e.g., `Boot`, `ViewerBridge`, `DaemonsTools`) can start, stop, or force-terminate daemons. Arbitrary guest stages cannot kill shared daemons.
 - **Management tools (`DaemonsTools`, mirroring `CorkBoardTools`):**
   - Opt-in companion worker offering `list_daemons`, `start_daemon`, `stop_daemon`, and `restart_daemon` using the host's `ProtocolRef<DaemonsControl>`.
@@ -134,7 +134,7 @@ To spawn heterogeneous daemons without forcing a single config or key type acros
 **Follow-on work (intentionally out of scope here):**
 - Workspace/Bloomery policy deciding *which* daemons to start for installed bundles or on viewer open.
 - Multi-environment / sandbox isolation across engine scopes (deferred to its own ADR).
-- Ergonomics pass renaming `Evolve` → `Migrate` and `depends(Target: Proto)` → `depends(Target as Proto)`.
+- Ergonomics pass renaming `Evolve` → `Migrate`.
 
 ## Alternatives considered
 

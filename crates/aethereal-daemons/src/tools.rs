@@ -6,7 +6,7 @@ use crate::{
     ListDaemons, RestartDaemon, RestartDaemonInput, RestartResult, StartDaemon, StartDaemonInput, StartResult,
     StopDaemon, StopDaemonInput, StopResult,
 };
-use aethereal_actor::{Answered, Beginning, Fault, Level, ProtocolRef, Reply, Turn, actor, path};
+use aethereal_actor::{Answered, Beginning, Fault, Level, ProtocolRef, Reply, Turn, actor, path, path_as};
 use aethereal_data::{Bound, Plain, text};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{Called, ForwardedCall, Offer, Offered, Tools, tools};
@@ -35,7 +35,7 @@ pub struct DaemonsTools {
 }
 
 #[tools(flagged, async)]
-#[actor(depends(Daemons: DaemonsQuery, Tools))]
+#[actor(depends(Daemons as DaemonsQuery, Tools))]
 impl DaemonsTools {
     fn begin(config: DaemonsToolsConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let offer = Offer { tools: Self::tool_sheets(), worker: turn.me().protocol() };
@@ -121,7 +121,7 @@ impl DaemonsTools {
 
     #[tool(spec, json, input_bytes = INPUT_BYTES)]
     fn list_daemons(&self, list: ListDaemons, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        ForwardedCall::ask(turn, path::<Daemons>(()).protocol::<DaemonsQuery>(), &list)
+        ForwardedCall::ask(turn, path_as::<Daemons, DaemonsQuery>(()), &list)
     }
 
     #[tool(spec, json, input_bytes = INPUT_BYTES)]

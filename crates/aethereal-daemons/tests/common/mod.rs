@@ -4,7 +4,8 @@
 #![allow(dead_code, reason = "each integration test binary uses a subset of helpers")]
 
 use aethereal_actor::{
-    Actor, ActorRef, Answered, Beginning, Bytes, ErasedActorRef, Fault, ProtocolRef, Refused, Table, Turn, actor, path,
+    Actor, ActorRef, Answered, Beginning, Bytes, ErasedActorRef, Fault, ProtocolRef, Refused, Table, Turn, actor,
+    path_as,
 };
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::scratch::Scratch;
@@ -154,10 +155,10 @@ pub struct ObservedEvents {
     pub events: Vec<DaemonEvent>,
 }
 
-#[actor(depends(Daemons: DaemonsQuery))]
+#[actor(depends(Daemons as DaemonsQuery))]
 impl EventObserver {
     fn begin(_: EventObserverConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        turn.to(path::<Daemons>(()).protocol::<DaemonsQuery>()).send(&SubscribeDaemons)?;
+        turn.to(path_as::<Daemons, DaemonsQuery>(())).send(&SubscribeDaemons)?;
 
         Ok(Self { events: Vec::new() })
     }

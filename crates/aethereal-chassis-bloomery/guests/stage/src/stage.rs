@@ -2,7 +2,7 @@
 //! library handler module.
 //!
 //! Together with [`StageGuest`], this forms the bidirectional stage contract:
-//! - Outbound (`stage -> StageBus`): `path::<StageBus>(()).protocol::<StageGuest>()`
+//! - Outbound (`stage -> StageBus`): `path_as::<StageBus, StageGuest>(())`
 //! - Inbound (`StageBus`/`CorkBoard` -> `stage`): [`StageActor`] (`StageControl`, `Unpin`)
 //!
 //! Stage guests implement [`Stage`], invoke [`stages!`](crate::stages!), declare
@@ -18,7 +18,7 @@ use crate::{
     SubscribeViewer, ViewerActor,
 };
 use aethereal_actor::{
-    Actor, Bytes, Conforms, DependsOnProtocol, Fault, Mailing, Reply, SyncTurn, Turn, path, protocol,
+    Actor, Bytes, Conforms, DependsOnProtocol, Fault, Mailing, Reply, SyncTurn, Turn, path_as, protocol,
 };
 use aethereal_data::{FilePath, IntoKinds, Str};
 use aethereal_ui::PinName;
@@ -33,7 +33,7 @@ use aethereal_ui::Unpin;
 /// A stage that handles [`StageControl`] but omits [`Unpin`] fails to compile when subscribing to [`StageBus`]:
 ///
 /// ```compile_fail,E0277
-/// use aethereal_actor::{Beginning, Fault, actor, path};
+/// use aethereal_actor::{Beginning, Fault, actor, path_as};
 /// use aethereal_bloomery_stage::{StageBus, StageControl, StageGuest, SubscribeStage};
 /// use aethereal_data::Plain;
 ///
@@ -41,10 +41,10 @@ use aethereal_ui::Unpin;
 /// #[kind(name = "bloomery.doc.incomplete_stage")]
 /// struct IncompleteStage;
 ///
-/// #[actor(depends(StageBus: StageGuest))]
+/// #[actor(depends(StageBus as StageGuest))]
 /// impl IncompleteStage {
 ///     fn begin(stage: Self, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-///         turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&SubscribeStage)?;
+///         turn.to(path_as::<StageBus, StageGuest>(())).send(&SubscribeStage)?;
 ///         Ok(stage)
 ///     }
 ///
@@ -186,7 +186,7 @@ where
     A: Stage + Conforms<StageActor> + DependsOnProtocol<StageBus, StageGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<StageBus>(()).protocol::<StageGuest>();
+    let bus = path_as::<StageBus, StageGuest>(());
     let mut target = turn.toward(bus);
     target.send(&SubscribeStage)?;
     target.send(&stage.stage_state())?;
@@ -199,7 +199,7 @@ where
     A: Stage + Conforms<ViewerActor> + DependsOnProtocol<StageBus, StageGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<StageBus>(()).protocol::<StageGuest>();
+    let bus = path_as::<StageBus, StageGuest>(());
     turn.toward(bus).send(&SubscribeViewer { pin_name })?;
     Ok(())
 }
@@ -210,7 +210,7 @@ where
     A: Stage + Conforms<ViewerActor> + DependsOnProtocol<StageBus, StageGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<StageBus>(()).protocol::<StageGuest>();
+    let bus = path_as::<StageBus, StageGuest>(());
     turn.toward(bus).send(&SaveViewerState { path: path_entry, state })?;
     Ok(())
 }
@@ -221,7 +221,7 @@ where
     A: Stage + Conforms<StageActor> + DependsOnProtocol<StageBus, StageGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<StageBus>(()).protocol::<StageGuest>();
+    let bus = path_as::<StageBus, StageGuest>(());
     turn.toward(bus).send(&stage.stage_state())?;
     Ok(())
 }

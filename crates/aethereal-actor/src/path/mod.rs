@@ -573,30 +573,17 @@ impl<L> Path<L> {
     pub const fn names(&self) -> &ActorPath {
         &self.path
     }
-
-    /// The same typed path, narrowed to the protocol `P` that `L` [`Conforms`] to (ADR-0016, ADR-0022).
-    ///
-    /// A caller declaring `depends(L: P)` addresses `L` through this narrowed path, freezing only `P`'s reliances so
-    /// unrelated handlers evolving on `L` never break compatibility.
-    #[must_use]
-    pub fn protocol<P>(self) -> ProtocolPath<L, P>
-    where
-        L: Conforms<P>,
-        P: Listed,
-    {
-        ProtocolPath { path: self.path, of: PhantomData }
-    }
 }
 
 /// A typed path to the actor of type `L`, narrowed to the protocol `P` (ADR-0016, ADR-0022).
 ///
-/// Serves both as the value produced by [`Path::protocol`] for sends, asks, watches, and `turn.found` (yielding a
-/// [`ProtocolRef<P>`](crate::ProtocolRef)), and as the type placed in `Actor::Depends` by `#[actor(depends(L: P))]`.
+/// Serves both as the value produced by [`path_as`] for sends, asks, watches, and `turn.found` (yielding a
+/// [`ProtocolRef<P>`](crate::ProtocolRef)), and as the type placed in `Actor::Depends` by `#[actor(depends(L as P))]`.
 ///
-/// A caller declaring `depends(Host: OnlyPoke)` sends and finds through the narrowed path:
+/// A caller declaring `depends(Host as OnlyPoke)` sends and finds through the narrowed path:
 ///
 /// ```
-/// # use aethereal_actor::{Fault, ProtocolRef, Turn, actor, path, protocol};
+/// # use aethereal_actor::{Fault, ProtocolRef, Turn, actor, path_as, protocol};
 /// # use aethereal_data::Plain;
 /// #
 /// # #[derive(Plain)]
@@ -625,13 +612,13 @@ impl<L> Path<L> {
 /// # #[kind(name = "aether.doc.narrow.caller")]
 /// # struct Caller;
 /// #
-/// #[actor(depends(Host: OnlyPoke))]
+/// #[actor(depends(Host as OnlyPoke))]
 /// impl Caller {
 ///     fn begin(caller: Self) -> Result<Self, Fault> { Ok(caller) }
 ///
 ///     #[tell]
 ///     fn poke(&mut self, _: Poke, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-///         let narrowed = path::<Host>(()).protocol::<OnlyPoke>();
+///         let narrowed = path_as::<Host, OnlyPoke>(());
 ///         let _found: Option<ProtocolRef<OnlyPoke>> = turn.found(&narrowed);
 ///         turn.to(narrowed).send(&Poke)?;
 ///
@@ -672,7 +659,7 @@ impl<L> Path<L> {
 /// # #[kind(name = "aether.doc.narrow.caller")]
 /// # struct Caller;
 /// #
-/// #[actor(depends(Host: OnlyPoke))]
+/// #[actor(depends(Host as OnlyPoke))]
 /// impl Caller {
 ///     fn begin(caller: Self) -> Result<Self, Fault> { Ok(caller) }
 ///
@@ -688,7 +675,7 @@ impl<L> Path<L> {
 /// Sending a kind outside the narrowed protocol does not build:
 ///
 /// ```compile_fail
-/// # use aethereal_actor::{Fault, Turn, actor, path, protocol};
+/// # use aethereal_actor::{Fault, Turn, actor, path_as, protocol};
 /// # use aethereal_data::Plain;
 /// #
 /// # #[derive(Plain)]
@@ -717,13 +704,13 @@ impl<L> Path<L> {
 /// # #[kind(name = "aether.doc.narrow.caller")]
 /// # struct Caller;
 /// #
-/// #[actor(depends(Host: OnlyPoke))]
+/// #[actor(depends(Host as OnlyPoke))]
 /// impl Caller {
 ///     fn begin(caller: Self) -> Result<Self, Fault> { Ok(caller) }
 ///
 ///     #[tell]
 ///     fn poke(&mut self, _: Poke, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-///         turn.to(path::<Host>(()).protocol::<OnlyPoke>()).send(&Extra)?;
+///         turn.to(path_as::<Host, OnlyPoke>(())).send(&Extra)?;
 ///
 ///         Ok(())
 ///     }
@@ -756,7 +743,7 @@ impl<L> Path<L> {
 /// # #[kind(name = "aether.doc.narrow.caller")]
 /// # struct Caller;
 /// #
-/// #[actor(depends(Host: MissingProto))]
+/// #[actor(depends(Host as MissingProto))]
 /// impl Caller {
 ///     fn begin(caller: Self) -> Result<Self, Fault> { Ok(caller) }
 /// }
@@ -810,4 +797,18 @@ pub fn path<L: ChildOf + PathTo>(keys: L::Keys) -> Path<L> {
     });
 
     Path { path, of: PhantomData }
+}
+
+/// The typed path to the actor of type `L` under `keys`, narrowed to the protocol `P` that `L` [`Conforms`] to
+/// (ADR-0016, ADR-0022).
+///
+/// A caller declaring `depends(L as P)` addresses `L` through this narrowed path, freezing only `P`'s reliances so
+/// unrelated handlers evolving on `L` never break compatibility.
+#[must_use]
+pub fn path_as<L, P>(keys: L::Keys) -> ProtocolPath<L, P>
+where
+    L: ChildOf + PathTo + Conforms<P>,
+    P: Listed,
+{
+    ProtocolPath { path: path::<L>(keys).path, of: PhantomData }
 }

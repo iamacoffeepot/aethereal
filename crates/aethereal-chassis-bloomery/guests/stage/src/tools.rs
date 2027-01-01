@@ -315,6 +315,7 @@ mod tests {
     use crate::{BindStageActor, StageBus, StageBusConfig, StageGuest};
     use aethereal_actor::{
         Actor, ActorRef, Answered, Beginning, Declared, Fault, Held, Reply, Root, Table as _, Turn, actor, path,
+        path_as,
     };
     use aethereal_data::{ActorPath, Bound, Budget, Json, PathSegment, Plain, Schema, SchemaNodes, Str, text};
     use aethereal_substrate::Engine;
@@ -371,7 +372,7 @@ mod tests {
         pending_offer: PendingOffer,
     }
 
-    #[actor(key = u64, depends(StageBus: StageGuest))]
+    #[actor(key = u64, depends(StageBus as StageGuest))]
     impl StageWorker {
         #[allow(clippy::unnecessary_wraps, reason = "actor begin returns Result")]
         fn begin(_: StageWorkerConfig, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
@@ -393,7 +394,7 @@ mod tests {
             let (held, later) = turn.hold();
             self.pending_offer = PendingOffer::Waiting(held);
             let offer = OfferStageTools { tools, worker: turn.me().protocol() };
-            turn.to(path::<StageBus>(()).protocol::<StageGuest>()).ask(&offer, &OfferingCtx)?;
+            turn.to(path_as::<StageBus, StageGuest>(())).ask(&offer, &OfferingCtx)?;
             Ok(Reply::Later(later))
         }
 
@@ -415,7 +416,7 @@ mod tests {
 
         #[tell]
         fn withdraw_now(&mut self, _: WithdrawNow, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-            turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&WithdrawStageTools)?;
+            turn.to(path_as::<StageBus, StageGuest>(())).send(&WithdrawStageTools)?;
             Ok(())
         }
 

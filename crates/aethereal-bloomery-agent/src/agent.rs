@@ -2,7 +2,7 @@
 //! lifecycle trait, ergonomic `&mut Turn` / `Mailing` helpers, and [`DefaultAgent`] (Bloomery ADR-0005).
 //!
 //! Together with [`AgentGuest`], this forms the bidirectional agent contract:
-//! - Outbound (`agent -> AgentBus`): `path::<AgentBus>(()).protocol::<AgentGuest>()`
+//! - Outbound (`agent -> AgentBus`): `path_as::<AgentBus, AgentGuest>(())`
 //! - Inbound (`AgentBus` -> `agent`): [`AgentActor`] (`AgentMail`, `TurnDone`, `AgentTimer`, `AgentControl`)
 //!
 //! Single-agent crates stack `#[agent(label = "...", prompt = "...", on = [...])]` directly above `#[actor(...)]`
@@ -18,7 +18,7 @@ use crate::{
 };
 use aethereal_actor::{
     Actor, Anywhere, Beginning, Conforms, DependsOnProtocol, Ended, Fault, Mailing, Portability, ProtocolRef, Speaks,
-    Subscribers, SyncTurn, Turn, Upgrades, actor, path, protocol,
+    Subscribers, SyncTurn, Turn, Upgrades, actor, path_as, protocol,
 };
 use aethereal_bloomery_journal::AgentId;
 use aethereal_data::{ActorId, ActorPath, Bound, KindKey, Plain, Str, text};
@@ -41,7 +41,7 @@ pub const RESERVED_AGENT_TOOL_NAMES: &[&str] =
 /// An actor that omits [`AgentControl`] fails to compile when registering with [`AgentBus`]:
 ///
 /// ```compile_fail,E0277
-/// use aethereal_actor::{Beginning, Fault, actor, path};
+/// use aethereal_actor::{Beginning, Fault, actor, path_as};
 /// use aethereal_bloomery_agent::{AgentBus, AgentGuest, AgentMail, AgentTimer, RegisterAgent, TurnDone};
 /// use aethereal_data::{Plain, Str};
 ///
@@ -49,10 +49,10 @@ pub const RESERVED_AGENT_TOOL_NAMES: &[&str] =
 /// #[kind(name = "bloomery.doc.incomplete_agent")]
 /// struct IncompleteAgent;
 ///
-/// #[actor(depends(AgentBus: AgentGuest))]
+/// #[actor(depends(AgentBus as AgentGuest))]
 /// impl IncompleteAgent {
 ///     fn begin(agent: Self, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-///         turn.to(path::<AgentBus>(()).protocol::<AgentGuest>()).send(&RegisterAgent {
+///         turn.to(path_as::<AgentBus, AgentGuest>(())).send(&RegisterAgent {
 ///             label: Str::from_static("Incomplete"),
 ///             default_prompt: Str::empty(),
 ///             subscriptions: Vec::new(),
@@ -205,8 +205,8 @@ pub struct ReportStatus {
 
 /// Narrow protocol covering the guest-facing messages on [`AgentBus`] (Bloomery ADR-0005).
 ///
-/// Guest `#[agent]` crates declare `depends(AgentBus: AgentGuest)` (injected automatically by `with(agent)`) and
-/// address [`AgentBus`] through `path::<AgentBus>(()).protocol::<AgentGuest>()`. Only `AgentGuest`'s reliances are
+/// Guest `#[agent]` crates declare `depends(AgentBus as AgentGuest)` (injected automatically by `with(agent)`) and
+/// address [`AgentBus`] through `path_as::<AgentBus, AgentGuest>(())`. Only `AgentGuest`'s reliances are
 /// frozen into compiled `.wasm` modules so host colony runtime handlers on [`AgentBus`] can evolve without breaking
 /// pre-compiled agent bundles.
 #[protocol(
@@ -230,7 +230,7 @@ where
     A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<AgentBus>(()).protocol::<AgentGuest>();
+    let bus = path_as::<AgentBus, AgentGuest>(());
     turn.toward(bus).send(&RegisterAgent {
         label: Str::from_static(A::LABEL),
         default_prompt: Str::from_static(A::DEFAULT_PROMPT),
@@ -254,7 +254,7 @@ where
     A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<AgentBus>(()).protocol::<AgentGuest>();
+    let bus = path_as::<AgentBus, AgentGuest>(());
     turn.toward(bus).send(&PromptSelf { request })?;
     Ok(())
 }
@@ -265,7 +265,7 @@ where
     A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<AgentBus>(()).protocol::<AgentGuest>();
+    let bus = path_as::<AgentBus, AgentGuest>(());
     turn.toward(bus).send(&InterruptSelf)?;
     Ok(())
 }
@@ -276,7 +276,7 @@ where
     A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<AgentBus>(()).protocol::<AgentGuest>();
+    let bus = path_as::<AgentBus, AgentGuest>(());
     turn.toward(bus).send(&CompactSelf)?;
     Ok(())
 }
@@ -287,7 +287,7 @@ where
     A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<AgentBus>(()).protocol::<AgentGuest>();
+    let bus = path_as::<AgentBus, AgentGuest>(());
     turn.toward(bus).send(&HibernateSelf)?;
     Ok(())
 }
@@ -298,7 +298,7 @@ where
     A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<AgentBus>(()).protocol::<AgentGuest>();
+    let bus = path_as::<AgentBus, AgentGuest>(());
     turn.toward(bus).send(&SendMail { recipient, mail })?;
     Ok(())
 }
@@ -309,7 +309,7 @@ where
     A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<AgentBus>(()).protocol::<AgentGuest>();
+    let bus = path_as::<AgentBus, AgentGuest>(());
     turn.toward(bus).send(&SpawnChild { spec })?;
     Ok(())
 }
@@ -320,7 +320,7 @@ where
     A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<AgentBus>(()).protocol::<AgentGuest>();
+    let bus = path_as::<AgentBus, AgentGuest>(());
     turn.toward(bus).send(&ScheduleSelf { delay_millis, token })?;
     Ok(())
 }
@@ -331,7 +331,7 @@ where
     A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<AgentBus>(()).protocol::<AgentGuest>();
+    let bus = path_as::<AgentBus, AgentGuest>(());
     turn.toward(bus).send(&OfferAgentTools { tools, worker })?;
     Ok(())
 }
@@ -342,7 +342,7 @@ where
     A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<AgentBus>(()).protocol::<AgentGuest>();
+    let bus = path_as::<AgentBus, AgentGuest>(());
     turn.toward(bus).send(&WithdrawAgentTools)?;
     Ok(())
 }
@@ -353,7 +353,7 @@ where
     A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path::<AgentBus>(()).protocol::<AgentGuest>();
+    let bus = path_as::<AgentBus, AgentGuest>(());
     turn.toward(bus).send(&ReportStatus { status, detail })?;
     Ok(())
 }
@@ -981,7 +981,7 @@ impl<H: aethereal_substrate::Host> aethereal_substrate::Bootstrap<H> for AgentBu
 mod tests {
     use super::*;
     use crate::{AgentLifetime, DefaultAgent, DefaultAgentConfig};
-    use aethereal_actor::{ActorRef, Answered, Reply};
+    use aethereal_actor::{ActorRef, Answered, Reply, path};
     use aethereal_bloomery_journal::AgentSessionId;
     use aethereal_data::{Budget, Kind, from_bytes, to_bytes};
     use aethereal_substrate::Engine;

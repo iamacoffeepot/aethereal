@@ -8,7 +8,9 @@ use crate::runtime::tests::booting::BenchFilesSettings;
 use crate::runtime::vfs::JournalMount;
 use crate::runtime::vfs::bench::{append, deploy_branch_view};
 use crate::tests::{Bench, run};
-use aethereal_actor::{Answered, Beginning, Fault, Held, Prepare, Render, Reply, Services, Tick, Turn, actor, path};
+use aethereal_actor::{
+    Answered, Beginning, Fault, Held, Prepare, Render, Reply, Services, Tick, Turn, actor, path, path_as,
+};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Head, HeadRef, Journal, ProjectId, StageId, Vault};
 use aethereal_bloomery_reactor::Reactors;
@@ -361,10 +363,10 @@ fn keyed_root<T: aethereal_actor::Actor<Key = u64>>(
     aethereal_actor::ActorRef::found(seated)
 }
 
-#[actor(key = u64, depends(StageBus: ViewerGuest))]
+#[actor(key = u64, depends(StageBus as ViewerGuest))]
 impl MockViewer {
     fn begin(config: MockViewerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        turn.to(path::<StageBus>(()).protocol::<ViewerGuest>()).send(&SubscribeViewer { pin_name: config.pin_name })?;
+        turn.to(path_as::<StageBus, ViewerGuest>(())).send(&SubscribeViewer { pin_name: config.pin_name })?;
         Ok(Self::default())
     }
 
@@ -423,7 +425,7 @@ impl MockViewer {
     #[tell]
     #[allow(clippy::unused_self, reason = "actor handler takes &mut self")]
     fn reattach(&mut self, msg: SubscribeViewer, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        turn.to(path::<StageBus>(()).protocol::<ViewerGuest>()).send(&msg)?;
+        turn.to(path_as::<StageBus, ViewerGuest>(())).send(&msg)?;
         Ok(())
     }
 
@@ -433,8 +435,7 @@ impl MockViewer {
         let Ok(blob) = turn.put(vec![req.tag, 0x55]) else {
             return Ok(());
         };
-        turn.to(path::<StageBus>(()).protocol::<ViewerGuest>())
-            .send(&SaveViewerState { path: req.path, state: blob })?;
+        turn.to(path_as::<StageBus, ViewerGuest>(())).send(&SaveViewerState { path: req.path, state: blob })?;
         Ok(())
     }
 }
