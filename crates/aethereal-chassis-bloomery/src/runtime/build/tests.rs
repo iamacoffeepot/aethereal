@@ -25,8 +25,9 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_programs::{
     BranchMerged, BuildPublished, BuildQueued, BuildStatus as ReadBuilds, CommitWorkspace, CreateBranch, DeployTarget,
-    ListBranches, MergeBranch, MergeHow, PlanCrateGraph, PlanMode, PublishBuild, RequestBuild, WaitForBuild,
-    WorkspaceCommitted,
+    ListBranches, MergeBranch, MergeConflictInfo, MergeConflictKind, MergeConflictPolicy, MergeHow, PlanCrateGraph,
+    PlanMode, PublishBuild, RequestBuild, SyncBranchInput, SyncBranchOutput, SyncBranchProgram, SyncBranchStatus,
+    SyncFrom, WaitForBuild, WorkspaceCommitted,
 };
 use aethereal_bloomery_reactor::to_bare;
 use aethereal_bloomery_reactor::{ReactorSet, ReactorSettings, View, ViewFoldStep, ViewQueryReply, ViewRef, ViewRun};
@@ -883,7 +884,16 @@ fn merge(
     let from = Str::copy_str(from.symbol().as_str());
     let into = Str::copy_str(into.symbol().as_str());
 
-    call(harness, &MergeBranch { from, into, owned_branch: None })
+    call(
+        harness,
+        &MergeBranch {
+            from,
+            into,
+            owned_branch: None,
+            resolutions: Vec::new(),
+            conflict_policy: MergeConflictPolicy::Refuse,
+        },
+    )
 }
 
 #[test]
@@ -1002,8 +1012,13 @@ fn two_merges_asked_together_both_stay_in_main() -> Result<(), Unheard> {
     let Source { main: genesis, .. } = deploy_and_stage_app(&mut harness)?;
     let sides = forked(&mut harness, genesis)?;
 
-    let into_main =
-        |from: &str| MergeBranch { from: text!("branch/{from}"), into: text!("engine/main"), owned_branch: None };
+    let into_main = |from: &str| MergeBranch {
+        from: text!("branch/{from}"),
+        into: text!("engine/main"),
+        owned_branch: None,
+        resolutions: Vec::new(),
+        conflict_policy: MergeConflictPolicy::Refuse,
+    };
     let left = ask_tool(&mut harness, &into_main("left"))?;
     let right = ask_tool(&mut harness, &into_main("right"))?;
     for asked in [left, right] {
@@ -1639,6 +1654,8 @@ fn source_tools_enforces_actor_owned_branch_isolation() -> Result<(), Unheard> {
                     from: text!("branch/desk-agent-1"),
                     into: Str::from_static(forbidden),
                     owned_branch: agent1_owned,
+                    resolutions: Vec::new(),
+                    conflict_policy: MergeConflictPolicy::Refuse,
                 },
             )?
             .is_err(),
@@ -1652,6 +1669,8 @@ fn source_tools_enforces_actor_owned_branch_isolation() -> Result<(), Unheard> {
                 from: text!("branch/desk-agent-2"),
                 into: text!("branch/desk-agent-1"),
                 owned_branch: agent1_owned,
+                resolutions: Vec::new(),
+                conflict_policy: MergeConflictPolicy::Refuse,
             },
         )?
         .is_ok()
@@ -1834,7 +1853,13 @@ fn a_promotion_asked_beside_a_merge_leaves_the_merge_in_main() -> Result<(), Unh
     let (left, _) = advance(&mut harness, branch("left"), &[("a.rs", b"a, left")], main)?;
 
     let promotion = PublishBuild { target: DeployTarget::Commit(main), builds: vec![build], promote: true };
-    let merge = MergeBranch { from: text!("branch/left"), into: text!("engine/main"), owned_branch: None };
+    let merge = MergeBranch {
+        from: text!("branch/left"),
+        into: text!("engine/main"),
+        owned_branch: None,
+        resolutions: Vec::new(),
+        conflict_policy: MergeConflictPolicy::Refuse,
+    };
     let promoting = ask_tool(&mut harness, &promotion)?;
     let merging = ask_tool(&mut harness, &merge)?;
     let promoted = told::<PublishBuild>(&mut harness, promoting)?;
@@ -2323,6 +2348,319 @@ fn publish_build_refuses_malformed_bloomery_sections_before_mutating_library_or_
         );
         assert_eq!(heads(&mut harness)?, (Some(main), Some(main)));
     }
+
+    Ok(())
+}
+
+/// Runs `SyncBranchProgram` directly against the live `SourceTools` host actor on `harness`.
+#[cfg(feature = "bundled")]
+fn run_sync_branch_program(
+    harness: &mut Harness<Headless>,
+    workspace: Ref<Tree>,
+    owned: aethereal_bloomery_views::OwnedBranch,
+    from: SyncFrom,
+    resolutions: Vec<aethereal_bloomery_tree::ConflictResolution>,
+) -> Result<Result<SyncBranchOutput, Str>, Unheard> {
+    use aethereal_bloomery_effects::tools::{CallToolRequest, ToolOutcome};
+    use aethereal_bloomery_journal::{ArtifactRead, ReadArtifact};
+    use aethereal_bloomery_program::{EffectResult, ResumeInput, Run, Step};
+    use aethereal_data::{Kind as _, KindId, from_bytes};
+    use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Tools};
+
+    let mut owned_batch = Batch::new();
+    let owned_ref = owned_batch.stage(&owned).expect("stage owned_branch");
+    let owned_bytes = owned_batch
+        .artifacts()
+        .iter()
+        .find(|a| a.reference().digest() == owned_ref.digest())
+        .expect("owned artifact")
+        .payload()
+        .to_vec();
+
+    let input = SyncBranchInput { tree: workspace, owned_branch: owned_ref, from, resolutions };
+    let input_bytes = to_bytes(&input).expect("encode SyncBranchInput");
+    let mut input_batch = Batch::new();
+    let input_ref = input_batch.stage(&input).expect("stage input");
+
+    let mut run = Run::new();
+    let mut step = run.start::<SyncBranchProgram>(input_ref.erase(), &input_bytes);
+    loop {
+        match step {
+            Step::Read(refs) => {
+                let mut found = Vec::with_capacity(refs.len());
+                for r in refs {
+                    if r.digest() == owned_ref.digest() {
+                        found.push(Some(owned_bytes.clone()));
+                    } else {
+                        let journal = harness.root::<Journal>();
+                        let asked = harness.ask(journal, &ReadArtifact { digest: r.digest() })?;
+                        match harness.answer(asked)? {
+                            Answered::Yes(ArtifactRead::Found { payload, .. }) => {
+                                found.push(Some(harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default()));
+                            }
+                            _ => found.push(None),
+                        }
+                    }
+                }
+                step = run.resume(ResumeInput::Artifacts(found));
+            }
+            Step::Effect(request) => {
+                let req: CallToolRequest =
+                    from_bytes(&request.payload, &mut Budget::new(1 << 20)).expect("CallToolRequest");
+                let tools = harness.root::<Tools>();
+                let listed = harness.ask(tools, &ListTools)?;
+                let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed)? else {
+                    panic!("the tools list");
+                };
+                let input_bytes = harness.put(req.input)?;
+                let asked = harness
+                    .ask(tools, &CallTool { tool: req.tool, revision, input: input_bytes, caller: Caller::Owner })?;
+                let outcome = match harness.answer(asked)? {
+                    Answered::Yes(Called::Output(bytes)) => {
+                        let out = harness.read(&bytes).map(<[u8]>::to_vec).unwrap_or_default();
+                        ToolOutcome::Output(out)
+                    }
+                    Answered::Yes(Called::Refused(why)) => ToolOutcome::Refused(why),
+                    other => panic!("unexpected SourceTools reply: {other:?}"),
+                };
+                let payload = to_bytes(&outcome).expect("encode ToolOutcome");
+                step = run.resume(ResumeInput::EffectReply(EffectResult {
+                    kind_key: ToolOutcome::KEY,
+                    kind_id: KindId::of::<ToolOutcome>(),
+                    payload,
+                }));
+            }
+            Step::Done { result, batch } => {
+                let bytes = batch
+                    .artifacts()
+                    .iter()
+                    .find(|artifact| artifact.reference().digest() == result.digest())
+                    .expect("result artifact staged in batch")
+                    .payload();
+                let decoded =
+                    from_bytes::<SyncBranchOutput>(bytes, &mut Budget::new(1 << 20)).expect("decode SyncBranchOutput");
+                return Ok(Ok(decoded));
+            }
+            Step::Fault(fault) => return Ok(Err(fault)),
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "bundled")]
+fn merge_branch_and_sync_branch_handle_fast_forward_dirty_workspace_conflicts_and_resolutions() -> Result<(), Unheard> {
+    // Catches `SourceTools::merge_branch` failing to stage WriteText blobs before trees, failing to report structured
+    // conflicts without mutating the branch, accepting invalid resolution paths, or `SyncBranchProgram` losing
+    // uncommitted workspace edits or failing to rebind `tree` to the merged tree.
+    use aethereal_bloomery_journal::{ArtifactRead, ReadArtifact};
+    use aethereal_bloomery_tree::{ConflictAction, ConflictResolution, Node, TreePath};
+    use aethereal_bloomery_views::OwnedBranch;
+
+    let dir = Dir::new("sync_branch_conflicts");
+    let mut harness = engine(&dir, SabiSeedSettings::default())?;
+    let Source { main: genesis, .. } = deploy_and_stage_app(&mut harness)?;
+    let (base_commit, _) =
+        advance(&mut harness, MAIN_SOURCE, &[("a.rs", b"a base"), ("b.rs", b"b base"), ("c.rs", b"c base")], genesis)?;
+
+    // Create agent branch at base_commit.
+    let agent_branch = branch("desk-agent-7");
+    let created = call(
+        &mut harness,
+        &CreateBranch { name: text!("desk-agent-7"), from: text!("engine/main"), owned_branch: None },
+    )?;
+    assert_eq!(created.expect("created").commit, base_commit);
+    let owned = OwnedBranch::new(agent_branch.symbol(), MAIN_SOURCE.symbol());
+
+    // 1. Advance engine/main and fast-forward via sync_branch.
+    let (main_v2, main_v2_tree) = advance(
+        &mut harness,
+        MAIN_SOURCE,
+        &[("a.rs", b"a main v2"), ("b.rs", b"b base"), ("c.rs", b"c base")],
+        base_commit,
+    )?;
+    let base_tree = read_commit(&mut harness, base_commit)?.tree;
+    let ff = run_sync_branch_program(&mut harness, base_tree, owned, SyncFrom::EngineMain, Vec::new())?
+        .expect("fast-forward succeeds");
+    assert_eq!(ff.status, SyncBranchStatus::FastForward);
+    assert_eq!(ff.commit, main_v2);
+    assert_eq!(ff.tree, main_v2_tree, "sync_branch returns fast-forwarded tree for workspace rebinding");
+    assert!(!ff.workspace_committed);
+    assert!(ff.conflicts.is_empty());
+
+    // 2. Dirty workspace edits on agent branch + non-conflicting edit on engine/main -> commits workspace first,
+    //    then cleanly 3-way merges into a 2-parent merge commit.
+    let (main_v3, _) = advance(
+        &mut harness,
+        MAIN_SOURCE,
+        &[("a.rs", b"a main v2"), ("b.rs", b"b main v3"), ("c.rs", b"c base")],
+        main_v2,
+    )?;
+    let mut dirty_batch = Batch::new();
+    let dirty_tree =
+        stage_app(&mut dirty_batch, &[("a.rs", b"a main v2"), ("b.rs", b"b base"), ("c.rs", b"c agent dirty")])?;
+    dirty_batch.event(&scratch().move_to(dirty_tree).into_event(), Cause::Seed).expect("stage dirty");
+    commit(&mut harness, &dirty_batch)?;
+
+    let clean_merge = run_sync_branch_program(&mut harness, dirty_tree, owned, SyncFrom::EngineMain, Vec::new())?
+        .expect("dirty workspace commits and merges cleanly");
+    assert_eq!(clean_merge.status, SyncBranchStatus::Merged);
+    assert!(clean_merge.workspace_committed, "dirty workspace must be committed before merging");
+    assert!(clean_merge.conflicts.is_empty());
+    let merged_commit = read_commit(&mut harness, clean_merge.commit)?;
+    assert_eq!(merged_commit.parents.len(), 2, "3-way merge produces a 2-parent commit");
+    assert_eq!(merged_commit.parents[1], main_v3);
+    let mut expected_clean = Batch::new();
+    let expected_clean_tree =
+        stage_app(&mut expected_clean, &[("a.rs", b"a main v2"), ("b.rs", b"b main v3"), ("c.rs", b"c agent dirty")])?;
+    assert_eq!(clean_merge.tree, expected_clean_tree);
+
+    // 3. Create conflicting changes on both engine/main and desk-agent-7 across a.rs, b.rs, and c.rs.
+    let (main_v4, _) = advance(
+        &mut harness,
+        MAIN_SOURCE,
+        &[("a.rs", b"a main v4"), ("b.rs", b"b main v4"), ("c.rs", b"c main v4")],
+        main_v3,
+    )?;
+    let (agent_conflict_commit, agent_conflict_tree) = advance(
+        &mut harness,
+        agent_branch,
+        &[("a.rs", b"a agent v4"), ("b.rs", b"b agent v4"), ("c.rs", b"c agent v4")],
+        clean_merge.commit,
+    )?;
+
+    // First sync with empty resolutions reports all 3 conflicts structurally without mutating the branch.
+    let conflicted =
+        run_sync_branch_program(&mut harness, agent_conflict_tree, owned, SyncFrom::EngineMain, Vec::new())?
+            .expect("conflict returns structured SyncBranchOutput");
+    assert_eq!(conflicted.status, SyncBranchStatus::Conflicted);
+    assert_eq!(conflicted.commit, agent_conflict_commit, "conflicted sync must not move the branch");
+    assert_eq!(conflicted.tree, agent_conflict_tree, "conflicted sync keeps workspace tree unchanged");
+    assert!(!conflicted.workspace_committed);
+    assert!(conflicted.guidance.contains("read_history"));
+    assert_eq!(
+        conflicted.conflicts,
+        vec![
+            MergeConflictInfo {
+                path: TreePath::parse("app/src/a.rs").expect("path"),
+                kind: MergeConflictKind::BothModified,
+            },
+            MergeConflictInfo {
+                path: TreePath::parse("app/src/b.rs").expect("path"),
+                kind: MergeConflictKind::BothModified,
+            },
+            MergeConflictInfo {
+                path: TreePath::parse("app/src/c.rs").expect("path"),
+                kind: MergeConflictKind::BothModified,
+            },
+        ]
+    );
+
+    // Invalid resolution path is refused cleanly without mutating the branch.
+    let bad_res = run_sync_branch_program(
+        &mut harness,
+        agent_conflict_tree,
+        owned,
+        SyncFrom::EngineMain,
+        vec![ConflictResolution {
+            path: TreePath::parse("app/Cargo.toml").expect("path"),
+            action: ConflictAction::KeepOurs,
+        }],
+    )?;
+    assert!(bad_res.as_ref().is_err_and(|why| why.contains("did not conflict")), "{bad_res:?}");
+
+    // 4. Resolve all 3 conflicts with KeepOurs, TakeTheirs, and WriteText -> lands 2-parent merge commit and stages
+    //    the resolved WriteText blob into the Journal!
+    let resolved = run_sync_branch_program(
+        &mut harness,
+        agent_conflict_tree,
+        owned,
+        SyncFrom::EngineMain,
+        vec![
+            ConflictResolution {
+                path: TreePath::parse("app/src/a.rs").expect("path"),
+                action: ConflictAction::KeepOurs,
+            },
+            ConflictResolution {
+                path: TreePath::parse("app/src/b.rs").expect("path"),
+                action: ConflictAction::TakeTheirs,
+            },
+            ConflictResolution {
+                path: TreePath::parse("app/src/c.rs").expect("path"),
+                action: ConflictAction::WriteText { content: Str::from_static("c manually merged") },
+            },
+        ],
+    )?
+    .expect("resolved sync lands cleanly");
+    assert_eq!(resolved.status, SyncBranchStatus::Merged);
+    assert!(resolved.conflicts.is_empty());
+    let resolved_commit = read_commit(&mut harness, resolved.commit)?;
+    assert_eq!(resolved_commit.parents, vec![agent_conflict_commit, main_v4]);
+
+    // Verify every file in the merged tree, including the freshly staged WriteText blob, is readable from the Journal.
+    let mut expected_resolved = Batch::new();
+    let expected_resolved_tree = stage_app(
+        &mut expected_resolved,
+        &[("a.rs", b"a agent v4"), ("b.rs", b"b main v4"), ("c.rs", b"c manually merged")],
+    )?;
+    assert_eq!(resolved.tree, expected_resolved_tree);
+
+    let root_tree = {
+        let journal = harness.root::<Journal>();
+        let asked = harness.ask(journal, &ReadArtifact { digest: resolved.tree.digest() })?;
+        let Answered::Yes(ArtifactRead::Found { payload, .. }) = harness.answer(asked)? else {
+            panic!("resolved tree readable from journal");
+        };
+        let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
+        from_bytes::<Tree>(&bytes, &mut Budget::new(1 << 20)).expect("decode root tree")
+    };
+    let Some(Node::Directory(app_dir_ref)) = root_tree.get("app") else {
+        panic!("app dir present");
+    };
+    let app_tree = {
+        let journal = harness.root::<Journal>();
+        let asked = harness.ask(journal, &ReadArtifact { digest: app_dir_ref.digest() })?;
+        let Answered::Yes(ArtifactRead::Found { payload, .. }) = harness.answer(asked)? else {
+            panic!("app dir readable");
+        };
+        let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
+        from_bytes::<Tree>(&bytes, &mut Budget::new(1 << 20)).expect("decode app tree")
+    };
+    let Some(Node::Directory(src_dir_ref)) = app_tree.get("src") else {
+        panic!("src dir present");
+    };
+    let src_tree = {
+        let journal = harness.root::<Journal>();
+        let asked = harness.ask(journal, &ReadArtifact { digest: src_dir_ref.digest() })?;
+        let Answered::Yes(ArtifactRead::Found { payload, .. }) = harness.answer(asked)? else {
+            panic!("src dir readable");
+        };
+        let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
+        from_bytes::<Tree>(&bytes, &mut Budget::new(1 << 20)).expect("decode src tree")
+    };
+    let Some(Node::File(c_blob_ref)) = src_tree.get("c.rs") else {
+        panic!("c.rs file present");
+    };
+    let journal = harness.root::<Journal>();
+    let c_asked = harness.ask(journal, &ReadArtifact { digest: c_blob_ref.digest() })?;
+    let Answered::Yes(ArtifactRead::Found { payload, .. }) = harness.answer(c_asked)? else {
+        panic!("c.rs WriteText blob must be staged in journal");
+    };
+    let c_bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
+    let c_blob = from_bytes::<Blob>(&c_bytes, &mut Budget::new(1 << 20)).expect("decode blob");
+    assert_eq!(c_blob.0, b"c manually merged");
+
+    // 5. Direct MergeBranch with owned_branch enforces ownership: refuses merging into engine/main.
+    let forbidden = call(
+        &mut harness,
+        &MergeBranch {
+            from: text!("branch/desk-agent-7"),
+            into: text!("engine/main"),
+            owned_branch: Some(owned),
+            resolutions: Vec::new(),
+            conflict_policy: MergeConflictPolicy::Report,
+        },
+    )?;
+    assert!(forbidden.is_err(), "agent owned_branch must never merge into engine/main");
 
     Ok(())
 }

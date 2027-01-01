@@ -1,6 +1,6 @@
 use super::*;
 use crate::samples::{Sample, directory, file, path};
-use crate::{MemoryError, MemoryStore, lookup, remove, write};
+use crate::{BlobRead, MemoryError, MemoryStore, lookup, remove, write};
 use alloc::vec;
 
 /// A store that holds everything `inner` does but `hidden`, which it fails to read.
@@ -341,4 +341,162 @@ fn non_conflicting_branch_link_updates_merge_cleanly_and_diverging_ones_conflict
             },
         }]))
     );
+}
+
+impl BlobRead for Recording {
+    type Error = MemoryError;
+
+    fn read_blob(&self, blob: Ref<Blob>) -> Result<Blob, MemoryError> {
+        self.inner.read_blob(blob)
+    }
+}
+
+impl BlobWrite for Recording {
+    fn write_blob(&mut self, blob: &Blob) -> Result<Ref<Blob>, MemoryError> {
+        self.written += 1;
+        self.inner.write_blob(blob)
+    }
+}
+
+#[test]
+fn conflict_resolutions_apply_keep_ours_take_theirs_delete_and_write_text() {
+    // Catches resolution actions that drop non-conflicting changes, fail to stage WriteText blobs, lose executable
+    // mode on WriteText, or mis-handle delete/remove-side conflicts.
+    use aethereal_data::Str;
+
+    let mut store = MemoryStore::new();
+    let base_script = store.write_blob(&Blob(b"#!/bin/sh\necho base\n".to_vec())).expect("blob");
+    let ours_script = store.write_blob(&Blob(b"#!/bin/sh\necho ours\n".to_vec())).expect("blob");
+    let theirs_script = store.write_blob(&Blob(b"#!/bin/sh\necho theirs\n".to_vec())).expect("blob");
+
+    let empty = directory(&mut store, []);
+    let base = written(&mut store, empty, "keep.rs", file(b"base keep"));
+    let base = written(&mut store, base, "theirs.rs", file(b"base theirs"));
+    let base = written(&mut store, base, "drop/gone.rs", file(b"base drop"));
+    let base = written(&mut store, base, "run.sh", Node::Executable(base_script));
+    let base = written(&mut store, base, "clean_ours.rs", file(b"base co"));
+    let base = written(&mut store, base, "clean_theirs.rs", file(b"base ct"));
+    let base = written(&mut store, base, "removed_ours.rs", file(b"base ro"));
+    let base = written(&mut store, base, "removed_theirs.rs", file(b"base rt"));
+
+    let ours = written(&mut store, base, "keep.rs", file(b"ours keep"));
+    let ours = written(&mut store, ours, "theirs.rs", file(b"ours theirs"));
+    let ours = written(&mut store, ours, "drop/gone.rs", file(b"ours drop"));
+    let ours = written(&mut store, ours, "run.sh", Node::Executable(ours_script));
+    let ours = written(&mut store, ours, "clean_ours.rs", file(b"edited ours"));
+    let ours = removed(&mut store, ours, "removed_ours.rs");
+    let ours = written(&mut store, ours, "removed_theirs.rs", file(b"ours kept rt"));
+
+    let theirs = written(&mut store, base, "keep.rs", file(b"theirs keep"));
+    let theirs = written(&mut store, theirs, "theirs.rs", file(b"theirs theirs"));
+    let theirs = written(&mut store, theirs, "drop/gone.rs", file(b"theirs drop"));
+    let theirs = written(&mut store, theirs, "run.sh", Node::Executable(theirs_script));
+    let theirs = written(&mut store, theirs, "clean_theirs.rs", file(b"edited theirs"));
+    let theirs = written(&mut store, theirs, "removed_ours.rs", file(b"theirs modified ro"));
+    let theirs = removed(&mut store, theirs, "removed_theirs.rs");
+
+    let resolutions = vec![
+        ConflictResolution { path: path("keep.rs"), action: ConflictAction::KeepOurs },
+        ConflictResolution { path: path("theirs.rs"), action: ConflictAction::TakeTheirs },
+        ConflictResolution { path: path("drop/gone.rs"), action: ConflictAction::Delete },
+        ConflictResolution {
+            path: path("run.sh"),
+            action: ConflictAction::WriteText { content: Str::from_static("#!/bin/sh\necho merged\n") },
+        },
+        ConflictResolution { path: path("removed_ours.rs"), action: ConflictAction::KeepOurs },
+        ConflictResolution { path: path("removed_theirs.rs"), action: ConflictAction::TakeTheirs },
+    ];
+
+    let merged_root = match merge_trees_with_resolutions(&mut store, Some(base), ours, theirs, &resolutions) {
+        Ok(TreeMerge::Merged(root)) => root,
+        other => panic!("all conflicts resolved: {other:?}"),
+    };
+
+    assert_eq!(lookup(&store, merged_root, &path("keep.rs")), Ok(Some(file(b"ours keep"))));
+    assert_eq!(lookup(&store, merged_root, &path("theirs.rs")), Ok(Some(file(b"theirs theirs"))));
+    assert_eq!(lookup(&store, merged_root, &path("drop/gone.rs")), Ok(None));
+    assert_eq!(lookup(&store, merged_root, &path("drop")), Ok(None), "empty directory pruned after Delete");
+    assert_eq!(lookup(&store, merged_root, &path("clean_ours.rs")), Ok(Some(file(b"edited ours"))));
+    assert_eq!(lookup(&store, merged_root, &path("clean_theirs.rs")), Ok(Some(file(b"edited theirs"))));
+    assert_eq!(lookup(&store, merged_root, &path("removed_ours.rs")), Ok(None), "KeepOurs honours removal");
+    assert_eq!(lookup(&store, merged_root, &path("removed_theirs.rs")), Ok(None), "TakeTheirs honours removal");
+
+    let Some(Node::Executable(merged_script)) = lookup(&store, merged_root, &path("run.sh")).expect("lookup") else {
+        panic!("WriteText must preserve Executable mode");
+    };
+    assert_eq!(store.read_blob(merged_script).expect("blob").0, b"#!/bin/sh\necho merged\n");
+}
+
+#[test]
+fn partial_or_invalid_conflict_resolutions_write_nothing_and_report_precisely() {
+    // Catches a resolver that writes partial trees/blobs when conflicts remain, accepts a resolution targeting a
+    // non-conflicting or duplicate path, or ignores resolutions on a trivial merge.
+    use aethereal_data::Str;
+
+    let mut sample = Sample::new();
+    let ours = written(&mut sample.store, sample.root, "src/lib.rs", file(b"lib, ours"));
+    let ours = written(&mut sample.store, ours, "README.md", file(b"readme, ours"));
+    let theirs = written(&mut sample.store, sample.root, "src/lib.rs", file(b"lib, theirs"));
+    let theirs = written(&mut sample.store, theirs, "README.md", file(b"readme, theirs"));
+
+    // Partial resolution: README.md resolved via WriteText, src/lib.rs still unresolved -> returns only src/lib.rs
+    // and writes zero trees or blobs.
+    let mut recording = Recording { inner: sample.store.clone(), written: 0 };
+    let partial = merge_trees_with_resolutions(
+        &mut recording,
+        Some(sample.root),
+        ours,
+        theirs,
+        &[ConflictResolution {
+            path: path("README.md"),
+            action: ConflictAction::WriteText { content: Str::from_static("merged readme") },
+        }],
+    );
+    match partial {
+        Ok(TreeMerge::Conflicted(remaining)) => {
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(remaining[0].path, path("src/lib.rs"));
+        }
+        other => panic!("expected one remaining conflict: {other:?}"),
+    }
+    assert_eq!(recording.written, 0, "partial resolution must write no trees or blobs");
+
+    // Non-conflicting path is refused without writing anything.
+    let mut recording = Recording { inner: sample.store.clone(), written: 0 };
+    let invalid = merge_trees_with_resolutions(
+        &mut recording,
+        Some(sample.root),
+        ours,
+        theirs,
+        &[ConflictResolution { path: path("src/text/name.rs"), action: ConflictAction::KeepOurs }],
+    );
+    assert_eq!(invalid, Err(MergeResolutionError::NotConflicted { path: path("src/text/name.rs") }));
+    assert_eq!(recording.written, 0);
+
+    // Duplicate resolution path is refused.
+    let mut recording = Recording { inner: sample.store.clone(), written: 0 };
+    let duplicate = merge_trees_with_resolutions(
+        &mut recording,
+        Some(sample.root),
+        ours,
+        theirs,
+        &[
+            ConflictResolution { path: path("README.md"), action: ConflictAction::KeepOurs },
+            ConflictResolution { path: path("README.md"), action: ConflictAction::TakeTheirs },
+        ],
+    );
+    assert_eq!(duplicate, Err(MergeResolutionError::DuplicateResolution { path: path("README.md") }));
+    assert_eq!(recording.written, 0);
+
+    // Non-empty resolution on a trivial merge (ours == base) is also refused as NotConflicted.
+    let mut recording = Recording { inner: sample.store.clone(), written: 0 };
+    let trivial = merge_trees_with_resolutions(
+        &mut recording,
+        Some(sample.root),
+        sample.root,
+        theirs,
+        &[ConflictResolution { path: path("README.md"), action: ConflictAction::KeepOurs }],
+    );
+    assert_eq!(trivial, Err(MergeResolutionError::NotConflicted { path: path("README.md") }));
+    assert_eq!(recording.written, 0);
 }

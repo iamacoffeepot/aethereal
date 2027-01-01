@@ -63,7 +63,10 @@ pub use error::TreeError;
 pub use history::{commit_range, commits_past, is_ancestor, merge_base};
 pub use landing::{LandedBlob, LandedHistory, Landing, LandingError, land, land_tree_and_commits};
 pub use link::{BranchLink, LinkTarget, LinksFollowed};
-pub use merge::{ConflictKind, MergeConflict, MergeStep, TreeMerge, merge_trees};
+pub use merge::{
+    ConflictAction, ConflictKind, ConflictResolution, MergeConflict, MergeResolutionError, MergeStep, TreeMerge,
+    merge_trees, merge_trees_with_resolutions,
+};
 pub use navigate::{find_enclosing_link, list, list_links, lookup, lookup_raw, resolve_link_target};
 pub use node::Node;
 pub use store::{BlobRead, BlobWrite, CommitRead, CommitWrite, MemoryError, MemoryStore, TreeRead, TreeWrite};

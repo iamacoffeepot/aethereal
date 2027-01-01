@@ -324,6 +324,7 @@ Core tools take these arguments, when the session offers them. Call them directl
 - `search_tree`: `{"query":"fn main","path":"crates","glob":"*.rs"}`
 - `read_file`: `{"path":"src/lib.rs","mode":{"Text":{"start_line":1,"end_line":120}}}`
 - `edit_file`: `{"path":"src/lib.rs","edit":{"Replace":{"old":"a","new":"b","replace_all":false}}}`
+- `sync_branch`: `{"from":"EngineMain","resolutions":[]}`
 - `build`: `{"branch":"Owned","crate_dir":"AutoDetect","edits":[{"path":"src/lib.rs","edit":{"Write":{"content":"..."}}}],"timeout":"Default"}`
 - `test_screen`: `{"target":{"Build":{"build":1370,"kind":"bloomery.pong"}},"steps":[{"Inspect":{}},{"Capture":{}}]}`
 - `read_diagnostics`: `{"query":{"RecentEvents":{"level":"Warn","most":20}}}`

@@ -8,7 +8,7 @@ use aethereal_bloomery_llm::{FieldName, SlotDecl, SlotName, ToolName, ToolOffer}
 use aethereal_bloomery_program::{Program, ProgramManifest, ProgramRef};
 use aethereal_bloomery_programs::{
     BuildProgram, ReadDiagnosticsProgram, ReadHistoryProgram, ScreenTestTarget, SearchTreeProgram,
-    SteeredEditFileProgram, TestScreenInput, TestScreenProgram,
+    SteeredEditFileProgram, SyncBranchProgram, TestScreenInput, TestScreenProgram,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_tree::programs::{ListTree, ReadFile};
@@ -87,12 +87,13 @@ impl CoreTool {
 }
 
 /// Every core tool the agent profile writes the arguments of.
-fn core_tools() -> [CoreTool; 8] {
+fn core_tools() -> [CoreTool; 9] {
     [
         CoreTool::of::<ListTree>("list_tree"),
         CoreTool::of::<SearchTreeProgram>("search_tree"),
         CoreTool::of::<ReadFile>("read_file"),
         CoreTool::of::<SteeredEditFileProgram>("edit_file"),
+        CoreTool::of::<SyncBranchProgram>("sync_branch"),
         CoreTool::of::<BuildProgram>("build"),
         CoreTool::of::<TestScreenProgram>("test_screen"),
         CoreTool::of::<ReadDiagnosticsProgram>("read_diagnostics"),

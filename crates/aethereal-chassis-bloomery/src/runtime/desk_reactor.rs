@@ -156,6 +156,7 @@ fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
         "read_file",
         "edit_file",
         "diff_trees",
+        "sync_branch",
         "build",
         "inspect_screen",
         "test_screen",
@@ -167,7 +168,7 @@ fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
         "manage_git_links",
     ];
     let offered_names: Vec<&str> = opened.tools.iter().map(|t| t.tool_name.as_str()).collect();
-    assert_eq!(offered_names, expected_main, "Main session must expose the exact 14 verb-first tools");
+    assert_eq!(offered_names, expected_main, "Main session must expose the exact 15 verb-first tools");
 
     let workspace = SlotName::parse(WORKSPACE_SLOT).unwrap_or_else(|error| panic!("a slot: {error:?}"));
     for (name, program) in [
@@ -185,6 +186,7 @@ fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
 
     for (name, program) in [
         ("search_tree", SearchTreeProgram::NAME),
+        ("sync_branch", aethereal_bloomery_programs::SyncBranchProgram::NAME),
         ("build", aethereal_bloomery_programs::BuildProgram::NAME),
         ("manage_git_links", ManageGitLinksProgram::NAME),
         ("describe_sabi_base", DescribeSabiBaseProgram::NAME),
@@ -194,10 +196,13 @@ fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
         let tree_slot = bound.input_bindings.iter().find(|(field, _)| field.as_str() == "tree").map(|(_, slot)| slot);
         assert_eq!(tree_slot, Some(&workspace), "{name} reads the workspace");
     }
+    assert!(offer(opened, "sync_branch").output_binding.is_some(), "sync_branch writes tree back to workspace");
     assert!(offer(opened, "build").output_binding.is_some(), "build writes new_tree back to workspace");
     assert!(!opened.tools.iter().any(|t| t.tool_name.as_str() == "submit_patch"), "submit_patch must be retired");
 
     let branch = desk_branch(&id).unwrap_or_else(|error| panic!("a branch: {error}"));
+    let syncing = offer(opened, "sync_branch").description.clone().unwrap_or_default();
+    assert!(syncing.contains(branch.symbol().as_str()), "sync_branch names the session branch: {syncing}");
     let building = offer(opened, "build").description.clone().unwrap_or_default();
     assert!(building.contains(branch.symbol().as_str()), "build names the session branch: {building}");
     let git_links = offer(opened, "manage_git_links").description.clone().unwrap_or_default();
@@ -819,6 +824,7 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         "read_",
         "edit_",
         "diff_",
+        "sync_",
         "build",
         "submit_",
         "inspect_",
@@ -835,6 +841,7 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         "read_file",
         "edit_file",
         "diff_trees",
+        "sync_branch",
         "build",
         "inspect_screen",
         "test_screen",
@@ -842,8 +849,8 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         "read_history",
         "describe_sabi_base",
     ];
-    assert_eq!(names.len(), 11, "isolated agent sessions must receive exactly 11 tools");
-    assert_eq!(names, expected_core, "isolated project agents must receive the 11-tool verb-first core");
+    assert_eq!(names.len(), 12, "isolated agent sessions must receive exactly 12 tools");
+    assert_eq!(names, expected_core, "isolated project agents must receive the 12-tool verb-first core");
     for name in &names {
         assert!(verb_prefixes.iter().any(|p| name.starts_with(p)), "tool `{name}` must start with a verb");
     }
@@ -856,6 +863,7 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
             && opened.system.contains("read_diagnostics")
             && opened.system.contains("read_history")
     );
+    assert!(offer(&opened, "sync_branch").output_binding.is_some());
     assert!(offer(&opened, "build").output_binding.is_some());
     assert!(!opened.tools.iter().any(|t| t.tool_name.as_str() == "submit_patch"));
 
@@ -881,6 +889,7 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         "read_file",
         "edit_file",
         "diff_trees",
+        "sync_branch",
         "build",
         "inspect_screen",
         "test_screen",
@@ -891,8 +900,8 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         "manage_agents",
         "manage_git_links",
     ];
-    assert_eq!(main_names.len(), 14, "Main sessions must receive exactly 14 tools");
-    assert_eq!(main_names, expected_main, "Main session must expose the exact 11+3 verb-first toolset");
+    assert_eq!(main_names.len(), 15, "Main sessions must receive exactly 15 tools");
+    assert_eq!(main_names, expected_main, "Main session must expose the exact 12+3 verb-first toolset");
     for name in &main_names {
         assert!(verb_prefixes.iter().any(|p| name.starts_with(p)), "tool `{name}` must start with a verb");
     }
@@ -2743,4 +2752,203 @@ fn session_opened_system_prompt_lists_exact_offered_tools_without_duplicates() {
             "{label} Core tools line must sit inside the shared static prefix before [Self: ...]"
         );
     }
+}
+
+#[test]
+fn sync_branch_program_binds_workspace_and_owned_branch_and_handles_sync_lifecycle() {
+    // Catches `SyncBranchProgram` failing to commit dirty workspace edits first, mutating `engine/main`, losing
+    // structured conflict metadata, or failing to return the merged tree for `workspace` slot rebinding.
+    use aethereal_bloomery_effects::tools::{CallToolRequest, ToolOutcome};
+    use aethereal_bloomery_journal::Symbol;
+    use aethereal_bloomery_program::{EffectResult, ResumeInput, Run, Step};
+    use aethereal_bloomery_programs::{
+        BranchMerged, CommitWorkspace, MergeBranch, MergeConflictInfo, MergeConflictKind, MergeConflictPolicy,
+        MergeHow, SyncBranchInput, SyncBranchOutput, SyncBranchProgram, SyncBranchStatus, SyncFrom, WorkspaceCommitted,
+    };
+    use aethereal_bloomery_tree::{ConflictAction, ConflictResolution, TreePath};
+    use aethereal_bloomery_views::{BranchHead, MAIN_SOURCE, OwnedBranch};
+    use aethereal_data::{Kind as _, KindId};
+    use std::cell::RefCell;
+
+    let agent_branch = Symbol::new("branch/desk-agent-15");
+    let owned = OwnedBranch::new(agent_branch, MAIN_SOURCE.symbol());
+    let owned_ref = staged(&owned);
+    let main_owned_ref = staged(&OwnedBranch::new(MAIN_SOURCE.symbol(), MAIN_SOURCE.symbol()));
+
+    let tree_base = tree("base");
+    let tree_dirty = tree("dirty");
+    let tree_main_v2 = tree("main-v2");
+    let tree_merged = tree("merged");
+    let commit_agent = staged(&Commit { tree: tree_dirty, parents: Vec::new(), message: text!("a"), author: None });
+    let commit_main = staged(&Commit { tree: tree_main_v2, parents: Vec::new(), message: text!("m"), author: None });
+    let commit_merged = staged(&Commit {
+        tree: tree_merged,
+        parents: vec![commit_agent, commit_main],
+        message: text!("merge"),
+        author: None,
+    });
+
+    let mut artifacts = BTreeMap::new();
+    artifacts.insert(owned_ref.digest(), to_bytes(&owned).expect("owned bytes"));
+    artifacts.insert(
+        main_owned_ref.digest(),
+        to_bytes(&OwnedBranch::new(MAIN_SOURCE.symbol(), MAIN_SOURCE.symbol())).expect("main owned bytes"),
+    );
+
+    // 1. Refuses non-writable engine/main owned_branch before calling any host tool.
+    {
+        let bad_input = SyncBranchInput {
+            tree: tree_base,
+            owned_branch: main_owned_ref,
+            from: SyncFrom::EngineMain,
+            resolutions: Vec::new(),
+        };
+        let bytes = to_bytes(&bad_input).expect("encode");
+        let mut run = Run::new();
+        let mut step = run.start::<SyncBranchProgram>(staged(&bad_input).erase(), &bytes);
+        let Step::Read(refs) = step else {
+            panic!("reads owned_branch: {step:?}")
+        };
+        let found = refs.into_iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
+        step = run.resume(ResumeInput::Artifacts(found));
+        let Step::Fault(fault) = step else {
+            panic!("must refuse engine/main: {step:?}")
+        };
+        assert!(fault.contains("engine/main"), "{fault}");
+    }
+
+    let drive = |workspace: Ref<Tree>,
+                 resolutions: Vec<ConflictResolution>,
+                 commit_changed: bool,
+                 merge_reply: BranchMerged|
+     -> (SyncBranchOutput, Vec<String>) {
+        let called = RefCell::new(Vec::new());
+        let input = SyncBranchInput {
+            tree: workspace,
+            owned_branch: owned_ref,
+            from: SyncFrom::EngineMain,
+            resolutions: resolutions.clone(),
+        };
+        let input_bytes = to_bytes(&input).expect("encode input");
+        let mut run = Run::new();
+        let mut step = run.start::<SyncBranchProgram>(staged(&input).erase(), &input_bytes);
+        loop {
+            match step {
+                Step::Read(refs) => {
+                    let found = refs.into_iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
+                    step = run.resume(ResumeInput::Artifacts(found));
+                }
+                Step::Effect(request) => {
+                    let req: CallToolRequest =
+                        from_bytes(&request.payload, &mut Budget::new(1 << 20)).expect("CallToolRequest");
+                    called.borrow_mut().push(req.tool.as_str().to_string());
+                    let outcome = match req.tool.as_str() {
+                        "commit_workspace" => {
+                            let cw: CommitWorkspace =
+                                from_bytes(&req.input, &mut Budget::new(1 << 20)).expect("CommitWorkspace");
+                            assert_eq!(cw.branch.as_str(), agent_branch.as_str());
+                            assert_eq!(cw.tree, workspace);
+                            assert_eq!(cw.owned_branch, Some(owned));
+                            ToolOutcome::Output(
+                                to_bytes(&WorkspaceCommitted {
+                                    head: agent_branch,
+                                    commit: commit_agent,
+                                    tree: workspace,
+                                    changed: commit_changed,
+                                })
+                                .expect("encode"),
+                            )
+                        }
+                        "merge_branch" => {
+                            let mb: MergeBranch =
+                                from_bytes(&req.input, &mut Budget::new(1 << 20)).expect("MergeBranch");
+                            assert_eq!(mb.from.as_str(), "engine/main");
+                            assert_eq!(mb.into.as_str(), agent_branch.as_str());
+                            assert_eq!(mb.owned_branch, Some(owned));
+                            assert_eq!(mb.resolutions, resolutions);
+                            assert_eq!(mb.conflict_policy, MergeConflictPolicy::Report);
+                            ToolOutcome::Output(to_bytes(&merge_reply).expect("encode"))
+                        }
+                        other => panic!("unexpected tool called: {other}"),
+                    };
+                    let payload = to_bytes(&outcome).expect("encode ToolOutcome");
+                    step = run.resume(ResumeInput::EffectReply(EffectResult {
+                        kind_key: ToolOutcome::KEY,
+                        kind_id: KindId::of::<ToolOutcome>(),
+                        payload,
+                    }));
+                }
+                Step::Done { result, batch } => {
+                    let bytes = batch
+                        .artifacts()
+                        .iter()
+                        .find(|a| a.reference().digest() == result.digest())
+                        .expect("result staged")
+                        .payload();
+                    let out = from_bytes::<SyncBranchOutput>(bytes, &mut Budget::new(1 << 20))
+                        .expect("decode SyncBranchOutput");
+                    return (out, called.into_inner());
+                }
+                Step::Fault(fault) => panic!("unexpected fault: {fault}"),
+            }
+        }
+    };
+
+    // 2. Fast-forward returns updated engine/main tree so output_binding rebinds workspace.
+    let (ff, calls) = drive(
+        tree_base,
+        Vec::new(),
+        false,
+        BranchMerged {
+            into: BranchHead { head: agent_branch, commit: commit_main, tree: tree_main_v2 },
+            how: MergeHow::FastForward,
+            from: commit_main,
+            conflicts: Vec::new(),
+        },
+    );
+    assert_eq!(calls, vec!["commit_workspace", "merge_branch"]);
+    assert_eq!(ff.status, SyncBranchStatus::FastForward);
+    assert_eq!(ff.tree, tree_main_v2);
+    assert!(!ff.workspace_committed);
+
+    // 3. Conflicted merge keeps workspace tree unchanged and surfaces structured conflicts + guidance.
+    let conflict =
+        MergeConflictInfo { path: TreePath::parse("src/lib.rs").expect("path"), kind: MergeConflictKind::BothModified };
+    let (conflicted, _) = drive(
+        tree_dirty,
+        Vec::new(),
+        true,
+        BranchMerged {
+            into: BranchHead { head: agent_branch, commit: commit_agent, tree: tree_dirty },
+            how: MergeHow::Conflicted,
+            from: commit_main,
+            conflicts: vec![conflict.clone()],
+        },
+    );
+    assert_eq!(conflicted.status, SyncBranchStatus::Conflicted);
+    assert_eq!(conflicted.tree, tree_dirty);
+    assert!(conflicted.workspace_committed);
+    assert_eq!(conflicted.conflicts, vec![conflict]);
+    assert!(conflicted.guidance.contains("ReadFileAt"));
+
+    // 4. Re-invoking with resolutions lands merged tree and rebinds workspace to `tree_merged`.
+    let (resolved, _) = drive(
+        tree_dirty,
+        vec![ConflictResolution {
+            path: TreePath::parse("src/lib.rs").expect("path"),
+            action: ConflictAction::WriteText { content: Str::from_static("merged") },
+        }],
+        false,
+        BranchMerged {
+            into: BranchHead { head: agent_branch, commit: commit_merged, tree: tree_merged },
+            how: MergeHow::Merged,
+            from: commit_main,
+            conflicts: Vec::new(),
+        },
+    );
+    assert_eq!(resolved.status, SyncBranchStatus::Merged);
+    assert_eq!(resolved.tree, tree_merged);
+    assert_eq!(resolved.commit, commit_merged);
+    assert!(resolved.conflicts.is_empty());
+    assert!(resolved.guidance.is_empty());
 }

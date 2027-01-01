@@ -24,7 +24,7 @@ Bloomery compiles Rust guest crates into `wasm32-unknown-unknown` modules entire
   - `engine/main`: canonical accepted source tree owned by `Human` (Bloomery ADR-0006).
   - `engine/deployed`: commit whose compiled `.wasm` modules are currently live in `Library`.
   - `branch/<name>`: isolated actor-owned working branches and per-agent `codeBranch` overrides (Bloomery ADR-0005).
-- `SourceTools` exposes `list_branches`, `commit_workspace`, `diff_branch`, `merge_branch` (fast-forward or three-way `merge_trees` with explicit conflict reporting), and `publish_build`.
+- `SourceTools` exposes `list_branches`, `commit_workspace`, `diff_branch`, `merge_branch` (fast-forward or three-way `merge_trees_with_resolutions` with explicit conflict reporting and resolution actions), and `publish_build`; agents call the `sync_branch` core program (scoped strictly to their `owned_branch`) to commit pending workspace edits, merge `engine/main` or another head, resolve conflicts, and rebind their live workspace to the merged tree.
 
 ### 2.2 Actor-Owned Branches (`OwnedBranch` Capability)
 - Every agent session receives an immutable, journal-staged `OwnedBranch` (`{ branch: Symbol, base: Symbol }`) bound into a hidden session slot (`OWNED_BRANCH_SLOT = "owned_branch"`) via `SessionBuilder::bind_input`—completely omitted from the LLM's JSON tool schema and unforgeable by the model.
