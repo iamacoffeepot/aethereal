@@ -109,7 +109,7 @@ fn offered() -> Result<Harness<Bench>, Unheard> {
     let setup = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0).with_cycle::<()>();
     let engine = setup
         .add_root::<Tools>(&(), ToolsSettings::default())?
-        .add_root::<Toolbox<(Length,), Tools>>(&(), ToolboxConfig)?
+        .add_root::<Toolbox<(Length,), Tools>>(&(), ToolboxConfig::default())?
         .ready();
     let mut harness = Harness::bare(engine)?;
     harness.settle();
@@ -312,6 +312,123 @@ fn ending_worker_after_replace_offer_auto_withdraws_its_tools() -> Result<(), Un
 
     harness.tell(quitter, &Quit)?;
     assert_eq!(harness.heard::<Sheets>()?, Sheets { revision: 2, tools: Vec::new() });
+
+    Ok(())
+}
+
+#[test]
+fn toolbox_gathers_nested_capability_needs_from_earlier_roots() -> Result<(), Unheard> {
+    // Catches `Toolbox::bootstrap` failing to gather a non-`Default` tool's `Needs` through nested `ToolList`
+    // tuples or failing to forward that capability into the spawned tool's `begin`.
+    use crate::Tool;
+    use aethereal_actor::{ActorRef, NoConfig, ProtocolRef};
+    use aethereal_substrate::harness::desk;
+    use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+
+    desk!(
+        struct TestDesk(());
+    );
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ScaleFactor(u32);
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.tools.scale_provider")]
+    struct ScaleProvider;
+
+    #[actor]
+    impl ScaleProvider {
+        fn begin(_: NoConfig) -> Result<Self, Fault> {
+            Ok(Self)
+        }
+    }
+
+    impl<H: Host> Bootstrap<H> for ScaleProvider {
+        const SECTION: &'static str = "scale_provider";
+        type Settings = ();
+        type Needs = ();
+        type Provides = (ScaleFactor,);
+
+        async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<Self::Provides, Unbuilt> {
+            cx.begin(&(), NoConfig)?;
+
+            Ok((ScaleFactor(3),))
+        }
+    }
+
+    #[derive(Debug, Plain, ToolSpec)]
+    #[kind(name = "aether.test.tools.scale_input")]
+    #[tool(name = "scaled_length", output = Said, doc = "Says the scaled length of text")]
+    struct ScaleInput {
+        text: String,
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.tools.scaled_config")]
+    struct ScaledConfig {
+        factor: u32,
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.tools.scaled")]
+    struct Scaled {
+        factor: u32,
+    }
+
+    #[tools]
+    #[actor(parent = Anywhere)]
+    impl Scaled {
+        fn begin(config: ScaledConfig) -> Result<Self, Fault> {
+            Ok(Self { factor: config.factor })
+        }
+
+        #[tool(spec)]
+        fn scaled_length(&self, input: ScaleInput) -> Said {
+            let len = u32::try_from(input.text.len()).unwrap_or(u32::MAX);
+            Said { length: len.saturating_mul(self.factor) }
+        }
+    }
+
+    impl Tool for Scaled {
+        type Needs = (ScaleFactor,);
+
+        fn config((ScaleFactor(factor),): Self::Needs) -> ScaledConfig {
+            ScaledConfig { factor }
+        }
+
+        fn sheets() -> Vec<ToolSheet> {
+            Self::tool_sheets()
+        }
+
+        fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
+            me.protocol()
+        }
+    }
+
+    let program =
+        TestDesk::program().root::<ScaleProvider>().root::<Tools>().root::<Toolbox<((Length,), (Scaled,)), Tools>>();
+    let mut harness = Harness::of(program)?;
+    harness.settle();
+
+    let tools = harness.root::<Tools>();
+    let listed = harness.ask(tools, &ListTools)?;
+    let Answered::Yes(sheets) = harness.answer(listed)? else {
+        panic!("Tools answered ListTools");
+    };
+    let names: Vec<&str> = sheets.tools.iter().map(|sheet| sheet.name.as_str()).collect();
+    assert_eq!(names, ["length", "scaled_length"]);
+
+    let input = harness.put(to_bytes(&ScaleInput { text: String::from("abcd") })?)?;
+    let asked = harness.ask(
+        tools,
+        &CallTool { tool: text!("scaled_length"), revision: sheets.revision, input, caller: Caller::Owner },
+    )?;
+    let Answered::Yes(Called::Output(output)) = harness.answer(asked)? else {
+        panic!("scaled_length answered with output");
+    };
+    let bytes = harness.read(&output).map(<[u8]>::to_vec).unwrap_or_default();
+    let said = from_bytes::<Said>(&bytes, &mut Budget::new(1 << 16))?;
+    assert_eq!(said, Said { length: 12 });
 
     Ok(())
 }

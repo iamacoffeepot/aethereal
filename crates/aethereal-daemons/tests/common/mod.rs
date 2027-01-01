@@ -21,7 +21,7 @@ use aethereal_guest_daemons_sample::{CallerProto, CloseCaller, NoConfig};
 use aethereal_library::{BytesPublished, Defaulted, Defaults, Library, PublishBytes};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Program, Unbuilt};
-use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Tools};
+use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Toolbox, Tools};
 use std::sync::Arc;
 
 /// Real compiled WASM module (`v1`) containing all sample daemons and callers.
@@ -218,7 +218,7 @@ impl Env {
             .root::<Library>()
             .root::<Tools>()
             .root_with::<Daemons>(settings)
-            .root::<DaemonsTools>()
+            .root::<Toolbox<(DaemonsTools,), Tools>>()
             .root::<ControlBridge>()
             .root::<CallerHost>()
             .root::<EventObserver>();

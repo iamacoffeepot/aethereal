@@ -805,3 +805,43 @@ fn a_root_begun_beside_another_stands_unlisted_and_its_refusal_is_its_bootstraps
 
     Ok(())
 }
+
+#[test]
+fn nested_needs_gather_recursively_through_provisions() -> Outcome {
+    // Catches recursive `Nested` gathering dropping inner provisions, mishandling empty groups, or losing
+    // shadowing order across multi-level `Gathers::gather` and `Gathers::gather_from`.
+    type LeftGroup = Nested<((Lit,), ())>;
+    type RightGroup = Nested<((), (Counted, Lit))>;
+    type NestedNeeds = Nested<((), LeftGroup, RightGroup)>;
+
+    struct NestedReader;
+
+    impl<H: Host + Serves<Began>> Boot<H> for NestedReader {
+        type Root = Keeper;
+        const SECTION: &'static str = "nested_reader";
+        type Settings = ();
+        type Needs = NestedNeeds;
+        type Provides = ();
+
+        async fn bootstrap(
+            (): (),
+            Nested(((), Nested(((first_lit,), ())), Nested(((), (counted, second_lit))))): Self::Needs,
+            cx: &mut Bootstrapping<'_, H, Keeper>,
+        ) -> Result<(), Unbuilt> {
+            begin(cx, Line { values: vec![first_lit.0, counted.0, second_lit.0], faults: false })
+        }
+    }
+
+    let bench = Bench::program()
+        .root_with::<Lamp>(LampSettings { seconds: 11 })
+        .root::<Counter>()
+        .root_by_default::<NestedReader>()
+        .build()?;
+    assert_eq!(bench.kept().began.last(), Some(&began::<Keeper>(&[11, 2, 11])));
+
+    let list = (Counted(2), (Lit(11), ()));
+    let Nested(((), Nested(((lit,), ())), Nested(((), (counted, lit_again))))): NestedNeeds = list.gather();
+    assert_eq!((lit, counted, lit_again), (Lit(11), Counted(2), Lit(11)));
+
+    Ok(())
+}

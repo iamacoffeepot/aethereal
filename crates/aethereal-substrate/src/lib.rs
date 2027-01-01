@@ -57,8 +57,8 @@ pub use log::{Log, Logs, MOST_LOGGED, MOST_RECENT};
 pub use mail::{Envelope, LAST_DUE, Tying};
 pub use program::{
     Boot, Bootstrap, BootstrapStep, Bootstrapping, Bootstraps, Builds, Composing, Drawn, ENGINE, EngineSettings,
-    FoundBy, Gathers, Host, Program, ProgramError, Provided, Provision, RUNNING, Reader, RootList, Serves, Settled,
-    Stage, Unbuilt,
+    FoundBy, Gathers, Host, Nested, Program, ProgramError, Provided, Provision, RUNNING, Reader, RootList, Serves,
+    Settled, Stage, Unbuilt,
 };
 pub use table::ActorTable;
 pub use view::{Column, Folded, Part, Routed, View, rounded};

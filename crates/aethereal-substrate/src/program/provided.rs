@@ -64,6 +64,31 @@ impl<T, U, P: Provided<T, I>, I> Provided<T, There<I>> for (U, P) {
     }
 }
 
+/// A nested group of [`Gathers`] requirements resolved recursively against earlier roots' provisions.
+///
+/// Composite roots such as a toolbox gather each child component's `Needs` inside `Nested<(...)>` so nested tuples of
+/// arbitrary depth preserve compile-time root-ordering checks.
+///
+/// A root whose nested needs name a type no earlier root provides does not build:
+///
+/// ```compile_fail,E0277
+/// use aethereal_substrate::{Gathers, Nested};
+///
+/// #[derive(Clone)]
+/// struct Token;
+///
+/// fn check<P, I>(provided: &P) -> Nested<((), (Token,))>
+/// where
+///     P: Gathers<Nested<((), (Token,))>, I>,
+/// {
+///     provided.gather()
+/// }
+///
+/// let _ = check(&());
+/// ```
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Nested<T>(pub T);
+
 /// The list of what earlier roots provided holds each type of the tuple `N`, at the places `I`.
 pub trait Gathers<N, I> {
     /// A clone of each value `N` names.
@@ -77,6 +102,16 @@ impl<P> Gathers<(), ()> for P {
     fn gather(&self) {}
 
     fn gather_from(_provisions: &Provisions) {}
+}
+
+impl<P> Gathers<Nested<()>, ()> for P {
+    fn gather(&self) -> Nested<()> {
+        Nested(())
+    }
+
+    fn gather_from(_provisions: &Provisions) -> Nested<()> {
+        Nested(())
+    }
 }
 
 /// A tuple a root provides, put before what the roots bootstrapped earlier provided.
@@ -135,6 +170,19 @@ macro_rules! tuples {
 
             fn gather_from(provisions: &Provisions) -> ($($name,)+) {
                 ($(provisions.get::<$name>(),)+)
+            }
+        }
+
+        impl<P, $($name, $index),+> Gathers<Nested<($($name,)+)>, ($($index,)+)> for P
+        where
+            $(P: Gathers<$name, $index>,)+
+        {
+            fn gather(&self) -> Nested<($($name,)+)> {
+                Nested(($(<P as Gathers<$name, $index>>::gather(self),)+))
+            }
+
+            fn gather_from(provisions: &Provisions) -> Nested<($($name,)+)> {
+                Nested(($(<P as Gathers<$name, $index>>::gather_from(provisions),)+))
             }
         }
 

@@ -14,6 +14,6 @@ pub use kinds::{
 };
 #[cfg(feature = "board")]
 pub use screens::{
-    BoardDriving, BoardInspecting, BoardPinFilter, DefaultPins, DefaultSpec, Defaulting, Offering, Screens,
-    ScreensConfig, ScreensTools, ScreensToolsConfig, SetActiveBoardPin, SetBoardViewport,
+    BoardDriving, BoardInspecting, BoardPinFilter, DefaultPins, DefaultSpec, Defaulting, Screens, ScreensConfig,
+    ScreensTools, ScreensToolsConfig, SetActiveBoardPin, SetBoardViewport,
 };

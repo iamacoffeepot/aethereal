@@ -127,7 +127,7 @@ To spawn heterogeneous daemons without forcing a single config or key type acros
   - **`DaemonsQuery`** (`List`, `Subscribe`) is readable at ambient `path_as::<Daemons, DaemonsQuery>(())` by any actor declaring `depends(Daemons as DaemonsQuery)`.
   - **`DaemonsControl`** (`Start`, `StartBatch`, `Stop`, `Restart`, `ConfigureDaemon`) is capability-gated: `Daemons::bootstrap` returns `Provides = (ProtocolRef<DaemonsControl>,)` (or serves control through a dedicated host-held child controller), so only roots/hosts that explicitly receive `ProtocolRef<DaemonsControl>` (e.g., `Boot`, `ViewerBridge`, `DaemonsTools`) can start, stop, or force-terminate daemons. Arbitrary guest stages cannot kill shared daemons.
 - **Management tools (`DaemonsTools`, mirroring `ScreensTools`):**
-  - Opt-in companion worker offering `list_daemons`, `start_daemon`, `stop_daemon`, and `restart_daemon` using the host's `ProtocolRef<DaemonsControl>`.
+  - Opt-in `Toolbox` `Tool` (`parent = Anywhere`, `depends(Daemons as DaemonsQuery)`, `type Needs = (ProtocolRef<DaemonsControl>,)`) offering `list_daemons`, `start_daemon`, `stop_daemon`, and `restart_daemon` using the host's `ProtocolRef<DaemonsControl>` gathered by `Toolbox` at bootstrap (ADR-0037).
 
 ## Consequences
 

@@ -18,7 +18,9 @@ use aethereal_render::Renderer;
 use aethereal_render::pass::Interface;
 use aethereal_substrate::harness::{Askable, Harness, Steps, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Inline, InlineBlocking, Jobs, Unbuilt};
-use aethereal_tools::{CallTool, Called, Caller, CommandLine, Done, ListTools, ToolSheet, Tools, unfit_sheets};
+use aethereal_tools::{
+    CallTool, Called, Caller, CommandLine, Done, ListTools, ToolSheet, Toolbox, Tools, unfit_sheets,
+};
 use aethereal_window::{Surface, Windows};
 use core::time::Duration;
 use std::collections::BTreeMap;
@@ -550,6 +552,7 @@ fn library_board_harness<D: DefaultPins>(code_files: &[(&str, &[u8])]) -> Result
         .root::<Renderer>()
         .root::<Tools>()
         .root::<Screens<D>>()
+        .root::<Toolbox<(ScreensTools,), Tools>>()
         .root::<Listener<D>>();
     let mut harness = Harness::of(program)?;
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))) as Arc<dyn Jobs>);

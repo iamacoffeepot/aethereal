@@ -1345,7 +1345,7 @@ fn a_name_held_already_fails_the_boot_naming_the_toolbox() -> Result<(), Unheard
     assert_eq!(harness.answer(offering)?, Answered::Yes(Offered::Yes));
     assert_eq!(harness.host().engine().lifecycle(), Lifecycle::Booting);
 
-    harness.add_root::<Toolbox<(Other, Say1), Mcp>>(&(), ToolboxConfig)?;
+    harness.add_root::<Toolbox<(Other, Say1), Mcp>>(&(), ToolboxConfig::default())?;
     harness.wait_until(|harness| {
         Ok(matches!(harness.host().engine().lifecycle(), Lifecycle::Unbooted(_)).then_some(()))
     })?;

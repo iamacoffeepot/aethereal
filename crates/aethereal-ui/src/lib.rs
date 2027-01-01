@@ -156,8 +156,8 @@ pub use board::{
 };
 #[cfg(feature = "board")]
 pub use board::{
-    BoardDriving, BoardInspecting, BoardPinFilter, DefaultPins, DefaultSpec, Defaulting, Offering, Screens,
-    ScreensConfig, ScreensTools, ScreensToolsConfig, SetActiveBoardPin, SetBoardViewport,
+    BoardDriving, BoardInspecting, BoardPinFilter, DefaultPins, DefaultSpec, Defaulting, Screens, ScreensConfig,
+    ScreensTools, ScreensToolsConfig, SetActiveBoardPin, SetBoardViewport,
 };
 pub use child::{CallArea, Called, Resize, Tells, Unfocus};
 pub use drag::{
