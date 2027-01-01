@@ -5,13 +5,14 @@
 //! is a list of [`GitTreeEntry`] in Git's tree order ([`encode_tree`], [`decode_tree`], [`git_tree_name_cmp`]), each
 //! with one of the four [`GitMode`]s a [`Node`](crate::Node) maps to; a commit's body is a [`GitCommit`] of
 //! [`GitSignature`]s ([`encode_commit`], [`decode_commit`]), converted to and from a Bloomery
-//! [`Commit`](crate::Commit). What cannot be read is a [`GitObjectError`].
+//! [`Commit`](crate::Commit), and named beside it in a [`NamedCommit`]. What cannot be read is a [`GitObjectError`].
 //!
 //! [`pack`] reads and writes the packs Git sends objects in, and imports them into and exports them from a store.
 //! [`wire`] frames the requests and parses the responses of Git's Smart HTTP protocol that carry them. With the
 //! `git-http` feature, `remote` fetches from and pushes to a Git remote over it, through the HTTP capability's client
 //! and the journal.
 
+mod names;
 mod object;
 mod oid;
 pub mod pack;
@@ -20,6 +21,7 @@ pub mod remote;
 mod sha1;
 pub mod wire;
 
+pub use names::NamedCommit;
 pub use object::{
     GitCommit, GitIdentity, GitMode, GitObjectError, GitSignature, GitTreeEntry, decode_commit, decode_tree,
     encode_commit, encode_tree, frame_object, git_tree_name_cmp,

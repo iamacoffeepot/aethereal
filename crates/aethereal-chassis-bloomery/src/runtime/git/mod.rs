@@ -16,14 +16,14 @@ use aethereal_bloomery_journal::{
     Journal, Listen, Ref, SchemaRead, Symbol, Unfollowed,
 };
 use aethereal_bloomery_stage::{
-    ConfigureGitRemote, GitPullOutcome, GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved,
-    GitRemoteRemovedOutcome, GitRemoteStatus, GitRemoteStatusOutcome, GitSyncDirection, PullGitRemote, PushGitRemote,
-    RemoveGitRemote, StageBus, StageGitAction, StageGitPhase, StageGitRemoteStatus, StageGitSync, SubscribeGitBridge,
+    ConfigureGitRemote, GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved, GitRemoteRemovedOutcome,
+    GitRemoteStatus, GitRemoteStatusOutcome, GitSynced, PullGitRemote, PushGitRemote, RemoveGitRemote, StageBus,
+    StageGitAction, StageGitPhase, StageGitRemoteStatus, StageGitSync, SubscribeGitBridge,
 };
-use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::git::remote::{FetchGit, FetchedGit, GitRemote, PushGit, PushedGit};
+use aethereal_bloomery_tree::git::{GitOid, NamedCommit};
 use aethereal_bloomery_tree::{Commit, Tree};
-use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Bound, Plain, Str, text, to_bytes};
 use aethereal_tools::{Called, tools};
 use fold::{
     GitRemoteRecord, apply_entry, build_remote_target, check_syncable_head, tracking_head_for, validate_host_config,
@@ -89,18 +89,15 @@ enum OpCaller {
 /// Local mutation to apply immediately once an appended Journal batch commits.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.git_bridge.commit_effect")]
-enum CommitEffect {
+pub enum CommitEffect {
     Configure(GitRemoteConfig),
     Remove {
         head: Symbol,
     },
+    /// A sync, and the commit its head moved to when it did.
     Synced {
-        direction: GitSyncDirection,
-        head: Symbol,
-        remote_oid: GitOid,
-        bloomery_commit: Ref<Commit>,
-        updated: bool,
-        move_head: bool,
+        synced: GitSynced,
+        moved: Option<Ref<Commit>>,
     },
 }
 
@@ -292,15 +289,7 @@ impl GitBridge {
         match answered {
             Answered::Yes(PushedGit::Ok { old_oid, new_oid }) => {
                 let transition = encode_push_synced(head, old_oid, new_oid, tip);
-                let effect = CommitEffect::Synced {
-                    direction: GitSyncDirection::Push,
-                    head,
-                    remote_oid: new_oid,
-                    bloomery_commit: tip,
-                    updated: old_oid != new_oid,
-                    move_head: false,
-                };
-                self.apply_transition(call, head, caller, transition, effect, turn)
+                self.apply_transition(call, head, caller, transition, turn)
             }
             Answered::Yes(PushedGit::Err(error)) => {
                 self.fail_op(head, caller, &text!("git push failed: {error}"), turn)
@@ -344,7 +333,8 @@ impl GitBridge {
         match pending.work {
             OpWork::Pull { pull, stage } => self.walk_on(call, pull, stage, pending.caller, turn),
             OpWork::Push { head, config, force, recorded_at_millis, stage } => {
-                let transition = advance_push(call, &config, force, recorded_at_millis, stage, turn)?;
+                let names = self.remotes.get(&head).map_or(&[][..], |record| &record.names);
+                let transition = advance_push(call, &config, names, force, recorded_at_millis, stage, turn)?;
                 self.handle_push_transition(
                     call,
                     head,
@@ -659,48 +649,24 @@ impl GitBridge {
         self.sync_stage_bus(turn)?;
 
         let call = self.next_id();
-        match (record.last_bloomery_commit, record.last_remote_oid) {
-            (Some(last_commit), Some(last_oid)) if last_commit == tip => {
-                match build_push_request(&config, Some(tip), tip, Some(last_oid), recorded_at_millis, force) {
-                    Ok(request) => {
-                        self.send_push(call, head, config, force, recorded_at_millis, tip, &request, caller, turn)
-                    }
-                    Err(reason) => self.fail_op(head, caller, &reason, turn),
-                }
-            }
-            (Some(last_commit), Some(last_oid)) => {
+        let named: Vec<Ref<Commit>> = record.last_remote_oid.into_iter().flat_map(|oid| record.named(oid)).collect();
+        let base = match record.last_remote_oid {
+            Some(oid) if named.contains(&tip) => Some(NamedCommit { commit: tip, oid }),
+            Some(last_synced_oid) => {
                 let mut cache = Cache::default();
-                let initial = vec![tip, last_commit];
-                if ask_commits(call, &initial, &mut cache, turn)? {
-                    let stage = PushStage::CheckingAncestry {
-                        tip,
-                        last_synced_commit: last_commit,
-                        last_synced_oid: last_oid,
-                        frontier: initial,
-                        cache,
-                    };
-                    self.active.insert(
-                        call,
-                        PendingOp { caller, work: OpWork::Push { head, config, force, recorded_at_millis, stage } },
-                    );
-                    return Ok(());
-                }
-                let stage = PushStage::CheckingAncestry {
-                    tip,
-                    last_synced_commit: last_commit,
-                    last_synced_oid: last_oid,
-                    frontier: initial,
-                    cache,
-                };
-                let transition = advance_push(call, &config, force, recorded_at_millis, stage, turn)?;
-                self.handle_push_transition(call, head, config, force, recorded_at_millis, caller, transition, turn)
+                let frontier = vec![tip];
+                ask_commits(call, &frontier, &mut cache, turn)?;
+                let stage = PushStage::CheckingAncestry { tip, named, last_synced_oid, frontier, cache };
+                let work = OpWork::Push { head, config, force, recorded_at_millis, stage };
+                self.active.insert(call, PendingOp { caller, work });
+                return Ok(());
             }
-            _ => match build_push_request(&config, None, tip, None, recorded_at_millis, force) {
-                Ok(request) => {
-                    self.send_push(call, head, config, force, recorded_at_millis, tip, &request, caller, turn)
-                }
-                Err(reason) => self.fail_op(head, caller, &reason, turn),
-            },
+            None => None,
+        };
+
+        match build_push_request(&config, base, Vec::new(), tip, recorded_at_millis, force) {
+            Ok(request) => self.send_push(call, head, config, force, recorded_at_millis, tip, &request, caller, turn),
+            Err(reason) => self.fail_op(head, caller, &reason, turn),
         }
     }
 
@@ -738,32 +704,22 @@ impl GitBridge {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let FetchedPull { head, remote, remote_oid, .. } = *pull;
-        let last_synced_commit = self.remotes.get(&head).and_then(|record| record.last_bloomery_commit);
-        let last_synced_oid = self.remotes.get(&head).and_then(|record| record.last_remote_oid);
         let Some(local) = self.heads.get(&head).copied() else {
-            let transition = encode_pull_head_move(head, remote_oid, remote, true, false);
+            let transition = encode_pull_head_move(head, remote_oid, remote);
             return self.handle_pull_transition(call, pull, Tip::Unset, caller, transition, turn);
         };
 
-        let already_synced =
-            local == remote || (last_synced_oid == Some(remote_oid) && last_synced_commit == Some(local));
-        if already_synced {
-            let transition = encode_pull_noop(head, remote_oid, local);
+        let mut named = vec![remote];
+        named.extend(self.remotes.get(&head).into_iter().flat_map(|record| record.named(remote_oid)));
+        if named.contains(&local) {
+            let transition = encode_pull_noop(head, remote_oid, local, local);
             return self.handle_pull_transition(call, pull, Tip::At(local), caller, transition, turn);
         }
 
         let mut cache = Cache::default();
         let frontier = vec![local, remote];
         ask_commits(call, &frontier, &mut cache, turn)?;
-        let stage = PullStage::WalkingHistory {
-            local,
-            remote,
-            remote_oid,
-            last_synced_commit,
-            last_synced_oid,
-            frontier,
-            cache,
-        };
+        let stage = PullStage::WalkingHistory { local, remote, remote_oid, named, frontier, cache };
         self.active.insert(call, PendingOp { caller, work: OpWork::Pull { pull, stage } });
 
         Ok(())
@@ -800,18 +756,7 @@ impl GitBridge {
                 self.active.insert(call, PendingOp { caller, work: OpWork::Pull { pull, stage } });
                 Ok(())
             }
-            SyncTransition::Append { batch, output } => {
-                let Some(outcome) = decode_pull_outcome(&output) else {
-                    return self.fail_op(head, caller, &Str::from_static("failed to inspect pull outcome"), turn);
-                };
-                let effect = CommitEffect::Synced {
-                    direction: GitSyncDirection::Pull,
-                    head,
-                    remote_oid: pull.remote_oid,
-                    bloomery_commit: outcome.bloomery_commit,
-                    updated: outcome.updated,
-                    move_head: outcome.updated,
-                };
+            SyncTransition::Append { batch, output, effect } => {
                 let landing = Landing::Move { from, pull };
                 self.land_folded(call, caller, OpWork::Appending { head, batch, output, effect, landing }, turn)
             }
@@ -854,11 +799,10 @@ impl GitBridge {
         head: Symbol,
         caller: OpCaller,
         transition: SyncTransition,
-        effect: CommitEffect,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match transition {
-            SyncTransition::Append { batch, output } => {
+            SyncTransition::Append { batch, output, effect } => {
                 self.send_append(call, head, caller, batch, output, effect, turn)
             }
             SyncTransition::Refuse(reason) => self.fail_op(head, caller, &reason, turn),
@@ -940,17 +884,15 @@ impl GitBridge {
             CommitEffect::Remove { head } => {
                 self.remotes.remove(&head);
             }
-            CommitEffect::Synced { direction, head, remote_oid, bloomery_commit, updated, move_head } => {
-                if move_head {
-                    self.heads.insert(head, bloomery_commit);
+            CommitEffect::Synced { synced, moved } => {
+                if let Some(commit) = moved {
+                    self.heads.insert(synced.head, commit);
                 }
-                if let Some(record) = self.remotes.get_mut(&head) {
+                // The fetch this pull is of moved the tracking head in a batch of its own, which may not be folded yet,
+                // and the fold of this event names its commit from there: here the event is this bridge's own.
+                if let Some(record) = self.remotes.get_mut(&synced.head) {
                     record.phase = StageGitPhase::Idle;
-                    record.last_direction = Some(direction);
-                    record.last_remote_oid = Some(remote_oid);
-                    record.last_bloomery_commit = Some(bloomery_commit);
-                    record.last_updated = updated;
-                    record.last_error = Str::empty();
+                    record.apply_synced(&synced, Some(synced.bloomery_commit));
                 }
             }
         }
@@ -987,10 +929,6 @@ fn work_head(work: &OpWork) -> Symbol {
 
 fn parse_head(raw: &str) -> Result<Symbol, Str> {
     Symbol::parse(raw.trim()).map_err(|error| text!("invalid head symbol `{raw}`: {error}"))
-}
-
-fn decode_pull_outcome(bytes: &[u8]) -> Option<GitPullOutcome> {
-    from_bytes::<GitPullOutcome>(bytes, &mut Budget::new(INPUT_BYTES)).ok()
 }
 
 fn finish_caller(caller: OpCaller, output: Vec<u8>, turn: &mut Turn<'_, GitBridge>) -> Result<(), Fault> {
