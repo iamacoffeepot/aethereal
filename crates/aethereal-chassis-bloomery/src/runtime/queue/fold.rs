@@ -30,7 +30,7 @@ impl QueueBridge {
             .on(|event: ToolCallSettled| self.on_tool_settled(entry, &event))
             .on(|event: TurnCompleted| self.on_turn_completed(entry, &event))
             .on(|event: SessionFaulted| self.on_session_faulted(entry, &event))
-            .on(|event: SessionCancelled| self.on_session_cancelled(&event))
+            .on(|event: SessionCancelled| self.on_session_cancelled(entry, event))
             .on(|event: BuildRequested| self.on_build_requested(entry, &event))
             .on(|event: StepCompleted| self.on_step_completed(entry, &event))
             .on(|event: StepFailed| self.on_step_failed(entry, &event))
@@ -90,6 +90,11 @@ impl QueueBridge {
     }
 
     fn on_user_prompted(&mut self, entry: &Entry, prompted: UserPrompted) -> bool {
+        // A prompt cancelled before it was recorded is never run, so nothing would ever end its card.
+        if self.early_cancels.standing_over(&prompted.session, entry.cause).is_some() {
+            return false;
+        }
+
         if self.agent_view.has_session(&prompted.session) {
             if let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_session(&prompted.session)) {
                 record.started_at_millis = entry.recorded_at_millis;
@@ -199,9 +204,10 @@ impl QueueBridge {
         true
     }
 
-    fn on_session_cancelled(&mut self, cancelled: &SessionCancelled) -> bool {
+    fn on_session_cancelled(&mut self, entry: &Entry, cancelled: SessionCancelled) -> bool {
         let before = self.workers.len();
         self.workers.retain(|w| !w.origin.has_session(&cancelled.session));
+        self.early_cancels.keep(entry.seq, cancelled);
         self.workers.len() != before
     }
 

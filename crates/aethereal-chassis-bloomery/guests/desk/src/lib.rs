@@ -64,9 +64,7 @@ pub use items::{
     QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame, RecordedSequence, RecordingSession, StageLens,
     ThinkingDot, ToolCallItem,
 };
-pub use live::{
-    DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskModelQuery, DeskQuery, DeskStageMedia, DeskToolCall,
-};
+pub use live::{DeskAppend, DeskArtifactRead, DeskLink, DeskModelQuery, DeskQuery, DeskStageMedia, DeskToolCall};
 pub use pins::HeldPin;
 pub use sandbox::DeskStageSnapshot;
 pub use state::{Activity, DeskState, Placement, Submission, Visibility};
@@ -89,7 +87,7 @@ use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, JobId, Portability, Sleep, Slept, Tick, Turn, Upgrades, actor, path,
 };
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, ProfileModels};
-use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, HeadIs, Journal, Ref, Staged};
+use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, Journal, Ref, Staged};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_bloomery_stage::{
     ProbePinReply, ProjectId, StageBus, StageBusCommand, StageHubSnapshot, StageId, StageRuntimeFault,
@@ -313,6 +311,8 @@ pub struct Desk {
     window_controls: ControlsPlacement,
     #[upgrade(default = DeskId(text!("desk")))]
     pub id: DeskId,
+    #[portable]
+    #[upgrade(required, map = DeskLink::carried)]
     link: DeskLink,
     pub stage_hub: StageHubSnapshot,
     pub queued_messages: Vec<QueuedMessage>,
@@ -1107,8 +1107,8 @@ impl Desk {
     }
 
     #[tell]
-    fn journal_advanced(&mut self, _: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.on_journal_advanced(turn)
+    fn journal_advanced(&mut self, advanced: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_journal_advanced(advanced, turn)
     }
 
     #[tell]
@@ -1122,17 +1122,12 @@ impl Desk {
     }
 
     #[answer]
-    fn head_is(&mut self, (answered, _): (Answered<HeadIs>, DeskHead), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.on_head_is(&answered, turn)
-    }
-
-    #[answer]
     fn appended(
         &mut self,
         (answered, _): (Answered<Appended>, DeskAppend),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.on_appended(&answered, turn)
+        self.on_appended(answered, turn)
     }
 
     #[tell]

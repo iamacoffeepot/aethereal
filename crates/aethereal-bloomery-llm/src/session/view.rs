@@ -1,6 +1,7 @@
 //! `SessionView`: every session's state, folded from its typed events and the requests and runs that bind to them
 //! (ADR-0069, §6).
 
+use super::early::EarlyCancels;
 use super::state::{SessionMetrics, SessionState, Terminal};
 use crate::event::control::{
     AcpSessionBound, ProgramBundleUpgraded, SessionCancelled, SessionCompacted, SessionOpened, SessionRetryRequested,
@@ -95,6 +96,7 @@ struct Binding {
 #[derive(Debug, Default)]
 pub struct SessionView {
     sessions: BTreeMap<SessionId, SessionState>,
+    early_cancels: EarlyCancels,
     in_flight: BTreeMap<Seq, InFlight>,
     binding: BTreeMap<Seq, VecDeque<Binding>>,
 }
@@ -230,8 +232,17 @@ impl SessionView {
     }
 
     #[on]
-    fn session_opened(&mut self, opened: SessionOpened) -> Result<(), FaultError> {
-        self.sessions.entry(opened.session.clone()).or_insert_with(|| SessionState::opened(opened));
+    fn session_opened(&mut self, opened: SessionOpened, entry: &Entry) -> Result<(), FaultError> {
+        if self.sessions.contains_key(&opened.session) {
+            return Ok(());
+        }
+        let session = opened.session.clone();
+        let mut state = SessionState::opened(opened);
+        if let Some(cancelled) = self.early_cancels.standing_over(&session, entry.cause) {
+            state.cancelled(&cancelled);
+        }
+        self.sessions.insert(session, state);
+
         Ok(())
     }
 
@@ -268,9 +279,14 @@ impl SessionView {
     }
 
     #[on]
-    fn session_cancelled(&mut self, cancelled: SessionCancelled) -> Result<(), FaultError> {
-        self.with(&cancelled.session, |state| state.cancelled(&cancelled));
+    fn session_cancelled(&mut self, cancelled: SessionCancelled, entry: &Entry) -> Result<(), FaultError> {
+        let Some(state) = self.sessions.get_mut(&cancelled.session) else {
+            self.early_cancels.keep(entry.seq, cancelled);
+            return Ok(());
+        };
+        state.cancelled(&cancelled);
         self.forget(&cancelled.session, |_| true);
+
         Ok(())
     }
 

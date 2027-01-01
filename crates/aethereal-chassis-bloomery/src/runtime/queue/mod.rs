@@ -39,7 +39,7 @@ use aethereal_bloomery_journal::{
     Advanced, Appended, ArtifactRead, Batch, Blob, EntriesRead, Follower, GetHead, HeadIs, HeadRef, Journal, Listen,
     ProjectId, Ref, SchemaRead, Seq,
 };
-use aethereal_bloomery_llm::{SessionCancelled, SessionId};
+use aethereal_bloomery_llm::{EarlyCancels, SessionCancelled, SessionId};
 use aethereal_bloomery_programs::{
     AgentSnapshotList, AgentSpawned, AgentTranscript, CheckSteeringCadence, DeployPin, EvaluateBuildSteering,
     ListAgents, ReadAgentTranscript, SpawnAgent, SteeringCadenceChecked,
@@ -291,6 +291,8 @@ pub struct QueueBridge {
     /// The calls, by their keys in `calls`, that wait for the log to be folded as far as their build's analysis.
     analyses_awaited: Vec<u64>,
     main_commit: MainCommitHead,
+    /// The cancels whose prompt may still be recorded behind them.
+    early_cancels: EarlyCancels,
     pub workers: Vec<WorkerRecord>,
     patches: Vec<PatchRecord>,
     preview_state: PreviewState,
@@ -325,6 +327,7 @@ impl QueueBridge {
             calls: BTreeMap::new(),
             analyses_awaited: Vec::new(),
             main_commit: MainCommitHead::Unknown,
+            early_cancels: EarlyCancels::default(),
             workers: Vec::new(),
             patches: Vec::new(),
             preview_state: PreviewState::Inactive,
