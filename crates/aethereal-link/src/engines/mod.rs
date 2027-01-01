@@ -3,7 +3,6 @@
 
 mod asks;
 mod engine;
-mod hearing;
 mod placing;
 mod settings;
 mod spawned;
@@ -14,8 +13,7 @@ pub use asks::{
     AccessOf, CallEngine, DescribeEngine, Described, EngineAccess, EngineGranted, EngineList, EngineListing,
     ExitedEngine, GrantEngine, ListEngines, Origin, RevokeEngine, Shown,
 };
-pub use engine::{ChatTo, Chatting, Engine, EngineConfig, Granting, Lapsing, Sent, Vouching};
-pub use hearing::{HearTrusted, Hearing, TrustedEngine};
+pub use engine::{Engine, EngineConfig, Lapsing, Sent, Vouching};
 
 pub use placing::{PlaceModules, Placing};
 pub use settings::EnginesSettings;
@@ -25,8 +23,8 @@ pub use tokens::{MintFor, MintToken, Minted, Minting, TakeToken, TokenFor};
 
 use crate::{Token, Trust};
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Draw, Drawn, Ended, Fault, Held, Later, Level, Number, Part, Reply, Speaks, Streams,
-    Subscribers, Taken, Turn, actor, path,
+    ActorRef, Answered, Beginning, Draw, Drawn, Ended, Fault, Held, Later, Level, Number, Part, Reply, Streams, Taken,
+    Turn, actor, path,
 };
 use aethereal_data::Digest;
 use aethereal_data::{Bound, Plain, Str, text};
@@ -156,10 +154,6 @@ const ACCEPTING_WINDOW: NonZeroU32 = NonZeroU32::MIN.saturating_add(3);
 /// Each engine tells it the name it gave and how many tools it holds as they change, so its list is answered at once,
 /// and it watches each engine and spawn, dropping one from its list when it ends.
 ///
-/// An actor that takes what trusted engines say asks it to [`HearTrusted`], and is told each engine the hub trusts as
-/// a [`TrustedEngine`]: those linked already as it asks, and each after as its token is taken (ADR-0057). Neither it nor
-/// its engines name what hears them.
-///
 /// It stands up on a host that serves it randomness: each native host's crate bootstraps it, serving the system's,
 /// and checks its settings with [`EnginesSettings::check`].
 #[derive(Bound)]
@@ -177,8 +171,6 @@ pub struct Engines {
     next_spawn: u64,
     /// The last `most_exited` spawned engines that ended, the latest last.
     exited: Vec<ExitedEngine>,
-    /// The actors told each engine the hub trusts.
-    hearers: Subscribers<Hearing>,
 }
 
 impl Engines {
@@ -216,7 +208,6 @@ impl Engines {
             spawns: BTreeMap::new(),
             next_spawn: 0,
             exited: Vec::new(),
-            hearers: Subscribers::new(),
         })
     }
 
@@ -261,7 +252,7 @@ impl Engines {
         }
         let id = self.next;
         let (most_calls, most_bytes) = (self.settings.most_calls, self.settings.most_bytes);
-        let config = EngineConfig { id, connection, most_calls, most_bytes };
+        let config = EngineConfig { connection, most_calls, most_bytes };
         let Some(following) = id.checked_add(1) else {
             // Every id has been given: no engine links again.
             turn.to(connection).send(&Shut)?;
@@ -291,14 +282,12 @@ impl Engines {
         Err(Fault::new(&Unlistened)?)
     }
 
-    /// An engine or a spawn has ended: an engine leaves its list, and a spawn's token goes with it. An actor that
-    /// heard of trusted engines has ended, and is let go.
+    /// An engine or a spawn has ended: an engine leaves its list, and a spawn's token goes with it.
     #[ended]
     fn ended(&mut self, ended: Ended) -> Result<(), Fault> {
         let gone = ended.actor().id();
         self.linked.retain(|_, linked| linked.engine.id() != gone);
         self.spawn_ended(gone);
-        self.hearers.ended(&ended);
 
         Ok(())
     }
@@ -416,9 +405,8 @@ impl Engines {
 
     /// Takes the token out of the table: what it was for and whether its engine is trusted, or that it is unknown,
     /// once used, expired, or its spawn ended too. The engine that asked is linked from then on, with where it came
-    /// from, and a spawn's told its id; one the hub trusts is told, in the turn that answers it, to each actor that
-    /// hears of trusted engines. Only an engine connected here takes a token: any other sender is answered that it is
-    /// unknown, and the token stays in the table for its engine.
+    /// from, and a spawn's told its id. Only an engine connected here takes a token: any other sender is answered that
+    /// it is unknown, and the token stays in the table for its engine.
     #[request]
     fn take_token(&mut self, take: TakeToken, turn: &mut Turn<'_, Self>) -> Result<TokenFor, Fault> {
         let sender = turn.sender();
@@ -435,11 +423,7 @@ impl Engines {
         if let Came::Spawned { spawned, .. } = &came {
             turn.to(*spawned).send(&LinkedAs { engine })?;
         }
-        let trusted = came.trust().is_trusted();
         linked.standing = Standing::Linked { came, shows: Box::new(Shows::Nothing), granted: BTreeSet::new() };
-        if trusted {
-            turn.to(&self.hearers).send(&TrustedEngine { engine: linked.engine })?;
-        }
 
         Ok(token_for)
     }
@@ -504,17 +488,6 @@ impl Engines {
 
         Ok(())
     }
-
-    /// Holds the sender, and tells it each engine linked trusted already: nothing, when it hears already, as it was
-    /// told them then and is told each after.
-    #[tell]
-    fn hear_trusted(
-        &mut self,
-        hear_trusted: HearTrusted,
-        turn: &mut Turn<'_, Self, Speaks<Hearing>>,
-    ) -> Result<(), Fault> {
-        self.handle_hear_trusted(hear_trusted, turn)
-    }
 }
 
 /// Where an engine came from is what its token was minted for.
@@ -528,11 +501,6 @@ impl From<Purpose> for Came {
 }
 
 impl Engines {
-    /// Each engine linked that the hub trusts, in the order of their ids.
-    fn trusted(&self) -> impl Iterator<Item = ActorRef<Engine>> + '_ {
-        self.linked.values().filter(|linked| linked.is_trusted()).map(|linked| linked.engine)
-    }
-
     /// The token `token` minted, with the arguments that start an engine linking to this hub at `port` with it.
     fn minted(&self, token: Token, port: u16) -> Minted {
         Minted { token, args: self.link_args(token, port) }
@@ -574,14 +542,6 @@ impl Linked {
             trust: came.trust(),
             granted: granted.iter().copied().collect(),
         })
-    }
-
-    /// Whether the hub trusts it: never before its token is taken.
-    fn is_trusted(&self) -> bool {
-        match &self.standing {
-            Standing::Linked { came, .. } => came.trust().is_trusted(),
-            Standing::Unproven => false,
-        }
     }
 
     /// What access `caller` has to this engine, once its token is taken.

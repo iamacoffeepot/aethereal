@@ -29,23 +29,11 @@
 //! Its line calls the engine's tools, held by the tools root every engine lists (ADR-0053: Commands are tools), and
 //! prints their answers as they would be typed, with the engine's recent log beneath them as it comes; what it has
 //! called and not yet heard from shows at the prompt's right end. The overlay offers tools of its own, `mark`, `memory`,
-//! and `set_theme`, which an agent may call too, all served by one worker that mails the overlay what needs its state.
-//!
-//! In an engine its hub trusts, the console is the chat with Claude's sessions (ADR-0057): [`ChatRelay`], a root a
-//! program with a link lists alongside the link, carries the chat between the link and whichever overlay attaches to it; the sessions show as tabs
-//! beneath the prompt, the console's own first, and with a session's tab open its transcript shows in place of the
-//! scrollback, and a line goes to the session; `!` on an empty line puts the tab
-//! in `!` mode, where a line runs here and is sent to the session with what it printed, as the console's own tab is
-//! always, and Backspace on an empty line puts it back. Escape on a line typed empties it, on an empty one leaves `!`
-//! mode, and in chat mode interrupts the session's turn. The chat's words, `new_session`, `interrupt_session`,
-//! `hibernate_session`, `wake_session`, and `archive_session`, are the engine's tools, which the overlay offers with
-//! the same worker once the hub shows it the chat; a chat frame the hub declines is printed in the open tab;
-//! Control-Tab and Alt with a digit change tabs; and the grip, the seam between the band and the console, sets how
-//! tall the console is. An engine the hub shows no chat keeps the console as it was.
+//! `set_theme`, and `set_opacity`, which an agent may call too, all served by one worker that mails the overlay what
+//! needs its state. The grip, the seam between the band and the console, sets how tall the console is.
 
 mod binned;
 mod chart;
-mod chat;
 mod console;
 mod frames;
 mod gpu;
@@ -54,13 +42,11 @@ mod lines;
 mod marks;
 mod meters;
 mod overlay;
-mod relay;
 mod stop;
 mod tools;
 mod widgets;
 
 pub use overlay::{Overlay, OverlayHost, OverlayHostConfig};
-pub use relay::{ChatRelay, ChatRelayConfig, ChatSink, Relaying, Relays, SubscribeChat};
 pub use stop::Stop;
 pub use tools::{OverlayControl, OverlayTools, OverlayToolsConfig};
 

@@ -9,7 +9,7 @@ use aethereal_tools::{Caller, ToolScope};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.link.trust")]
 pub enum Trust {
-    /// The owner started it: it is sent and may send chat.
+    /// The owner started it.
     Trusted,
     /// The session numbered `session` started it: it keeps the link as it is, its tools and the hub's calls of them.
     Untrusted { session: u32 },

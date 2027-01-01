@@ -142,13 +142,13 @@ pub enum Outcome { Output(Vec<u8>), Image { png: Vec<u8>, text: String }, Refuse
 
 pub enum Down {                                      // hub to engine
     Refused(Refusal),                                // Revision { revision }, the one the hub speaks, or Token (ADR-0040)
-    Call { call: u64, revision: u64, tool: String, input: Vec<u8>, within: Within },
-}                                                    // `revision`: the set it was converted with; `within`: the time the call has left (ADR-0041)
+    Call { call: u64, revision: u64, tool: String, input: Vec<u8>, within: Within, caller: Caller },
+}                                                    // `revision`: the set it was converted with; `within`: the time the call has left (ADR-0041); `caller`: who called (ADR-0037)
 ```
 
 - **The link speaks only `Tooling`.** Anything else an engine shows an agent (its logs, its actors, a frame it drew) is a tool, written in the crate it belongs to, and crosses as one.
 - **A frame that does not decode ends the connection.** On the hub, that ends the `Engine`; on the engine, it ends the link, and `Link` ends its program. A frame past `most_bytes` ends it the same way (ADR-0033: `HungUp::TooLarge`), which the writer's own check keeps from happening between a hub and engine that agree on the limit.
-- **The revision is `3`.** A change to `Up` or `Down` that an older side would misread is the next revision.
+- **The revision is `12`.** A change to `Up` or `Down` that an older side would misread is the next revision.
 
 ### The agent's three tools
 

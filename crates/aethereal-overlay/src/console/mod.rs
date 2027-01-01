@@ -17,7 +17,6 @@ mod command;
 mod completion;
 mod history;
 mod logs;
-mod mode;
 mod running;
 mod scrollback;
 #[cfg(test)]
@@ -25,7 +24,6 @@ mod tests;
 
 pub use command::Command;
 pub use logs::{Alerts, Logged};
-pub use mode::Mode;
 pub use scrollback::{Piece, Row, Shade};
 
 use aethereal_data::{Budget, Plain, SchemaNodes, text};
@@ -37,9 +35,11 @@ use history::History;
 use running::Running;
 use scrollback::Scrollback;
 
-/// What an engine calls itself as it tags the owner's lines: those typed at it. In a transcript, every other engine is
-/// called by its name.
-pub const LOCAL: &str = "local";
+/// What the console tags the owner's lines with, those typed at it, as it echoes them.
+const LOCAL: &str = "local";
+
+/// The prompt's mark, before the line, and after the tag of each line echoed.
+pub const MARK: &str = "!";
 
 /// The most bytes printing an answer may take: an answer is read whole into text.
 const MOST_PRINT_BYTES: usize = 4 << 20;
@@ -84,20 +84,13 @@ impl Console {
         self.line = line;
     }
 
-    /// Empties the line, as Escape does with a session's tab open, and `!` typed on an empty one does as it puts a
-    /// session's tab in `!` mode.
-    pub fn clear_line(&mut self) {
-        self.line.clear();
-    }
-
     /// Keeps `typed` in the history, and empties the line: what entering a line does, whatever it comes to.
-    pub fn kept(&mut self, typed: &str) {
+    fn kept(&mut self, typed: &str) {
         self.line.clear();
         self.history.keep(typed);
     }
 
-    /// Enters `entered`, the line as its text input submitted it, as the `!` mode reads a line: it is kept in the
-    /// history and echoed as the owner's line, the line is left empty, and what its command comes to is printed, or
+    /// Enters `entered`, the line as its text input submitted it: it is kept in the history and echoed as the owner's line, the line is left empty, and what its command comes to is printed, or
     /// answered for the overlay to call.
     pub fn submitted(&mut self, entered: &str) -> Command {
         self.kept(entered);
@@ -114,12 +107,12 @@ impl Console {
         command
     }
 
-    /// Echoes `entered` as the owner's line, as a session's transcript shows one typed here: on the raised band, its
-    /// tag, `local`, in the label's ink, and the `!` mode's mark and its text in lichen, a row for each of its lines.
+    /// Echoes `entered` as the owner's line: on the raised band, its tag, `local`, in the label's ink, and the prompt's
+    /// mark and its text in lichen, a row for each of its lines.
     fn echo(&mut self, entered: &str) {
         let mut lines = entered.split('\n');
         let first = lines.next().unwrap_or_default();
-        let marked = text!("{} {first}", Mode::Bang.tag_mark());
+        let marked = text!(" {MARK} {first}");
         let tagged = vec![Piece::new(Str::from_static(LOCAL), Ink::Label), Piece::new(marked, Ink::Lichen)];
         self.scrollback.push(tagged, Shade::Raised);
         for line in lines {
@@ -188,22 +181,21 @@ impl Console {
     }
 
     /// Prints the value a tool answered, `bytes` of `output`'s schema, in the forms its flags read; an answer that
-    /// prints as nothing prints nothing. Answers what it printed.
-    pub fn answered(&mut self, output: &Output, bytes: &[u8]) -> String {
+    /// prints as nothing prints nothing.
+    pub fn answered(&mut self, output: &Output, bytes: &[u8]) {
         let schema: &SchemaNodes = match output {
             Output::Value(schema) | Output::ValueOrImage(schema) => schema,
             Output::Image => {
-                let printed = format!("an answer of {} bytes", bytes.len());
-                self.scrollback.print(&printed, Ink::Text);
-                return printed;
+                self.scrollback.print(&format!("an answer of {} bytes", bytes.len()), Ink::Text);
+                return;
             }
             // JSON of no schema prints as its text.
             Output::Json | Output::JsonOrImage => {
-                let printed = String::from_utf8_lossy(bytes).into_owned();
+                let printed = String::from_utf8_lossy(bytes);
                 if !printed.is_empty() {
                     self.scrollback.print(&printed, Ink::Text);
                 }
-                return printed;
+                return;
             }
         };
         match print_value(schema, bytes, &mut Budget::new(MOST_PRINT_BYTES)) {
@@ -211,22 +203,14 @@ impl Console {
                 if !text.is_empty() {
                     self.scrollback.print(&text, Ink::Text);
                 }
-                text
             }
-            Err(error) => {
-                let why = format!("the answer did not read: {error}");
-                self.refused(&why);
-                why
-            }
+            Err(error) => self.refused(&format!("the answer did not read: {error}")),
         }
     }
 
-    /// Prints the image a tool answered, as one line, and answers it.
-    pub fn answered_image(&mut self, png: &[u8], text: &str) -> String {
-        let printed = print_image(png, text);
-        self.scrollback.print(&printed, Ink::Text);
-
-        printed
+    /// Prints the image a tool answered, as one line.
+    pub fn answered_image(&mut self, png: &[u8], text: &str) {
+        self.scrollback.print(&print_image(png, text), Ink::Text);
     }
 
     /// Prints why a tool, or the console, did not do what was asked, in the error's ink.

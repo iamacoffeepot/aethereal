@@ -156,7 +156,7 @@ pub enum Surface {
     Inset,
     /// The band's panel, drawn at 85% so the program shows behind it.
     Band,
-    /// The transcript and the scrollback.
+    /// The scrollback.
     Sheet,
     /// The owner's own lines.
     Raised,
@@ -204,7 +204,7 @@ pub enum Ink {
     Faint,
     /// Labels, tool output, info lines, a tab not open, and a selection in the console's text, faint beneath it.
     Dim,
-    /// Text, Claude's replies, and the chart's budget line.
+    /// Text, and the chart's budget line.
     Text,
     /// The GPU graph's first pass in each three, and its figure. The three passes share one lightness and chroma, so
     /// they are told apart by hue alone.
@@ -226,9 +226,9 @@ pub enum Ink {
     Input,
     /// Labels that name: who typed an owner's line.
     Label,
-    /// A link in Claude's reply.
+    /// A link in markdown.
     Link,
-    /// Marks, a session waiting on the owner, an ask, and a compaction.
+    /// Marks.
     Mark,
     /// A warning, and a meter past 75%.
     Warn,

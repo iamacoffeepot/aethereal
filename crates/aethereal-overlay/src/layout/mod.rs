@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! the band:    padding │ left column, 60%: chart │ gutter          │ rule │ right column: meter graph │ gutter │ padding
-//! the console: a third of the window, or as dragged: grip, scrollback or transcript, asks, rule, prompt, tabs
+//! the console: a third of the window, or as dragged: grip, scrollback, rule, prompt
 //! ```
 
 use aethereal_ui::Viewport;
@@ -31,8 +31,7 @@ pub const GUTTER_CHARACTERS: usize = 20;
 /// How many characters of a gutter's line its label is given, its value the rest, flush right.
 pub const GUTTER_LABEL_CHARACTERS: usize = 10;
 
-/// The space after an owner's line's tag and after the prompt's mark, and between a meter's graph and its gutter, in
-/// logical pixels: about a character of the overlay's text, so what follows reads as the next word.
+/// The space after the prompt's mark, and between a meter's graph and its gutter, in logical pixels: about a character of the overlay's text, so what follows reads as the next word.
 pub const WORD_GAP_PIXELS: f32 = 8.0;
 
 /// How far a meter's graph or bar stands in from its row's top and foot, in logical pixels, so the rows read apart.
@@ -70,36 +69,9 @@ pub const GAP_PIXELS: f32 = 4.0;
 /// The space above and below the prompt's line inside its strip, in logical pixels.
 pub const STRIP_PADDING_PIXELS: f32 = 6.0;
 
-/// The lines between the scrollback and the prompt's strip, between the prompt's strip and the tabs', between the
-/// band's two columns, between the left column's sections, and between the tabs are the design system's divider.
+/// The lines between the scrollback and the prompt's strip, between the band's two columns, and between the left
+/// column's sections are the design system's divider.
 pub use aethereal_lattice::styles::DIVIDER_PIXELS;
-
-/// The space above and below a tab's title inside the tab, in logical pixels; [`TAB_SIDE_PIXELS`] stand either side.
-/// The tabs fill their strip's height, which has no padding of its own, so this is the strip's space above and below
-/// too.
-pub const TAB_PADDING_PIXELS: f32 = 7.0;
-
-/// The space either side of a tab's title, and of its status icon before it, inside the tab, in logical pixels: room
-/// enough that each tab reads as a button of its own.
-pub const TAB_SIDE_PIXELS: f32 = 18.0;
-
-/// The space between two tabs, and either side of the line that parts them, in logical pixels.
-pub const TAB_GAP_PIXELS: f32 = 4.0;
-
-/// How wide and tall the slot of a session tab's status icon is, in logical pixels: fixed, whatever the icon, so the
-/// title after it never moves as the session's status changes.
-pub const TAB_ICON_PIXELS: f32 = 8.0;
-
-/// The space between a session tab's status icon and its title, in logical pixels.
-pub const TAB_ICON_GAP_PIXELS: f32 = 7.0;
-
-/// How tall the divider between two sessions' tabs is, in logical pixels: shorter than the strip, so it stands in from
-/// its top and its foot.
-pub const TAB_DIVIDER_PIXELS: f32 = 12.0;
-
-/// How tall the break between the console's own tab and the sessions' is, in logical pixels: taller than a divider
-/// between sessions, with [`PADDING_PIXELS`] of space either side, so the engine's tab stands apart from Claude's.
-pub const TAB_BREAK_PIXELS: f32 = 18.0;
 
 /// The size of the overlay's text, in logical pixels to the em: what reads on a window 1080 pixels tall.
 pub const TEXT_PIXELS: f32 = 14.0;

@@ -166,8 +166,7 @@ fn the_scrollback_keeps_two_thousand_rows_a_row_for_each_line() {
 
 /// Warnings and errors are counted, in the warning's and the error's inks, flush right in the gutter's line after `alerts`, and nothing
 /// else is; and clearing forgets them, leaving `no alerts` rather than a blank line, so a count of the wrong level, one
-/// the console's opening does not clear, counts out of line with the gutter's values, a line that what follows the
-/// counts makes wider than the gutter, or a blank line, is caught.
+/// the console's opening does not clear, counts out of line with the gutter's values, or a blank line, is caught.
 #[test]
 fn warnings_and_errors_are_counted_until_cleared() {
     let mut alerts = Alerts::default();
@@ -175,15 +174,12 @@ fn warnings_and_errors_are_counted_until_cleared() {
         alerts.count(level);
     }
 
-    let counted = alerts.pieces(Vec::new());
-    let waiting = alerts.pieces(vec![Piece::new(text!(" 3?"), Ink::Mark)]);
+    let counted = alerts.pieces();
     alerts.clear();
-    let cleared = alerts.pieces(Vec::new());
+    let cleared = alerts.pieces();
 
     let line: String = counted.iter().map(|piece| piece.text.as_str()).collect();
-    let waiting: String = waiting.iter().map(|piece| piece.text.as_str()).collect();
     assert_eq!(line, "alerts      ! 2  × 1");
-    assert_eq!(waiting, "alerts   ! 2  × 1 3?", "what follows the counts keeps the line the gutter's width");
     assert_eq!(
         counted[2..],
         [Piece::new(text!("! 2"), Ink::Warn), Piece::new(text!("  "), Ink::Dim), Piece::new(text!("× 1"), Ink::Error)]

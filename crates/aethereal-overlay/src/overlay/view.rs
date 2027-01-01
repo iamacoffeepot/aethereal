@@ -9,12 +9,8 @@
 //! is a see-through HUD over the scene and the console a sheet laid over it: the console's panels are nearly opaque, and
 //! the grip, a seam whose shadow the sheet casts on the band, parts the two, so the band's graphs never read as the
 //! console's text. Every colour is a role of the overlay's palette, tinted by its theme (`colour`): each panel of the
-//! console is a surface of the ladder, the sheet a step lighter than the band for the scrollback and the transcript,
-//! raised again for the owner's lines, inset for the prompt, the grip, and the open tab, and deepest for the tabs'
-//! strip, a closed tab shaded a step lighter while the pointer is over it; and every rule and divider is the one
-//! divider ink. Each session's tab marks its status with a small shape before its title, which pulses while its
-//! container comes up or a turn runs. Once the engine knows its own id, its name stands before the tabs as a label, and
-//! the pointer resting on the `local` tag of its own lines shows its name and id.
+//! console is a surface of the ladder, the sheet a step lighter than the band for the scrollback, raised again for the
+//! owner's lines, and inset for the prompt and the grip; and every rule is the one divider ink.
 //!
 //! ```text
 //! Column (the window)
@@ -22,34 +18,27 @@
 //! │  ├─ Column (60%): Row (FrameChart, gutter), figures, rule, Row (GpuGraph, gutter), figures, rule, Row (LineRows, gutter)
 //! │  ├─ Tint (the line between the columns)
 //! │  └─ Column: a Row (MeterGraph, gutter) for each meter
-//! └─ Column, at the console's stop (a third of the window): Grip (the seam), Scroll (the rows) or Scroll (a
-//!    transcript), asks, rule, Row (> line…, running), rule, Row (own name, then the tabs: console ‖ ◦ session |
-//!    • session)
+//! └─ Column, at the console's stop (a third of the window): Grip (the seam), Scroll (the rows), rule, Row (! line…,
+//!    running)
 //! ```
 
 use super::Overlay;
 use crate::chart::{ChartShown, FrameChart};
-use crate::chat::{Icon, Mine, Open, Parting, Row as TranscriptRow, Status, Title};
-use crate::console::{LOCAL, Piece, Row as PrintedRow, Shade};
+use crate::console::{MARK, Piece, Row as PrintedRow, Shade};
 use crate::gpu::{self, GpuGraph, GpuShown, GpuTiming, GraphTop};
 use crate::layout::{
     DIVIDER_PIXELS, GAP_PIXELS, GRIP_PIXELS, LEFT_SHARE, Layout, METER_INSET_PIXELS, PADDING_PIXELS, SECTION_PIXELS,
-    STRIP_PADDING_PIXELS, TAB_BREAK_PIXELS, TAB_DIVIDER_PIXELS, TAB_GAP_PIXELS, TAB_ICON_GAP_PIXELS, TAB_ICON_PIXELS,
-    TAB_PADDING_PIXELS, TAB_SIDE_PIXELS, TEXT_PIXELS, WORD_GAP_PIXELS,
+    STRIP_PADDING_PIXELS, TEXT_PIXELS, WORD_GAP_PIXELS,
 };
 use crate::lines::{LineRows, LinesShown};
 use crate::meters::{self, Meter, MeterDrawn, MeterGraph};
 use crate::widgets::{Hint, runs_of};
-use aethereal_actor::{Fault, Level, Turn};
-use aethereal_data::text;
-use aethereal_lattice::controls::{Grip, Shape, StatusIcon, TabButton, Tint, pulse};
+use aethereal_lattice::controls::{Grip, Tint};
 use aethereal_lattice::palette::{Ink, Palette, Surface};
 use aethereal_render::text::{Colour, Font, Run};
-use aethereal_sessions::engine_words;
 use aethereal_ui::Axis;
-use aethereal_ui::markdown::{Images, MarkdownBlock, Prose};
 use aethereal_ui::prelude::*;
-use aethereal_ui::widgets::{DELAY, Flow, Rich};
+use aethereal_ui::widgets::{Flow, Rich};
 
 /// `left`, `right`, `top`, and `bottom` logical pixels of padding.
 fn padded(left: f32, right: f32, top: f32, bottom: f32) -> Edges<Space> {
@@ -78,77 +67,13 @@ const PROMPT_LINES: u32 = 6;
 /// How opaque the grip's handle is drawn, dim: a mark that says the seam is taken hold of, quieter than the text.
 const HANDLE_OPACITY: f32 = 0.35;
 
-/// How opaque the lines either side of a divider's label are drawn, in the mark's ink: thin beside the label, which
-/// carries the reading.
-const MARK_LINE_OPACITY: f32 = 0.35;
-
-/// `left` and `right` logical pixels of margin, and `top` and `bottom`.
-fn margined(left: f32, right: f32, top: f32, bottom: f32) -> Edges<Length> {
-    Edges {
-        left: Length::Pixels(left),
-        right: Length::Pixels(right),
-        top: Length::Pixels(top),
-        bottom: Length::Pixels(bottom),
-    }
-}
-
-/// The padding inside a transcript's row: around one of the owner's lines, so its shade stands clear of its text, and
-/// none around any other.
-fn inset(row: &TranscriptRow) -> Edges<Space> {
-    if row.is_turn() {
-        padded(GAP_PIXELS, GAP_PIXELS, GAP_PIXELS / 2.0, GAP_PIXELS / 2.0)
-    } else {
-        padded(0.0, 0.0, 0.0, 0.0)
-    }
-}
-
-/// The padding inside a scrollback's row: either side of one of the owner's lines, as a transcript's turn is inset, so
-/// its text stands clear of its shade's edge, and none around any other. A line the owner entered is printed as one
-/// row for each of its lines, so none is padded above or below, which would part its rows.
+/// The padding inside a scrollback's row: either side of one of the owner's lines, so its text stands clear of its
+/// shade's edge, and none around any other. A line the owner entered is printed as one row for each of its lines, so none
+/// is padded above or below, which would part its rows.
 fn sides(row: &Shown<'_>) -> Edges<Space> {
     match row.shade() {
         Shade::Raised => padded(GAP_PIXELS, GAP_PIXELS, 0.0, 0.0),
         Shade::Sheet => padded(0.0, 0.0, 0.0, 0.0),
-    }
-}
-
-impl Status {
-    /// The shape it is drawn as, and in which ink: a ring coming up, idle, or compacting, half filled while it
-    /// compacts; a dot while a turn runs, or an ask waits; a dash hibernating, in the error's ink when its last start
-    /// failed; and a square lost.
-    const fn drawn(self) -> (Shape, Ink) {
-        match self {
-            Self::Starting => (Shape::Ring, Ink::Lichen),
-            Self::Idle => (Shape::Ring, Ink::Dim),
-            Self::Working => (Shape::Dot, Ink::Lichen),
-            Self::Compacting => (Shape::HalfRing, Ink::Lichen),
-            Self::Waiting => (Shape::Dot, Ink::Mark),
-            Self::Hibernating => (Shape::Dash, Ink::Faint),
-            Self::Lost => (Shape::Square, Ink::Error),
-            Self::Unstarted => (Shape::Dash, Ink::Error),
-        }
-    }
-}
-
-impl Parting {
-    /// How tall the line before the tab is: taller for the break than for a light divider.
-    fn height(self) -> Length {
-        match self {
-            Self::Break => Length::Pixels(TAB_BREAK_PIXELS),
-            Self::First | Self::Light => Length::Pixels(TAB_DIVIDER_PIXELS),
-        }
-    }
-
-    /// The space either side of the line beyond the gap between it and its tabs: room either side of the break, so it
-    /// stands the padding from each, and none beside a light divider, whose tabs' own padding parts it from their
-    /// titles.
-    fn margin(self) -> Edges<Length> {
-        let beside = PADDING_PIXELS - TAB_GAP_PIXELS;
-
-        match self {
-            Self::Break => margined(beside, beside, 0.0, 0.0),
-            Self::First | Self::Light => margined(0.0, 0.0, 0.0, 0.0),
-        }
     }
 }
 
@@ -200,88 +125,9 @@ aethereal_ui::style! {
     pub scrollback { grow: 1.0, padding: padded(PADDING_PIXELS, PADDING_PIXELS, PADDING_PIXELS, GAP_PIXELS) }
     /// One row of the scrollback, across it: on the sheet, or the raised band of a line the owner entered.
     pub printed_row { width: Length::Share(1.0) }
-    /// A session's transcript: as the scrollback is, its rows a small gap apart.
-    pub transcript: scrollback { gap: Gap { rows: Space::Pixels(GAP_PIXELS), columns: Space::Pixels(0.0) } }
-    /// One row of a transcript, across it, at least a line of text tall, which the scroll windows its rows by; its
-    /// background and padding its own, the owner's lines set apart from Claude's on the raised band.
-    pub entry { width: Length::Share(1.0), min_height: Length::Pixels(TEXT_PIXELS) }
-    /// A line its reader can select and copy, a transcript's or the scrollback's: the mono face, as its runs carry their
-    /// own colours, and its selection is drawn in its scroll's.
+    /// A line of the scrollback, which its reader can select and copy: the mono face, as its runs carry their own
+    /// colours, and its selection is drawn in its scroll's.
     pub said: mono {}
-    /// One of the owner's lines: its tag, then its text.
-    pub turn { width: Length::Share(1.0) }
-    /// An owner's line's tag, who typed it and the prompt mark: a label in its own colour, unbroken, a word's space
-    /// after it, as a text measures no space at its end.
-    pub tag: mono { shrink: 0.0, padding: padded(0.0, WORD_GAP_PIXELS, 0.0, 0.0) }
-    /// An owner's line's text, as wide as the row leaves it.
-    pub turn_text: said { grow: 1.0 }
-    /// A divider across a transcript: a line either side of its label, centred down the row.
-    pub divided {
-        width: Length::Share(1.0),
-        align_items: Alignment::Center,
-        gap: Gap { rows: Space::Pixels(0.0), columns: Space::Pixels(SECTION_PIXELS) },
-    }
-    /// The line either side of a divider's label, sharing the row's width.
-    pub divider_line { grow: 1.0, height: Length::Pixels(DIVIDER_PIXELS) }
-    /// A divider's label, unbroken.
-    pub divider_label: mono { shrink: 0.0 }
-    /// The fold of a subagent's events, pressed to open or close it.
-    pub fold { align_self: SelfAlign::Own(Alignment::Start) }
-    /// The fold's text.
-    pub folded: mono {}
-    /// Claude's text, as markdown.
-    pub reply { width: Length::Share(1.0) }
-    /// The asks of the open session that wait on the owner, above the prompt's strip, inset as the prompt is.
-    pub asks { padding: padded(PADDING_PIXELS, PADDING_PIXELS, GAP_PIXELS, GAP_PIXELS) }
-    /// One ask, its answers at its end.
-    pub ask_row { align_items: Alignment::Center, gap: Gap { rows: Space::Pixels(0.0), columns: Space::Pixels(SECTION_PIXELS) } }
-    /// What an ask says, as wide as the row leaves it.
-    pub asked: mono { grow: 1.0 }
-    /// An ask's answer, pressed.
-    pub answer { padding: padded(SECTION_PIXELS, SECTION_PIXELS, 2.0, 2.0) }
-    /// The session tabs beneath the prompt's strip, nearest the scene: a surface of their own, the deepest of the
-    /// console's, so the prompt and the tabs never merge. It has no padding above or below, so the tabs fill its height,
-    /// and a small gap between its tabs.
-    pub tab_strip { padding: padded(PADDING_PIXELS, PADDING_PIXELS, 0.0, 0.0), align_items: Alignment::Stretch }
-    /// This engine's own name at the strip's start, once it knows its id: a label, not a tab, in the label's ink,
-    /// centred down the strip and set apart from the console's tab by the room the break between the console's tab
-    /// and the sessions' takes.
-    pub own_name: mono {
-        shrink: 0.0,
-        align_self: SelfAlign::Own(Alignment::Center),
-        margin: margined(0.0, PADDING_PIXELS.mul_add(2.0, DIVIDER_PIXELS), 0.0, 0.0),
-    }
-    /// The tabs, a small gap between each.
-    pub tab_row {
-        align_items: Alignment::Stretch,
-        gap: Gap { rows: Space::Pixels(0.0), columns: Space::Pixels(TAB_GAP_PIXELS) },
-    }
-    /// What the pointer resting on `local` shows: this engine's name and id, on the raised surface.
-    pub own_tip { padding: padded(SECTION_PIXELS, SECTION_PIXELS, GAP_PIXELS, GAP_PIXELS) }
-    /// The hairline along the tabs' strip's top, parting it from the prompt.
-    pub tab_strip_rule { height: Length::Pixels(DIVIDER_PIXELS) }
-    /// A tab and what parts it from the one before, the full height of the strip, the gap between them as between
-    /// two tabs.
-    pub tab_item {
-        align_items: Alignment::Stretch,
-        gap: Gap { rows: Space::Pixels(0.0), columns: Space::Pixels(TAB_GAP_PIXELS) },
-    }
-    /// What parts a tab from the one before: a line, its height and space as its parting says, centred against the
-    /// tabs' titles, so it stands in from the strip's top and foot.
-    pub tab_rule { width: Length::Pixels(DIVIDER_PIXELS), align_self: SelfAlign::Own(Alignment::Center), shrink: 0.0 }
-    /// A tab, pressed to open it: its label, and, drawn by the tab, the shade the pointer over it casts and the open
-    /// tab's line along its bottom edge.
-    pub tab_button {}
-    /// A tab's label, inside the tab's padding, which fills the strip's height: a session's status icon, then its title.
-    pub tab_label {
-        padding: padded(TAB_SIDE_PIXELS, TAB_SIDE_PIXELS, TAB_PADDING_PIXELS, TAB_PADDING_PIXELS),
-        align_items: Alignment::Center,
-        gap: Gap { rows: Space::Pixels(0.0), columns: Space::Pixels(TAB_ICON_GAP_PIXELS) },
-    }
-    /// A session's status icon: a fixed slot, so its title never moves as the icon changes.
-    pub tab_icon { width: Length::Pixels(TAB_ICON_PIXELS), height: Length::Pixels(TAB_ICON_PIXELS), shrink: 0.0 }
-    /// A tab's title.
-    pub tab_text: mono { text_flow: Flow::Unbroken }
     /// The line between the scrollback and the prompt's strip.
     pub prompt_rule { height: Length::Pixels(DIVIDER_PIXELS) }
     /// The prompt's strip: a line of text tall inside its padding, an inset well a step darker than the band.
@@ -345,72 +191,15 @@ aethereal_ui::view! { Overlay, ui,
             Scroll { ..,
                 name: scrollback,
                 style: scrollback { background: self.surface(Surface::Sheet), colour: self.selection() },
-                show: self.shows_scrollback(),
                 keeps: Keeps::End,
                 items: self.rows() as row key row.number(),
                 Column { style: printed_row { background: self.printed_shade(row), padding: sides(row) },
                     Selectable { name: printed, style: said, runs: self.printed_runs(row) }
                 }
             }
-            Scroll { ..,
-                name: transcript,
-                style: transcript { background: self.surface(Surface::Sheet), colour: self.selection() },
-                show: self.shows_transcript(),
-                keeps: Keeps::End,
-                selects: Selects::Texts,
-                items: self.chats.rows() as row key row.key,
-                Column { style: entry { background: self.entry_shade(row), padding: inset(row) },
-                    Selectable {
-                        show: row.is_line(),
-                        style: said,
-                        runs: self.entry_runs(row),
-                    }
-                    Row { show: row.is_turn(), style: turn,
-                        Rich {
-                            ..,
-                            show: row.is_other_turn(),
-                            style: tag,
-                            runs: self.tag_runs(row),
-                            flow: Flow::Unbroken,
-                        }
-                        Tooltip { show: row.is_own_turn(), side: Side::Above, delay: DELAY,
-                            Rich { .., style: tag, runs: self.tag_runs(row), flow: Flow::Unbroken }
-                            Column { style: own_tip { background: self.surface(Surface::Raised) },
-                                Text { style: mono { colour: self.ink(Ink::Text) }, "{self.local_tip()}" }
-                            }
-                        }
-                        Selectable { style: turn_text, runs: self.entry_runs(row) }
-                    }
-                    Row { show: row.is_divider(), style: divided,
-                        Tint { style: divider_line { colour: self.faded(Ink::Mark, MARK_LINE_OPACITY) } }
-                        Text { style: divider_label { colour: self.ink(Ink::Mark) }, text: row.text() }
-                        Tint { style: divider_line { colour: self.faded(Ink::Mark, MARK_LINE_OPACITY) } }
-                    }
-                    Button { show: row.is_fold(), style: fold, click => self.fold(row.key),
-                        Text { style: folded { colour: self.ink(Ink::Dim) }, text: row.text() }
-                    }
-                    Column { style: reply, items: self.chats.reply(row) as block key block.index,
-                        MarkdownBlock { memo, block: block, prose: self.prose(), images: self.images(), link => self.follow() }
-                    }
-                }
-            }
-            Column {
-                style: asks { background: self.surface(Surface::Inset) },
-                show: self.asking(),
-                items: self.chats.asks() as ask key ask.ask,
-                Row { style: ask_row,
-                    Text { style: asked { colour: self.ink(Ink::Mark) }, "session {ask.session} asks: {ask.what}" }
-                    Button { style: answer { background: self.surface(Surface::Sheet) }, click => self.allow(ask.ask),
-                        Text { style: mono { colour: self.ink(Ink::Text) }, "allow" }
-                    }
-                    Button { style: answer { background: self.surface(Surface::Sheet) }, click => self.deny(ask.ask),
-                        Text { style: mono { colour: self.ink(Ink::Text) }, "deny" }
-                    }
-                }
-            }
             Tint { style: prompt_rule { colour: self.ink(Ink::Divider) } }
             Row { style: prompt_strip { background: self.surface(Surface::Inset) },
-                Text { name: sign, style: sign { colour: self.ink(Ink::Input) }, "{self.sign()}" }
+                Text { name: sign, style: sign { colour: self.ink(Ink::Input) }, "{MARK}" }
                 Stack { style: line,
                     TextInput {
                         name: prompt,
@@ -425,39 +214,6 @@ aethereal_ui::view! { Overlay, ui,
                     Hint { style: mono, runs: self.hint_runs() }
                 }
                 Rich { .., style: mono, runs: self.running_runs(), flow: Flow::Unbroken }
-            }
-            Tint { style: tab_strip_rule { colour: self.ink(Ink::Divider) }, show: self.chats.is_listed() }
-            Row {
-                style: tab_strip { background: self.surface(Surface::Deepest) },
-                show: self.chats.is_listed(),
-                Text { style: own_name { colour: self.ink(Ink::Label) }, show: self.knows_itself(), "{self.own_name()}" }
-                Row { style: tab_row, items: self.chats.titles() as tab key tab.place,
-                Row { style: tab_item,
-                    Tint {
-                        show: tab.parting.parts(),
-                        style: tab_rule {
-                            height: tab.parting.height(),
-                            margin: tab.parting.margin(),
-                            colour: self.ink(Ink::Divider),
-                        },
-                    }
-                    TabButton {
-                        style: tab_button { background: self.tab_background(tab) },
-                        open: tab.open,
-                        palette: self.colours(),
-                        click => self.choose(tab.place),
-                        Row { style: tab_label,
-                            StatusIcon {
-                                style: tab_icon,
-                                show: tab.icon.marks(),
-                                shape: self.tab_shape(tab),
-                                colour: self.tab_icon_colour(tab),
-                            }
-                            Text { style: tab_text { colour: self.tab_colour(tab) }, "{tab.name}" }
-                        }
-                    }
-                }
-                }
             }
         }
     }
@@ -511,12 +267,12 @@ impl Overlay {
 
     /// The colours the overlay draws in.
     const fn palette(&self) -> &Palette {
-        self.palette.palette()
+        &self.palette
     }
 
     /// The colours the overlay draws in, as a widget of the band is handed them.
     const fn colours(&self) -> Palette {
-        *self.palette.palette()
+        self.palette
     }
 
     /// `surface` in the overlay's palette, at its opacity.
@@ -558,82 +314,6 @@ impl Overlay {
         self.palette().selection()
     }
 
-    /// What the transcript's row `row` is filled with.
-    pub(super) const fn entry_shade(&self, row: &TranscriptRow) -> Colour {
-        self.shaded(row.shade())
-    }
-
-    /// The transcript's row `row`'s text, in its ink.
-    pub(super) fn entry_runs(&self, row: &TranscriptRow) -> Vec<Run> {
-        vec![self.palette().run(row.text(), row.ink())]
-    }
-
-    /// The runs of the tag of the transcript's row `row`.
-    pub(super) fn tag_runs(&self, row: &TranscriptRow) -> Vec<Run> {
-        row.tag_runs(self.palette())
-    }
-
-    /// What the tab `tab` is drawn on.
-    pub(super) const fn tab_background(&self, tab: &Title) -> Colour {
-        tab.background(self.palette())
-    }
-
-    /// The colour of the tab `tab`'s title.
-    pub(super) const fn tab_colour(&self, tab: &Title) -> Colour {
-        self.palette().ink(tab.ink())
-    }
-
-    /// Whether this engine has learned its own id, so its name shows at the tabs' start.
-    pub(super) const fn knows_itself(&self) -> bool {
-        matches!(self.chats.mine(), Mine::Engine(_))
-    }
-
-    /// The prompt's mark: the open tab's mode's, `!` on the console's own tab and on a session's in `!` mode, and `>`
-    /// on a session's in chat mode.
-    pub(super) fn sign(&self) -> &'static str {
-        self.chats.mode().mark()
-    }
-
-    /// This engine's own name, its words alone: none until it has learned its id, when it does not show.
-    pub(super) fn own_name(&self) -> String {
-        match self.chats.mine() {
-            Mine::Engine(engine) => engine_words(engine),
-            Mine::Unknown => String::new(),
-        }
-    }
-
-    /// What the pointer resting on the `local` tag of this engine's own lines shows: `local`, its name, and its id,
-    /// the one place in the chat its id shows. A line is tagged `local` only once the id is learned.
-    pub(super) fn local_tip(&self) -> String {
-        match self.chats.mine() {
-            Mine::Engine(engine) => format!("{LOCAL} · {} · engine {engine}", engine_words(engine)),
-            Mine::Unknown => String::from(LOCAL),
-        }
-    }
-
-    /// The shape of the tab `tab`'s status icon: blank for the console's own tab.
-    #[allow(clippy::unused_self, reason = "markup reads a computed value through a `&self` method")]
-    pub(super) const fn tab_shape(&self, tab: &Title) -> Shape {
-        match tab.icon {
-            Icon::Marked(status) => status.drawn().0,
-            Icon::Unmarked => Shape::Blank,
-        }
-    }
-
-    /// The colour of the tab `tab`'s status icon now: its ink, at the opacity of the pulse at the program's time when
-    /// its status pulses; clear for the console's own tab, which shows none.
-    pub(super) fn tab_icon_colour(&self, tab: &Title) -> Colour {
-        let Icon::Marked(status) = tab.icon else {
-            return Colour::CLEAR;
-        };
-        let ink = status.drawn().1;
-        if status.pulses() {
-            return self.faded(ink, pulse(self.now_nanos));
-        }
-
-        self.ink(ink)
-    }
-
     /// `pieces` as a text's runs, each in its ink of the overlay's palette.
     fn painted(&self, pieces: impl IntoIterator<Item = Piece>) -> Vec<Run> {
         runs_of(self.palette(), pieces)
@@ -647,34 +327,6 @@ impl Overlay {
     /// Whether the console shows.
     pub(super) const fn shows_console(&self) -> bool {
         self.stop.console()
-    }
-
-    /// Whether the console shows the engine's own scrollback: with its own tab open, as it always is before the hub
-    /// lists the sessions.
-    pub(super) const fn shows_scrollback(&self) -> bool {
-        matches!(self.chats.open(), Open::Console)
-    }
-
-    /// Whether the console shows a session's transcript.
-    pub(super) const fn shows_transcript(&self) -> bool {
-        matches!(self.chats.open(), Open::Session(_))
-    }
-
-    /// Whether the open session has asks that wait on the owner.
-    pub(super) fn asking(&self) -> bool {
-        !self.chats.asks().is_empty()
-    }
-
-    /// The style set Claude's markdown is built with: the design system's, in the overlay's palette, built as the
-    /// palette changed and shared by every block.
-    pub(super) fn prose(&self) -> Prose {
-        self.palette.prose()
-    }
-
-    /// The pictures of Claude's markdown's images: none, as the overlay fetches no image a reply names.
-    #[allow(clippy::unused_self, reason = "markup reads a computed value through a `&self` method")]
-    pub(super) fn images(&self) -> Images {
-        Images::default()
     }
 
     /// How tall the frame chart stands on the window now.
@@ -704,17 +356,9 @@ impl Overlay {
         self.painted(self.figures.gutter_pieces())
     }
 
-    /// The gutter's line beneath the median: the warnings and errors since the console was last opened, and how many
-    /// sessions wait on the owner, in the mark's ink, when any does (ADR-0057).
+    /// The gutter's line beneath the median: the warnings and errors since the console was last opened.
     pub(super) fn alerts_runs(&self) -> Vec<Run> {
-        let waiting = self.chats.waiting();
-        let after = if waiting > 0 {
-            vec![Piece::new(text!(" {waiting}?"), Ink::Mark)]
-        } else {
-            Vec::new()
-        };
-
-        self.painted(self.alerts.pieces(after))
+        self.painted(self.alerts.pieces())
     }
 
     /// The figures beneath the frame chart.
@@ -846,48 +490,5 @@ impl Overlay {
     /// What is running, at the prompt's right end.
     pub(super) fn running_runs(&self) -> Vec<Run> {
         self.painted(self.console.running())
-    }
-}
-
-/// What the chat's widgets raise (ADR-0057).
-#[aethereal_ui::events]
-impl Overlay {
-    /// Opens the tab at `place`, the console's own first.
-    pub(super) fn choose(&mut self, turn: &mut Turn<'_, Self>, place: u32) -> Result<(), Fault> {
-        let chat = self.chats.choose(place);
-
-        self.tell(turn, chat)
-    }
-
-    /// Opens or closes the subagent's fold the open transcript's row keyed `key` is.
-    #[allow(clippy::unnecessary_wraps, reason = "an event's method answers a fault, as the library calls it")]
-    pub(super) fn fold(&mut self, _: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
-        self.chats.fold(key);
-
-        Ok(())
-    }
-
-    /// Lets the ask numbered `ask` go ahead.
-    pub(super) fn allow(&mut self, turn: &mut Turn<'_, Self>, ask: u64) -> Result<(), Fault> {
-        let answer = self.chats.answer(ask, true);
-
-        self.tell(turn, vec![answer])
-    }
-
-    /// Refuses the ask numbered `ask`.
-    pub(super) fn deny(&mut self, turn: &mut Turn<'_, Self>, ask: u64) -> Result<(), Fault> {
-        let answer = self.chats.answer(ask, false);
-
-        self.tell(turn, vec![answer])
-    }
-
-    /// A link in Claude's markdown pressed: logged, as the overlay opens nothing.
-    #[allow(clippy::unnecessary_wraps, reason = "an event's method answers a fault, as the library calls it")]
-    #[allow(clippy::needless_pass_by_value, reason = "the text an event hands is taken as a `String`, its type")]
-    #[allow(clippy::unused_self, reason = "an event's method is called on its screen")]
-    pub(super) fn follow(&mut self, turn: &mut Turn<'_, Self>, target: String) -> Result<(), Fault> {
-        turn.log(Level::Info, format_args!("a link was pressed: {target}"));
-
-        Ok(())
     }
 }

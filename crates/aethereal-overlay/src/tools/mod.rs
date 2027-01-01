@@ -1,41 +1,38 @@
 //! The overlay's tools (ADR-0053: Commands are tools), all served by one worker, [`OverlayTools`], which the overlay
 //! spawns as it begins: `mark`, which pins a mark at this moment on the band's chart and in the scrollback; `memory`,
 //! which prints the engine's memory against its limits with its largest guests and longest backlogs; `set_theme`
-//! (`theme`), which tints the overlay's greys; and the chat's words (`words`), which the overlay offers with the same
-//! worker only once the hub has shown it the chat. A person at the console and an agent through the hub call them alike,
+//! (`theme`), which tints the overlay's greys; and `set_opacity` (`opacity`), which sets how opaque its panels are. A
+//! person at the console and an agent through the hub call them alike,
 //! and an agent's mark shows on the owner's screen.
 //!
-//! The worker reads each call's input and keeps no state of the overlay's: what needs it, a mark, a theme, or a change
-//! of the chat, is mailed to the overlay, told when the answer does not hang on it and asked when it does, and the call
+//! The worker reads each call's input and keeps no state of the overlay's: what needs it, a mark, a theme, or an
+//! opacity, is mailed to the overlay, told when the answer does not hang on it and asked when it does, and the call
 //! is answered once the overlay has answered.
 //!
 //! ```text
 //! Call ──> OverlayTools ──> the input read ──> refused, or:
-//!   mark            ──> Marked told to the overlay ──> Called: done
-//!   memory          ──> the engine's figures ──> Called: MemoryShown
-//!   set_theme       ──> Choice asked of the overlay ──> ThemesShown ──> Called: ThemesShown
-//!   the chat's words ──> the owner's alone ──> ChatWord asked of the overlay ──> Worded ──> Called: done, or refused
+//!   mark        ──> Marked told to the overlay ──> Called: done
+//!   memory      ──> the engine's figures ──> Called: MemoryShown
+//!   set_theme   ──> Choice asked of the overlay ──> ThemesShown ──> Called: ThemesShown
+//!   set_opacity ──> OpacityChoice asked of the overlay ──> OpacitiesShown ──> Called: OpacitiesShown
 //! ```
 
 mod opacity;
 #[cfg(test)]
 mod tests;
 mod theme;
-mod words;
 
 pub use opacity::{ChooseOpacity, OpacitiesShown, OpacityChoice, chosen_opacity};
 pub use theme::{Choice, ChooseTheme, ThemesShown, chosen};
-pub use words::{ChatWord, GrantSession, NewSession, Worded, chat_sheets};
 
 use aethereal_actor::{
     ActorName, ActorRef, Against, Answered, Anywhere, EngineStats, Fault, Figures, LARGEST, Portability, Portable,
     Process, ProtocolRef, Reply, TakeOverError, Turn, Upgrade, Upgrades, actor, protocol,
 };
 use aethereal_data::{Bound, Plain, Str, text};
-use aethereal_tools::{Called, Caller, Done, ForwardedCall, ToolError, ToolSheet, ToolSpec, Tooling, tools};
-use words::{ArchiveSession, HibernateSession, InterruptSession, RevokeSession, WakeSession};
+use aethereal_tools::{Called, Done, ForwardedCall, ToolError, ToolSheet, ToolSpec, Tooling, tools};
 
-/// The most bytes reading an input may take: a mark's text, or a session's name, is typed by hand.
+/// The most bytes reading an input may take: a mark's text is typed by hand.
 const INPUT_BYTES: usize = 8 * 1024;
 
 /// Pins a mark at this moment, saying `text`.
@@ -118,7 +115,7 @@ pub struct Marked {
 
 /// The protocol [`Overlay`](crate::Overlay) speaks to its [`OverlayTools`] worker, whether native or running as a
 /// WebAssembly guest.
-#[protocol(Marked, Choice(answers = ThemesShown), OpacityChoice(answers = OpacitiesShown), ChatWord(answers = Worded))]
+#[protocol(Marked, Choice(answers = ThemesShown), OpacityChoice(answers = OpacitiesShown))]
 pub struct OverlayControl;
 
 /// What the overlay's tools' worker is made from: a handle to its overlay under [`OverlayControl`].
@@ -129,12 +126,12 @@ pub struct OverlayToolsConfig {
 }
 
 /// The worker of every tool the overlay offers, spawned by the overlay as it begins: it answers `memory` itself, tells
-/// the overlay a mark, and asks the overlay for a theme or a change of the chat, answering the call with what the
-/// overlay answered.
+/// the overlay a mark, and asks the overlay for a theme or an opacity, answering the call with what the overlay
+/// answered.
 #[derive(Bound, Portability)]
 #[kind(name = "aether.overlay.overlay_tools")]
 pub struct OverlayTools {
-    /// The overlay this worker forwards marks, theme changes, and chat words to.
+    /// The overlay this worker forwards marks and theme and opacity changes to.
     overlay: ProtocolRef<OverlayControl>,
 }
 
@@ -175,22 +172,6 @@ impl OverlayTools {
         call.answer(turn, output)
     }
 
-    /// The overlay told the link the chat a word came to, or said why it told nothing; or no overlay answered.
-    #[answer]
-    fn worded(
-        &mut self,
-        (answered, call): (Answered<Worded>, ForwardedCall),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let output = match answered {
-            Answered::Yes(Worded::Told) => Ok(Done {}),
-            Answered::Yes(Worded::Refused(why)) => Err(why),
-            Answered::No(why) => Err(text!("the overlay did not answer: {why:?}")),
-        };
-
-        call.answer(turn, output)
-    }
-
     /// Tells the overlay the mark, and answers done without waiting on it.
     #[tool(spec, input_bytes = INPUT_BYTES)]
     fn mark(&self, mark: Mark, turn: &mut Turn<'_, Self>) -> Result<Done, Fault> {
@@ -219,71 +200,6 @@ impl OverlayTools {
     fn set_opacity(&self, choose: ChooseOpacity, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         ForwardedCall::ask(turn, self.overlay, &choose.choice())
     }
-
-    #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn new_session(&self, new: NewSession, caller: Caller, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        self.word(&ChatWord::New { name: new.name }, caller, turn)
-    }
-
-    #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn interrupt_session(
-        &self,
-        interrupt: InterruptSession,
-        caller: Caller,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<Called>, Fault> {
-        self.word(&ChatWord::Interrupt(interrupt.which()), caller, turn)
-    }
-
-    #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn hibernate_session(
-        &self,
-        hibernate: HibernateSession,
-        caller: Caller,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<Called>, Fault> {
-        self.word(&ChatWord::Hibernate(hibernate.which()), caller, turn)
-    }
-
-    #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn wake_session(
-        &self,
-        wake: WakeSession,
-        caller: Caller,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<Called>, Fault> {
-        self.word(&ChatWord::Wake(wake.which()), caller, turn)
-    }
-
-    #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn archive_session(
-        &self,
-        archive: ArchiveSession,
-        caller: Caller,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<Called>, Fault> {
-        self.word(&ChatWord::Archive(archive.which()), caller, turn)
-    }
-
-    #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn grant_session(
-        &self,
-        grant: GrantSession,
-        caller: Caller,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<Called>, Fault> {
-        self.word(&ChatWord::Grant(grant.which()), caller, turn)
-    }
-
-    #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn revoke_session(
-        &self,
-        revoke: RevokeSession,
-        caller: Caller,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<Called>, Fault> {
-        self.word(&ChatWord::Revoke(revoke.which()), caller, turn)
-    }
 }
 
 impl Upgrades for OverlayTools {
@@ -302,8 +218,7 @@ impl Upgrades for OverlayTools {
     }
 }
 
-/// What the overlay offers as it begins: `mark`, `memory`, and `set_theme`, in every engine, trusted or not. The chat's
-/// words, served by the same worker, are offered apart, once the hub shows the overlay the chat (`chat_sheets`).
+/// What the overlay offers as it begins: `mark`, `memory`, `set_theme`, and `set_opacity`.
 impl OverlayTools {
     #[must_use]
     pub fn sheets() -> Vec<ToolSheet> {
@@ -318,20 +233,6 @@ impl OverlayTools {
     #[must_use]
     pub fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
         me.protocol()
-    }
-}
-
-impl OverlayTools {
-    /// Asks the overlay for `word`, which `caller` called. Every tool of the chat's words asks here, as each is the
-    /// owner's alone: a session is refused, as the sessions are the owner's, and so is a scoped caller.
-    fn word(&self, word: &ChatWord, caller: Caller, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let refusal = match caller {
-            Caller::Owner => return ForwardedCall::ask(turn, self.overlay, word),
-            Caller::Session { session } => text!("the chat's words are the owner's, not session {session}'s"),
-            Caller::Scoped { .. } => text!("the chat's words are the owner's, not a scoped caller's"),
-        };
-
-        Ok(Reply::Now(Called::Refused(refusal)))
     }
 }
 

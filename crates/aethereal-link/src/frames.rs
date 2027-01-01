@@ -3,24 +3,14 @@
 use crate::Token;
 use aethereal_actor::{Due, Time, Turn};
 use aethereal_data::{Budget, DecodeError, EncodeError, Plain, Str, from_bytes, to_bytes};
-use aethereal_sessions::{Chat, Numbered, SessionRow};
 use aethereal_tools::{Called, Caller, ToolSheet};
 use core::time::Duration;
 
 /// The revision of the link this crate speaks. A change to [`Up`] or [`Down`] that an older side would misread is the
-/// next. `2` brought [`Down::Call`]'s `within`, the time a call has left (ADR-0041), which a side of `1` misreads. `3`
-/// brought [`Outcome::Image`] and each sheet's `Output` (ADR-0043), which a side of `2` misreads. `4` brought the chat
-/// frames of trusted engines (ADR-0057), which a side of `3` misreads. `5` brought each session's row, its
-/// conversation's state and its container's apart, with the time it was sent, and [`Down::Declined`] (ADR-0057), which
-/// a side of `4` misreads. `6` brought [`Up::Hibernate`] and [`Up::Wake`], and a refusal past the most awake naming the
-/// awake sessions (ADR-0057), which a side of `5` misreads. `7` brought a row's container whose last start failed,
-/// saying why and how many lines it holds, the refusals of a start the hub's repository cannot serve and of a bootstrap
-/// container that did not exit 0, and a transcript's note of a run's bootstrap container starting (ADR-0057), which a
-/// side of `6` misreads. `8` brought [`Down::Call`]'s `caller`, and [`Up::Grant`] and [`Up::Revoke`] (ADR-0057), which
-/// a side of `7` misreads. `9` brought [`Up::Hello`]'s optional `build`, which a side of `8` misreads. `10` brought
-/// a frame each way for visual tickets, which a side of `9` misreads. `11` took it out, and misreads one a side of `10`
-/// writes.
-pub const REVISION: u32 = 11;
+/// next. `2` brought [`Down::Call`]'s `within`, the time a call has left (ADR-0041); `3`, [`Outcome::Image`] and each
+/// sheet's `Output` (ADR-0043); `8`, [`Down::Call`]'s `caller`; and `9`, [`Up::Hello`]'s optional `build`. `4` to `8`,
+/// `10`, and `11` brought and changed frames the link no longer has, and `12` took out the last of them.
+pub const REVISION: u32 = 12;
 
 /// The port a hub listens for engines on, and an engine dials, unless set otherwise.
 pub const PORT: u16 = 8892;
@@ -37,77 +27,6 @@ pub enum Up {
     Sheets { revision: u64, tools: Vec<ToolSheet> },
     /// What the hub's call `call` came to.
     Called { call: u64, called: Outcome },
-    /// A line the owner typed in chat mode, to the session `session` (ADR-0057).
-    Say { session: u32, text: Str },
-    /// A command the owner ran here in `!` mode, with `session`'s tab open, and what it printed: a line to the session,
-    /// which starts a turn.
-    Ran { session: u32, line: Str, printed: Str },
-    /// The owner's answer to the ask numbered `ask`.
-    Answer { ask: u64, allow: bool },
-    /// Interrupt the session's running turn: the session carries on.
-    Interrupt { session: u32 },
-    /// A tab opened, to be shown every event of the session's transcript after `after`, then each as it comes.
-    Open { session: u32, after: u64 },
-    /// A tab closed.
-    Close { session: u32 },
-    /// A session made.
-    New { name: Str },
-    /// A session archived: it never wakes again.
-    Archive { session: u32 },
-    /// A session wound down to hibernate, as an idle one is.
-    Hibernate { session: u32 },
-    /// A hibernating session woken.
-    Wake { session: u32 },
-    /// Grants `session` access to this trusted engine's tools and `place_modules` until revoked or the engine ends
-    /// (ADR-0057).
-    Grant { session: u32 },
-    /// Revokes `session`'s grant to this trusted engine (ADR-0057).
-    Revoke { session: u32 },
-}
-
-impl Up {
-    /// The chat this frame carries, or the frame itself when it is one of the link's tools (ADR-0057).
-    ///
-    /// # Errors
-    ///
-    /// The frame, when it carries no chat.
-    pub fn into_chat(self) -> Result<Chat, Self> {
-        match self {
-            Self::Say { session, text } => Ok(Chat::Say { session, text }),
-            Self::Ran { session, line, printed } => Ok(Chat::Ran { session, line, printed }),
-            Self::Answer { ask, allow } => Ok(Chat::Answer { ask, allow }),
-            Self::Interrupt { session } => Ok(Chat::Interrupt { session }),
-            Self::Open { session, after } => Ok(Chat::Open { session, after }),
-            Self::Close { session } => Ok(Chat::Close { session }),
-            Self::New { name } => Ok(Chat::New { name }),
-            Self::Archive { session } => Ok(Chat::Archive { session }),
-            Self::Hibernate { session } => Ok(Chat::Hibernate { session }),
-            Self::Wake { session } => Ok(Chat::Wake { session }),
-            other @ (Self::Hello { .. }
-            | Self::Sheets { .. }
-            | Self::Called { .. }
-            | Self::Grant { .. }
-            | Self::Revoke { .. }) => Err(other),
-        }
-    }
-}
-
-/// The frame that carries `chat` up (ADR-0057).
-impl From<Chat> for Up {
-    fn from(chat: Chat) -> Self {
-        match chat {
-            Chat::Say { session, text } => Self::Say { session, text },
-            Chat::Ran { session, line, printed } => Self::Ran { session, line, printed },
-            Chat::Answer { ask, allow } => Self::Answer { ask, allow },
-            Chat::Interrupt { session } => Self::Interrupt { session },
-            Chat::Open { session, after } => Self::Open { session, after },
-            Chat::Close { session } => Self::Close { session },
-            Chat::New { name } => Self::New { name },
-            Chat::Archive { session } => Self::Archive { session },
-            Chat::Hibernate { session } => Self::Hibernate { session },
-            Chat::Wake { session } => Self::Wake { session },
-        }
-    }
 }
 
 /// What a call came to, its output's bytes inline: as a frame carries a [`Called`], since a frame crosses to another
@@ -153,16 +72,6 @@ pub enum Down {
     /// A call of `tool`, numbered by the hub, with `input` bytes of its input schema in the set of `revision`, the one
     /// the hub converted it with, the time it has left (ADR-0041), and who called it (ADR-0057).
     Call { call: u64, revision: u64, tool: Str, input: Vec<u8>, within: Within, caller: Caller },
-    /// Every session as a row: sent whole as a trusted engine links, and on every change (ADR-0057). Each row's time is
-    /// on the hub's clock, and `now` is the hub's time as it wrote the frame, so the engine reads each on its own, as
-    /// two engines' clocks are their own.
-    Sessions { list: Vec<SessionRow>, now: Time },
-    /// Events of `session`'s transcript, for a tab open: the backlog first, then each as it comes.
-    Show { session: u32, events: Vec<Numbered> },
-    /// Something in `session` waits for the owner's answer, numbered `ask`, and says `what`.
-    Ask { ask: u64, session: u32, what: Str },
-    /// A chat frame of this engine's that the hub could not do, and why: the refusal its tools would answer.
-    Declined { chat: Chat, why: aethereal_sessions::Refusal },
 }
 
 /// The time a call has left when the hub writes it (ADR-0041). Two engines' clocks are their own, so a deadline

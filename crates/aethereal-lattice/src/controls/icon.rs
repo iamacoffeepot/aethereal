@@ -1,6 +1,5 @@
-//! [`StatusIcon`]: a small shape that marks a status, as the one before a session's tab's title does (ADR-0057: The
-//! console is the chat). The engine has no font with such symbols, so each is drawn as quads, rounded to circles where
-//! it is round, centred in its box, which its style makes a fixed slot so the title beside it never moves as the shape
+//! [`StatusIcon`]: a small shape that marks a status, as one before a tab's title does. The engine has no font
+//! with such symbols, so each is drawn as quads, rounded to circles where it is round, centred in its box, which its style makes a fixed slot so the title beside it never moves as the shape
 //! changes. A status that is under way, a turn running or a request waiting, [`pulse`]s: its ink fades and returns,
 //! slowly, as the program's time passes.
 
