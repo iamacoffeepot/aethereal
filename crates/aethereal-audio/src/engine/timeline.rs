@@ -170,6 +170,40 @@ impl CompiledScore {
         self.events.partition_point(|event| event.beat_micros < beat_micros)
     }
 
+    /// The events that sound when the score is played from `start_beat_micros` and let go at `end_beat_micros`, in
+    /// playback's order.
+    ///
+    /// A note struck on the last beat is left out, as it would have no length, and a pedal moved on it is kept, for the
+    /// tail. A note still held then is released on that beat, ahead of its pedals as any note's end is.
+    #[must_use]
+    pub fn excerpt(&self, start_beat_micros: u64, end_beat_micros: u64) -> Vec<TimelineEvent> {
+        let (first, last) = (self.cursor_for_beat(start_beat_micros), self.cursor_for_beat(end_beat_micros));
+        let mut events = self.events.get(first..last).unwrap_or_default().to_vec();
+
+        let mut held: Vec<(TrackId, u8)> = Vec::new();
+        for event in &events {
+            match event.kind {
+                TimelineEventKind::NoteOn { track, pitch_midi, .. } => held.push((track, pitch_midi)),
+                TimelineEventKind::NoteOff { track, pitch_midi } => {
+                    if let Some(at) = held.iter().position(|key| *key == (track, pitch_midi)) {
+                        held.swap_remove(at);
+                    }
+                }
+                TimelineEventKind::Pedal { .. } => {}
+            }
+        }
+        events.extend(held.into_iter().map(|(track, pitch_midi)| TimelineEvent {
+            beat_micros: end_beat_micros,
+            kind: TimelineEventKind::NoteOff { track, pitch_midi },
+        }));
+
+        let on_last_beat = self.events.get(last..).unwrap_or_default().iter();
+        let on_last_beat = on_last_beat.take_while(|event| event.beat_micros == end_beat_micros);
+        events.extend(on_last_beat.filter(|event| matches!(event.kind, TimelineEventKind::Pedal { .. })));
+
+        events
+    }
+
     /// Advances `(start_beat_micros, start_beat_frac)` across `frames` stereo samples without per-block rounding drift.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]

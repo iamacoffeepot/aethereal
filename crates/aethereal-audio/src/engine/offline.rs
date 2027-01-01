@@ -4,11 +4,11 @@ use crate::engine::mixer_engine::{MixerConfig, MixerEngine};
 use crate::engine::reverb::ConvolverIr;
 use crate::engine::sfz::SampleBank;
 use crate::engine::smoother::{linear_to_decibels, millis_to_frames};
-use crate::engine::timeline::CompiledScore;
+use crate::engine::timeline::{CompiledScore, TimelineEventKind};
 use crate::ids::TrackId;
-use crate::mail::PedalKind;
 use crate::mixer::{MasterBus, TrackStrip};
 use crate::score::Score;
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -27,20 +27,6 @@ pub struct OfflineRender {
     pub peak_decibels: f32,
     /// Total rendered duration including release/reverb tail, in milliseconds.
     pub duration_millis: u64,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum OfflineEventKind {
-    NoteOn { track: TrackId, pitch_midi: u8, velocity: f32 },
-    NoteOff { track: TrackId, pitch_midi: u8 },
-    Pedal { track: TrackId, kind: PedalKind, amount: f32 },
-}
-
-#[derive(Debug, Clone, Copy)]
-struct OfflineEvent {
-    frame: u64,
-    priority: u8,
-    kind: OfflineEventKind,
 }
 
 /// Renders a [`Score`] deterministically over `[start_beat_micros, end_beat_micros]` plus `tail_millis` of release and
@@ -118,8 +104,7 @@ pub fn render_score_tracks_offline(
         compiled.frames_between_beats(start_beat_micros, end_beat_micros, sample_rate_hertz, 1.0).round() as u64;
     let tail_frames = u64::from(millis_to_frames(tail_millis as f32, sample_rate_hertz));
     let total_frames = score_frames.saturating_add(tail_frames) as usize;
-    let events =
-        collect_offline_events(score, &compiled, start_beat_micros, end_beat_micros, sample_rate_hertz, track_filter);
+    let events = framed_events(&compiled, start_beat_micros, end_beat_micros, sample_rate_hertz, track_filter);
 
     let mut pcm_interleaved = vec![0.0_f32; total_frames * 2];
     let mut event_index = 0_usize;
@@ -129,17 +114,16 @@ pub fn render_score_tracks_offline(
         let chunk_start = frame_cursor as u64;
         let chunk_end = chunk_start + chunk_frames as u64;
 
-        while event_index < events.len() && events[event_index].frame < chunk_end {
-            let event = events[event_index];
-            let offset_frames = event.frame.saturating_sub(chunk_start) as u32;
-            match event.kind {
-                OfflineEventKind::NoteOn { track, pitch_midi, velocity } => {
+        while let Some(&(frame, kind)) = events.get(event_index).filter(|(frame, _)| *frame < chunk_end) {
+            let offset_frames = frame.saturating_sub(chunk_start) as u32;
+            match kind {
+                TimelineEventKind::NoteOn { track, pitch_midi, velocity } => {
                     engine.note_on(track, pitch_midi, velocity, offset_frames);
                 }
-                OfflineEventKind::NoteOff { track, pitch_midi } => {
+                TimelineEventKind::NoteOff { track, pitch_midi } => {
                     engine.note_off(track, pitch_midi, offset_frames);
                 }
-                OfflineEventKind::Pedal { track, kind, amount } => {
+                TimelineEventKind::Pedal { track, kind, amount } => {
                     engine.pedal(track, kind, amount, offset_frames);
                 }
             }
@@ -168,60 +152,44 @@ pub fn render_score_tracks_offline(
     }
 }
 
+/// What a bounce of `compiled` from `start_beat_micros` to `end_beat_micros` plays of the tracks in `track_filter`, or of
+/// all when it is empty: each event of the excerpt, in its order, at the frame it falls on.
+///
+/// A note is let go a frame after it is struck at the soonest, so one shorter than a frame lasts one.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn collect_offline_events(
-    score: &Score,
+fn framed_events(
     compiled: &CompiledScore,
     start_beat_micros: u64,
     end_beat_micros: u64,
     sample_rate_hertz: u32,
     track_filter: &[TrackId],
-) -> Vec<OfflineEvent> {
+) -> Vec<(u64, TimelineEventKind)> {
     let mut events = Vec::new();
-    for score_track in &score.tracks {
-        if !track_filter.is_empty() && !track_filter.contains(&score_track.track) {
+    let mut struck: BTreeMap<(TrackId, u8), u64> = BTreeMap::new();
+    for event in compiled.excerpt(start_beat_micros, end_beat_micros) {
+        let (TimelineEventKind::NoteOn { track, .. }
+        | TimelineEventKind::NoteOff { track, .. }
+        | TimelineEventKind::Pedal { track, .. }) = event.kind;
+        if !track_filter.is_empty() && !track_filter.contains(&track) {
             continue;
         }
-        let track = score_track.track;
-        for pedal in &score_track.pedals {
-            if pedal.beat_micros < start_beat_micros || pedal.beat_micros > end_beat_micros {
-                continue;
-            }
-            let frame = compiled
-                .frames_between_beats(start_beat_micros, pedal.beat_micros, sample_rate_hertz, 1.0)
-                .round() as u64;
-            events.push(OfflineEvent {
-                frame,
-                priority: 0,
-                kind: OfflineEventKind::Pedal { track, kind: pedal.kind, amount: pedal.amount },
-            });
-        }
-        for note in &score_track.notes {
-            if note.start_beat_micros < start_beat_micros || note.start_beat_micros >= end_beat_micros {
-                continue;
-            }
-            let on_frame = compiled
-                .frames_between_beats(start_beat_micros, note.start_beat_micros, sample_rate_hertz, 1.0)
-                .round() as u64;
-            let note_end_beat = note.start_beat_micros.saturating_add(note.duration_beat_micros).min(end_beat_micros);
-            let off_frame = (compiled
-                .frames_between_beats(start_beat_micros, note_end_beat, sample_rate_hertz, 1.0)
-                .round() as u64)
-                .max(on_frame.saturating_add(1));
 
-            events.push(OfflineEvent {
-                frame: on_frame,
-                priority: 2,
-                kind: OfflineEventKind::NoteOn { track, pitch_midi: note.pitch_midi, velocity: note.velocity },
-            });
-            events.push(OfflineEvent {
-                frame: off_frame,
-                priority: 1,
-                kind: OfflineEventKind::NoteOff { track, pitch_midi: note.pitch_midi },
-            });
+        let mut frame =
+            compiled.frames_between_beats(start_beat_micros, event.beat_micros, sample_rate_hertz, 1.0).round() as u64;
+        match event.kind {
+            TimelineEventKind::NoteOn { pitch_midi, .. } => {
+                struck.insert((track, pitch_midi), frame);
+            }
+            TimelineEventKind::NoteOff { pitch_midi, .. } => {
+                let soonest = struck.get(&(track, pitch_midi)).map_or(0, |frame| frame.saturating_add(1));
+                frame = frame.max(soonest);
+            }
+            TimelineEventKind::Pedal { .. } => {}
         }
+        events.push((frame, event.kind));
     }
-    events.sort_by_key(|event| (event.frame, event.priority));
+    // A release held back a frame goes after what else is on its note's own frame; the rest is in order already.
+    events.sort_by_key(|(frame, _)| *frame);
 
     events
 }
