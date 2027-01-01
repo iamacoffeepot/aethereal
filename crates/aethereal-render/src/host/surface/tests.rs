@@ -40,7 +40,8 @@ fn each_window_slot_holds_the_last_frame_put_for_it_once_and_none_once_cleared()
     // Catches a frame put while the last was not taken left behind it, which the render root would take and draw
     // into once the chassis had dropped the surface's frame it came from; a frame taken twice; a frame the chassis
     // took back still there for the render root; and a frame handed under another window's id, or put in place of
-    // another window's, which would draw one window's main frame into the other's surface or leave it undrawn.
+    // another window's, which would draw one window's main frame into the other's surface or leave it undrawn. And a
+    // take the chassis is not told of, as one that found no frame, so it hands the next frame after its `Render` ran.
     let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
     let (mut front, fronting) = Front::new(FrameBudget::UNTOLD);
     let (first, second) = (fronting.hand(window(0)), fronting.hand(window(1)));
@@ -50,6 +51,7 @@ fn each_window_slot_holds_the_last_frame_put_for_it_once_and_none_once_cleared()
     second.put(frame(&device, 3));
     assert_eq!(taken(&mut front), [(window(0), 2), (window(1), 3)]);
     assert_eq!(taken(&mut front), []);
+    assert_eq!(fronting.takes(), 2);
 
     first.put(frame(&device, 4));
     second.put(frame(&device, 5));

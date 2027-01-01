@@ -6,11 +6,13 @@
 //! window, the renderer's opens WebGPU on them and hands it to the renderer
 //! (ADR-0010, ADR-0021), and the controls root's listens to the controls the
 //! page marks. The page awaits the program, `Starting`, and from each
-//! `requestAnimationFrame` calls `Started::frame`, which hands the renderer
-//! each canvas's frame, runs one cycle through to its end before the page
-//! gets its thread back, presents what the renderer drew on each, then starts
-//! mapping what it asked to read back, which the page's promises bring in
-//! later frames.
+//! `requestAnimationFrame` calls `Started::frame`, which runs one cycle
+//! through to its end before the page gets its thread back, handing the
+//! renderer each canvas's frame ahead of `Render` when it has something to
+//! draw, presents what the renderer drew on each, then starts mapping what it
+//! asked to read back, which the page's promises bring in later frames. A
+//! page whose scene is idle takes no canvas's frame, and each goes on showing
+//! what was last drawn on it.
 //!
 //! What the page hears, the listeners the browser keeps push onto a source as
 //! they run, and the next frame brings in (ADR-0010): the pointer over a
@@ -127,13 +129,14 @@ impl<C: WallClock> Browser<C> {
 
     /// Runs one frame, for the page's `requestAnimationFrame`, whose callback is handed the frame's timestamp,
     /// `timestamp_millis`, in milliseconds since the page opened. First it measures the display's refresh from the
-    /// frames' intervals, for the renderer's frame budget (ADR-0053), then it hands the renderer each canvas's frame,
-    /// its surface configured to the size its window was last resized to. Then it says a cycle is due at that time,
+    /// frames' intervals, for the renderer's frame budget (ADR-0053). Then it says a cycle is due at that time,
     /// so `Tick`'s delta is the time between the display's frames however long each frame's work took, and brings in
     /// what its sources were pushed and its jobs finished and steps, until no actor has anything to run (ADR-0010,
-    /// ADR-0018), answering what the window root asked between steps, `NoHost` (ADR-0027). The cycle's stages each run
-    /// through to their end within the call, so what `Render` drew is
-    /// presented before the page gets its thread back and shows it. Then it starts mapping what the renderer asked to
+    /// ADR-0018), answering what the window root asked between steps, `NoHost` (ADR-0027). Between the steps ahead of
+    /// `Render` it hands the renderer each canvas's frame, its surface configured to the size its window was last
+    /// resized to, once the renderer has something to draw, and none in a cycle that changes nothing (ADR-0021). The
+    /// cycle's stages each run through to their end within the call, so what `Render` drew is presented before the page
+    /// gets its thread back and shows it. Then it starts mapping what the renderer asked to
     /// read back, its turns' copies submitted, for the page's promises to bring in once the GPU has mapped it
     /// (ADR-0019).
     ///
@@ -157,7 +160,7 @@ impl<C: WallClock> Browser<C> {
         let runs = self.clockwork.runs();
         let cycles = runs || self.clockwork.is_owed();
         if cycles {
-            self.serving.acquire();
+            self.serving.due();
         }
         if runs {
             self.engine.cycle(at);
@@ -190,12 +193,14 @@ impl<C: WallClock> Browser<C> {
         }
     }
 
-    /// Between steps: answers what the window root asked, takes what the pacer asked, and brings in what was pushed.
+    /// Between steps: answers what the window root asked, takes what the pacer asked, brings in what was pushed, and
+    /// acquires the canvases' frames when the cycle's `Render` will draw into them.
     fn between(&mut self) {
         self.hosted.answer(&mut self.engine);
         let now = Time::from_nanos(self.clock.nanos());
         let _ = self.clockwork.take(&mut self.engine, now);
         self.engine.bring();
+        self.serving.acquire();
     }
 }
 

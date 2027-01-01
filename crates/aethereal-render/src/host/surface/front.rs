@@ -6,7 +6,7 @@ use aethereal_actor::Resource;
 use aethereal_window::WindowId;
 use crossbeam_queue::{ArrayQueue, SegQueue};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The render root's end of the front its chassis hands it each frame through: a slot for each window, keyed by the
 /// window's id, each holding at most one frame, the texture of that window's surface to draw this cycle into (ADR-0019:
@@ -27,6 +27,8 @@ pub struct Front {
     /// chassis polls whether to acquire a swapchain frame on its own event-loop thread, so one-mail-at-a-time does not
     /// bridge them (ADR-0019).
     dirty: Arc<AtomicBool>,
+    /// How many times the render root has taken its frames, shared with [`Fronting`] for the reason `dirty` is.
+    takes: Arc<AtomicU64>,
 }
 
 /// The chassis's end of the front: it adds a window's slot as it makes the window's surface, and takes it out as it
@@ -35,6 +37,7 @@ pub struct Front {
 pub struct Fronting {
     changes: Arc<SegQueue<Change>>,
     dirty: Arc<AtomicBool>,
+    takes: Arc<AtomicU64>,
 }
 
 /// One window's slot: at most one frame.
@@ -69,11 +72,16 @@ impl Front {
     pub fn new(budget: FrameBudget) -> (Self, Fronting) {
         let changes = Arc::new(SegQueue::new());
         let dirty = Arc::new(AtomicBool::new(true));
+        let takes = Arc::new(AtomicU64::new(0));
+        let front = Self {
+            slots: Vec::new(),
+            budget,
+            changes: Arc::clone(&changes),
+            dirty: Arc::clone(&dirty),
+            takes: Arc::clone(&takes),
+        };
 
-        (
-            Self { slots: Vec::new(), budget, changes: Arc::clone(&changes), dirty: Arc::clone(&dirty) },
-            Fronting { changes, dirty },
-        )
+        (front, Fronting { changes, dirty, takes })
     }
 
     /// Shared dirty flag mirrored into the renderer's kept state so the chassis knows between steps whether visual
@@ -92,6 +100,7 @@ impl Front {
     /// took out since the last are added and taken out: none for a window the chassis handed none, as when its
     /// surface gave no texture or it is hidden or of no size.
     pub(crate) fn take(&mut self) -> Vec<(WindowId, wgpu::Texture)> {
+        self.takes.fetch_add(1, Ordering::AcqRel);
         // Bounded by what was changed before this began, as a chassis changes the slots only between steps.
         let changed = self.changes.len();
         for change in (0..changed).map_while(|_| self.changes.pop()) {
@@ -139,6 +148,13 @@ impl Fronting {
     #[must_use]
     pub fn is_dirty(&self) -> bool {
         self.dirty.load(Ordering::Acquire)
+    }
+
+    /// How many times the render root has taken its frames, once at each `Render`: between two steps of a cycle, one
+    /// more than as the cycle began says its `Render` has run, and a frame handed now would go undrawn.
+    #[must_use]
+    pub fn takes(&self) -> u64 {
+        self.takes.load(Ordering::Acquire)
     }
 
     /// Notes from the chassis thread (for example on window resize or exposure) that the next frame must be drawn.
