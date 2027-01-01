@@ -106,7 +106,7 @@ flowchart LR
 
 ### 7. Concurrency, fair scheduling, and runaway protections
 
-1. **Per-caller round-robin fair queue with bounded concurrency:** `Environments` queues pending runs per caller `ActorId` and dispatches round-robin up to `max_concurrent_cpu` (default `2`, leaving host `BlockingCrew` threads free for `Journal`, `Wasi`, `TestRunner`, and `Acp`). Future GPU offscreen renders add a separate 1-slot semaphore so VRAM stays flat and never hitches the 60 Hz compositor.
+1. **Split CPU and 1-slot GPU per-caller round-robin fair queues with bounded concurrency:** `Environments` classifies runs into `RunLane::Cpu` (no `Render` capability) and `RunLane::Gpu` (`CapabilitySpec::Render`), queuing pending runs per caller `ActorId` in independent round-robin queues dispatched up to `max_concurrent_cpu` (default `2`, leaving host `BlockingCrew` threads free for `Journal`, `Wasi`, `TestRunner`, and `Acp`) and `max_concurrent_gpu` (default `1`) so offscreen renders keep VRAM flat and never hitch the 60 Hz compositor while CPU-only runs continue concurrently.
 2. **Three orthogonal runaway protections:**
    - **Wall-clock timeout (`timeout_millis` via host `Clock` + cancellation propagation / Wasmtime `EpochCanceller`):** Bounds wall-clock execution time (`EnvironmentOutcome::TimedOut`).
    - **Step budget (`StepBudget` on `ClockMode::Stepped`):** Catches infinite actor ping-pong loops in milliseconds (`EnvironmentOutcome::StepBudgetExceeded`).
@@ -118,7 +118,7 @@ flowchart LR
 Because every `Environments` request and reply is pure `Plain` data over content-addressed `Digest` / `Vec<u8>`, callers are location-transparent across local execution and future remote hub RPC proxies.
 
 1. **Phase A (this ADR + implementation):** `aethereal-environments` protocol & host runtime (`OverlayMount`, `SteppedJobs`, `TestControl`, `Environments` root with `FairScheduler` and ADR-0072 blocking workers), `OverlayVault` in `aethereal-bloomery-journal`, and Bloomery CPU capability providers (`BloomeryTreeOverlay`, `BloomeryJournalOverlay`, `Library`, `Daemons`, `Files`) in `aethereal-chassis-bloomery`.
-2. **Phase B:** Offscreen GPU `Renderer` capability provider sharing `wgpu::Device` / `Queue` behind a 1-slot GPU semaphore, plus frame readback (`ReadFrame` -> PNG / pixels) and layout inspection (`Inspect`).
+2. **Phase B (implemented):** Built-in offscreen GPU `RenderMode::Offscreen` (`CapabilitySpec::Render`) sharing `wgpu::Device` / `Queue` via `EnvironmentHostBuilder::with_shared_gpu` behind a split CPU + 1-slot GPU per-caller round-robin scheduler (`DEFAULT_MAX_CONCURRENT_GPU = 1`), deterministic `AdvanceFrames` / `ReadFrame` (`FrameCapture` with PNG `Bytes` and BLAKE3 `rgba_digest`, recorded as `CapturedFrame`s on `EnvironmentOutcome`), guest-addressable `Screens` (`run(with = "board")`), and Bloomery's `BloomeryScreensProvider` (`bloomery.env.screens`) + `bloomery_gpu_environment_host`.
 3. **Phase C:** Interactive `Realtime` Playtest environments rendered into `ViewportTexture` (`ScreenViewport`) with click-to-focus input routing, `Pause` / `Step` / `Reset`, and optional `OverlayPersistence::ReturnDiff`.
 4. **Phase D:** Location-transparent remote hub proxy over `aethereal-link` with content-addressed missing-blob sync.
 

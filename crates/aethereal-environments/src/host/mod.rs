@@ -4,15 +4,16 @@ mod control;
 mod jobs;
 mod overlay;
 mod raw;
+mod render;
 mod root;
 mod runner;
 mod scheduler;
 
-pub use control::VerdictSink;
+pub use control::{FramesStepped, ReadBackCtx, VerdictSink};
 pub use overlay::{OverlayMount, OverlayMountConfig, OverlayTracker};
 pub use raw::{
-    RawCapabilitySpec, RawEnvironmentOutcome, RawEnvironmentSpec, RawEvidenceItem, RawFilesCapability, RawModuleSource,
-    RawOverlayDiff, RawSeededFile,
+    RawCapabilitySpec, RawCapturedFrame, RawEnvironmentOutcome, RawEnvironmentSpec, RawEvidenceItem,
+    RawFilesCapability, RawModuleSource, RawOverlayDiff, RawSeededFile,
 };
 pub use root::{EnvRunner, RunCompleted, RunJobContext};
 
@@ -21,6 +22,7 @@ use aethereal_actor::{Actor, Given, Guests, NoGuests, Refused, Resource, Root, S
 use aethereal_data::{ActorId, Digest, FilePath, KindName, Str};
 use aethereal_files::{Mount, MountInfo, RegisterMount};
 use aethereal_substrate::{Clock, Engine};
+use aethereal_window::InitialWindow;
 use std::collections::BTreeMap;
 use std::mem;
 use std::sync::Arc;
@@ -33,6 +35,54 @@ pub enum ProviderError {
     MissingCapability(Str),
     /// Installing or resolving the capability failed with a diagnostic message.
     Failed(Str),
+}
+
+/// Shared GPU handles (`wgpu::Device` and `wgpu::Queue`) reused across isolated offscreen child `Engine`s
+/// (ADR-0077 Phase B).
+#[derive(Clone)]
+pub struct SharedGpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+impl SharedGpu {
+    /// Creates a shared GPU handle wrapping `device` and `queue`.
+    #[must_use]
+    pub const fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        Self { device, queue }
+    }
+
+    /// Borrowed `wgpu::Device`.
+    #[must_use]
+    pub const fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Borrowed `wgpu::Queue`.
+    #[must_use]
+    pub const fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+}
+
+/// Explicit GPU support policy on [`EnvironmentHost`] (Rule 7: no `Option<SharedGpu>`).
+#[derive(Clone, Default)]
+pub(crate) enum GpuSupport {
+    /// Host is CPU-only; requesting `CapabilitySpec::Render` fails or skips per `MissingCapabilityPolicy`.
+    #[default]
+    Disabled,
+    /// Host shares `wgpu::Device` / `wgpu::Queue` with offscreen child `Engine`s.
+    Shared(SharedGpu),
+}
+
+/// Explicit primary window binding inside [`ChildEngineBuilder`] (Rule 7: no `Option<InitialWindow>` state).
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ChildWindow {
+    /// `CapabilitySpec::Render` was not requested for this child `Engine`.
+    #[default]
+    None,
+    /// Virtual offscreen primary window created by the built-in `Render` capability.
+    Primary(InitialWindow),
 }
 
 /// Base files and mount declarations produced by a [`HostMountProvider`] for one child environment.
@@ -77,6 +127,12 @@ pub trait HostMountProvider: Send + Sync + 'static {
 pub trait CapabilityProvider: Send + Sync + 'static {
     /// Capability kind name matched against [`CapabilitySpec::Custom::kind`](crate::CapabilitySpec::Custom).
     fn kind(&self) -> KindName;
+
+    /// Deterministic root `ActorId`s installed by this provider whose draw lists should be walked by `Renderer` on
+    /// `Frame::Main(window)` in draw order (ADR-0055, ADR-0077 Phase B).
+    fn drawn_roots(&self) -> Vec<ActorId> {
+        Vec::new()
+    }
 
     /// Installs roots and/or host services onto `builder` for one child environment.
     fn install(&self, config: &[u8], builder: &mut ChildEngineBuilder<'_>) -> Result<(), ProviderError>;
@@ -140,17 +196,27 @@ pub struct ChildEngineBuilder<'a> {
     engine: &'a mut Engine,
     services: Services,
     extra_registers: Vec<RegisterMount>,
+    primary_window: ChildWindow,
 }
 
 impl<'a> ChildEngineBuilder<'a> {
     /// Creates a builder over a fresh child `Engine`.
-    pub(crate) fn new(engine: &'a mut Engine) -> Self {
-        Self { engine, services: Services::none(), extra_registers: Vec::new() }
+    pub(crate) fn new(engine: &'a mut Engine, primary_window: ChildWindow) -> Self {
+        Self { engine, services: Services::none(), extra_registers: Vec::new(), primary_window }
     }
 
     /// Direct mutable access to the child `Engine` during capability setup.
     pub fn engine_mut(&mut self) -> &mut Engine {
         self.engine
+    }
+
+    /// Primary virtual window opened by `CapabilitySpec::Render`, if rendering is enabled for this child `Engine`.
+    #[must_use]
+    pub const fn primary_window(&self) -> Option<InitialWindow> {
+        match self.primary_window {
+            ChildWindow::None => None,
+            ChildWindow::Primary(window) => Some(window),
+        }
     }
 
     /// Adds a root actor `A` to the child `Engine`.
@@ -182,6 +248,7 @@ pub(crate) struct EnvironmentHostInner {
     pub(crate) guests: Arc<dyn Guests>,
     pub(crate) clock: Arc<dyn Clock + Send + Sync>,
     pub(crate) resolver: ModuleResolution,
+    pub(crate) gpu: GpuSupport,
     pub(crate) runner_config: EnvironmentRunnerConfig,
     pub(crate) library_enabled: bool,
     pub(crate) daemons_enabled: bool,
@@ -191,7 +258,8 @@ pub(crate) struct EnvironmentHostInner {
     pub(crate) host_mounts: BTreeMap<KindName, Arc<dyn HostMountProvider>>,
 }
 
-/// Host application's vendored environment registry, shared guest compiler/runtime, and clock (ADR-0077).
+/// Host application's vendored environment registry, shared guest compiler/runtime, shared GPU handles, and clock
+/// (ADR-0077).
 ///
 /// Cloning is an `Arc` increment so [`Environments`](crate::Environments) can hand a clone to every spawned
 /// [`EnvRunner`] blocking worker.
@@ -224,6 +292,9 @@ impl EnvironmentHost {
         }
         if self.inner.library_enabled && self.inner.files_enabled {
             names.push(Str::from_static("library"));
+        }
+        if matches!(self.inner.gpu, GpuSupport::Shared(_)) {
+            names.push(Str::from_static("render"));
         }
         for kind in self.inner.capabilities.keys() {
             names.push(Str::copy_str(kind.as_str()));
@@ -310,6 +381,10 @@ impl EnvironmentHost {
                     Err(Str::from_static("audio.silent"))
                 }
             }
+            RawCapabilitySpec::Render(_) => match &self.inner.gpu {
+                GpuSupport::Shared(_) => Ok(()),
+                GpuSupport::Disabled => Err(Str::from_static("render")),
+            },
             RawCapabilitySpec::Custom { kind, .. } => {
                 if self.inner.capabilities.contains_key(kind) {
                     Ok(())
@@ -326,6 +401,7 @@ pub struct EnvironmentHostBuilder {
     guests: Arc<dyn Guests>,
     clock: Arc<dyn Clock + Send + Sync>,
     resolver: ModuleResolution,
+    gpu: GpuSupport,
     runner_config: EnvironmentRunnerConfig,
     library_enabled: bool,
     daemons_enabled: bool,
@@ -342,13 +418,15 @@ impl Default for EnvironmentHostBuilder {
 }
 
 impl EnvironmentHostBuilder {
-    /// Creates a builder with all built-in CPU providers enabled (`Files`, `Library`, `Daemons`, `AudioSilent`).
+    /// Creates a builder with all built-in CPU providers enabled (`Files`, `Library`, `Daemons`, `AudioSilent`) and
+    /// GPU rendering disabled until [`with_shared_gpu`](Self::with_shared_gpu) is called.
     #[must_use]
     pub fn new() -> Self {
         Self {
             guests: Arc::new(NoGuests),
             clock: Arc::new(StoppedClock),
             resolver: ModuleResolution::InlineOnly,
+            gpu: GpuSupport::Disabled,
             runner_config: EnvironmentRunnerConfig::default(),
             library_enabled: true,
             daemons_enabled: true,
@@ -377,6 +455,14 @@ impl EnvironmentHostBuilder {
     #[must_use]
     pub fn with_module_resolver(mut self, resolver: Arc<dyn ModuleResolver>) -> Self {
         self.resolver = ModuleResolution::Resolver(resolver);
+        self
+    }
+
+    /// Enables offscreen GPU rendering (`CapabilitySpec::Render(RenderMode::Offscreen { .. })`) by sharing the host's
+    /// `wgpu::Device` and `wgpu::Queue` across isolated offscreen child `Engine`s (ADR-0077 Phase B).
+    #[must_use]
+    pub fn with_shared_gpu(mut self, device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        self.gpu = GpuSupport::Shared(SharedGpu::new(device, queue));
         self
     }
 
@@ -437,6 +523,7 @@ impl EnvironmentHostBuilder {
                 guests: self.guests,
                 clock: self.clock,
                 resolver: self.resolver,
+                gpu: self.gpu,
                 runner_config: self.runner_config,
                 library_enabled: self.library_enabled,
                 daemons_enabled: self.daemons_enabled,

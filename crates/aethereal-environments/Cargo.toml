@@ -8,15 +8,20 @@ description = "App-supplied sandboxed child-Engine environments protocol and hos
 
 [features]
 default = ["host"]
-# Host-side child-Engine runner, built-in capability providers, OverlayMount, SteppedJobs, and fair-scheduled
-# `Environments` root actor. Without it the crate exposes only `no_std` protocol, spec, and marker types so WASM
-# guests can declare scenarios and call `Environments` without linking host runtime code (ADR-0001, ADR-0006, ADR-0077).
+# Host-side child-Engine runner, built-in capability providers (CPU + shared-GPU offscreen Render), OverlayMount,
+# SteppedJobs, and fair-scheduled `Environments` root actor. Without it the crate exposes only `no_std` protocol,
+# spec, and marker types so WASM guests can declare scenarios and call `Environments` without linking host runtime
+# code (ADR-0001, ADR-0006, ADR-0077).
 host = [
     "dep:aethereal-daemons",
     "dep:aethereal-files",
     "dep:aethereal-library",
+    "dep:aethereal-pace",
+    "dep:aethereal-render",
     "dep:aethereal-substrate",
+    "dep:aethereal-window",
     "dep:pollster",
+    "dep:wgpu",
 ]
 # Compiles the sample WASM scenario guest crate for native integration tests.
 test-guest = []
@@ -30,14 +35,24 @@ aethereal-data = { path = "../aethereal-data" }
 aethereal-daemons = { path = "../aethereal-daemons", optional = true }
 aethereal-files = { path = "../aethereal-files", optional = true }
 aethereal-library = { path = "../aethereal-library", optional = true }
+aethereal-pace = { path = "../aethereal-pace", default-features = false, features = ["host"], optional = true }
+aethereal-render = { path = "../aethereal-render", default-features = false, features = ["host"], optional = true }
 aethereal-substrate = { path = "../aethereal-substrate", optional = true }
+aethereal-window = { path = "../aethereal-window", default-features = false, features = ["host"], optional = true }
 pollster = { workspace = true, optional = true }
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl"], optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["fragile-send-sync-non-atomic-wasm"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
 aethereal-environments = { path = ".", features = ["test-guest"] }
 aethereal-guest-environments-sample = { path = "guests/sample" }
+aethereal-render = { path = "../aethereal-render", default-features = false, features = ["host"] }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+png = { version = "=0.18.1" }
+wgpu = { version = "30.0.1", default-features = false, features = ["noop", "dx12", "metal", "vulkan"] }
 
 [lints]
 workspace = true

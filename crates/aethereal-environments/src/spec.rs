@@ -13,6 +13,14 @@ pub const DEFAULT_TIMEOUT_MILLIS: u32 = 30_000;
 /// Default maximum number of CPU-only child environments executing concurrently under one [`Environments`](crate::Environments) root.
 pub const DEFAULT_MAX_CONCURRENT_CPU: u32 = 2;
 
+/// Default maximum number of GPU-enabled child environments executing concurrently under one
+/// [`Environments`](crate::Environments) root so offscreen renders keep VRAM flat and avoid hitching the live
+/// compositor (ADR-0077 Phase B).
+pub const DEFAULT_MAX_CONCURRENT_GPU: u32 = 1;
+
+/// Maximum offscreen render width or height in pixels accepted by [`RenderMode::Offscreen`].
+pub const MAX_ENV_DIMENSION_PIXELS: u32 = 4096;
+
 /// Unique identifier assigned to a single environment execution by the host [`Environments`](crate::Environments) root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
 #[kind(name = "aether.env.id")]
@@ -92,6 +100,44 @@ pub enum FilesAccess {
     WritableOverlay,
 }
 
+/// Offscreen GPU rendering configuration requested by [`CapabilitySpec::Render`] (ADR-0077 Phase B).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.render_mode")]
+pub enum RenderMode {
+    /// Headless offscreen framebuffer backed by the host's shared `wgpu::Device` / `wgpu::Queue`.
+    Offscreen {
+        /// Offscreen target width in pixels (`1..=MAX_ENV_DIMENSION_PIXELS`).
+        width_pixels: u32,
+        /// Offscreen target height in pixels (`1..=MAX_ENV_DIMENSION_PIXELS`).
+        height_pixels: u32,
+    },
+}
+
+impl RenderMode {
+    /// Validates that dimensions are non-zero and at most [`MAX_ENV_DIMENSION_PIXELS`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic message when either dimension is `0` or exceeds [`MAX_ENV_DIMENSION_PIXELS`].
+    pub fn validate(self) -> Result<(u32, u32), Str> {
+        match self {
+            Self::Offscreen { width_pixels, height_pixels } => {
+                if width_pixels == 0
+                    || height_pixels == 0
+                    || width_pixels > MAX_ENV_DIMENSION_PIXELS
+                    || height_pixels > MAX_ENV_DIMENSION_PIXELS
+                {
+                    return Err(text!(
+                        "invalid offscreen render dimensions {width_pixels}x{height_pixels}: expected 1..={MAX_ENV_DIMENSION_PIXELS} pixels"
+                    ));
+                }
+
+                Ok((width_pixels, height_pixels))
+            }
+        }
+    }
+}
+
 /// Zero-byte unit configuration accepted by scenario actors that take no startup parameters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "aether.env.no_config")]
@@ -164,6 +210,8 @@ pub enum CapabilitySpec {
     Files(FilesCapability),
     /// Silent no-op audio sink marker for scenarios that declare an audio requirement without audio hardware.
     AudioSilent,
+    /// Offscreen GPU `Renderer` + virtual `Windows` + `Pacer` sharing the host's GPU handles (ADR-0077 Phase B).
+    Render(RenderMode),
     /// Host-application capability provider addressed by `kind` name and opaque `Bytes` config.
     Custom {
         /// Unique capability kind registered on the host.
@@ -182,8 +230,15 @@ impl CapabilitySpec {
             Self::Daemons => text!("daemons"),
             Self::Files(_) => text!("files"),
             Self::AudioSilent => text!("audio.silent"),
+            Self::Render(_) => text!("render"),
             Self::Custom { kind, .. } => Str::copy_str(kind.as_str()),
         }
+    }
+
+    /// Whether this capability requires a GPU scheduler permit.
+    #[must_use]
+    pub const fn requires_gpu(&self) -> bool {
+        matches!(self, Self::Render(_))
     }
 }
 
@@ -284,6 +339,12 @@ impl EnvironmentSpec {
             self.timeout_millis
         }
     }
+
+    /// Whether this specification requests a GPU-backed capability.
+    #[must_use]
+    pub fn requires_gpu(&self) -> bool {
+        self.capabilities.iter().any(CapabilitySpec::requires_gpu)
+    }
 }
 
 /// Overlay file mutations captured when [`OverlayPersistence::ReturnDiff`] is requested.
@@ -314,6 +375,22 @@ pub struct EvidenceItem {
     pub bytes: Bytes,
 }
 
+/// One rendered offscreen frame captured via [`ReadFrame`](crate::ReadFrame) with a non-empty label (ADR-0077 Phase B).
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.env.captured_frame")]
+pub struct CapturedFrame {
+    /// Label naming the captured screenshot.
+    pub label: Str,
+    /// Framebuffer width in pixels.
+    pub width_pixels: u32,
+    /// Framebuffer height in pixels.
+    pub height_pixels: u32,
+    /// Encoded PNG bytes held in an engine blob (ADR-0042).
+    pub png: Bytes,
+    /// Deterministic BLAKE3 digest of the raw tightly-packed RGBA8 pixel bytes.
+    pub rgba_digest: Digest,
+}
+
 /// Terminal outcome of running one sandboxed child environment over actor mail (ADR-0042, ADR-0077).
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "aether.env.outcome")]
@@ -328,6 +405,8 @@ pub enum EnvironmentOutcome {
         elapsed_millis: u64,
         /// Evidence payloads recorded before passing.
         evidence: Vec<EvidenceItem>,
+        /// Captured offscreen screenshots recorded via labeled [`ReadFrame`](crate::ReadFrame) requests.
+        frames: Vec<CapturedFrame>,
         /// Captured file overlay diff (empty unless [`OverlayPersistence::ReturnDiff`] was requested).
         diff: OverlayDiff,
     },
@@ -341,6 +420,8 @@ pub enum EnvironmentOutcome {
         elapsed_millis: u64,
         /// Evidence payloads recorded before failing.
         evidence: Vec<EvidenceItem>,
+        /// Captured offscreen screenshots recorded before failing.
+        frames: Vec<CapturedFrame>,
     },
     /// One or more requested capabilities are not vendored by the host under [`MissingCapabilityPolicy::Skip`].
     Skipped {

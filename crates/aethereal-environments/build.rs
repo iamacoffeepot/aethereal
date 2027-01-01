@@ -17,6 +17,8 @@ fn main() {
         "../aethereal-data/src",
         "../aethereal-files/src",
         "../aethereal-daemons/src",
+        "../aethereal-render/src",
+        "../aethereal-window/src",
     ];
     if let Some(wasm) = aethereal_guest_build::build_crate_variant(
         "guests/sample/Cargo.toml",

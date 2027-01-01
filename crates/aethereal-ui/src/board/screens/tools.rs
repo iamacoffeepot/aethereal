@@ -2,7 +2,7 @@
 //! `drive_screen`), served by [`ScreensTools`] inside a program's [`Toolbox`](aethereal_tools::Toolbox) using the
 //! [`BoardControl`] capability provided by [`Screens`](super::Screens) (ADR-0037, ADR-0053, ADR-0059).
 
-use super::{
+use crate::board::{
     BoardControl, BoardDriveReply, BoardInspectReply, BoardReply, DriveBoardScreen, InspectBoardScreen, ListScreens,
     PinScreen, ReorderScreen, ScreenList, UnpinScreen,
 };

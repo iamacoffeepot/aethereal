@@ -13,8 +13,8 @@ use crate::window::{Window, WindowConfig, WindowId};
 use crate::windows::{
     Closing, ControlsPlacement, Heard, Initial, Unclosed, Unopened, Unplaced, Unset, Windowing, Windows, WindowsConfig,
 };
-use aethereal_actor::{ActorRef, Controller, Given, Requests, Source, path};
-use aethereal_data::{Bound, Str};
+use aethereal_actor::{ActorRef, Controller, Given, Requests, Source, Table, path};
+use aethereal_data::{ActorPath, Bound, Kind, PathSegment, Str};
 use aethereal_substrate::{Bootstrapping, Closed, Feed, Host, Unbuilt};
 use core::iter;
 
@@ -311,6 +311,17 @@ impl InitialWindow {
         let actor = cx.found(&path::<Window>(id)).ok_or_else(unmade)?;
 
         Ok(Self { id, actor })
+    }
+
+    /// Resolves `id` from an engine actor `table` after [`Windows`] has been added as a root outside `Bootstrap`.
+    #[must_use]
+    pub fn from_table(table: &impl Table, id: WindowId) -> Option<Self> {
+        let window_path = ActorPath::from_root(&PathSegment::new(Windows::NAME, &()))
+            .child(&PathSegment::new(Window::NAME, &id))
+            .ok()?;
+        let seated = Table::resolve(table, &window_path)?;
+
+        Some(Self { id, actor: ActorRef::found(seated) })
     }
 
     /// The window's id: its actor's key, and what the renderer names its frames by.

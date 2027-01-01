@@ -150,14 +150,12 @@ pub use aethereal_data::{Rope, Str, text};
 pub use aethereal_render::inspect::SourceLocation;
 pub use aethereal_ui_macros::{events, part, style, subview, view, widget};
 pub use board::{
-    BoardControl, BoardDriveReply, BoardEvent, BoardInspectReply, BoardReply, BoardSubscribe, DriveBoardScreen,
-    InspectBoardScreen, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
+    BoardControl, BoardDriveReply, BoardEvent, BoardInspectReply, BoardPinFilter, BoardReply, BoardSubscribe,
+    DefaultPins, DefaultSpec, DriveBoardScreen, InspectBoardScreen, ListScreens, PinScreen, PinnedScreen,
+    ReorderScreen, ScreenList, Screens, SetActiveBoardPin, SetBoardViewport, UnpinScreen,
 };
 #[cfg(feature = "board")]
-pub use board::{
-    BoardDriving, BoardInspecting, BoardPinFilter, DefaultPins, DefaultSpec, Defaulting, Screens, ScreensConfig,
-    ScreensTools, ScreensToolsConfig, SetActiveBoardPin, SetBoardViewport,
-};
+pub use board::{BoardDriving, BoardInspecting, Defaulting, ScreensConfig, ScreensTools, ScreensToolsConfig};
 pub use child::{CallArea, Called, Resize, Tells, Unfocus};
 pub use drag::{
     Carried, DRAG_THRESHOLD, DragSource, DropAnswered, DropMethod, DropOutcome, DropTarget, Dropped, Drops, Payload,

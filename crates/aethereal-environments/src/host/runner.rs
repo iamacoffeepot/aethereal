@@ -1,24 +1,30 @@
-//! Single-threaded child `Engine` lifecycle, capability gate, and deterministic stepping loop (ADR-0077).
+//! Single-threaded child `Engine` lifecycle, capability gate, offscreen GPU cycle pumping, and deterministic stepping
+//! loop (ADR-0077).
 
-use super::control::{ModulePublisher, ModulePublisherConfig, PublishOutcome, PublishSink, VerdictSink, VerdictState};
+use super::control::{
+    FramesStepped, ModulePublisher, ModulePublisherConfig, PublishOutcome, PublishSink, RenderTarget, VerdictSink,
+    VerdictState,
+};
 use super::jobs::SteppedJobs;
 use super::overlay::{OverlayBaseData, OverlayMount, OverlayMountConfig, OverlayTracker};
 use super::raw::{
     RawCapabilitySpec, RawEnvironmentOutcome, RawEnvironmentSpec, RawFilesCapability, RawModuleSource, RawOverlayDiff,
 };
-use super::{ChildEngineBuilder, EnvironmentHost, ProviderError, SeededMount};
+use super::render::{ActiveRenderRig, OffscreenRenderRig};
+use super::{ChildEngineBuilder, ChildWindow, EnvironmentHost, GpuSupport, ProviderError, SeededMount};
 use crate::{
     ClockMode, FilesAccess, MissingCapabilityPolicy, OverlayPersistence, ScenarioConfig, TestControl, TestControlConfig,
 };
-use aethereal_actor::{Bytes, ProtocolRef, Table, Time, WallTime};
+use aethereal_actor::{Bytes, Prepare, ProtocolRef, Render, Table, Tick, Time, WallTime};
 use aethereal_daemons::{Daemons, DaemonsSettings};
-use aethereal_data::{ActorPath, Kind, KindName, Str, text};
+use aethereal_data::{ActorId, ActorPath, Kind, KindName, PathSegment, Str, text};
 use aethereal_files::{
     Assets, Cache, Code, FileMount, Files, FilesConfig, Mount, MountCapabilities, RegisterMount, Save,
 };
 use aethereal_library::{Library, LibraryConfig};
-use aethereal_substrate::{Clock, Engine, InlineBlocking};
+use aethereal_substrate::{Clock, Engine, InlineBlocking, root_id};
 use core::num::NonZeroUsize;
+use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::vec;
@@ -26,6 +32,9 @@ use std::vec::Vec;
 
 /// Maximum bootstrap steps allowed while `Library` publishes `spec.modules` before launching the scenario.
 const MAX_LIBRARY_BOOTSTRAP_STEPS: u32 = 256;
+
+/// Deterministic 60 Hz frame step duration in nanoseconds used when pumping offscreen GPU cycles.
+const FRAME_DELTA_NANOS: u64 = 16_666_667;
 
 /// Wraps `&dyn Clock` so it satisfies `Engine::step`'s `&impl Clock` bound.
 struct ClockRef<'a>(&'a dyn Clock);
@@ -43,6 +52,7 @@ enum CapabilityKey {
     Daemons,
     Files,
     AudioSilent,
+    Render,
     Custom(KindName),
 }
 
@@ -53,18 +63,33 @@ impl CapabilityKey {
             RawCapabilitySpec::Daemons => Self::Daemons,
             RawCapabilitySpec::Files(_) => Self::Files,
             RawCapabilitySpec::AudioSilent => Self::AudioSilent,
+            RawCapabilitySpec::Render(_) => Self::Render,
             RawCapabilitySpec::Custom { kind, .. } => Self::Custom(kind.clone()),
         }
     }
 }
 
-/// Validates `spec.capabilities` upfront against duplicates and host-vendored providers.
+/// Validates `spec.capabilities` upfront against duplicates, invalid render dimensions, and host-vendored providers.
 pub fn validate_capabilities(host: &EnvironmentHost, spec: &RawEnvironmentSpec) -> Option<RawEnvironmentOutcome> {
     let mut seen = BTreeSet::new();
     for cap in &spec.capabilities {
         let key = CapabilityKey::of(cap);
         if !seen.insert(key) {
             return Some(RawEnvironmentOutcome::DuplicateCapability { kind: cap.label() });
+        }
+    }
+
+    for cap in &spec.capabilities {
+        if let RawCapabilitySpec::Render(mode) = cap {
+            if let Err(reason) = mode.validate() {
+                return Some(RawEnvironmentOutcome::Failed {
+                    reason,
+                    steps_run: 0,
+                    elapsed_millis: 0,
+                    evidence: Vec::new(),
+                    frames: Vec::new(),
+                });
+            }
         }
     }
 
@@ -81,9 +106,13 @@ pub fn validate_capabilities(host: &EnvironmentHost, spec: &RawEnvironmentSpec) 
 fn missing_outcome(policy: MissingCapabilityPolicy, missing: Str) -> RawEnvironmentOutcome {
     let reason = text!("host does not vendor capability `{missing}`");
     match policy {
-        MissingCapabilityPolicy::Fail => {
-            RawEnvironmentOutcome::Failed { reason, steps_run: 0, elapsed_millis: 0, evidence: Vec::new() }
-        }
+        MissingCapabilityPolicy::Fail => RawEnvironmentOutcome::Failed {
+            reason,
+            steps_run: 0,
+            elapsed_millis: 0,
+            evidence: Vec::new(),
+            frames: Vec::new(),
+        },
         MissingCapabilityPolicy::Skip => RawEnvironmentOutcome::Skipped { reason },
     }
 }
@@ -93,10 +122,24 @@ fn elapsed_millis(clock: &dyn Clock, start_nanos: u64) -> u64 {
     clock.nanos().saturating_sub(start_nanos) / 1_000_000
 }
 
-/// Resolved capability installation plan extracted from `spec.capabilities` in dependency order.
+/// Resolved file capability installation plan extracted from `spec.capabilities` (Rule 7: no `Option`).
 enum FilesPlan<'a> {
     None,
     Requested(&'a RawFilesCapability),
+}
+
+/// Resolved offscreen render installation plan extracted from `spec.capabilities` (Rule 7: no `Option`).
+enum RenderPlan {
+    None,
+    Offscreen { width_pixels: u32, height_pixels: u32 },
+}
+
+/// Outcome of pumping one offscreen `(Tick, Prepare, Render)` cycle.
+enum CycleStatus {
+    Completed,
+    Decided,
+    TimedOut,
+    StepBudgetExceeded,
 }
 
 /// Runs one isolated child `Engine` synchronously on the current thread (ADR-0077).
@@ -119,17 +162,11 @@ pub fn run_environment_sync(
 
     let raw_modules = match resolve_modules(host, &spec.modules) {
         Ok(modules) => modules,
-        Err(reason) => {
-            return RawEnvironmentOutcome::Failed {
-                reason,
-                steps_run: 0,
-                elapsed_millis: elapsed_millis(clock, start_nanos),
-                evidence: Vec::new(),
-            };
-        }
+        Err(reason) => return failed_setup(reason, 0, clock, start_nanos),
     };
 
     let mut files_plan = FilesPlan::None;
+    let mut render_plan = RenderPlan::None;
     let mut want_library = false;
     let mut want_daemons = false;
     let mut custom_caps: Vec<(&KindName, &[u8])> = Vec::new();
@@ -142,15 +179,47 @@ pub fn run_environment_sync(
                 want_library = true;
             }
             RawCapabilitySpec::AudioSilent => {}
+            RawCapabilitySpec::Render(mode) => match mode.validate() {
+                Ok((width_pixels, height_pixels)) => {
+                    render_plan = RenderPlan::Offscreen { width_pixels, height_pixels };
+                }
+                Err(reason) => return failed_setup(reason, 0, clock, start_nanos),
+            },
             RawCapabilitySpec::Custom { kind, config } => custom_caps.push((kind, config.as_slice())),
         }
     }
 
     let cfg = host.inner.runner_config;
-    let mut engine = Engine::new(NonZeroUsize::MIN, cfg.read_limit_bytes, cfg.mail_bytes, cfg.blob_bytes, cfg.max_hops)
-        .with_guests(Arc::clone(&host.inner.guests))
-        .ready();
+    let setup = Engine::new(NonZeroUsize::MIN, cfg.read_limit_bytes, cfg.mail_bytes, cfg.blob_bytes, cfg.max_hops)
+        .with_guests(Arc::clone(&host.inner.guests));
+    let mut engine = match render_plan {
+        RenderPlan::None => setup.ready(),
+        RenderPlan::Offscreen { .. } => setup.with_cycle::<(Tick, Prepare, Render)>().ready(),
+    };
     engine.set_blocking(Arc::new(InlineBlocking));
+
+    let (render_rig, child_window, render_target) = match render_plan {
+        RenderPlan::None => (ActiveRenderRig::Disabled, ChildWindow::None, RenderTarget::Disabled),
+        RenderPlan::Offscreen { width_pixels, height_pixels } => {
+            let GpuSupport::Shared(shared_gpu) = &host.inner.gpu else {
+                return missing_outcome(spec.missing_capability, Str::from_static("render"));
+            };
+            let drawn_roots = collect_drawn_roots(host, &custom_caps);
+            match OffscreenRenderRig::install(&mut engine, shared_gpu, width_pixels, height_pixels, drawn_roots) {
+                Ok(rig) => {
+                    let initial = rig.initial_window();
+                    let window = rig.window_id();
+                    let renderer = rig.renderer();
+                    (
+                        ActiveRenderRig::Offscreen(Box::new(rig)),
+                        ChildWindow::Primary(initial),
+                        RenderTarget::Offscreen { window, renderer },
+                    )
+                }
+                Err(err) => return provider_error_outcome(err, spec.missing_capability, clock, start_nanos),
+            }
+        }
+    };
 
     let tracker = OverlayTracker::new();
     let need_files = !matches!(files_plan, FilesPlan::None) || want_library;
@@ -168,36 +237,36 @@ pub fn run_environment_sync(
         let publisher = match engine.publisher() {
             Ok(publisher) => publisher,
             Err(err) => {
-                return RawEnvironmentOutcome::Failed {
-                    reason: text!("child engine could not acquire Library publisher: {err:?}"),
-                    steps_run: 0,
-                    elapsed_millis: elapsed_millis(clock, start_nanos),
-                    evidence: Vec::new(),
-                };
+                return failed_setup(
+                    text!("child engine could not acquire Library publisher: {err:?}"),
+                    0,
+                    clock,
+                    start_nanos,
+                );
             }
         };
         if let Err(refused) = engine.add_root::<Library>(&(), LibraryConfig { publisher }) {
-            return RawEnvironmentOutcome::Failed {
-                reason: text!("child engine could not start Library root: {refused:?}"),
-                steps_run: 0,
-                elapsed_millis: elapsed_millis(clock, start_nanos),
-                evidence: Vec::new(),
-            };
+            return failed_setup(
+                text!("child engine could not start Library root: {refused:?}"),
+                0,
+                clock,
+                start_nanos,
+            );
         }
     }
 
     if want_daemons {
         if let Err(refused) = engine.add_root::<Daemons>(&(), DaemonsSettings::default()) {
-            return RawEnvironmentOutcome::Failed {
-                reason: text!("child engine could not start Daemons root: {refused:?}"),
-                steps_run: 0,
-                elapsed_millis: elapsed_millis(clock, start_nanos),
-                evidence: Vec::new(),
-            };
+            return failed_setup(
+                text!("child engine could not start Daemons root: {refused:?}"),
+                0,
+                clock,
+                start_nanos,
+            );
         }
     }
 
-    let mut builder = ChildEngineBuilder::new(&mut engine);
+    let mut builder = ChildEngineBuilder::new(&mut engine, child_window);
     for (kind, config) in custom_caps {
         let Some(provider) = host.inner.capabilities.get(kind) else {
             return missing_outcome(spec.missing_capability, Str::copy_str(kind.as_str()));
@@ -222,14 +291,7 @@ pub fn run_environment_sync(
         };
         match blob {
             Ok(blob) => loaded_modules.push(blob),
-            Err(reason) => {
-                return RawEnvironmentOutcome::Failed {
-                    reason,
-                    steps_run: 0,
-                    elapsed_millis: elapsed_millis(clock, start_nanos),
-                    evidence: Vec::new(),
-                };
-            }
+            Err(reason) => return failed_setup(reason, 0, clock, start_nanos),
         }
     }
 
@@ -239,19 +301,20 @@ pub fn run_environment_sync(
         match engine.put_blob(spec.scenario_config.clone()) {
             Ok(blob) => ScenarioConfig::Bytes(blob),
             Err(refused) => {
-                return RawEnvironmentOutcome::Failed {
-                    reason: text!("scenario config blob was refused by child engine: {refused:?}"),
-                    steps_run: 0,
-                    elapsed_millis: elapsed_millis(clock, start_nanos),
-                    evidence: Vec::new(),
-                };
+                return failed_setup(
+                    text!("scenario config blob was refused by child engine: {refused:?}"),
+                    0,
+                    clock,
+                    start_nanos,
+                );
             }
         }
     };
 
     engine.start();
 
-    // Let initial roots (`Files`, `Library`, `Daemons`, custom providers) finish startup mail before launching.
+    // Let initial roots (`Windows`, `Pacer`, `Renderer`, `Files`, `Library`, `Daemons`, custom providers) finish
+    // startup mail before publishing modules or launching `TestControl`.
     let mut warmup_steps: u32 = 0;
     while warmup_steps < MAX_LIBRARY_BOOTSTRAP_STEPS {
         engine.bring();
@@ -276,35 +339,28 @@ pub fn run_environment_sync(
         if let Err(refused) =
             engine.add_root::<ModulePublisher>(&(), ModulePublisherConfig { modules: publish_blobs, sink: given_sink })
         {
-            return RawEnvironmentOutcome::Failed {
-                reason: text!("child engine could not start ModulePublisher: {refused:?}"),
-                steps_run: 0,
-                elapsed_millis: elapsed_millis(clock, start_nanos),
-                evidence: Vec::new(),
-            };
+            return failed_setup(
+                text!("child engine could not start ModulePublisher: {refused:?}"),
+                0,
+                clock,
+                start_nanos,
+            );
         }
 
         let mut boot_steps: u32 = 0;
         loop {
             match publish_sink.snapshot() {
                 PublishOutcome::Published => break,
-                PublishOutcome::Failed(reason) => {
-                    return RawEnvironmentOutcome::Failed {
-                        reason,
-                        steps_run: boot_steps,
-                        elapsed_millis: elapsed_millis(clock, start_nanos),
-                        evidence: Vec::new(),
-                    };
-                }
+                PublishOutcome::Failed(reason) => return failed_setup(reason, boot_steps, clock, start_nanos),
                 PublishOutcome::Pending => {}
             }
             if boot_steps >= MAX_LIBRARY_BOOTSTRAP_STEPS {
-                return RawEnvironmentOutcome::Failed {
-                    reason: text!("Library module bootstrap exceeded {MAX_LIBRARY_BOOTSTRAP_STEPS} steps"),
-                    steps_run: boot_steps,
-                    elapsed_millis: elapsed_millis(clock, start_nanos),
-                    evidence: Vec::new(),
-                };
+                return failed_setup(
+                    text!("Library module bootstrap exceeded {MAX_LIBRARY_BOOTSTRAP_STEPS} steps"),
+                    boot_steps,
+                    clock,
+                    start_nanos,
+                );
             }
             engine.bring();
             let _ = engine.pump_blocking();
@@ -314,36 +370,38 @@ pub fn run_environment_sync(
                     advance_virtual_time(&mut now, &mut wall_time, next_at, &jobs);
                     continue;
                 }
-                return RawEnvironmentOutcome::Failed {
-                    reason: text!("Library module bootstrap stalled before PublishBytes answered"),
-                    steps_run: boot_steps,
-                    elapsed_millis: elapsed_millis(clock, start_nanos),
-                    evidence: Vec::new(),
-                };
+                return failed_setup(
+                    text!("Library module bootstrap stalled before PublishBytes answered"),
+                    boot_steps,
+                    clock,
+                    start_nanos,
+                );
             }
             engine.step(now, wall_time, &ClockRef(clock));
             boot_steps = boot_steps.saturating_add(1);
         }
     }
 
-    let verdict_sink = VerdictSink::new();
+    let verdict_sink = VerdictSink::new(render_target);
     let given_verdict = engine.hand(verdict_sink.clone());
+    let (frame_events, frame_feed) = engine.source::<FramesStepped>();
     if let Err(refused) = engine.add_root::<TestControl>(
         &(),
         TestControlConfig {
             sink: given_verdict,
+            frame_events,
             scenario_kind: spec.scenario_kind.clone(),
             scenario_config,
             modules: loaded_modules,
             spawn_from_library: want_library,
         },
     ) {
-        return RawEnvironmentOutcome::Failed {
-            reason: text!("child engine could not start TestControl root: {refused:?}"),
-            steps_run: 0,
-            elapsed_millis: elapsed_millis(clock, start_nanos),
-            evidence: Vec::new(),
-        };
+        return failed_setup(
+            text!("child engine could not start TestControl root: {refused:?}"),
+            0,
+            clock,
+            start_nanos,
+        );
     }
 
     let mut steps_run: u32 = 0;
@@ -376,12 +434,186 @@ pub fn run_environment_sync(
             continue;
         }
 
+        if render_rig.pump_mappings() > 0 {
+            continue;
+        }
+
+        if let Some(advance) = verdict_sink.pop_advance_request() {
+            for _ in 0..advance.count {
+                match pump_offscreen_cycle(
+                    &mut engine,
+                    &render_rig,
+                    &verdict_sink,
+                    &jobs,
+                    &mut now,
+                    &mut wall_time,
+                    &mut steps_run,
+                    max_steps,
+                    clock,
+                    start_nanos,
+                    timeout_nanos,
+                    is_cancelled,
+                ) {
+                    CycleStatus::Completed => {}
+                    CycleStatus::Decided => {
+                        return finish_verdict(
+                            &verdict_sink,
+                            &tracker,
+                            spec.persistence,
+                            steps_run,
+                            clock,
+                            start_nanos,
+                        );
+                    }
+                    CycleStatus::TimedOut => {
+                        return RawEnvironmentOutcome::TimedOut {
+                            steps_run,
+                            elapsed_millis: elapsed_millis(clock, start_nanos),
+                        };
+                    }
+                    CycleStatus::StepBudgetExceeded => {
+                        return RawEnvironmentOutcome::StepBudgetExceeded { steps_run };
+                    }
+                }
+            }
+            let _ = frame_feed.push(FramesStepped { seq: advance.seq, frames_run: advance.count });
+            continue;
+        }
+
+        if verdict_sink.take_render_cycle_request() {
+            match pump_offscreen_cycle(
+                &mut engine,
+                &render_rig,
+                &verdict_sink,
+                &jobs,
+                &mut now,
+                &mut wall_time,
+                &mut steps_run,
+                max_steps,
+                clock,
+                start_nanos,
+                timeout_nanos,
+                is_cancelled,
+            ) {
+                CycleStatus::Completed => continue,
+                CycleStatus::Decided => {
+                    return finish_verdict(&verdict_sink, &tracker, spec.persistence, steps_run, clock, start_nanos);
+                }
+                CycleStatus::TimedOut => {
+                    return RawEnvironmentOutcome::TimedOut {
+                        steps_run,
+                        elapsed_millis: elapsed_millis(clock, start_nanos),
+                    };
+                }
+                CycleStatus::StepBudgetExceeded => {
+                    return RawEnvironmentOutcome::StepBudgetExceeded { steps_run };
+                }
+            }
+        }
+
         if let Some(next_at) = jobs.next_timer_at() {
             advance_virtual_time(&mut now, &mut wall_time, next_at, &jobs);
             continue;
         }
 
         return RawEnvironmentOutcome::Stalled { steps_run };
+    }
+}
+
+/// Pumps one deterministic 60 Hz `(Tick, Prepare, Render)` cycle against the offscreen render rig, draining blocking
+/// turns (`GlyphGenerator`, `MarkGenerator`), `Present` requests, and GPU buffer readback mappings synchronously.
+#[allow(clippy::too_many_arguments, reason = "internal stepping helper carrying child engine loop state")]
+fn pump_offscreen_cycle(
+    engine: &mut Engine,
+    render_rig: &ActiveRenderRig,
+    verdict_sink: &VerdictSink,
+    jobs: &SteppedJobs,
+    now: &mut Time,
+    wall_time: &mut WallTime,
+    steps_run: &mut u32,
+    max_steps: u32,
+    clock: &dyn Clock,
+    start_nanos: u64,
+    timeout_nanos: u64,
+    is_cancelled: &dyn Fn() -> bool,
+) -> CycleStatus {
+    let target = Time::from_nanos(now.nanos().saturating_add(FRAME_DELTA_NANOS));
+    advance_virtual_time(now, wall_time, target, jobs);
+
+    render_rig.put_frame();
+    engine.cycle(*now);
+
+    loop {
+        if verdict_sink.is_decided() {
+            return CycleStatus::Decided;
+        }
+        if is_cancelled() || clock.nanos().saturating_sub(start_nanos) >= timeout_nanos {
+            return CycleStatus::TimedOut;
+        }
+        if *steps_run >= max_steps {
+            return CycleStatus::StepBudgetExceeded;
+        }
+
+        engine.bring();
+        let pumped = engine.pump_blocking();
+        engine.bring();
+
+        if !engine.is_idle() {
+            engine.step(*now, *wall_time, &ClockRef(clock));
+            *steps_run = steps_run.saturating_add(1);
+            continue;
+        }
+
+        if pumped > 0 || engine.blocking_queued() > 0 || !engine.blocking_in_flight().is_empty() {
+            continue;
+        }
+
+        if render_rig.pump_mappings() > 0 {
+            continue;
+        }
+
+        if engine.has_cycled() {
+            break;
+        }
+
+        break;
+    }
+
+    render_rig.drain_presents();
+    let _ = render_rig.pump_mappings();
+
+    CycleStatus::Completed
+}
+
+/// Collects deterministic drawn root `ActorId`s for `RendererConfig::roots` from all requested custom capability
+/// providers plus [`TestControl`] (so both custom UI boards and direct scenario actors are walked on `Frame::Main`).
+fn collect_drawn_roots(host: &EnvironmentHost, custom_caps: &[(&KindName, &[u8])]) -> Vec<ActorId> {
+    let mut roots = Vec::new();
+    for (kind, _) in custom_caps {
+        if let Some(provider) = host.inner.capabilities.get(*kind) {
+            for root in provider.drawn_roots() {
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
+            }
+        }
+    }
+    let test_control_id = root_id(&PathSegment::new(TestControl::NAME, &()));
+    if !roots.contains(&test_control_id) {
+        roots.push(test_control_id);
+    }
+
+    roots
+}
+
+/// Builds a setup-failure [`RawEnvironmentOutcome::Failed`].
+fn failed_setup(reason: Str, steps_run: u32, clock: &dyn Clock, start_nanos: u64) -> RawEnvironmentOutcome {
+    RawEnvironmentOutcome::Failed {
+        reason,
+        steps_run,
+        elapsed_millis: elapsed_millis(clock, start_nanos),
+        evidence: Vec::new(),
+        frames: Vec::new(),
     }
 }
 
@@ -487,12 +719,7 @@ fn provider_error_outcome(
 ) -> RawEnvironmentOutcome {
     match err {
         ProviderError::MissingCapability(missing) => missing_outcome(policy, missing),
-        ProviderError::Failed(reason) => RawEnvironmentOutcome::Failed {
-            reason,
-            steps_run: 0,
-            elapsed_millis: elapsed_millis(clock, start_nanos),
-            evidence: Vec::new(),
-        },
+        ProviderError::Failed(reason) => failed_setup(reason, 0, clock, start_nanos),
     }
 }
 
@@ -505,7 +732,7 @@ fn finish_verdict(
     clock: &dyn Clock,
     start_nanos: u64,
 ) -> RawEnvironmentOutcome {
-    let (state, evidence) = verdict_sink.snapshot();
+    let (state, evidence, frames) = verdict_sink.snapshot();
     let elapsed_millis = elapsed_millis(clock, start_nanos);
     match state {
         VerdictState::Passed { summary } => {
@@ -513,10 +740,10 @@ fn finish_verdict(
                 OverlayPersistence::Discard => RawOverlayDiff::default(),
                 OverlayPersistence::ReturnDiff => tracker.snapshot_diff(),
             };
-            RawEnvironmentOutcome::Passed { summary, steps_run, elapsed_millis, evidence, diff }
+            RawEnvironmentOutcome::Passed { summary, steps_run, elapsed_millis, evidence, frames, diff }
         }
         VerdictState::Failed { reason } => {
-            RawEnvironmentOutcome::Failed { reason, steps_run, elapsed_millis, evidence }
+            RawEnvironmentOutcome::Failed { reason, steps_run, elapsed_millis, evidence, frames }
         }
         VerdictState::Pending => RawEnvironmentOutcome::Stalled { steps_run },
     }

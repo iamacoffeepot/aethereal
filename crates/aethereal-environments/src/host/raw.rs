@@ -1,7 +1,7 @@
 //! Host-side materialized environment specifications and outcomes holding owned byte buffers (`Vec<u8>`) detached from
 //! any parent `Engine` blob store (ADR-0042, ADR-0077).
 
-use crate::{ClockMode, DEFAULT_TIMEOUT_MILLIS, FilesAccess, MissingCapabilityPolicy, OverlayPersistence};
+use crate::{ClockMode, DEFAULT_TIMEOUT_MILLIS, FilesAccess, MissingCapabilityPolicy, OverlayPersistence, RenderMode};
 use aethereal_actor::Resource;
 use aethereal_data::{Digest, FilePath, KindName, Str, text};
 use std::vec::Vec;
@@ -35,6 +35,7 @@ pub enum RawCapabilitySpec {
     Daemons,
     Files(RawFilesCapability),
     AudioSilent,
+    Render(RenderMode),
     Custom { kind: KindName, config: Vec<u8> },
 }
 
@@ -47,8 +48,15 @@ impl RawCapabilitySpec {
             Self::Daemons => text!("daemons"),
             Self::Files(_) => text!("files"),
             Self::AudioSilent => text!("audio.silent"),
+            Self::Render(_) => text!("render"),
             Self::Custom { kind, .. } => Str::copy_str(kind.as_str()),
         }
+    }
+
+    /// Whether this capability requires a GPU scheduler permit.
+    #[must_use]
+    pub const fn requires_gpu(&self) -> bool {
+        matches!(self, Self::Render(_))
     }
 }
 
@@ -141,6 +149,12 @@ impl RawEnvironmentSpec {
             self.timeout_millis
         }
     }
+
+    /// Whether this specification requests a GPU-backed capability.
+    #[must_use]
+    pub fn requires_gpu(&self) -> bool {
+        self.capabilities.iter().any(RawCapabilitySpec::requires_gpu)
+    }
 }
 
 /// Overlay file mutations captured in host memory.
@@ -165,17 +179,51 @@ pub struct RawEvidenceItem {
     pub bytes: Vec<u8>,
 }
 
+/// One captured offscreen screenshot stored in host memory (ADR-0077 Phase B).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawCapturedFrame {
+    pub label: Str,
+    pub width_pixels: u32,
+    pub height_pixels: u32,
+    pub png: Vec<u8>,
+    pub rgba_digest: Digest,
+}
+
 /// Terminal outcome returned by [`EnvironmentHost::run_sync`](super::EnvironmentHost::run_sync) and converted into
 /// [`EnvironmentOutcome`](crate::EnvironmentOutcome) by [`Environments`](crate::Environments).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RawEnvironmentOutcome {
-    Passed { summary: Str, steps_run: u32, elapsed_millis: u64, evidence: Vec<RawEvidenceItem>, diff: RawOverlayDiff },
-    Failed { reason: Str, steps_run: u32, elapsed_millis: u64, evidence: Vec<RawEvidenceItem> },
-    Skipped { reason: Str },
-    TimedOut { steps_run: u32, elapsed_millis: u64 },
-    StepBudgetExceeded { steps_run: u32 },
-    Stalled { steps_run: u32 },
-    DuplicateCapability { kind: Str },
+    Passed {
+        summary: Str,
+        steps_run: u32,
+        elapsed_millis: u64,
+        evidence: Vec<RawEvidenceItem>,
+        frames: Vec<RawCapturedFrame>,
+        diff: RawOverlayDiff,
+    },
+    Failed {
+        reason: Str,
+        steps_run: u32,
+        elapsed_millis: u64,
+        evidence: Vec<RawEvidenceItem>,
+        frames: Vec<RawCapturedFrame>,
+    },
+    Skipped {
+        reason: Str,
+    },
+    TimedOut {
+        steps_run: u32,
+        elapsed_millis: u64,
+    },
+    StepBudgetExceeded {
+        steps_run: u32,
+    },
+    Stalled {
+        steps_run: u32,
+    },
+    DuplicateCapability {
+        kind: Str,
+    },
 }
 
 impl Resource for RawEnvironmentOutcome {}

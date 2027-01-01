@@ -6,8 +6,11 @@
 //! - [`bloomery_cpu_environment_host`]: shared host-wiring helper combining Bloomery's CPU capability providers with
 //!   `Library`, `Daemons`, `Files`, and `AudioSilent`.
 
+mod gpu;
 #[cfg(test)]
 mod tests;
+
+pub use gpu::{BLOOMERY_SCREENS_KIND, BloomeryScreensProvider, bloomery_gpu_environment_host};
 
 use aethereal_actor::{Guests, Service};
 use aethereal_bloomery_journal::{Blob, Found, Journal, JournalSettings, OverlayVault, Ref, Vault};

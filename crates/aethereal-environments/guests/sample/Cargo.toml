@@ -15,3 +15,5 @@ aethereal-daemons = { path = "../../../aethereal-daemons", default-features = fa
 aethereal-data = { path = "../../../aethereal-data" }
 aethereal-environments = { path = "../..", default-features = false }
 aethereal-files = { path = "../../../aethereal-files" }
+aethereal-render = { path = "../../../aethereal-render", default-features = false }
+aethereal-window = { path = "../../../aethereal-window", default-features = false }

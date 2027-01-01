@@ -7,6 +7,7 @@ pub mod asked;
 pub mod check;
 pub mod font;
 pub mod gpu;
+pub mod image;
 pub mod made;
 pub mod mapping;
 pub mod mark;

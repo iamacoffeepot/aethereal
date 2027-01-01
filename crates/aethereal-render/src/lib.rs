@@ -47,9 +47,9 @@ pub mod uniforms;
 #[cfg(feature = "tools")]
 pub use capture::encode::{Encode, Encoded, PngEncoder, PngEncoderConfig};
 #[cfg(feature = "tools")]
-pub use capture::{CaptureTool, crop_or_whole, image as capture_image, is_shown, longest_or_frame, unread};
+pub use capture::{CaptureTool, crop_or_whole, is_shown, longest_or_frame, unread};
 #[cfg(feature = "host")]
-pub use host::{Gpu, RendererConfig, mapping, surface};
+pub use host::{Gpu, RendererConfig, image as capture_image, mapping, surface};
 #[cfg(feature = "tools")]
 pub use record::{RecordTool, RecordToolConfig};
 pub use rendering::{Release, Renderer, Rendering};
