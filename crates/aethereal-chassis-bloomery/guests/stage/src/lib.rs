@@ -50,7 +50,7 @@ pub use git::{
     ConfigureGitRemote, GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved,
     GitRemoteRemovedOutcome, GitRemoteStatus, GitRemoteStatusOutcome, GitSyncDirection, GitSynced, HEADS_REF_PREFIX,
     ParsedGitUrl, PullGitRemote, PushGitRemote, RemoveGitRemote, StageGitAction, StageGitPhase, StageGitRemoteStatus,
-    StageGitSync, SubscribeGitBridge, apply_stage_git_action, normalize_remote_branch, parse_remote_url,
+    StageGitSync, SubscribeGitBridge, SyncedNames, apply_stage_git_action, normalize_remote_branch, parse_remote_url,
     validate_author_identity, validate_remote_config, validate_secret_name,
 };
 pub use manifest::{

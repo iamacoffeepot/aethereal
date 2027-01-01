@@ -25,7 +25,7 @@ mod tests;
 
 pub use error::GitRemoteError;
 pub use fetch::{FetchRun, FetchRunConfig};
-pub use mail::{FetchGit, FetchedGit, PushGit, PushedGit, RemoteTarget};
+pub use mail::{FetchGit, FetchedGit, Naming, PushGit, PushedGit, RemoteTarget};
 pub use push::{PushRun, PushRunConfig};
 pub use root::{FetchFinished, GitRemote, GitRemoteConfig, PushFinished};
 pub use run::{GitAppending, GitDialing, GitHeading, GitReading, GitRequesting, GitStaging};

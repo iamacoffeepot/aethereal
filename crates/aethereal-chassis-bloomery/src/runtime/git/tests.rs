@@ -3,7 +3,7 @@
 //! zero external network.
 
 use super::GitBridge;
-use aethereal_actor::{Actor, ActorRef, Answered, Declared, Root, Services, Table};
+use aethereal_actor::{ARENA_BYTES, Actor, ActorRef, Answered, Declared, Root, Services, Table};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, BYTES_PER_WRITTEN, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs,
@@ -12,16 +12,22 @@ use aethereal_bloomery_journal::{
 use aethereal_bloomery_stage::{
     ConfigureGitRemote, GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitRemoteRemoved, GitRemoteStatus,
     GitSyncDirection, GitSynced, PullGitRemote, PushGitRemote, ReadStageSnapshot, RemoveGitRemote, StageBus,
-    StageBusCommand, StageBusConfig, StageGitAction, StageGitPhase, StageHubSnapshot,
+    StageBusCommand, StageBusConfig, StageGitAction, StageGitPhase, StageHubSnapshot, SyncedNames,
 };
-use aethereal_bloomery_tree::git::pack::{DecodedPack, GitLinkPolicy, PackLimits, decode_pack, export_pack_range};
+use aethereal_bloomery_tree::git::pack::{
+    DecodedPack, GitExportOptions, GitLinkPolicy, PackLimits, PackObject, decode_pack, encode_pack, export_pack_range,
+    export_pack_range_with_options,
+};
 use aethereal_bloomery_tree::git::remote::{FetchedGit, GitRemote, GitRemoteConfig as RemoteActorConfig};
 use aethereal_bloomery_tree::git::wire::{
     MAX_DATA_BYTES, PktLine, Service, read_pkt_line, write_flush, write_pkt_line,
 };
-use aethereal_bloomery_tree::git::{GitOid, ObjectKind, decode_commit, decode_tree};
+use aethereal_bloomery_tree::git::{
+    GitCommit, GitIdentity, GitOid, NamedCommit, ObjectKind, decode_commit, decode_tree, encode_commit,
+};
 use aethereal_bloomery_tree::{
     BlobWrite, BranchLink, Commit, CommitWrite, LinkTarget, MemoryStore, Name, Node, Tree, TreeWrite,
+    land_tree_and_commits,
 };
 use aethereal_data::{ActorPath, Budget, Kind, KindId, PathSegment, Plain, Str, bounded, from_bytes, to_bytes};
 use aethereal_http::{Http, HttpSettings};
@@ -86,6 +92,11 @@ impl GitRig {
     }
 
     fn with_vault(vault: Arc<Memory>) -> Result<Self, Unheard> {
+        Self::with(vault, 1 << 20)
+    }
+
+    /// A rig over `vault` whose actors read at most `read_limit` bytes into a piece of mail.
+    fn with(vault: Arc<Memory>, read_limit: usize) -> Result<Self, Unheard> {
         let secrets: Arc<dyn SecretStore> = Arc::new(secret_store());
         let vault_dyn: Arc<dyn Vault> = vault.clone();
         let connector: Arc<dyn TlsConnector> = Arc::new(ScriptedConnector::new());
@@ -100,7 +111,7 @@ impl GitRig {
             most_connections: 8,
             most_unsent_bytes: 1 << 20,
         };
-        let setup = Engine::new(NonZeroUsize::MIN, 1 << 20, 0, 1 << 26, 0)
+        let setup = Engine::new(NonZeroUsize::MIN, read_limit, 0, 1 << 26, 0)
             .with_jobs(jobs)
             .add_root::<Tcp>(&(), tcp)
             .and_then(|s| s.add_root::<Http>(&(), HttpSettings::default()))
@@ -968,6 +979,7 @@ fn entries_after_one_waiting_on_its_schema_fold_behind_it() -> Result<(), Unhear
         remote_oid: GitOid::ZERO,
         bloomery_commit: commit,
         updated: true,
+        names: SyncedNames::Known,
     };
     batch.event(&prior_configured(removed), Cause::Seed).expect("prior configuration");
     batch.event(&prior_configured(synced), Cause::Seed).expect("prior configuration");
@@ -989,7 +1001,11 @@ const SYNCED_HEAD: &str = "project/synced";
 
 /// A rig whose [`SYNCED_HEAD`] follows the remote's `main`, pushing as Ada Lovelace.
 fn synced_rig() -> Result<GitRig, Unheard> {
-    let mut rig = GitRig::new()?;
+    follow_remote(GitRig::new()?)
+}
+
+/// `rig`, its [`SYNCED_HEAD`] made to follow the remote's `main`, pushing as Ada Lovelace.
+fn follow_remote(mut rig: GitRig) -> Result<GitRig, Unheard> {
     let configured = rig.call_tool(&ConfigureGitRemote {
         head: Str::from_static(SYNCED_HEAD),
         url: Str::from_static(REPO_URL),
@@ -1018,10 +1034,10 @@ fn pull(
     rig.decode_tool_answer::<PullGitRemote>(asked)
 }
 
-/// Pushes [`SYNCED_HEAD`] to a remote at `existing_oid`: what it came to, and the pack it sent.
-fn push(rig: &mut GitRig, existing_oid: GitOid) -> Result<(GitPushOutcome, DecodedPack), Unheard> {
+/// Pushes [`SYNCED_HEAD`] to a remote at `existing_oid`, if it has any: what it came to, and the pack it sent.
+fn push(rig: &mut GitRig, existing_oid: Option<GitOid>) -> Result<(GitPushOutcome, DecodedPack), Unheard> {
     let asked = rig.ask_tool(&PushGitRemote { head: Str::from_static(SYNCED_HEAD), force: false })?;
-    let (_, pack) = serve_receive(rig, MAIN_REF, Some(existing_oid))?;
+    let (_, pack) = serve_receive(rig, MAIN_REF, existing_oid)?;
     rig.settle();
     let pushed = rig.decode_tool_answer::<PushGitRemote>(asked)?.expect("the push lands");
 
@@ -1131,7 +1147,7 @@ fn a_pull_that_finds_nothing_new_leaves_local_commits_to_push() -> Result<(), Un
     assert_eq!((again.updated, again.bloomery_commit), (false, local));
     assert_eq!(last_synced(&mut rig)?, (Some(base), Some(base_oid)));
 
-    let (pushed, pack) = push(&mut rig, base_oid)?;
+    let (pushed, pack) = push(&mut rig, Some(base_oid))?;
     assert_eq!(parents_in(&pack, pushed.new_oid), [base_oid], "the local commit is sent");
 
     Ok(())
@@ -1152,7 +1168,7 @@ fn a_push_after_a_pull_that_merged_sends_the_merge_and_what_it_merged() -> Resul
     let remote_oid = remote_pack.tip_oid;
     assert!(pull(&mut rig, remote_oid, &remote_pack.pack, false)?.expect("the remote is merged").merged);
 
-    let (pushed, pack) = push(&mut rig, remote_oid)?;
+    let (pushed, pack) = push(&mut rig, Some(remote_oid))?;
     let [local_oid, merged_oid] = parents_in(&pack, pushed.new_oid)[..] else {
         panic!("the merge is sent, its two parents named");
     };
@@ -1173,14 +1189,198 @@ fn a_journal_that_named_the_heads_own_commit_as_the_remotes_still_pushes_it() ->
     let local = stage_commit(&mut batch, "b.txt", vec![base], None);
     for direction in [GitSyncDirection::Pull, GitSyncDirection::Push] {
         let head = Symbol::new(SYNCED_HEAD);
-        let told = GitSynced { direction, head, remote_oid: base_oid, bloomery_commit: local, updated: false };
+        let names = SyncedNames::Untold;
+        let told = GitSynced { direction, head, remote_oid: base_oid, bloomery_commit: local, updated: false, names };
         batch.event(&told, Cause::Seed).expect("the sync is told");
     }
     land(&mut rig, batch, local)?;
     assert_eq!(last_synced(&mut rig)?, (Some(base), Some(base_oid)));
 
-    let (pushed, pack) = push(&mut rig, base_oid)?;
+    let (pushed, pack) = push(&mut rig, Some(base_oid))?;
     assert_eq!(parents_in(&pack, pushed.new_oid), [base_oid], "the local commit is sent");
+
+    Ok(())
+}
+
+/// The pack of a remote that holds every object of `packs` and one commit more by Grace, over the commit `over` and of its
+/// tree: that commit's name, and the pack.
+fn with_one_more(packs: &[&DecodedPack], over: GitOid) -> (GitOid, Vec<u8>) {
+    let mut objects: Vec<PackObject> =
+        packs.iter().flat_map(|pack| pack.iter()).map(|(_, object)| object.clone()).collect();
+    let commit = packs.iter().find_map(|pack| pack.get(over)).expect("a pack holds the commit");
+    let commit = decode_commit(&commit.body).expect("a commit");
+    let next = GitCommit { parents: vec![over], message: Str::from_static("One more\n"), ..commit };
+    let next = PackObject { kind: ObjectKind::Commit, body: encode_commit(&next) };
+    let oid = next.oid();
+    objects.push(next);
+
+    (oid, encode_pack(&objects).expect("the remote's pack"))
+}
+
+#[test]
+fn a_commit_over_a_pushed_one_is_fast_forwarded_to() -> Result<(), Unheard> {
+    // Catches a pushed commit, written with the configured identity, read back as another commit, so a remote strictly
+    // ahead is refused as diverged, and one begun by a push shares no commit with its own head at all.
+    let mut rig = synced_rig()?;
+    let mut batch = Batch::new();
+    let first = stage_commit(&mut batch, "a.txt", Vec::new(), Some("bloomery"));
+    let second = stage_commit(&mut batch, "b.txt", vec![first], Some("bloomery"));
+    land(&mut rig, batch, second)?;
+    let (pushed, pack) = push(&mut rig, None)?;
+    let (ahead_oid, ahead) = with_one_more(&[&pack], pushed.new_oid);
+
+    let pulled = pull(&mut rig, ahead_oid, &ahead, true)?.expect("the remote is ahead");
+
+    assert!(pulled.updated && !pulled.merged);
+    assert_eq!(rig.read_artifact::<Commit>(pulled.bloomery_commit)?.parents, [second]);
+
+    Ok(())
+}
+
+#[test]
+fn a_merge_of_a_branch_that_forked_before_the_last_sync_is_pushed_after_a_restart() -> Result<(), Unheard> {
+    // Catches a push that knows the Git names of the commits its syncs ended at alone, so a branch forked from one pushed
+    // beneath another is refused or sent from its root; and names kept in memory and not read back from the journal.
+    let mut rig = synced_rig()?;
+    let (_, base, base_oid, base_pack) = make_single_commit_pack(&[("a.txt", b"a")], "Base\n");
+    assert!(pull(&mut rig, base_oid, &base_pack, true)?.expect("the base is pulled").updated);
+    let mut batch = Batch::new();
+    let first = stage_commit(&mut batch, "b.txt", vec![base], Some("bloomery"));
+    let second = stage_commit(&mut batch, "c.txt", vec![first], Some("bloomery"));
+    land(&mut rig, batch, second)?;
+    let (pushed, pack) = push(&mut rig, Some(base_oid))?;
+    let first_oid = parents_in(&pack, pushed.new_oid);
+
+    let mut rig = GitRig::with_vault(rig.vault)?;
+    let mut batch = Batch::new();
+    let side = stage_commit(&mut batch, "x.txt", vec![first], Some("bloomery"));
+    let merge = stage_commit(&mut batch, "m.txt", vec![second, side], Some("bloomery"));
+    land(&mut rig, batch, merge)?;
+    let (merged, pack) = push(&mut rig, Some(pushed.new_oid))?;
+
+    let [main_oid, side_oid] = parents_in(&pack, merged.new_oid)[..] else {
+        panic!("the merge names both its parents");
+    };
+    assert_eq!(main_oid, pushed.new_oid);
+    assert_eq!(parents_in(&pack, side_oid), first_oid, "the side is sent over the commit it forked from");
+    assert!(pack.get(first_oid[0]).is_none(), "which is not sent again");
+
+    Ok(())
+}
+
+#[test]
+fn a_remote_whose_history_was_rewritten_is_merged_and_sent_what_it_dropped() -> Result<(), Unheard> {
+    // Catches a push that takes a commit the remote once held for one it still holds: the merge then names a parent the
+    // rewritten remote does not have, and is refused.
+    let mut rig = synced_rig()?;
+    let (mut store, base, base_oid, base_pack) = make_single_commit_pack(&[("a.txt", b"a")], "Base\n");
+    assert!(pull(&mut rig, base_oid, &base_pack, true)?.expect("the base is pulled").updated);
+    let mut batch = Batch::new();
+    let dropped = stage_commit(&mut batch, "b.txt", vec![base], Some("bloomery"));
+    land(&mut rig, batch, dropped)?;
+    push(&mut rig, Some(base_oid))?;
+
+    let rewritten = remote_commit(&mut store, "r.txt", vec![base]);
+    let rewritten = export_pack_range(None, rewritten, None, RECORDED_AT_MILLIS, &store).expect("pack");
+    assert!(pull(&mut rig, rewritten.tip_oid, &rewritten.pack, true)?.is_err(), "the histories have diverged");
+    assert!(pull(&mut rig, rewritten.tip_oid, &rewritten.pack, false)?.expect("they merge").merged);
+
+    let (pushed, pack) = push(&mut rig, Some(rewritten.tip_oid))?;
+    let [dropped_oid, rewritten_oid] = parents_in(&pack, pushed.new_oid)[..] else {
+        panic!("the merge names both its parents");
+    };
+    assert_eq!(rewritten_oid, rewritten.tip_oid);
+    assert_eq!(parents_in(&pack, dropped_oid), [base_oid], "the commit dropped is sent again");
+
+    Ok(())
+}
+
+#[test]
+fn a_history_synced_before_names_were_kept_is_named_by_its_next_pull() -> Result<(), Unheard> {
+    // Catches a journal from before names were kept whose push is refused for good, or sends the remote a second copy of
+    // its own history, when a branch forked from a commit no sync ended at is merged.
+    let mut rig = synced_rig()?;
+    let (mut store, mut batch) = (MemoryStore::new(), Batch::new());
+    let root = remote_commit(&mut store, "a.txt", Vec::new());
+    let pulled = remote_commit(&mut store, "b.txt", vec![root]);
+    let pulled_pack = export_pack_range(None, pulled, None, RECORDED_AT_MILLIS, &store).expect("pack");
+    let root_oid =
+        parents_in(&decode_pack(&pulled_pack.pack, &PackLimits::default()).expect("pack"), pulled_pack.tip_oid);
+    land_tree_and_commits(&store, pulled, &mut batch).expect("the history pulled is staged");
+    for file in ["a.txt", "b.txt"] {
+        batch.stage(&Blob(file.as_bytes().to_vec())).expect("blob");
+    }
+    let sent = stage_commit(&mut batch, "c.txt", vec![pulled], Some("bloomery"));
+    let pushed = stage_commit(&mut batch, "d.txt", vec![sent], Some("bloomery"));
+    for (file, parent) in [("c.txt", pulled), ("d.txt", sent)] {
+        let blob = store.write_blob(&Blob(file.as_bytes().to_vec())).expect("blob");
+        let tree = store.write_tree(&Tree::new(BTreeMap::from([(name(file), Node::File(blob))]))).expect("tree");
+        let author = Some(Str::from_static("bloomery"));
+        store
+            .write_commit(&Commit { tree, parents: vec![parent], message: Str::from_static("A change\n"), author })
+            .expect("commit");
+    }
+    let identity = GitIdentity { name: Str::from_static("Ada Lovelace"), email: Str::from_static("ada@example.com") };
+    let options = GitExportOptions { identity_override: Some(identity), ..GitExportOptions::default() };
+    let (from, oid) = (Some(pulled), Some(pulled_pack.tip_oid));
+    let pushed_pack = export_pack_range_with_options(from, pushed, oid, RECORDED_AT_MILLIS, &store, &options)
+        .expect("the pack pushed");
+
+    // What the journal holds of that pull and that push, as they were told then.
+    let tracking = Head::<Commit>::new(Symbol::new("git/remote/project/synced"));
+    batch.event(&tracking.move_to(pulled).into_event(), Cause::Seed).expect("the fetch is told");
+    let syncs =
+        [(GitSyncDirection::Pull, pulled_pack.tip_oid, pulled), (GitSyncDirection::Push, pushed_pack.tip_oid, pushed)];
+    for (direction, remote_oid, bloomery_commit) in syncs {
+        let (head, names) = (Symbol::new(SYNCED_HEAD), SyncedNames::Untold);
+        let told = GitSynced { direction, head, remote_oid, bloomery_commit, updated: true, names };
+        batch.event(&told, Cause::Seed).expect("the sync is told");
+    }
+    let side = stage_commit(&mut batch, "x.txt", vec![root], None);
+    let merge = stage_commit(&mut batch, "m.txt", vec![pushed, side], None);
+    land(&mut rig, batch, merge)?;
+
+    let refused = rig.call_tool(&PushGitRemote { head: Str::from_static(SYNCED_HEAD), force: false })?;
+    assert!(refused.as_ref().is_err_and(|why| why.contains("pull first")), "{refused:?}");
+
+    let limits = PackLimits::default();
+    let packs = [&pulled_pack.pack, &pushed_pack.pack].map(|pack| decode_pack(pack, &limits).expect("pack"));
+    let objects: Vec<PackObject> =
+        packs.iter().flat_map(|pack| pack.iter()).map(|(_, object)| object.clone()).collect();
+    let whole = encode_pack(&objects).expect("the remote's pack");
+    assert!(!pull(&mut rig, pushed_pack.tip_oid, &whole, true)?.expect("nothing is new").updated);
+
+    let (merged, pack) = push(&mut rig, Some(pushed_pack.tip_oid))?;
+    let [main_oid, side_oid] = parents_in(&pack, merged.new_oid)[..] else {
+        panic!("the merge names both its parents");
+    };
+    assert_eq!(main_oid, pushed_pack.tip_oid);
+    assert_eq!(parents_in(&pack, side_oid), root_oid, "the side is sent over the commit it forked from");
+
+    Ok(())
+}
+
+#[test]
+fn a_history_whose_names_outgrow_a_piece_of_mail_is_pushed_and_pulled() -> Result<(), Unheard> {
+    // Catches the Git names of a history sent as a list in mail, which an engine reads no more than so many bytes of: a
+    // push that names more commits than that is never answered, and every pull after it, or of as long a history, fails.
+    const COMMITS: usize = 1_400;
+    let small = || GitRig::with(Arc::new(Memory::default()), ARENA_BYTES).and_then(follow_remote);
+    assert!(COMMITS * size_of::<NamedCommit>() > ARENA_BYTES, "the names outgrow a piece of mail");
+
+    let mut rig = small()?;
+    let mut batch = Batch::new();
+    let root = stage_commit(&mut batch, "a.txt", Vec::new(), Some("bloomery"));
+    let tip = (1..COMMITS).fold(root, |parent, _| stage_commit(&mut batch, "a.txt", vec![parent], Some("bloomery")));
+    land(&mut rig, batch, tip)?;
+    let (pushed, pack) = push(&mut rig, None)?;
+    let (ahead_oid, ahead) = with_one_more(&[&pack], pushed.new_oid);
+    let pulled = pull(&mut rig, ahead_oid, &ahead, true)?.expect("the remote is ahead");
+    assert_eq!(rig.read_artifact::<Commit>(pulled.bloomery_commit)?.parents, [tip]);
+
+    let mut rig = small()?;
+    assert!(pull(&mut rig, ahead_oid, &ahead, true)?.expect("the whole history is pulled").updated);
+    assert!(!pull(&mut rig, ahead_oid, &ahead, true)?.expect("nothing is new").updated);
 
     Ok(())
 }

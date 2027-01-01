@@ -3,18 +3,30 @@
 
 use super::super::source::Cache;
 use super::fold::build_remote_target;
+use super::names::HeadNames;
 use super::{CommitEffect, GitBridge, ReadingArtifact, WantedArtifact};
 use aethereal_actor::{Fault, Turn, path};
 use aethereal_bloomery_journal::{Batch, Cause, Head, Journal, ReadArtifact, Ref, Symbol};
 use aethereal_bloomery_stage::{
-    GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitSyncDirection, GitSynced, validate_author_identity,
+    GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitSyncDirection, GitSynced, SyncedNames, validate_author_identity,
 };
 use aethereal_bloomery_tree::git::remote::PushGit;
-use aethereal_bloomery_tree::git::{GitIdentity, GitOid, NamedCommit};
-use aethereal_bloomery_tree::{Commit, MergeStep, Tree, TreeMerge, commit_range, is_ancestor, merge_base, merge_trees};
+use aethereal_bloomery_tree::git::{GitIdentity, GitNames, GitOid, NamedCommit};
+use aethereal_bloomery_tree::{
+    Commit, MergeStep, Tree, TreeMerge, commit_range, commits_past, is_ancestor, merge_base, merge_trees,
+};
 use aethereal_data::{Plain, Str, text, to_bytes};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+
+/// What a fetch brought: the remote's commit, the name its ref had for it, and the names of the commits it read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.git_bridge.fetched_commit")]
+pub struct Fetched {
+    pub commit: Ref<Commit>,
+    pub oid: GitOid,
+    pub names: SyncedNames,
+}
 
 /// Progress of a pull operation after `GitRemote::FetchGit` returns the fetched commit.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -23,9 +35,8 @@ pub enum PullStage {
     /// Walking commit ancestry between local and remote commits to classify fast-forward vs. merge.
     WalkingHistory {
         local: Ref<Commit>,
-        remote: Ref<Commit>,
-        remote_oid: GitOid,
-        /// Each commit `remote_oid` is known to name: the one just fetched, and one pushed as it, if any.
+        fetched: Fetched,
+        /// Each commit its name is known to name: the one just fetched, and one pushed as it, if any.
         named: Vec<Ref<Commit>>,
         frontier: Vec<Ref<Commit>>,
         cache: Cache,
@@ -33,8 +44,7 @@ pub enum PullStage {
     /// Loading trees level-by-level for a three-way merge between `base`, `local`, and `remote`.
     MergingTrees {
         local: Ref<Commit>,
-        remote: Ref<Commit>,
-        remote_oid: GitOid,
+        fetched: Fetched,
         base_tree: Ref<Tree>,
         local_tree: Ref<Tree>,
         remote_tree: Ref<Tree>,
@@ -97,7 +107,7 @@ pub fn ask_commits(
         }
         turn.to(path::<Journal>(())).ask(
             &ReadArtifact { digest: commit.digest() },
-            &ReadingArtifact { call, wanted: WantedArtifact::Commit(*commit) },
+            &ReadingArtifact::Walk { call, wanted: WantedArtifact::Commit(*commit) },
         )?;
         cache.asked();
     }
@@ -118,7 +128,7 @@ pub fn ask_trees(
         }
         turn.to(path::<Journal>(())).ask(
             &ReadArtifact { digest: tree.digest() },
-            &ReadingArtifact { call, wanted: WantedArtifact::Tree(*tree) },
+            &ReadingArtifact::Walk { call, wanted: WantedArtifact::Tree(*tree) },
         )?;
         cache.asked();
     }
@@ -148,27 +158,16 @@ pub fn advance_pull(
     turn: &mut Turn<'_, GitBridge>,
 ) -> Result<SyncTransition, Fault> {
     match stage {
-        PullStage::WalkingHistory { local, remote, remote_oid, named, frontier, cache } => advance_pull_history(
-            call,
-            head,
-            config,
-            fast_forward_only,
-            local,
-            remote,
-            remote_oid,
-            named,
-            &frontier,
-            cache,
-            turn,
-        ),
-        PullStage::MergingTrees { local, remote, remote_oid, base_tree, local_tree, remote_tree, steps, cache } => {
+        PullStage::WalkingHistory { local, fetched, named, frontier, cache } => {
+            advance_pull_history(call, head, config, fast_forward_only, local, fetched, named, &frontier, cache, turn)
+        }
+        PullStage::MergingTrees { local, fetched, base_tree, local_tree, remote_tree, steps, cache } => {
             advance_pull_merge(
                 call,
                 head,
                 config,
                 local,
-                remote,
-                remote_oid,
+                fetched,
                 base_tree,
                 local_tree,
                 remote_tree,
@@ -187,8 +186,7 @@ fn advance_pull_history(
     config: &GitRemoteConfig,
     fast_forward_only: bool,
     local: Ref<Commit>,
-    remote: Ref<Commit>,
-    remote_oid: GitOid,
+    fetched: Fetched,
     named: Vec<Ref<Commit>>,
     frontier: &[Ref<Commit>],
     mut cache: Cache,
@@ -198,21 +196,21 @@ fn advance_pull_history(
     if ask_commits(call, &next_frontier, &mut cache, turn)? {
         return Ok(SyncTransition::WaitPull(PullStage::WalkingHistory {
             local,
-            remote,
-            remote_oid,
+            fetched,
             named,
             frontier: next_frontier,
             cache,
         }));
     }
 
+    let remote = fetched.commit;
     if is_ancestor(&cache, local, remote).unwrap_or(false) {
-        return Ok(encode_pull_head_move(head, remote_oid, remote));
+        return Ok(encode_pull_head_move(head, fetched));
     }
     // The remote's commit may have been pushed from here, and read back as another: what was pushed is in the history.
     let held = named.iter().copied().find(|commit| is_ancestor(&cache, *commit, local).unwrap_or(false));
     if let Some(held) = held {
-        return Ok(encode_pull_noop(head, remote_oid, held, local));
+        return Ok(encode_pull_noop(head, Fetched { commit: held, ..fetched }, local));
     }
 
     if fast_forward_only {
@@ -239,8 +237,7 @@ fn advance_pull_history(
     if ask_trees(call, &initial_trees, &mut cache, turn)? {
         return Ok(SyncTransition::WaitPull(PullStage::MergingTrees {
             local,
-            remote,
-            remote_oid,
+            fetched,
             base_tree,
             local_tree,
             remote_tree,
@@ -248,20 +245,7 @@ fn advance_pull_history(
             cache,
         }));
     }
-    advance_pull_merge(
-        call,
-        head,
-        config,
-        local,
-        remote,
-        remote_oid,
-        base_tree,
-        local_tree,
-        remote_tree,
-        steps,
-        cache,
-        turn,
-    )
+    advance_pull_merge(call, head, config, local, fetched, base_tree, local_tree, remote_tree, steps, cache, turn)
 }
 
 #[allow(clippy::too_many_arguments, reason = "pull three-way merge state")]
@@ -270,8 +254,7 @@ fn advance_pull_merge(
     head: Symbol,
     config: &GitRemoteConfig,
     local: Ref<Commit>,
-    remote: Ref<Commit>,
-    remote_oid: GitOid,
+    fetched: Fetched,
     base_tree: Ref<Tree>,
     local_tree: Ref<Tree>,
     remote_tree: Ref<Tree>,
@@ -293,8 +276,7 @@ fn advance_pull_merge(
         if !to_read.is_empty() && ask_trees(call, &to_read, &mut cache, turn)? {
             return Ok(SyncTransition::WaitPull(PullStage::MergingTrees {
                 local,
-                remote,
-                remote_oid,
+                fetched,
                 base_tree,
                 local_tree,
                 remote_tree,
@@ -306,9 +288,7 @@ fn advance_pull_merge(
     }
 
     match merge_trees(&mut cache, Some(base_tree), local_tree, remote_tree) {
-        Ok(TreeMerge::Merged(merged_tree)) => {
-            Ok(encode_pull_merge(head, config, remote_oid, local, remote, merged_tree, &cache))
-        }
+        Ok(TreeMerge::Merged(merged_tree)) => Ok(encode_pull_merge(head, config, local, fetched, merged_tree, &cache)),
         Ok(TreeMerge::Conflicted(conflicts)) => {
             let mut detail = String::from("merge conflicts during git pull:");
             for conflict in &conflicts {
@@ -333,7 +313,7 @@ fn merge_root_trees(
 pub fn advance_push(
     call: u64,
     config: &GitRemoteConfig,
-    names: &[NamedCommit],
+    names: &HeadNames,
     force: bool,
     recorded_at_millis: u64,
     stage: PushStage,
@@ -362,9 +342,9 @@ pub fn advance_push(
                 )));
             }
 
-            let names = match names_behind(&cache, base, tip, names) {
+            let names = match held_behind(&cache, base, tip, names) {
                 Ok(names) => names,
-                Err(reason) => return Ok(SyncTransition::Refuse(reason)),
+                Err(reason) => return Ok(SyncTransition::Refuse(text!("`{}`: {reason}", config.head))),
             };
             match build_push_request(config, base, names, tip, recorded_at_millis, force) {
                 Ok(request) => Ok(SyncTransition::SendPush { tip, request }),
@@ -375,19 +355,38 @@ pub fn advance_push(
     }
 }
 
-/// The names `names` has for commits behind `base` that a commit pushed from there to `tip` has as its parent.
-fn names_behind(
+/// The commits behind `base` at which a push from there to `tip` stops, and their Git names as `names` has them: what the
+/// remote holds of the history `tip` reaches around `base`, as through a merge of what forked before it. One that is not
+/// named was never there, and is sent: unless the names of some that are may be missing, when the push is refused.
+fn held_behind(
     cache: &Cache,
     base: Option<NamedCommit>,
     tip: Ref<Commit>,
-    names: &[NamedCommit],
+    names: &HeadNames,
 ) -> Result<Vec<NamedCommit>, Str> {
-    let pushed = commit_range(cache, base.map(|base| base.commit), tip)
-        .map_err(|error| text!("failed to walk the commits to push: {error}"))?;
-    let parents: BTreeSet<Ref<Commit>> =
-        pushed.iter().filter_map(|commit| cache.commit(*commit)).flat_map(|commit| commit.parents.clone()).collect();
+    // A push from no base sends the whole history anew.
+    let Some(base) = base else {
+        return Ok(Vec::new());
+    };
+    let unwalked = |error| text!("failed to walk the commits to push: {error}");
+    let named: BTreeMap<Ref<Commit>, GitOid> = names.iter().map(|named| (named.commit, named.oid)).collect();
+    let behind: BTreeSet<Ref<Commit>> = commit_range(cache, None, base.commit).map_err(unwalked)?.into_iter().collect();
+    let held = behind.iter().copied().filter(|commit| *commit == base.commit || named.contains_key(commit)).collect();
+    let sent = commits_past(cache, held, &[tip]).map_err(unwalked)?;
 
-    Ok(names.iter().filter(|named| parents.contains(&named.commit)).copied().collect())
+    let sends_behind = sent.iter().any(|commit| behind.contains(commit));
+    if sends_behind && names.may_miss() {
+        return Err(Str::from_static(
+            "the push reaches a commit from before the last sync whose Git name is not known, as it was synced before \
+             names were kept; pull first, which names every commit the remote holds",
+        ));
+    }
+
+    let parents: BTreeSet<Ref<Commit>> =
+        sent.iter().filter_map(|commit| cache.commit(*commit)).flat_map(|commit| commit.parents.clone()).collect();
+    let stops = parents.into_iter().filter(|commit| *commit != base.commit && behind.contains(commit));
+
+    Ok(stops.filter_map(|commit| named.get(&commit).map(|&oid| NamedCommit { commit, oid })).collect())
 }
 
 /// Builds a validated [`PushGit`] request using the remote's `GitLinkPolicy` and explicit author attribution, `names`
@@ -417,45 +416,61 @@ pub fn build_push_request(
     })
 }
 
-/// Encodes an atomic Journal batch moving `head` to `commit`, the remote's, and recording `GitSynced`.
-pub fn encode_pull_head_move(head: Symbol, remote_oid: GitOid, commit: Ref<Commit>) -> SyncTransition {
+/// Encodes an atomic Journal batch moving `head` to the commit `fetched` and recording `GitSynced`.
+pub fn encode_pull_head_move(head: Symbol, fetched: Fetched) -> SyncTransition {
     let mut batch = Batch::new();
-    if let Err(error) = batch.event(&Head::<Commit>::new(head).move_to(commit).into_event(), Cause::Seed) {
+    if let Err(error) = batch.event(&Head::<Commit>::new(head).move_to(fetched.commit).into_event(), Cause::Seed) {
         return SyncTransition::Refuse(text!("failed to stage head move: {error}"));
     }
-    let outcome = GitPullOutcome { head, remote_oid, bloomery_commit: commit, updated: true, merged: false };
+    let Fetched { commit, oid, .. } = fetched;
+    let outcome = GitPullOutcome { head, remote_oid: oid, bloomery_commit: commit, updated: true, merged: false };
 
-    encode_pulled(batch, commit, &outcome)
+    encode_pulled(batch, fetched, &outcome)
 }
 
 /// Encodes a no-op pull batch recording `GitSynced { updated: false }` without moving `head`, which is at `local` and
-/// holds the remote's commit as `held`.
-pub fn encode_pull_noop(head: Symbol, remote_oid: GitOid, held: Ref<Commit>, local: Ref<Commit>) -> SyncTransition {
-    let outcome = GitPullOutcome { head, remote_oid, bloomery_commit: local, updated: false, merged: false };
+/// holds the remote's commit as `held` has it.
+pub fn encode_pull_noop(head: Symbol, held: Fetched, local: Ref<Commit>) -> SyncTransition {
+    let outcome = GitPullOutcome { head, remote_oid: held.oid, bloomery_commit: local, updated: false, merged: false };
 
     encode_pulled(Batch::new(), held, &outcome)
 }
 
-/// Encodes `batch` with the `GitSynced` of a pull that came to `outcome`, its remote's commit being `held` here: that
+/// Encodes `batch` with the `GitSynced` of a pull that came to `outcome`, its remote's commit being `held`'s here: that
 /// commit, and not what the head then points at, is what the remote holds.
-fn encode_pulled(mut batch: Batch, held: Ref<Commit>, outcome: &GitPullOutcome) -> SyncTransition {
+fn encode_pulled(batch: Batch, held: Fetched, outcome: &GitPullOutcome) -> SyncTransition {
     let &GitPullOutcome { head, remote_oid, bloomery_commit, updated, .. } = outcome;
-    let synced = GitSynced { direction: GitSyncDirection::Pull, head, remote_oid, bloomery_commit: held, updated };
+    let Fetched { commit, names, .. } = held;
+    let synced =
+        GitSynced { direction: GitSyncDirection::Pull, head, remote_oid, bloomery_commit: commit, updated, names };
+
+    encode_synced(batch, synced, updated.then_some(bloomery_commit), outcome)
+}
+
+/// Encodes `batch` with `synced`, and the outcome of a sync that left its head at `moved` when it moved it.
+fn encode_synced<T: Plain>(
+    mut batch: Batch,
+    synced: GitSynced,
+    moved: Option<Ref<Commit>>,
+    outcome: &T,
+) -> SyncTransition {
     if let Err(error) = batch.event(&synced, Cause::Seed) {
         return SyncTransition::Refuse(text!("failed to stage git sync event: {error}"));
     }
-    let moved = updated.then_some(bloomery_commit);
-
-    encode_transition(&batch, outcome, CommitEffect::Synced { synced, moved })
+    match (to_bytes(&batch), to_bytes(outcome)) {
+        (Ok(batch), Ok(output)) => {
+            SyncTransition::Append { batch, output, effect: CommitEffect::Synced { synced, moved } }
+        }
+        (Err(error), _) | (_, Err(error)) => SyncTransition::Refuse(text!("failed to encode git outcome: {error}")),
+    }
 }
 
 /// Encodes an atomic Journal batch staging merged trees, a merge commit, `HeadMoved`, and `GitSynced`.
 fn encode_pull_merge(
     head: Symbol,
     config: &GitRemoteConfig,
-    remote_oid: GitOid,
     local: Ref<Commit>,
-    remote: Ref<Commit>,
+    fetched: Fetched,
     merged_tree: Ref<Tree>,
     cache: &Cache,
 ) -> SyncTransition {
@@ -467,7 +482,7 @@ fn encode_pull_merge(
     }
     let merge_commit = Commit {
         tree: merged_tree,
-        parents: vec![local, remote],
+        parents: vec![local, fetched.commit],
         message: text!("Merge remote {} into {head}\n", config.remote_branch),
         author: Some(text!("{} <{}>", config.author_name, config.author_email)),
     };
@@ -478,27 +493,34 @@ fn encode_pull_merge(
     if let Err(error) = batch.event(&Head::<Commit>::new(head).move_to(commit_ref).into_event(), Cause::Seed) {
         return SyncTransition::Refuse(text!("failed to stage merge head move: {error}"));
     }
-    let outcome = GitPullOutcome { head, remote_oid, bloomery_commit: commit_ref, updated: true, merged: true };
+    let outcome =
+        GitPullOutcome { head, remote_oid: fetched.oid, bloomery_commit: commit_ref, updated: true, merged: true };
 
-    encode_pulled(batch, remote, &outcome)
+    encode_pulled(batch, fetched, &outcome)
 }
 
-/// Encodes an atomic Journal batch recording a completed `Push` sync outcome.
-pub fn encode_push_synced(head: Symbol, old_oid: GitOid, new_oid: GitOid, tip: Ref<Commit>) -> SyncTransition {
+/// Encodes an atomic Journal batch recording a completed `Push` sync outcome, which sent the commits of `names`. With
+/// none, as they did not read, the next pull names the whole history again.
+pub fn encode_push_synced(
+    head: Symbol,
+    old_oid: GitOid,
+    new_oid: GitOid,
+    tip: Ref<Commit>,
+    names: Option<GitNames>,
+) -> SyncTransition {
     let updated = old_oid != new_oid;
     let mut batch = Batch::new();
-    let synced =
-        GitSynced { direction: GitSyncDirection::Push, head, remote_oid: new_oid, bloomery_commit: tip, updated };
-    if let Err(error) = batch.event(&synced, Cause::Seed) {
-        return SyncTransition::Refuse(text!("failed to stage git push sync event: {error}"));
-    }
+    let names = match names {
+        None => SyncedNames::Untold,
+        Some(names) if names.commits.is_empty() => SyncedNames::Known,
+        Some(names) => match batch.stage(&names) {
+            Ok(names) => SyncedNames::New(names),
+            Err(error) => return SyncTransition::Refuse(text!("failed to stage git names: {error}")),
+        },
+    };
+    let (direction, remote_oid) = (GitSyncDirection::Push, new_oid);
+    let synced = GitSynced { direction, head, remote_oid, bloomery_commit: tip, updated, names };
     let outcome = GitPushOutcome { head, old_oid, new_oid, bloomery_commit: tip, updated };
-    encode_transition(&batch, &outcome, CommitEffect::Synced { synced, moved: None })
-}
 
-fn encode_transition<T: Plain>(batch: &Batch, outcome: &T, effect: CommitEffect) -> SyncTransition {
-    match (to_bytes(batch), to_bytes(outcome)) {
-        (Ok(batch), Ok(output)) => SyncTransition::Append { batch, output, effect },
-        (Err(error), _) | (_, Err(error)) => SyncTransition::Refuse(text!("failed to encode git outcome: {error}")),
-    }
+    encode_synced(batch, synced, None, &outcome)
 }

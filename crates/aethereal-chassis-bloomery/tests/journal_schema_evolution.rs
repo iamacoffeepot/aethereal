@@ -33,10 +33,10 @@ use aethereal_bloomery_reactor::{
 };
 use aethereal_bloomery_stage::{
     GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved, GitSyncDirection, GitSynced, ProjectRosterChanged,
-    ProjectRosterState,
+    ProjectRosterState, SyncedNames,
 };
-use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::git::pack::GitLinkPolicy;
+use aethereal_bloomery_tree::git::{GitNames, GitOid};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     AgentConfig, AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentModelChoice, AgentPatchClosed,
@@ -651,6 +651,7 @@ fn verify_git_and_project_roster_kinds(ledger: &SchemaLedger) {
             remote_oid: GitOid::ZERO,
             bloomery_commit: dummy_ref::<Commit>(),
             updated: true,
+            names: SyncedNames::New(dummy_ref::<GitNames>()),
         },
         &[],
     );

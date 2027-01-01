@@ -21,7 +21,7 @@ pub mod remote;
 mod sha1;
 pub mod wire;
 
-pub use names::NamedCommit;
+pub use names::{GitNames, NamedCommit};
 pub use object::{
     GitCommit, GitIdentity, GitMode, GitObjectError, GitSignature, GitTreeEntry, decode_commit, decode_tree,
     encode_commit, encode_tree, frame_object, git_tree_name_cmp,

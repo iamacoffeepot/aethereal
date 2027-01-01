@@ -5,16 +5,16 @@ use super::root::{GitRemote, PushFinished};
 use super::run::{GitDialing, GitReading, GitReadingBatch, GitRequesting, Halt};
 use super::target::{check_reply, client_of, reply_of};
 use super::{GitRemoteError, PushGit, PushedGit};
-use crate::git::GitOid;
 use crate::git::pack::{GitExportOptions, GitLinkPolicy, export_pack_range_with_options};
 use crate::git::wire::{
     ReceivePackRequest, RefStatus, RefUpdate, ReportStatus, Service, UnpackStatus, encode_receive_pack_request,
     parse_receive_pack_response, parse_ref_advertisement,
 };
-use crate::{BlobWrite, Commit, CommitWrite, LinkTarget, MemoryStore, Node, Tree, TreeWrite, commit_range};
-use aethereal_actor::{ActorRef, Answered, Beginning, BlockingTurn, Fault, actor, path};
+use crate::git::{GitNames, GitOid, NamedCommit};
+use crate::{BlobWrite, Commit, CommitWrite, LinkTarget, MemoryStore, Node, Tree, TreeWrite, commits_past};
+use aethereal_actor::{ActorRef, Answered, Beginning, BlockingTurn, Bytes, Fault, actor, path};
 use aethereal_bloomery_journal::{ArtifactRead, ArtifactsRead, BYTES_PER_WRITTEN, Blob, Journal, ReadArtifacts, Ref};
-use aethereal_data::{Bound, Budget, Digest, Kind, KindId, Plain, Str, from_bytes, text};
+use aethereal_data::{Bound, Budget, Digest, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_http::{Client, Connect, Connected, Fetched, Http};
 use aethereal_tcp::Shut;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -63,17 +63,18 @@ impl Read {
     }
 }
 
-/// The pack a push sends, and the name Git gives its tip.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+/// The pack a push sends, and the names Git gives its tip and each commit in it.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
 struct Exported {
     new_oid: GitOid,
     pack: Vec<u8>,
+    names: Bytes,
 }
 
 /// Where a push stands.
 #[derive(Bound)]
 enum Phase {
-    /// The journal reads the commits of the tip's history, and the base's.
+    /// The journal reads the commits of the tip's history, as far as those the remote holds.
     History(Read),
     /// The journal reads the trees and blobs of the commits pushed.
     Contents(Read),
@@ -82,7 +83,7 @@ enum Phase {
     /// The client fetches the remote's advertisement.
     Advertising { client: ActorRef<Client>, exported: Exported },
     /// The client posts the pack, the remote's ref to move from `old_oid`, its report multiplexed when `side_band`.
-    Receiving { client: ActorRef<Client>, old_oid: GitOid, new_oid: GitOid, side_band: bool },
+    Receiving { client: ActorRef<Client>, old_oid: GitOid, new_oid: GitOid, names: Bytes, side_band: bool },
     /// The root has been told the outcome: the run closes.
     Done,
 }
@@ -166,11 +167,11 @@ impl PushRun {
                 }
                 self.step(received, turn)
             }
-            Phase::Receiving { client, old_oid, new_oid, side_band } => {
+            Phase::Receiving { client, old_oid, new_oid, names, side_band } => {
                 turn.to(client).send(&Shut)?;
                 let reported = self.report(side_band, answered, turn);
                 let outcome = match reported {
-                    Ok(()) => PushedGit::Ok { old_oid, new_oid },
+                    Ok(()) => PushedGit::Ok { old_oid, new_oid, names },
                     Err(Halt::Failed(error)) => PushedGit::Err(error),
                     Err(Halt::Fault(fault)) => return Err(fault),
                 };
@@ -185,8 +186,13 @@ impl PushRun {
 }
 
 impl PushRun {
-    /// Commits of the history read: their parents are queued in turn, and once every commit is read, the trees of
-    /// those the push sends.
+    /// The commits the remote holds, which the push stops at.
+    fn held(&self) -> BTreeSet<Ref<Commit>> {
+        self.push.names.iter().map(|named| named.commit).chain(self.push.base).collect()
+    }
+
+    /// Commits of the history read: their parents the remote does not hold are queued in turn, and once every commit is
+    /// read, the trees of those the push sends.
     fn history(
         &self,
         mut read: Read,
@@ -195,11 +201,12 @@ impl PushRun {
         turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<Phase, Halt> {
         read.batches_in_flight = read.batches_in_flight.saturating_sub(1);
+        let held = self.held();
         let pairs = unpack_batch(batch.items, answered)?;
         for (reading, item) in pairs {
             if let GitReading::Commit(reference) = reading {
                 let commit: Commit = artifact_item(reference.digest(), item, turn)?;
-                for parent in &commit.parents {
+                for parent in commit.parents.iter().filter(|parent| !held.contains(parent)) {
                     enqueue(&mut read, GitReading::Commit(*parent));
                 }
                 read.commits.insert(reference, commit);
@@ -213,13 +220,13 @@ impl PushRun {
         self.read_contents(read, turn)
     }
 
-    /// Asks for the tree of each commit the push sends: those of the tip's history that the base's does not hold.
+    /// Asks for the tree of each commit the push sends.
     fn read_contents(&self, mut read: Read, turn: &mut BlockingTurn<'_, Self>) -> Result<Phase, Halt> {
         let mut store = MemoryStore::new();
         for commit in read.commits.values() {
             store.write_commit(commit).map_err(|error| GitRemoteError::Convert { detail: text!("{error}") })?;
         }
-        let range = commit_range(&store, self.push.base, self.push.tip)
+        let range = commits_past(&store, self.held(), &[self.push.tip])
             .map_err(|error| GitRemoteError::Convert { detail: text!("{error}") })?;
         let trees: Vec<Ref<Tree>> =
             range.iter().filter_map(|commit| read.commits.get(commit)).map(|commit| commit.tree).collect();
@@ -299,9 +306,11 @@ impl PushRun {
         let options = GitExportOptions { link_policy, identity_override, names };
         let exported = export_pack_range_with_options(base, tip, git_base_oid, recorded_at_millis, &store, &options)
             .map_err(|error| GitRemoteError::convert(&error))?;
+        let commits = exported.commits.into_iter().map(|(commit, oid)| NamedCommit { commit, oid }).collect();
+        let names = turn.put(to_bytes(&GitNames { commits })?).map_err(|_| GitRemoteError::NoRoom)?;
         turn.to(path::<Http>(())).ask(&Connect { peer: self.push.remote.peer.clone() }, &GitDialing)?;
 
-        Ok(Phase::Dialing(Exported { new_oid: exported.tip_oid, pack: exported.pack }))
+        Ok(Phase::Dialing(Exported { new_oid: exported.tip_oid, pack: exported.pack, names }))
     }
 
     /// Asks `client` for the remote's advertisement of `git-receive-pack`.
@@ -337,7 +346,7 @@ impl PushRun {
         }
 
         let old_oid = advertisement.find(&self.push.remote_ref).unwrap_or(GitOid::ZERO);
-        let Exported { new_oid, pack } = exported;
+        let Exported { new_oid, pack, names } = exported;
         let expected = self.push.git_base_oid.unwrap_or(GitOid::ZERO);
 
         // Unless forced, the push moves the ref only from the base it was built on, as a fast-forward does.
@@ -351,7 +360,7 @@ impl PushRun {
         }
 
         if old_oid == new_oid {
-            self.finish(PushedGit::Ok { old_oid, new_oid }, turn)?;
+            self.finish(PushedGit::Ok { old_oid, new_oid, names }, turn)?;
             return Ok(Phase::Done);
         }
 
@@ -363,7 +372,7 @@ impl PushRun {
         let body = turn.put(body).map_err(|_| GitRemoteError::NoRoom)?;
         turn.to(client).ask(&self.push.remote.service(Service::ReceivePack, body), &GitRequesting)?;
 
-        Ok(Phase::Receiving { client, old_oid, new_oid, side_band })
+        Ok(Phase::Receiving { client, old_oid, new_oid, names, side_band })
     }
 
     /// Reads the remote's report `answered` holds: the push is done when the pack was unpacked and the ref moved.

@@ -4,7 +4,7 @@ use crate::git::pack::{PackError, PackObject, encode_pack};
 use crate::git::{
     GitCommit, GitIdentity, GitMode, GitOid, GitTreeEntry, NamedCommit, ObjectKind, encode_commit, encode_tree,
 };
-use crate::{BlobRead, Commit, CommitRead, LinkTarget, Node, Tree, TreeRead, commit_range};
+use crate::{BlobRead, Commit, CommitRead, LinkTarget, Node, Tree, TreeRead, commits_past};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_data::Plain;
 use alloc::boxed::Box;
@@ -32,7 +32,7 @@ pub struct GitExportOptions {
     pub link_policy: GitLinkPolicy,
     /// Optional explicit Git author and committer identity applied to every exported commit.
     pub identity_override: Option<GitIdentity>,
-    /// The names Git gives commits behind the base, for a commit of the range whose parent is one of them.
+    /// The names Git gives commits behind the base that the remote holds: the range stops at them as it does at the base.
     pub names: Vec<NamedCommit>,
 }
 
@@ -72,13 +72,13 @@ where
     Ok((oid, encode_pack(&exporter.objects)?))
 }
 
-/// A pack of the Bloomery commits `tip`'s history holds that `base`'s does not, from `store`, each Git commit recorded at
+/// A pack of the Bloomery commits reached from `tip` without passing `base`, from `store`, each Git commit recorded at
 /// `recorded_at_millis` since the Unix epoch, as [`GitCommit::from_bloomery`] writes it.
 ///
 /// Git names the base `git_base_oid`, given exactly when `base` is, so a commit whose parent is the base names that in
 /// Git. Commits, trees, and blobs the range shares are written once, and a merge keeps its mainline first. A commit
-/// whose parent is neither the base nor in the range is refused as [`PackError::Unexported`], as no name Git has for it
-/// is given: [`export_pack_range_with_options`] takes those known.
+/// behind the base that is reached around it, as through a merge of what forked before it, is written too, as no name
+/// Git has for it is given: [`export_pack_range_with_options`] takes those known.
 pub fn export_pack_range<S, E>(
     base: Option<Ref<Commit>>,
     tip: Ref<Commit>,
@@ -133,7 +133,7 @@ where
 
     let behind = options.names.iter().map(|named| (named.commit, named.oid));
     let mut names: BTreeMap<Ref<Commit>, GitOid> = behind.chain(base.zip(git_base_oid)).collect();
-    let range = commit_range(store, base, tip).map_err(PackError::Store)?;
+    let range = commits_past(store, names.keys().copied().collect(), &[tip]).map_err(PackError::Store)?;
     let mut exporter = Exporter::new(store, options.link_policy);
     let mut commits = Vec::with_capacity(range.len());
     for reference in range {
@@ -386,9 +386,10 @@ mod tests {
     }
 
     #[test]
-    fn a_base_without_its_git_name_and_a_parent_outside_the_range_are_refused() {
+    fn a_base_without_its_git_name_is_refused_and_a_parent_reached_around_it_is_written() {
         // Catches an export that writes a commit naming a parent Git has never seen, whether the base given without
-        // its name or a merge of a commit behind the base, which the remote would refuse or, worse, take as a root.
+        // its name or a commit behind the base that a merge reaches, which the remote would refuse or, worse, take as
+        // a root.
         let mut store = MemoryStore::new();
         let Ok(tree) = store.write_tree(&Tree::empty()) else {
             panic!("the empty tree is written");
@@ -401,14 +402,10 @@ mod tests {
         let refused: Result<_, PackError<MemoryError>> = export_pack_range(Some(base), tip, None, 0, &store);
         assert_eq!(refused, Err(PackError::BaseMismatch));
         assert_eq!(export_pack_range(None, tip, Some(GitOid::ZERO), 0, &store), Err(PackError::BaseMismatch));
-        assert_eq!(
-            export_pack_range(Some(base), merge, Some(GitOid::ZERO), 0, &store),
-            Err(PackError::Unexported { commit: root })
-        );
-        assert_eq!(
-            export_pack_range(Some(base), root, Some(GitOid::ZERO), 0, &store),
-            Err(PackError::Unexported { commit: root })
-        );
+        let Ok(around) = export_pack_range(Some(base), merge, Some(GitOid::ZERO), 0, &store) else {
+            panic!("the merge is exported");
+        };
+        assert_eq!(around.commits.iter().map(|(commit, _)| *commit).collect::<Vec<_>>(), [root, merge]);
 
         let Ok(nothing) = export_pack_range(Some(base), base, Some(GitOid::ZERO), 0, &store) else {
             panic!("an empty range is exported");
