@@ -28,6 +28,7 @@ pub use code::{
 };
 pub use loader::{AGENT_JOURNAL_DECODE_BUDGET_BYTES, AgentBundleLoader, AgentPublishing, AgentSetRef, DeployedAgent};
 pub use policy::{
+    AGY_COMPACT_AFTER_TOKENS, AGY_IDLE_HIBERNATE_SECONDS, CLAUDE_COMPACT_AFTER_TOKENS, CLAUDE_IDLE_HIBERNATE_SECONDS,
     CircuitBreaker, CircuitBreakerDecision, CompactionKey, CompactionPolicy, CompactionTable,
     DEFAULT_COMPACT_AFTER_TOKENS, DEFAULT_IDLE_HIBERNATE_SECONDS, DEFAULT_MAX_AUTONOMOUS_HOPS,
 };

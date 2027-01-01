@@ -12,6 +12,18 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Default maximum consecutive autonomous agent-to-agent hops allowed without human input (Bloomery ADR-0005 §2.7).
 pub const DEFAULT_MAX_AUTONOMOUS_HOPS: u32 = 16;
 
+/// Default context token threshold before an `agy` session triggers transcript compaction.
+pub const AGY_COMPACT_AFTER_TOKENS: u64 = DEFAULT_COMPACT_AFTER_TOKENS;
+
+/// Default idle prompt-cache TTL hibernation window in seconds for `agy` sessions.
+pub const AGY_IDLE_HIBERNATE_SECONDS: u64 = DEFAULT_IDLE_HIBERNATE_SECONDS;
+
+/// Default context token threshold before a `claude` session triggers transcript compaction (75% of 200k context).
+pub const CLAUDE_COMPACT_AFTER_TOKENS: u64 = 150_000;
+
+/// Default idle prompt-cache TTL hibernation window in seconds for `claude` sessions (5-minute prompt-cache TTL).
+pub const CLAUDE_IDLE_HIBERNATE_SECONDS: u64 = DEFAULT_IDLE_HIBERNATE_SECONDS;
+
 /// Typed `(provider, model)` key for per-model compaction and idle prompt-cache TTL overrides (ADR-0005 §2.5).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
 #[kind(name = "bloomery.agent_bridge.compaction_key")]
@@ -34,7 +46,7 @@ impl CompactionKey {
 
 /// Hierarchical compaction & idle TTL configuration table: exact `(provider, model)` override -> provider default ->
 /// global fallback (Bloomery ADR-0005 §2.5).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.compaction_table")]
 pub struct CompactionTable {
     /// Fallback policy when neither provider nor `(provider, model)` has an explicit override.
@@ -43,6 +55,34 @@ pub struct CompactionTable {
     pub provider_defaults: BTreeMap<AgentProfileName, CompactionPolicy>,
     /// Per-`(provider, model)` explicit overrides taking precedence over provider and global defaults.
     pub overrides: BTreeMap<CompactionKey, CompactionPolicy>,
+}
+
+impl Default for CompactionTable {
+    fn default() -> Self {
+        let mut table = Self::with_default(CompactionPolicy::default());
+        if let Ok(agy) = AgentProfileName::parse(crate::runtime::DEFAULT_ACP_PROFILE) {
+            table.set_provider_default(
+                agy,
+                CompactionPolicy {
+                    compact_after_tokens: AGY_COMPACT_AFTER_TOKENS,
+                    idle_hibernate_seconds: AGY_IDLE_HIBERNATE_SECONDS,
+                    compact_before_hibernate: false,
+                },
+            );
+        }
+        if let Ok(claude) = AgentProfileName::parse(crate::runtime::CLAUDE_ACP_PROFILE) {
+            table.set_provider_default(
+                claude,
+                CompactionPolicy {
+                    compact_after_tokens: CLAUDE_COMPACT_AFTER_TOKENS,
+                    idle_hibernate_seconds: CLAUDE_IDLE_HIBERNATE_SECONDS,
+                    compact_before_hibernate: false,
+                },
+            );
+        }
+
+        table
+    }
 }
 
 impl CompactionTable {

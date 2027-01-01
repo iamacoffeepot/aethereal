@@ -54,9 +54,10 @@ impl Desk {
                 self.chat_open = true;
             }
             StreamEvent::AuthRequired { methods, detail } => {
+                let profile = self.effective_profile_name();
                 self.link.auth_notice_shown = true;
                 self.agent_notice = AgentConnectionNotice::AuthRequired { detail: detail.clone() };
-                self.thread.notice(format_auth_notice(&methods, detail.as_str()), now_seconds);
+                self.thread.notice(format_auth_notice(profile.as_str(), &methods, detail.as_str()), now_seconds);
                 self.end_turn(Str::empty(), now_seconds);
             }
             StreamEvent::SessionConnected { profile, models, .. } => {
@@ -103,10 +104,22 @@ impl Desk {
 }
 
 /// Formats an actionable Markdown onboarding notice when the ACP agent requires sign-in (`-32000`).
-fn format_auth_notice(methods: &[AuthMethod], detail: &str) -> Str {
-    let mut out = String::from(
-        "**Sign-in required** (`agy`)\n\nRun `agy acp --login` in your terminal to authenticate, then send your message again.",
-    );
+fn format_auth_notice(profile: &str, methods: &[AuthMethod], detail: &str) -> Str {
+    let normalized = profile.trim().to_ascii_lowercase();
+    let mut out = match normalized.as_str() {
+        "claude" => String::from(
+            "**Sign-in required** (Claude)\n\nRun `claude auth login` in your terminal to authenticate, then send your message again.",
+        ),
+        "" | "agy" | "antigravity" => String::from(
+            "**Sign-in required** (Antigravity)\n\nRun `agy acp --login` in your terminal to authenticate, then send your message again.",
+        ),
+        _ => {
+            let display = crate::agent_config::provider_display_name(profile);
+            format!(
+                "**Sign-in required** ({display})\n\nAuthenticate `{profile}` in your terminal, then send your message again."
+            )
+        }
+    };
     if !methods.is_empty() {
         out.push_str("\n\nAvailable authentication methods:");
         for method in methods {

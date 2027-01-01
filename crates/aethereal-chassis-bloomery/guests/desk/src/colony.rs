@@ -2223,12 +2223,12 @@ impl Desk {
     #[must_use]
     pub fn project_create_provider_chips(&self) -> Vec<CreateProviderChipItem> {
         let profiles: Vec<Str> = if self.stage_hub.available_profiles.is_empty() {
-            vec![Str::from_static("claude"), Str::from_static("gemini")]
+            vec![Str::from_static("agy"), Str::from_static("claude")]
         } else {
             self.stage_hub.available_profiles.clone()
         };
         let active_provider = if self.drawer_cache.colony.create_popover.provider.is_empty() {
-            profiles.first().cloned().unwrap_or_else(|| Str::from_static("claude"))
+            profiles.first().cloned().unwrap_or_else(|| Str::from_static("agy"))
         } else {
             self.drawer_cache.colony.create_popover.provider.clone()
         };
@@ -2569,7 +2569,11 @@ impl Desk {
             .iter()
             .map(|rule| ModelTtlRowItem {
                 id: rule.id,
-                target_label: text!("{} · {}", rule.provider.as_str(), rule.model.as_str()),
+                target_label: text!(
+                    "{} · {}",
+                    crate::agent_config::provider_display_name(rule.provider.as_str()),
+                    rule.model.as_str()
+                ),
                 compaction_label: text!("Compact: {}", rule.compaction.label()),
                 ttl_label: text!("Cache TTL: {}", rule.idle_cache_ttl.label()),
             })
@@ -2679,7 +2683,7 @@ impl Desk {
 
     pub fn select_project_create_provider(&mut self, index: u64) {
         let profiles: Vec<Str> = if self.stage_hub.available_profiles.is_empty() {
-            vec![Str::from_static("claude"), Str::from_static("gemini")]
+            vec![Str::from_static("agy"), Str::from_static("claude")]
         } else {
             self.stage_hub.available_profiles.clone()
         };
@@ -2709,7 +2713,7 @@ impl Desk {
     ) -> Result<(), Fault> {
         let scope = stage_to_agent_scope(stage_id);
         let provider = if self.drawer_cache.colony.create_popover.provider.is_empty() {
-            self.stage_hub.available_profiles.first().cloned().unwrap_or_else(|| Str::from_static("claude"))
+            self.stage_hub.available_profiles.first().cloned().unwrap_or_else(|| Str::from_static("agy"))
         } else {
             self.drawer_cache.colony.create_popover.provider.clone()
         };

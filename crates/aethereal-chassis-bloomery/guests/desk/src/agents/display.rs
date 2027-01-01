@@ -339,9 +339,9 @@ impl Desk {
                 StageAgentPhase::Faulted => "Faulted",
             };
             let model_label = if agent.model.is_empty() {
-                agent.profile.as_str()
+                crate::agent_config::provider_display_name(agent.profile.as_str())
             } else {
-                agent.model.as_str()
+                agent.model.clone()
             };
             let thought = match agent.thought_level {
                 StageThoughtLevel::ProviderDefault => "default",

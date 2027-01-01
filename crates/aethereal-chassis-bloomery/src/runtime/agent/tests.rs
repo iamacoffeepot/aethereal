@@ -691,6 +691,34 @@ fn max_depth_and_locked_provider_invariants_are_enforced_strictly() {
 }
 
 #[test]
+fn default_compaction_table_registers_agy_and_claude_provider_defaults() {
+    // Catches `CompactionTable::default()` omitting sensible built-in compaction and prompt-cache idle TTL policies
+    // for the `agy` and `claude` profiles registered by Bloomery Studio.
+    use super::policy::{
+        AGY_COMPACT_AFTER_TOKENS, AGY_IDLE_HIBERNATE_SECONDS, CLAUDE_COMPACT_AFTER_TOKENS,
+        CLAUDE_IDLE_HIBERNATE_SECONDS,
+    };
+
+    let table = CompactionTable::default();
+    let agy = profile("agy");
+    let claude = profile("claude");
+    let unknown = profile("custom-provider");
+
+    let agy_policy = table.policy_for(&agy, &ModelSelection::ProviderDefault);
+    assert_eq!(agy_policy.compact_after_tokens, AGY_COMPACT_AFTER_TOKENS);
+    assert_eq!(agy_policy.idle_hibernate_seconds, AGY_IDLE_HIBERNATE_SECONDS);
+
+    let claude_policy = table.policy_for(&claude, &ModelSelection::ProviderDefault);
+    assert_eq!(claude_policy.compact_after_tokens, CLAUDE_COMPACT_AFTER_TOKENS);
+    assert_eq!(claude_policy.idle_hibernate_seconds, CLAUDE_IDLE_HIBERNATE_SECONDS);
+    assert!(!table.should_compact(&claude, &ModelSelection::ProviderDefault, CLAUDE_COMPACT_AFTER_TOKENS - 1));
+    assert!(table.should_compact(&claude, &ModelSelection::ProviderDefault, CLAUDE_COMPACT_AFTER_TOKENS));
+
+    let fallback = table.policy_for(&unknown, &ModelSelection::ProviderDefault);
+    assert_eq!(fallback, CompactionPolicy::default());
+}
+
+#[test]
 fn compaction_table_resolves_model_override_before_provider_and_global_defaults() {
     // Catches per-model compaction thresholds or prompt-cache idle TTLs being shadowed by provider or global defaults.
     let claude = profile("claude");

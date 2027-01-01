@@ -12,12 +12,12 @@
               the test lays out its directory and reads the bundles it runs"
 )]
 
-use aethereal_acp::protocol::{AcpUsage, AgentProfileName as AcpProfileName, SessionUpdate};
+use aethereal_acp::protocol::{AcpUsage, AgentProfileName as AcpProfileName, EnvVar, SessionUpdate};
 use aethereal_acp::{Acp, AcpSettings, AgentProfile};
 use aethereal_actor::Answered;
 use aethereal_bloomery_acp::{
     AcpSessions, AcpSessionsSettings, AcpStack, AcpStreamEvent, AcpStreamEvents, AcpTurnTelemetry, Refusal,
-    StreamEvent, SubscribeStream, defaults,
+    ReportedModels, StreamEvent, SubscribeStream, defaults,
 };
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, BYTES_PER_WRITTEN, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs,
@@ -35,6 +35,7 @@ use aethereal_bloomery_reactor::{
 use aethereal_bloomery_tree::programs::{EditFile, EditFileInput, EditFileOutput, ReadFile, ReadFileInput};
 use aethereal_bloomery_tree::{Name, Node, Tree};
 use aethereal_chassis_bloomery::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
+use aethereal_chassis_bloomery::runtime::{CLAUDE_ACP_PROFILE, bloomery_claude_profile};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::is_gone;
@@ -1344,6 +1345,312 @@ fn a_built_in_tool_the_agent_asks_to_run_is_refused_and_its_subscriber_told_why(
             total_tokens: 1245,
         })
     );
+
+    Ok(())
+}
+
+/// Environment variable pointing the fake Claude wrapper script at this test binary.
+const CLAUDE_TEST_BIN_ENV: &str = "BLOOMERY_CLAUDE_TEST_BIN";
+
+/// Environment variable pointing the fake Claude wrapper script at the NUL-delimited argv capture file.
+const CLAUDE_ARGS_FILE_ENV: &str = "BLOOMERY_CLAUDE_ARGS_FILE";
+
+/// Streamed chunks emitted by the fake Claude `stream-json` subprocess.
+const CLAUDE_STREAMED: [&str; 3] = ["Claude ", "read ", "it."];
+
+/// Self-re-exec entry point for the fake Claude `stream-json` subprocess; no-ops during normal test runs.
+#[test]
+fn claude_agent() {
+    let Ok(args_file) = env::var(CLAUDE_ARGS_FILE_ENV) else {
+        return;
+    };
+    let raw_args = fs::read(&args_file).expect("wrapper wrote NUL-delimited Claude CLI args");
+    let trimmed = raw_args.strip_suffix(&[0]).unwrap_or(&raw_args);
+    let cli_args: Vec<String> =
+        trimmed.split(|byte| *byte == 0).map(|slice| String::from_utf8_lossy(slice).into_owned()).collect();
+
+    assert_eq!(flag_value(&cli_args, "--tools").as_deref(), Some(""), "missing --tools \"\": {cli_args:?}");
+    assert!(cli_args.iter().any(|arg| arg == "-p"), "missing -p: {cli_args:?}");
+    assert_eq!(flag_value(&cli_args, "--input-format").as_deref(), Some("stream-json"));
+    assert_eq!(flag_value(&cli_args, "--output-format").as_deref(), Some("stream-json"));
+    assert!(cli_args.iter().any(|arg| arg == "--verbose"), "missing --verbose");
+    assert!(cli_args.iter().any(|arg| arg == "--include-partial-messages"), "missing --include-partial-messages");
+    assert!(cli_args.iter().any(|arg| arg == "--strict-mcp-config"), "missing --strict-mcp-config");
+
+    let session_id = flag_value(&cli_args, "--session-id").expect("missing --session-id");
+    assert_eq!(session_id.len(), 36, "expected RFC 4122 UUID session id: {session_id}");
+    let mcp_json = flag_value(&cli_args, "--mcp-config").expect("missing --mcp-config");
+    let server = claude_mcp_server(&mcp_json);
+
+    serve_claude(io::stdin().lock(), &mut io::stdout(), &session_id, &server);
+    process::exit(0);
+}
+
+/// Extracts the argument immediately following `flag` in `args`.
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+    let index = args.iter().position(|arg| arg == flag)?;
+
+    args.get(index + 1).cloned()
+}
+
+/// Parses Claude's inline `--mcp-config` JSON and verifies the loopback `bloomery` HTTP server and Bearer header.
+fn claude_mcp_server(mcp_json: &str) -> Server {
+    let Ok(tree) = read_json(mcp_json, &mut Budget::new(1 << 20)) else {
+        panic!("invalid --mcp-config JSON: {mcp_json}");
+    };
+    let bloomery = JsonView::root(&tree)
+        .field("mcpServers")
+        .and_then(|servers| servers.field("bloomery"))
+        .expect("bloomery MCP server present in --mcp-config");
+    assert_eq!(bloomery.field("type").and_then(|kind| kind.text()), Some("http"));
+    let url = bloomery.field("url").and_then(|value| value.text()).unwrap_or_default();
+    let port = url.strip_prefix("http://127.0.0.1:").and_then(|rest| rest.strip_suffix("/mcp"));
+    let Some(Ok(port)) = port.map(str::parse) else {
+        panic!("Claude MCP server must target loopback HTTP: {url}");
+    };
+    let authorization = bloomery
+        .field("headers")
+        .and_then(|headers| headers.field("Authorization"))
+        .and_then(|value| value.text())
+        .expect("Authorization header present in --mcp-config");
+    assert!(authorization.starts_with("Bearer "), "expected Bearer token header: {authorization}");
+
+    Server { port, authorization: String::from(authorization) }
+}
+
+/// Serves Claude CLI `stream-json` frames over `input` and `output`, calling the real loopback MCP server on prompt.
+fn serve_claude(input: impl BufRead, output: &mut impl Write, session_id: &str, server: &Server) {
+    for line in input.lines() {
+        let Ok(line) = line else {
+            return;
+        };
+        let Ok(tree) = read_json(&line, &mut Budget::new(1 << 24)) else {
+            continue;
+        };
+        let root = JsonView::root(&tree);
+        match root.field("type").and_then(|kind| kind.text()) {
+            Some("control_request") => {
+                let req_id = root.field("request_id").and_then(|id| id.text()).unwrap_or_default();
+                let subtype = root.field("request").and_then(|req| req.field("subtype")?.text());
+                if subtype == Some("initialize") {
+                    let frame = format!(
+                        r#"{{"type":"control_response","response":{{"subtype":"success","request_id":{},"response":{{"models":[{{"value":"claude-sonnet-4-6"}},{{"value":"claude-opus-4-6"}}],"currentModel":"claude-sonnet-4-6","permissionMode":"default"}}}}}}"#,
+                        quoted(req_id),
+                    );
+                    send(output, &frame);
+                }
+            }
+            Some("user") => {
+                let tools = server.list();
+                assert!(tools.iter().any(|tool| tool == "read_file"), "Claude MCP server lists read_file: {tools:?}");
+                let (read_failed, _) = server.call(2, "read_file", READ_ARGUMENTS);
+                assert!(!read_failed, "Claude MCP read_file call must succeed with Bearer auth");
+
+                let sid = quoted(session_id);
+                send(
+                    output,
+                    &format!(r#"{{"type":"stream_event","session_id":{sid},"event":{{"type":"message_start"}}}}"#),
+                );
+                send(
+                    output,
+                    &format!(
+                        r#"{{"type":"stream_event","session_id":{sid},"event":{{"type":"content_block_delta","delta":{{"type":"thinking_delta","thinking":"planning"}}}}}}"#
+                    ),
+                );
+                for chunk in CLAUDE_STREAMED {
+                    let escaped = quoted(chunk);
+                    send(
+                        output,
+                        &format!(
+                            r#"{{"type":"stream_event","session_id":{sid},"event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":{escaped}}}}}}}"#
+                        ),
+                    );
+                }
+                send(
+                    output,
+                    &format!(
+                        r#"{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","session_id":{sid},"usage":{{"input_tokens":900,"output_tokens":35,"cache_read_input_tokens":600,"cache_creation_input_tokens":50}},"modelUsage":{{"claude-sonnet-4-6":{{"thinkingTokens":20}}}}}}"#
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Writes an executable POSIX wrapper script that captures Claude CLI args (including `--tools ""` and
+/// `--mcp-config`) and execs this test binary's `claude_agent` test.
+fn write_claude_wrapper(dir: &Dir) -> AgentProfile {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let wrapper_path = dir.0.path("fake-claude.sh");
+    let args_file = dir.0.named("claude.args");
+    let script = format!(
+        "#!/bin/sh\nout=\"${CLAUDE_ARGS_FILE_ENV}\"\n: > \"$out\"\nfor arg in \"$@\"; do\n  printf '%s\\0' \"$arg\" >> \"$out\"\ndone\nexec \"${CLAUDE_TEST_BIN_ENV}\" --exact claude_agent --nocapture --test-threads=1 --quiet\n"
+    );
+    fs::write(&wrapper_path, script).expect("write fake claude wrapper");
+    fs::set_permissions(&wrapper_path, fs::Permissions::from_mode(0o755)).expect("chmod +x wrapper");
+
+    let mut profile = bloomery_claude_profile();
+    profile.program = Str::from_owned(wrapper_path.display().to_string());
+    profile.env_set.push(EnvVar { name: Str::from_static(CLAUDE_TEST_BIN_ENV), value: this_binary() });
+    profile.env_set.push(EnvVar { name: Str::from_static(CLAUDE_ARGS_FILE_ENV), value: Str::from_owned(args_file) });
+
+    profile
+}
+
+/// Starts a full Bloomery ACP engine carrying the `claude` fake `stream-json` profile and a `missing-claude` profile.
+fn engine_with_claude(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
+    let driver = DriverSettings { most_concurrent_runs: 4, memory_limit_bytes: 64 << 20, ..DriverSettings::default() };
+    let reactors = ReactorSettings {
+        view_fuel_limit: 500_000_000,
+        view_memory_limit_bytes: 64 << 20,
+        reactor_fuel_limit: 500_000_000,
+        reactor_memory_limit_bytes: 64 << 20,
+        ..ReactorSettings::default()
+    };
+    let claude_name = AcpProfileName::parse(Str::from_static(CLAUDE_ACP_PROFILE)).expect("valid claude profile");
+    let missing_name = AcpProfileName::parse(Str::from_static("missing-claude")).expect("valid missing profile");
+    let mut missing_profile = bloomery_claude_profile();
+    missing_profile.program = text!("/nonexistent/bloomery-missing-claude");
+
+    let profiles = AcpSettings::default()
+        .with_profile(claude_name, write_claude_wrapper(dir))
+        .with_profile(missing_name, missing_profile);
+
+    Harness::of(
+        Headless::program()
+            .with_engine(EngineSettings { read_limit: 1 << 20, ..EngineSettings::default() })
+            .root_by::<NativeJournal>(dir.settings())
+            .root_by::<NativeDriver>(driver)
+            .root_by::<NativeReactors>(reactors)
+            .root::<Tcp>()
+            .root_with::<Processes>(ProcessesSettings { kill_after_millis: 60_000 })
+            .root_with::<Acp>(profiles)
+            .root::<Mcp>()
+            .root_by::<NativeAcpSessions>(AcpSessionsSettings::default())
+            .root_with::<AcpStack>(defaults()),
+    )
+}
+
+/// Opens a session driven by an arbitrary `AgentProfileName` with `ReadAndEdit` tools over the test workspace.
+fn open_profile(
+    harness: &mut Harness<Headless>,
+    deployed: Deployed,
+    name: &str,
+    profile: AgentProfileName,
+) -> Result<Ref<Tree>, Unheard> {
+    let mut batch = Batch::new();
+    let workspace = workspace(&mut batch, FILES);
+    let mut builder = SessionBuilder::acp(session_id(name), profile, Str::from_static(SYSTEM));
+    let Ok(()) = offer_tools(&mut builder, deployed.programs, workspace, Toolset::ReadAndEdit) else {
+        panic!("the tools are offered");
+    };
+    batch.event(&builder.build(), Cause::Seed)?;
+    commit(harness, &batch)?;
+
+    Ok(workspace)
+}
+
+#[test]
+fn claude_stream_json_session_streams_chunks_usage_mcp_bearer_and_reports_missing_binary() -> Result<(), Unheard> {
+    // Catches `AcpSessions` failing to open or complete a prompt on a `claude` (`AgentProtocol::ClaudeStreamJson`)
+    // profile, dropping the `--mcp-config` Bearer header, losing streamed chunks/usage telemetry, or mishandling a
+    // missing `claude` binary instead of emitting `StreamEvent::ProviderUnavailable`.
+    let dir = Dir::new("claude-stream-json");
+    let mut harness = engine_with_claude(&dir)?;
+    let deployed = deploy(&mut harness)?;
+
+    let claude_profile = AgentProfileName::parse(CLAUDE_ACP_PROFILE).expect("valid claude profile");
+    open_profile(&mut harness, deployed, "claude-peer", claude_profile.clone())?;
+    subscribe(&mut harness, "claude-peer")?;
+
+    record(&mut harness, &prompt("claude-peer", "read the workspace file", Vec::new()), Cause::Seed)?;
+    let entries = completed(&mut harness, "claude-peer", 1)?;
+
+    let mut connected_models = None;
+    let mut thoughts = Vec::new();
+    let mut message_chunks = Vec::new();
+    loop {
+        let AcpStreamEvent { session, event } = harness.heard::<AcpStreamEvent>()?;
+        if session != session_id("claude-peer") {
+            continue;
+        }
+        match event {
+            StreamEvent::SessionConnected { profile, external_session_id, models, .. } => {
+                assert_eq!(profile, claude_profile);
+                assert_eq!(external_session_id.as_str().len(), 36);
+                connected_models = Some(models);
+            }
+            StreamEvent::Update(SessionUpdate::AgentThoughtChunk { text, .. }) => {
+                thoughts.push(text);
+            }
+            StreamEvent::Update(SessionUpdate::AgentMessageChunk { text, .. }) => {
+                message_chunks.push(text);
+                if message_chunks.len() == CLAUDE_STREAMED.len() {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let Some(ReportedModels::Known { current, available }) = connected_models else {
+        panic!("expected SessionConnected with Claude model catalog");
+    };
+    assert_eq!(current.as_str(), "claude-sonnet-4-6");
+    let available_names: Vec<&str> = available.iter().map(|model| model.as_str()).collect();
+    assert_eq!(available_names, vec!["claude-sonnet-4-6", "claude-opus-4-6"]);
+    assert_eq!(thoughts, vec![Str::from_static("planning")]);
+    assert_eq!(message_chunks, CLAUDE_STREAMED.map(Str::from_static));
+
+    let (.., done) = only(completions(&entries, "claude-peer"));
+    assert_eq!(done.assistant_text.as_str(), "Claude read it.");
+    assert_eq!(of_session::<SessionFaulted>(&entries, "claude-peer", |faulted| &faulted.session).len(), 0);
+
+    let recorded: Vec<(Seq, Cause, AcpTurnTelemetry)> =
+        of_session(&entries, "claude-peer", |telemetry: &AcpTurnTelemetry| &telemetry.session);
+    let (_, _, telemetry) = only(recorded);
+    assert_eq!(telemetry.agent.as_str(), CLAUDE_ACP_PROFILE);
+    assert_eq!(telemetry.model.as_deref(), Some("claude-sonnet-4-6"));
+    assert_eq!(telemetry.thought_chunks, 1);
+    assert_eq!(telemetry.thought_bytes, 8);
+    assert_eq!(
+        telemetry.usage,
+        Some(AcpUsage {
+            input_tokens: 900,
+            output_tokens: 35,
+            cached_read_tokens: 600,
+            cached_write_tokens: 50,
+            thought_tokens: 20,
+            total_tokens: 1585,
+        })
+    );
+
+    // Verify a missing Claude binary emits `StreamEvent::ProviderUnavailable` cleanly without breaking prior sessions.
+    let missing_profile = AgentProfileName::parse("missing-claude").expect("valid missing profile");
+    open_profile(&mut harness, deployed, "missing-peer", missing_profile.clone())?;
+    subscribe(&mut harness, "missing-peer")?;
+
+    record(&mut harness, &prompt("missing-peer", "hello", Vec::new()), Cause::Seed)?;
+    let missing_entries = logged(&mut harness, |entries| {
+        !of_session::<SessionFaulted>(entries, "missing-peer", |faulted| &faulted.session).is_empty()
+    })?;
+    let unavailable = loop {
+        let AcpStreamEvent { session, event } = harness.heard::<AcpStreamEvent>()?;
+        if session == session_id("missing-peer") {
+            if let StreamEvent::ProviderUnavailable { profile, detail } = event {
+                break (profile, detail);
+            }
+        }
+    };
+    assert_eq!(unavailable.0, missing_profile);
+    assert!(
+        unavailable.1.as_str().contains("NotFound"),
+        "expected NotFound detail for missing Claude binary: {}",
+        unavailable.1
+    );
+    assert_eq!(completions(&missing_entries, "missing-peer").len(), 0);
 
     Ok(())
 }

@@ -783,6 +783,7 @@ impl Desk {
                     || agent.branch.to_ref_name().as_str().to_ascii_lowercase().contains(&needle)
                     || agent.detail.as_str().to_ascii_lowercase().contains(&needle)
                     || agent.profile.as_str().to_ascii_lowercase().contains(&needle)
+                    || provider_display_name(agent.profile.as_str()).as_str().to_ascii_lowercase().contains(&needle)
                     || agent.model.as_str().to_ascii_lowercase().contains(&needle)
             })
             .map(|agent| {
@@ -791,9 +792,9 @@ impl Desk {
                     StageAgentScope::Project(project) => text!("{project}"),
                 };
                 let model_bit = if agent.model.is_empty() {
-                    agent.profile.as_str()
+                    provider_display_name(agent.profile.as_str())
                 } else {
-                    agent.model.as_str()
+                    agent.model.clone()
                 };
                 let meta = text!("{scope_label} · gen {} · {model_bit}", agent.session.generation);
                 let archived = agent.roster == StageAgentRoster::Archived;
@@ -1124,5 +1125,18 @@ mod tests {
         assert!(labels[0].as_str().contains("03-25"), "first label should preserve tail: {}", labels[0]);
         assert!(labels[1].as_str().contains("05-06"), "second label should preserve tail: {}", labels[1]);
         assert_eq!(labels[2].as_str(), "claude-sonnet-4");
+    }
+
+    #[test]
+    fn provider_display_name_and_vendor_format_agy_and_claude_consistently() {
+        // Catches raw profile slugs leaking into Desk chips or vendor subtitles regressing for `agy` and `claude`.
+        assert_eq!(super::provider_display_name("agy").as_str(), "Antigravity");
+        assert_eq!(super::provider_display_name("claude").as_str(), "Claude");
+        assert_eq!(super::provider_vendor_subtitle("agy").as_str(), "Google");
+        assert_eq!(super::provider_vendor_subtitle("claude").as_str(), "Anthropic");
+        assert_eq!(
+            format_config_summary("claude", Some("claude-sonnet-4-6"), EffortLevel::High).as_str(),
+            "Claude · claude-sonnet-4-6 · High"
+        );
     }
 }

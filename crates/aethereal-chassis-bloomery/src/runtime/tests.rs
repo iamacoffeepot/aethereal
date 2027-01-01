@@ -1,6 +1,9 @@
 #![allow(clippy::disallowed_methods, reason = "a test makes and reads back its directory, outside the engine")]
 
-use super::{DEFAULT_ACP_PROFILE, MOST_LOOP_ITERATIONS, Platform, RuntimeSettings, SabiSeed, bloomery_agy_profile};
+use super::{
+    CLAUDE_ACP_PROFILE, DEFAULT_ACP_PROFILE, MOST_LOOP_ITERATIONS, Platform, RuntimeSettings, SabiSeed,
+    bloomery_agy_profile, bloomery_claude_profile,
+};
 use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
 use aethereal_acp::Acp;
 use aethereal_acp::protocol::AgentProfileName;
@@ -96,8 +99,10 @@ fn the_journal_and_the_view_snapshots_are_kept_apart_beneath_the_data_directory(
     assert_eq!(settings.reactors.most_loop_iterations, MOST_LOOP_ITERATIONS);
     let caches = [&settings.wasi.cache_dir, &settings.driver.cache_dir, &settings.reactors.cache_dir];
     assert_eq!(caches, [&settings.cache_dir; 3], "every executor keeps its modules in the one directory");
-    let agy = AgentProfileName::parse(Str::copy_str(DEFAULT_ACP_PROFILE)).expect("default ACP profile name");
+    let agy = AgentProfileName::parse(Str::from_static(DEFAULT_ACP_PROFILE)).expect("default ACP profile name");
+    let claude = AgentProfileName::parse(Str::from_static(CLAUDE_ACP_PROFILE)).expect("Claude ACP profile name");
     assert_eq!(settings.acp.profile(&agy), Some(&bloomery_agy_profile()));
+    assert_eq!(settings.acp.profile(&claude), Some(&bloomery_claude_profile()));
     assert_eq!(settings.acp_sessions.working_dir.as_str(), "/data/bloomery");
     assert_eq!(settings.acp_stack.interface, Interface::Loopback);
     assert_eq!(settings.acp_stack.port, 0);
@@ -3321,4 +3326,55 @@ fn resolve_agent_program_falls_back_to_user_local_and_cargo_bin_and_preserves_ex
         "./bin/agy",
         "explicit relative paths are never rewritten"
     );
+}
+
+#[test]
+fn default_runtime_settings_register_both_agy_and_claude_profiles_and_probe_missing_claude_cleanly()
+-> Result<(), Unheard> {
+    // Catches default Studio ACP settings dropping either `agy` or `claude`, wiring the wrong protocol dialect, or
+    // crashing/breaking `agy` when the `claude` CLI is absent on a host.
+    use aethereal_acp::{AcpStartError, AgentProtocol, ListProfiles, ProbeAgent, ProbeResult, ProfileList};
+    use aethereal_process::ProcessesSettings;
+
+    let scratch = Scratch::new("acp-default-profiles");
+    let mut settings = RuntimeSettings::kept_in(scratch.root());
+    let agy_name = AgentProfileName::parse(Str::from_static(DEFAULT_ACP_PROFILE)).expect("valid agy profile");
+    let claude_name = AgentProfileName::parse(Str::from_static(CLAUDE_ACP_PROFILE)).expect("valid claude profile");
+
+    let agy_profile = settings.acp.profile(&agy_name).expect("agy registered by default");
+    assert_eq!(agy_profile.protocol, AgentProtocol::Acp);
+    assert_eq!(agy_profile.program.as_str(), "agy");
+
+    let claude_profile = settings.acp.profile(&claude_name).expect("claude registered by default");
+    assert_eq!(claude_profile.protocol, AgentProtocol::ClaudeStreamJson);
+    assert_eq!(claude_profile.program.as_str(), "claude");
+    assert_eq!(claude_profile.args, vec![text!("--tools"), text!("")]);
+
+    // Point `claude` to a nonexistent binary so ProbeAgent exercises the uninstalled-CLI path deterministically.
+    for named in &mut settings.acp.profiles {
+        if named.name == claude_name {
+            named.profile.program = text!("/nonexistent/bloomery-test-claude-binary");
+        }
+    }
+
+    let mut harness = Harness::of(
+        Headless::program()
+            .root_with::<Processes>(ProcessesSettings { kill_after_millis: 5_000 })
+            .root_with::<Acp>(settings.acp),
+    )?;
+    let acp = harness.root::<Acp>();
+
+    let listed = harness.ask(acp, &ListProfiles)?;
+    let Answered::Yes(ProfileList { profiles }) = harness.answer(listed)? else {
+        panic!("Acp::ListProfiles must answer");
+    };
+    assert_eq!(profiles, vec![agy_name, claude_name.clone()]);
+
+    let probed = harness.ask(acp, &ProbeAgent { profile: claude_name, working_dir: None })?;
+    let Answered::Yes(result) = harness.answer(probed)? else {
+        panic!("Acp::ProbeAgent must answer");
+    };
+    assert_eq!(result, ProbeResult::Unavailable(AcpStartError::NotFound));
+
+    Ok(())
 }
