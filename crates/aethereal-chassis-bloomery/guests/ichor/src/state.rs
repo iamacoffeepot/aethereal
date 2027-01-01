@@ -1,9 +1,9 @@
 //! Shared viewer persistence, in-memory bundle loading, and sculpt preview character helpers for Ichor stages.
 
-use aethereal_actor::{ActorRef, Bytes, Fault, Refused};
+use aethereal_actor::{ActorRef, Bytes, Ended, Fault, ProtocolRef, Refused};
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_ichor_asset::{AssetError, AssetSource};
-use aethereal_ichor_mesh::{Detail, Sculpt};
+use aethereal_ichor_mesh::{Baking, Detail, Sculpt};
 use aethereal_ichor_render::{Character, EntityId, Likeness, Material, Medium, Stage as IchorStage, StorybookMood};
 use aethereal_ichor_rig::RigSpec;
 use aethereal_ichor_sdf::{
@@ -35,6 +35,66 @@ pub(crate) const PREVIEW_DETAIL: Detail = Detail { cell_meters: 0.02, halvings: 
 pub(crate) enum RenderStage {
     Unbound,
     Live(ActorRef<IchorStage>),
+}
+
+/// Retry interval when re-resolving [`aethereal_ichor_mesh::BakerDaemon`] while `Daemons` is restarting or backing off.
+pub(crate) const BAKER_RECONNECT_RETRY_NANOS: u64 = 50_000_000;
+
+/// Connection to the shared [`aethereal_ichor_mesh::BakerDaemon`] supervised by `Daemons`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, aethereal_data::Bound)]
+#[kind(name = "bloomery.ichor.baker_link")]
+pub(crate) enum BakerLink {
+    /// Watching the currently bound `BakerDaemon` generation.
+    Connected(ProtocolRef<Baking>),
+    /// The watched `BakerDaemon` generation ended; re-resolving until a replacement generation starts.
+    Reconnecting {
+        /// The ended generation, ignored if still briefly visible before `Daemons` unbinds it.
+        previous: ProtocolRef<Baking>,
+        /// Nanoseconds remaining before the next tick-driven resolution probe.
+        retry_in_nanos: u64,
+    },
+}
+
+impl BakerLink {
+    /// Records an ended watched actor, returning `true` when this link matches it and should immediately probe for a
+    /// replacement `BakerDaemon`.
+    pub(crate) fn handle_ended(&mut self, ended: &Ended) -> bool {
+        match *self {
+            Self::Connected(current) if ended.actor().id() == current.id() => {
+                *self = Self::Reconnecting { previous: current, retry_in_nanos: 0 };
+                true
+            }
+            Self::Connected(_) | Self::Reconnecting { .. } => false,
+        }
+    }
+
+    /// Advances the tick retry countdown while reconnecting, returning `true` when it is time to probe `BakerDaemon`.
+    pub(crate) fn should_retry_on_tick(&mut self, delta_nanos: u64) -> bool {
+        let Self::Reconnecting { previous, retry_in_nanos } = *self else {
+            return false;
+        };
+        if delta_nanos < retry_in_nanos {
+            *self = Self::Reconnecting { previous, retry_in_nanos: retry_in_nanos - delta_nanos };
+            return false;
+        }
+        true
+    }
+
+    /// Completes reconnection if `candidate` is a fresh `BakerDaemon` generation, returning `Some(baker)` to watch and
+    /// forward via `SetBaker`, or resets the retry delay when `BakerDaemon` is still restarting.
+    pub(crate) fn finish_probe(&mut self, candidate: Option<ProtocolRef<Baking>>) -> Option<ProtocolRef<Baking>> {
+        let Self::Reconnecting { previous, .. } = *self else {
+            return None;
+        };
+        if let Some(next) = candidate {
+            if next.id() != previous.id() {
+                *self = Self::Connected(next);
+                return Some(next);
+            }
+        }
+        *self = Self::Reconnecting { previous, retry_in_nanos: BAKER_RECONNECT_RETRY_NANOS };
+        None
+    }
 }
 
 /// Fault emitted when spawning the child [`IchorStage`] is refused by the engine.

@@ -25,6 +25,7 @@ use aethereal_bloomery_stage::{
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::scratch::Scratch;
+use aethereal_daemons::{Daemons, DaemonsTools};
 use aethereal_data::{ActorPath, Bound, Kind, KindName, PathSegment, Plain, Str, to_framed_bytes};
 use aethereal_files::{Files, Mount};
 use aethereal_library::Library;
@@ -531,6 +532,8 @@ fn started(vault: &Arc<dyn Vault>, files: BenchFilesSettings) -> Result<Harness<
         .root_with::<Files>(files)
         .root::<Library>()
         .root::<Tools>()
+        .root::<Daemons>()
+        .root::<DaemonsTools>()
         .root::<Journal>()
         .root::<Reactors>()
         .root::<JournalMount>()
@@ -1458,7 +1461,13 @@ fn bundled_ichor_wasm_embeds_character_and_sculpt_stages_without_internal_helper
         .expect("aethereal.declared section present");
     let mut budget = aethereal_data::Budget::new(1 << 20);
     let declared = aethereal_actor::section::read(section_bytes, &mut budget).expect("valid aethereal.declared");
-    for helper in ["ichor.render.stage", "ichor.render.performer", "ichor.mesh.baker", "ichor.mesh.bake_worker"] {
+    for helper in [
+        "ichor.render.stage",
+        "ichor.render.performer",
+        "ichor.mesh.baker",
+        "ichor.mesh.baker_daemon",
+        "ichor.mesh.bake_worker",
+    ] {
         assert!(
             declared.iter().any(|entry| entry.name.as_str() == helper),
             "internal helper {helper} must still be declared in aethereal.declared",
@@ -1659,7 +1668,7 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
         &StageBusCommand::Viewer(StageViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: project,
-            head: branch_head,
+            head: branch_head.clone(),
             path: TreePath::parse("head.sculpt").expect("sculpt path"),
         }),
     )?;
@@ -1993,6 +2002,391 @@ fn viewer_bridge_move_stage_tab_suspends_moved_active_tab_and_switches_or_reveal
         harness.state(frame_probe)?.updates.last(),
         Some(&StageFrameUpdate::SetActivePin(StageId::Void)),
         "moving the last active stage tab out reveals the Void backdrop"
+    );
+
+    Ok(())
+}
+
+/// Request handled by [`DaemonsControlBridge`] to hand tests the capability-gated `DaemonsControl` handle.
+#[derive(Debug, Clone, Copy, Plain)]
+#[kind(name = "bloomery.test.get_daemons_control")]
+struct GetDaemonsControl;
+
+/// Answer carrying `Daemons`'s `ProtocolRef<DaemonsControl>` to integration tests.
+#[derive(Debug, Clone, Copy, Bound)]
+#[kind(name = "bloomery.test.daemons_control_handle")]
+struct DaemonsControlHandle {
+    control: aethereal_actor::ErasedActorRef,
+}
+
+/// Startup configuration for [`DaemonsControlBridge`].
+#[derive(Debug, Clone, Copy, Bound)]
+#[kind(name = "bloomery.test.daemons_control_bridge_config")]
+struct DaemonsControlBridgeConfig {
+    control: aethereal_actor::ProtocolRef<aethereal_daemons::DaemonsControl>,
+}
+
+/// Test-only root capturing `ProtocolRef<DaemonsControl>` from `Daemons::bootstrap`.
+#[derive(Debug, Bound)]
+#[kind(name = "bloomery.test.daemons_control_bridge")]
+struct DaemonsControlBridge {
+    control: aethereal_actor::ProtocolRef<aethereal_daemons::DaemonsControl>,
+}
+
+#[actor]
+impl DaemonsControlBridge {
+    fn begin(config: DaemonsControlBridgeConfig, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self { control: config.control })
+    }
+
+    #[request]
+    fn get_control(&mut self, _: GetDaemonsControl) -> Result<Reply<DaemonsControlHandle>, Fault> {
+        Ok(Reply::Now(DaemonsControlHandle { control: self.control.erase() }))
+    }
+}
+
+impl<H: aethereal_substrate::Host> aethereal_substrate::Bootstrap<H> for DaemonsControlBridge {
+    const SECTION: &'static str = "test_daemons_control_bridge";
+    type Settings = ();
+    type Needs = (aethereal_actor::ProtocolRef<aethereal_daemons::DaemonsControl>,);
+    type Provides = ();
+
+    async fn bootstrap(
+        (): Self::Settings,
+        (control,): Self::Needs,
+        cx: &mut aethereal_substrate::Bootstrapping<'_, H, Self>,
+    ) -> Result<Self::Provides, aethereal_substrate::Unbuilt> {
+        cx.begin(&(), DaemonsControlBridgeConfig { control })?;
+
+        Ok(())
+    }
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "end-to-end auto-start publish barrier, shared BakerDaemon holders, and RestartDaemon SetBaker reconnect"
+)]
+fn ichor_publish_auto_starts_baker_daemon_shared_by_viewers_and_reconnects_on_restart() -> Result<(), Unheard> {
+    // Catches `guests/ichor` failing to auto-start `BakerDaemon` during `Library::PublishBytes`, `CharacterViewer` or
+    // `SculptViewer` spawning private bakers instead of sharing `BakerDaemon` via `depends(BakerDaemon as Baking)`, or
+    // `RestartDaemon` killing viewers or failing to reconnect child `IchorStage`s via `SetBaker`.
+    use aethereal_actor::Table;
+    use aethereal_bloomery_ichor::{CharacterViewer, SculptViewer};
+    use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet};
+    use aethereal_daemons::{DaemonState, ListDaemons, RestartDaemon, RestartRefused, RestartResult, StopMode};
+    use aethereal_data::FixedStr;
+    use aethereal_ichor_mesh::{BakerDaemon, Sculpt};
+    use aethereal_library::{BytesPublished, Defaulted, Defaults, PublishBytes};
+    use aethereal_tools::ListTools;
+
+    let vault: Arc<dyn Vault> = Arc::new(Memory::default());
+    let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
+    let built = Bench::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_guests(Arc::new(Runtime::default()))
+        .with_engine(settings)
+        .root::<Windows>()
+        .root::<Renderer>()
+        .root_with::<Files>(BenchFilesSettings::default())
+        .root::<Library>()
+        .root::<Tools>()
+        .root::<Daemons>()
+        .root::<DaemonsTools>()
+        .root::<DaemonsControlBridge>()
+        .root::<Journal>()
+        .root::<Reactors>()
+        .root::<JournalMount>()
+        .root::<StageBus>()
+        .root::<Screens>()
+        .root_with::<ViewerBridge<()>>(ViewerBridgeSettings::default())
+        .draws::<(Screens,)>()
+        .build()
+        .map_err(|error| Unheard::Program(error.to_string()))?;
+    let mut harness = Harness::over(built)?;
+    let services = Services::none().with::<dyn Vault>(Arc::clone(&vault));
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    run(&mut harness, 1);
+    deploy_branch_view(&mut harness)?;
+
+    let library = harness.root::<Library>();
+    let tools = harness.root::<Tools>();
+    let daemons = harness.root::<Daemons>();
+    let bus = harness.root::<StageBus>();
+    let board = harness.root::<Screens>();
+    let control_bridge = harness.root::<DaemonsControlBridge>();
+
+    let control_ask = harness.ask(control_bridge, &GetDaemonsControl)?;
+    run(&mut harness, 2);
+    let Answered::Yes(DaemonsControlHandle { control }) = harness.answer(control_ask)? else {
+        panic!("DaemonsControlBridge must return DaemonsControl");
+    };
+    let control = aethereal_actor::ProtocolRef::<aethereal_daemons::DaemonsControl>::found(control.seated());
+
+    // Wait for Library to finish its initial Code scan and Daemons to register its PublishHook.
+    let open = harness.ask(library, &Defaults { modules: Vec::new() })?;
+    run(&mut harness, 2);
+    assert!(matches!(harness.answer(open)?, Answered::Yes(Defaulted::Taken { .. })));
+
+    // Verify DaemonsTools registered its 4 management tools in Tools.
+    let tools_ask = harness.ask(tools, &ListTools)?;
+    run(&mut harness, 2);
+    let Answered::Yes(sheets) = harness.answer(tools_ask)? else {
+        panic!("ListTools must answer");
+    };
+    for name in ["list_daemons", "start_daemon", "stop_daemon", "restart_daemon"] {
+        assert!(sheets.tools.iter().any(|sheet| sheet.name.as_str() == name), "missing DaemonsTools tool {name}");
+    }
+
+    // Before publishing `guests/ichor`, no BakerDaemon is running.
+    let before_ask = harness.ask(daemons, &ListDaemons)?;
+    run(&mut harness, 2);
+    let Answered::Yes(before_list) = harness.answer(before_ask)? else {
+        panic!("ListDaemons before publish must answer");
+    };
+    assert!(
+        !before_list.daemons.iter().any(|entry| entry.kind == BakerDaemon::NAME),
+        "BakerDaemon must not exist before guests/ichor is published"
+    );
+
+    // 1. Publish `aethereal_bloomery_ichor::wasm()` directly into Library with ZERO manual StartDaemon call.
+    let ichor_wasm = aethereal_bloomery_ichor::wasm().to_vec();
+    let ichor_blob = harness.put(ichor_wasm.clone())?;
+    let publish_ask = harness.ask(library, &PublishBytes { modules: vec![ichor_blob] })?;
+    let published = harness.answer(publish_ask)?;
+    assert!(
+        matches!(published, Answered::Yes(BytesPublished::Published { .. })),
+        "guests/ichor must publish cleanly: {published:?}"
+    );
+
+    // Immediately after PublishBytes returns, BakerDaemon must already be Running via the publish barrier.
+    let after_publish_ask = harness.ask(daemons, &ListDaemons)?;
+    run(&mut harness, 2);
+    let Answered::Yes(after_publish) = harness.answer(after_publish_ask)? else {
+        panic!("ListDaemons after publish must answer");
+    };
+    let baker_entry_0 = after_publish
+        .daemons
+        .iter()
+        .find(|entry| entry.kind == BakerDaemon::NAME)
+        .expect("PublishBytes barrier must auto-start BakerDaemon before returning");
+    assert_eq!(baker_entry_0.state, DaemonState::Running);
+    let baker_path = baker_entry_0.path.clone();
+    let baker_gen0 = Table::resolve_binding(Steps::engine(harness.host()).table(), &baker_path)
+        .expect("BakerDaemon gen0 bound in engine Table")
+        .id;
+
+    // 2. Seed ACTIVE_STAGES + a character bundle and sculpt file, and open BOTH viewers via ViewerBridge.
+    harness.tell(
+        bus,
+        &StageBusCommand::SetStageRect(Some(StageRect { x: 240.0, y: 40.0, width: 760.0, height: 640.0 })),
+    )?;
+    let mut batch = Batch::new();
+    let ichor_ref = batch.stage(&Blob(ichor_wasm))?;
+    let mut stage_set = StageSet::default();
+    stage_set
+        .bundles
+        .insert(FixedStr::<64>::try_from(crate::runtime::release::ICHOR_STAGE_KEY).expect("ichor key"), ichor_ref);
+    let set_ref = batch.stage(&stage_set)?;
+    batch.event(&ACTIVE_STAGES.move_to(set_ref).into_event(), Cause::Seed)?;
+
+    let manifest = aethereal_ichor_asset::AssetManifest {
+        id: aethereal_ichor_asset::AssetId(aethereal_data::Digest::of(b"wren")),
+        name: Str::from_static("Wren"),
+        kind: aethereal_ichor_asset::AssetKind::Character,
+        tags: Vec::new(),
+        rig_family: Some(aethereal_ichor_asset::RigFamily::Humanoid),
+        slots: aethereal_ichor_asset::AssetSlots::default(),
+    };
+    let asset_json =
+        aethereal_ichor_asset::encode_manifest_json(&manifest).expect("encode AssetManifest JSON").as_bytes().to_vec();
+    let asset_json_ref = batch.stage(&Blob(asset_json))?;
+    let sculpt = Sculpt {
+        bones: vec![Str::from_static("root")],
+        expressions: vec![Str::from_static("smile")],
+        pieces: Vec::new(),
+    };
+    let sculpt_ref = batch.stage(&Blob(sculpt.to_file().expect("encode sculpt file")))?;
+    let torso_sculpt = Sculpt {
+        bones: vec![Str::from_static("root"), Str::from_static("spine")],
+        expressions: vec![Str::from_static("breathe")],
+        pieces: Vec::new(),
+    };
+    let torso_ref = batch.stage(&Blob(torso_sculpt.to_file().expect("encode torso sculpt")))?;
+
+    let mut char_entries = BTreeMap::new();
+    char_entries
+        .insert(Name::parse(aethereal_ichor_asset::MANIFEST_FILE).expect("manifest name"), Node::File(asset_json_ref));
+    let char_dir_ref = batch.stage(&Tree::new(char_entries))?;
+
+    let mut root_entries = BTreeMap::new();
+    root_entries.insert(Name::parse("wren").expect("wren dir"), Node::Directory(char_dir_ref));
+    root_entries.insert(Name::parse("head.sculpt").expect("sculpt name"), Node::File(sculpt_ref));
+    root_entries.insert(Name::parse("torso.sculpt").expect("torso sculpt name"), Node::File(torso_ref));
+    let root_tree_ref = batch.stage(&Tree::new(root_entries))?;
+    let commit_ref = batch.stage(&Commit {
+        tree: root_tree_ref,
+        parents: Vec::new(),
+        message: Str::from_static("seed ichor assets for shared BakerDaemon test"),
+        author: Some(Str::from_static("test")),
+    })?;
+    let project = StageId::Project(ProjectId::new(1));
+    let branch_head = HeadRef::Branch(Str::from_static("main"));
+    let journal_head = Head::<Commit>::new(branch_head.to_symbol().expect("valid head"));
+    batch.event(&journal_head.move_to(commit_ref).into_event(), Cause::Seed)?;
+    append(&mut harness, &batch)?;
+    run(&mut harness, 32);
+
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+            pane: PaneId::PRIMARY,
+            stage: project,
+            head: branch_head.clone(),
+            path: TreePath::parse("wren/ichor.asset.json").expect("wren path"),
+        }),
+    )?;
+    run(&mut harness, 48);
+
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+            pane: PaneId::PRIMARY,
+            stage: project,
+            head: branch_head.clone(),
+            path: TreePath::parse("head.sculpt").expect("sculpt path"),
+        }),
+    )?;
+    run(&mut harness, 48);
+
+    // Verify BOTH CharacterViewer and SculptViewer (and their two child IchorStages) hold the SAME BakerDaemon gen0.
+    let shared_ask = harness.ask(daemons, &ListDaemons)?;
+    run(&mut harness, 2);
+    let Answered::Yes(shared_list) = harness.answer(shared_ask)? else {
+        panic!("ListDaemons with viewers must answer");
+    };
+    let baker_shared = shared_list.daemons.iter().find(|entry| entry.kind == BakerDaemon::NAME).expect("BakerDaemon");
+    assert_eq!(baker_shared.state, DaemonState::Running);
+    let stage_kind = KindName::new("ichor.render.stage");
+    let has_kind = |holders: &[aethereal_daemons::HolderSummary], kind: &KindName| -> usize {
+        holders.iter().filter(|holder| holder.path.as_ref().is_some_and(|path| path.last().kind() == kind)).count()
+    };
+    assert_eq!(
+        has_kind(&baker_shared.holders, &CharacterViewer::NAME),
+        1,
+        "CharacterViewer must hold BakerDaemon: {:?}",
+        baker_shared.holders
+    );
+    assert_eq!(
+        has_kind(&baker_shared.holders, &SculptViewer::NAME),
+        1,
+        "SculptViewer must hold BakerDaemon: {:?}",
+        baker_shared.holders
+    );
+    // Verify both viewers spawned their child IchorStages (each handed BakerSource::At(baker_gen0)).
+    let viewer_paths: Vec<ActorPath> = baker_shared.holders.iter().filter_map(|holder| holder.path.clone()).collect();
+    assert_eq!(viewer_paths.len(), 2, "expected exactly 2 viewer holders: {viewer_paths:?}");
+    for viewer_path in &viewer_paths {
+        let stage_path = viewer_path.child(&PathSegment::new(stage_kind.clone(), &())).expect("stage path");
+        assert!(
+            Table::resolve(Steps::engine(harness.host()).table(), &stage_path).is_some(),
+            "viewer {viewer_path} must own a live child IchorStage at {stage_path}"
+        );
+    }
+
+    // StopMode::Unused must refuse restart while viewers rely on BakerDaemon.
+    let refused_ask =
+        harness.ask(control, &RestartDaemon { kind: BakerDaemon::NAME, key: None, mode: StopMode::Unused })?;
+    run(&mut harness, 4);
+    let Answered::Yes(RestartResult::Refused(RestartRefused::InUse { holders })) = harness.answer(refused_ask)? else {
+        panic!("StopMode::Unused must refuse RestartDaemon while viewers rely on BakerDaemon");
+    };
+    assert!(holders.len() >= 2, "InUse must report live viewer holders: {holders:?}");
+
+    // 3. Restart BakerDaemon via DaemonsControl::RestartDaemon(StopMode::Force) -> viewers survive and reconnect
+    // their child IchorStages via SetBaker to the fresh BakerDaemon generation!
+    let restart_ask =
+        harness.ask(control, &RestartDaemon { kind: BakerDaemon::NAME, key: None, mode: StopMode::Force })?;
+    let restarted = harness.answer(restart_ask)?;
+    assert!(
+        matches!(restarted, Answered::Yes(RestartResult::Restarted { .. })),
+        "RestartDaemon(Force) must respawn BakerDaemon: {restarted:?}"
+    );
+
+    // Advance several cycles so both viewers handle Ended(gen0), re-resolve gen1, watch gen1, and send SetBaker.
+    run(&mut harness, 16);
+
+    let baker_gen1 = Table::resolve_binding(Steps::engine(harness.host()).table(), &baker_path)
+        .expect("BakerDaemon gen1 bound in engine Table")
+        .id;
+    assert_ne!(baker_gen0, baker_gen1, "RestartDaemon must spawn a fresh concrete BakerDaemon generation");
+
+    let list_screens_ask = harness.ask(board, &aethereal_ui::ListScreens)?;
+    run(&mut harness, 4);
+    let Answered::Yes(listed_screens) = harness.answer(list_screens_ask)? else {
+        panic!("ListScreens after BakerDaemon restart must answer");
+    };
+    assert_eq!(listed_screens.screens.len(), 2, "both CharacterViewer and SculptViewer must stay alive across restart");
+
+    let reconnected_ask = harness.ask(daemons, &ListDaemons)?;
+    run(&mut harness, 2);
+    let Answered::Yes(reconnected_list) = harness.answer(reconnected_ask)? else {
+        panic!("ListDaemons after restart must answer");
+    };
+    let baker_reconnected =
+        reconnected_list.daemons.iter().find(|entry| entry.kind == BakerDaemon::NAME).expect("BakerDaemon gen1");
+    assert_eq!(baker_reconnected.state, DaemonState::Running);
+    let performer_kind = KindName::new("ichor.render.performer");
+    assert_eq!(
+        has_kind(&baker_reconnected.holders, &stage_kind),
+        2,
+        "both viewers' child IchorStages must reconnect to BakerDaemon gen1 via SetBaker: {:?}",
+        baker_reconnected.holders
+    );
+    assert!(
+        has_kind(&baker_reconnected.holders, &performer_kind) >= 1,
+        "active IchorStage Performer must receive forwarded SetBaker for BakerDaemon gen1: {:?}",
+        baker_reconnected.holders
+    );
+    for viewer_path in &viewer_paths {
+        let stage_path = viewer_path.child(&PathSegment::new(stage_kind.clone(), &())).expect("stage path");
+        assert!(
+            Table::resolve(Steps::engine(harness.host()).table(), &stage_path).is_some(),
+            "child IchorStage at {stage_path} must stay alive across BakerDaemon restart"
+        );
+    }
+
+    // Open a second sculpt (`torso.sculpt`, 2 bones) on the existing SculptViewer so its live child IchorStage
+    // issues a fresh `Replace` -> `Bake` through the SetBaker-reconnected BakerDaemon gen1 (would fail with an
+    // AssetStatus::Error `status` field if Stage were still pointing at the ended BakerDaemon gen0).
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+            pane: PaneId::PRIMARY,
+            stage: project,
+            head: branch_head,
+            path: TreePath::parse("torso.sculpt").expect("torso sculpt path"),
+        }),
+    )?;
+    run(&mut harness, 48);
+
+    let probe_ask = harness
+        .ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: aethereal_math::Vec2::new(64.0, 64.0) })?;
+    run(&mut harness, 12);
+    let Answered::Yes(probe_reply) = harness.answer(probe_ask)? else {
+        panic!("SculptViewer must remain responsive after BakerDaemon restart");
+    };
+    let sculpt_ctx = probe_reply.context.expect("SculptViewer returned semantic PinContext after restart");
+    assert!(
+        sculpt_ctx.fields.iter().any(|(k, v)| k.as_str() == "bones" && v.as_str() == "2"),
+        "SculptViewer must load torso.sculpt (bones=2) via SetBaker-reconnected BakerDaemon gen1: {:?}",
+        sculpt_ctx.fields
+    );
+    assert!(
+        !sculpt_ctx.fields.iter().any(|(k, _)| k.as_str() == "status"),
+        "SculptViewer must finish baking via BakerDaemon gen1 with AssetStatus::Loaded (no status error): {:?}",
+        sculpt_ctx.fields
     );
 
     Ok(())
