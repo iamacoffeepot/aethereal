@@ -10,7 +10,7 @@ pub use state::{Part, StaticProp};
 
 use crate::pick::Picked;
 use crate::stage::{Screen, SetBaker, Studio};
-use crate::{CharacterRefused, EntityId, Material, Stage};
+use crate::{CharacterRefused, EntityId, Material, Restyled, SlotChange, Stage};
 use aethereal_actor::{
     Answered, Beginning, Bytes, Ended, Fault, Portability, ProtocolRef, Reply, Turn, Upgrades, actor,
 };
@@ -224,6 +224,11 @@ impl Performer {
     #[request]
     fn perform(&mut self, perform: Perform, turn: &mut Turn<'_, Self>) -> Result<Reply<Performed>, Fault> {
         self.handle_perform(perform, turn)
+    }
+
+    #[request]
+    fn restyle(&mut self, change: SlotChange, turn: &mut Turn<'_, Self>) -> Result<Reply<Restyled>, Fault> {
+        Ok(Reply::Now(self.handle_restyle(change, turn)?))
     }
 
     #[tell]

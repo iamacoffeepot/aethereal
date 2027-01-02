@@ -19,6 +19,8 @@ pub mod scene;
 pub mod sculpt;
 mod state;
 pub mod terrain;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
 
 pub use character::CharacterViewer;
 pub use material::MaterialViewer;

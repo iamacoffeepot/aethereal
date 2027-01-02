@@ -7,7 +7,7 @@ use crate::performer::{Floor, Footprint};
 use crate::pick::Picked;
 use crate::{
     Direct, Enter, Entered, EntityId, EntityLights, Grounded, Leave, Left, Look, Mount, Performer, Replace, Replaced,
-    SetGround, Shared, StorybookMood,
+    Restyle, Restyled, SetGround, Shared, StorybookMood,
 };
 use aethereal_actor::{ActorRef, Held, ProtocolRef};
 use aethereal_data::{Bound, Plain};
@@ -37,6 +37,7 @@ pub enum Act {
 pub enum Order {
     Enter(Enter, Held<Entered>),
     Replace(Replace, Held<Replaced>),
+    Restyle(Box<Restyle>, Held<Restyled>),
     Leave(Leave, Held<Left>),
     Ground(SetGround, Held<Grounded>),
     Share(Held<Shared>),
@@ -61,6 +62,8 @@ pub struct Company {
     pub pick_targets: PickTargets,
     /// In-flight `Pick` requests awaiting `ReadFrameTarget` and performer enrichment.
     pub picks: Vec<PendingPick>,
+    /// In-flight [`Restyle`] requests awaiting performer completion.
+    pub restyling: Vec<PendingRestyle>,
     /// The key of the next performer, and the number of the next thing asked of one.
     pub next_key: u64,
     pub next_number: u64,
@@ -71,6 +74,13 @@ pub struct Company {
 pub struct PickTargets {
     pub census: u32,
     pub near: u32,
+}
+
+/// One in-flight [`Restyle`] awaiting its performer's zero-bake reply.
+#[derive(Bound)]
+pub struct PendingRestyle {
+    pub id: u64,
+    pub held: Held<Restyled>,
 }
 
 /// One in-flight [`Pick`](crate::Pick) awaiting GPU target readbacks and performer enrichment.

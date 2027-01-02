@@ -256,12 +256,15 @@ dependencies = [
  "aethereal-ichor-asset",
  "aethereal-ichor-mesh",
  "aethereal-ichor-render",
+ "aethereal-ichor-rig",
  "aethereal-ichor-sdf",
  "aethereal-ichor-viewer",
  "aethereal-lattice",
  "aethereal-math",
  "aethereal-render",
+ "aethereal-substrate",
  "aethereal-ui",
+ "aethereal-window",
 ]
 
 [[package]]

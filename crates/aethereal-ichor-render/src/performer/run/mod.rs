@@ -9,26 +9,27 @@ mod restaging;
 pub use lens::Lens;
 pub use part::MOST_ADVANCED_NANOS;
 
-use super::state::{Act, Fitting, Hanging, Hung, Next, Part, Stitch, Underfoot, Wardrobe};
+use super::state::{Act, Fitting, Hanging, Hung, Next, Part, RigDigest, Stitch, Underfoot, Wardrobe};
 use super::{
-    Advance, EnrichPick, Floor, Footprint, GroundLaid, Measuring, Perform, Performed, Performer, PerformerConfig, Role,
-    Sewing, Vantage,
+    Advance, Costume, EnrichPick, Floor, Footprint, GroundLaid, Measuring, Perform, Performed, Performer,
+    PerformerConfig, Role, Sewing, Vantage,
 };
 use crate::pick::{
     CutMaterial, EntityHit, Picked, best_cut_label, enrich_ground_hit, layer_name, nearest_posed_bone, part_label_name,
     part_label_property,
 };
-use crate::{CharacterRefused, EntityLights};
+use crate::{CharacterRefused, EntityId, EntityLights, Material, Restyled, SlotChange, layout};
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Level, Reply, Turn, path};
 use aethereal_data::{Str, text};
 use aethereal_ichor_mesh::{BakeRefused, Baked};
-use aethereal_ichor_rig::{Footing, Ground, Intent};
+use aethereal_ichor_rig::{Footing, Ground, Intent, RigSpec};
 use aethereal_ichor_sdf::{Heights, Terrain};
 use aethereal_math::Vec3;
 use aethereal_render::Renderer;
 use aethereal_render::bundle::{BundleHandles, Bundled};
 use aethereal_render::inspect::{DescribeEntry, DescribedScene, ElementKind, EntryDescribed, InspectProperty};
 use core::mem;
+use fitting::{AppearanceWrite, glass_material_ids};
 use part::{Baking, read, terrain};
 
 impl Ground for Underfoot {
@@ -75,6 +76,17 @@ impl Performer {
 
     pub fn handle_perform(&mut self, perform: Perform, turn: &mut Turn<'_, Self>) -> Result<Reply<Performed>, Fault> {
         self.supersede(turn)?;
+        let geometry = perform.costume.geometry_key(turn);
+        let rig_digest = perform.costume.rig_digest(turn);
+        if matches!(self.hanging, Hanging::Settled) {
+            let matches_active = matches!(&self.act, Act::On { geometry: active, .. } if *active == geometry);
+            if matches_active {
+                if let Some(performed) = self.try_fast_perform(&perform.costume, rig_digest, turn)? {
+                    return Ok(Reply::Now(performed));
+                }
+            }
+        }
+
         let terrain = terrain(&perform.costume);
         let (part, materials, likeness, baking) = match perform.costume.read(self.role, turn) {
             Ok(read) => read,
@@ -91,6 +103,8 @@ impl Performer {
         self.next = Next::Fitting(Box::new(Fitting {
             number,
             held,
+            geometry,
+            rig_digest,
             part,
             materials,
             likeness,
@@ -100,6 +114,205 @@ impl Performer {
         }));
 
         Ok(Reply::Later(later))
+    }
+
+    /// Applies a matching-geometry [`Costume`] directly to live GPU buffers and rig state without invoking the baker.
+    /// Returns `Ok(None)` when a full rebuild is required (for example, when veil glass-medium slots changed or
+    /// material row capacity is exceeded).
+    fn try_fast_perform(
+        &mut self,
+        costume: &Costume,
+        incoming_rig_digest: RigDigest,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Option<Performed>, Fault> {
+        let change = match costume {
+            Costume::Character(character) => SlotChange::Appearance {
+                materials: character.materials.clone(),
+                likeness: character.likeness,
+                rig: character.rig.clone(),
+            },
+            Costume::Prop(prop) => SlotChange::Materials { materials: prop.materials.clone(), likeness: prop.likeness },
+            Costume::Ground { materials, .. } => SlotChange::MaterialRows { materials: materials.clone() },
+        };
+        match self.apply_slots(change, incoming_rig_digest, false, turn)? {
+            Restyled::Applied => Ok(Some(Performed::Drawn)),
+            Restyled::Refused(why) => Ok(Some(Performed::Refused(why))),
+            Restyled::NeedsFullRebuild | Restyled::MissingTarget => Ok(None),
+        }
+    }
+
+    /// Applies an in-place non-geometry slot update directly to the active performer without baking.
+    pub fn handle_restyle(&mut self, change: SlotChange, turn: &mut Turn<'_, Self>) -> Result<Restyled, Fault> {
+        match (&self.act, &self.next, &self.hanging) {
+            (Act::Offstage, Next::Nothing, _) => return Ok(Restyled::MissingTarget),
+            (Act::Offstage, Next::Fitting(_), _) => return Ok(Restyled::NeedsFullRebuild),
+            (Act::On { .. }, Next::Fitting(_), _) | (Act::On { .. }, _, Hanging::Moving(_)) => {
+                return Ok(Restyled::NeedsFullRebuild);
+            }
+            (Act::On { .. }, Next::Nothing, Hanging::Settled) => {}
+        }
+
+        let incoming_rig_digest = match &change {
+            SlotChange::Rig(rig) | SlotChange::Appearance { rig, .. } => RigDigest::Rigged(turn.hash(rig)),
+            SlotChange::Materials { .. } | SlotChange::MaterialRows { .. } | SlotChange::Likeness(_) => {
+                RigDigest::Unrigged
+            }
+        };
+        self.apply_slots(change, incoming_rig_digest, true, turn)
+    }
+
+    /// Validates and atomically applies `change` to the active [`Act::On`] state.
+    ///
+    /// When `check_capacity_first` is `true` (used by `Stage::Restyle`), material slices exceeding allocated storage
+    /// capacity report [`Restyled::NeedsFullRebuild`] before count validation; when `false` (used by `Perform`),
+    /// invalid counts are refused immediately just as the full bake path would.
+    fn apply_slots(
+        &mut self,
+        change: SlotChange,
+        incoming_rig_digest: RigDigest,
+        check_capacity_first: bool,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Restyled, Fault> {
+        let Act::On { rig_digest, part, wardrobe, .. } = &self.act else {
+            return Ok(Restyled::MissingTarget);
+        };
+
+        let (incoming_materials, incoming_likeness, incoming_rig) = match change {
+            SlotChange::Materials { materials, likeness } => (Some(materials), Some(likeness), None),
+            SlotChange::MaterialRows { materials } => (Some(materials), None, None),
+            SlotChange::Likeness(likeness) => (None, Some(likeness), None),
+            SlotChange::Rig(rig) => (None, None, Some(rig)),
+            SlotChange::Appearance { materials, likeness, rig } => (Some(materials), Some(likeness), Some(rig)),
+        };
+
+        let mut next_lenses = wardrobe.lenses.clone();
+        let mut lenses_changed = false;
+        let mut next_glass = None;
+        let mut rows_changed = false;
+        if let Some(ref materials) = incoming_materials {
+            let exceeds_capacity = materials.len() > wardrobe.rows_capacity as usize;
+            if check_capacity_first && exceeds_capacity {
+                return Ok(Restyled::NeedsFullRebuild);
+            }
+            if let Err(refused) = Material::check(materials, part.named_materials()) {
+                return Ok(Restyled::Refused(refused.into()));
+            }
+            if exceeds_capacity {
+                return Ok(Restyled::NeedsFullRebuild);
+            }
+            let glass = glass_material_ids(materials);
+            if wardrobe.has_veils() && glass != wardrobe.glass_materials {
+                return Ok(Restyled::NeedsFullRebuild);
+            }
+            next_lenses = wardrobe
+                .lenses
+                .iter()
+                .map(|lens| {
+                    let tint =
+                        materials.get(usize::from(lens.material().0)).map_or(lens.glass(), |material| material.base);
+                    if tint != lens.glass() {
+                        lenses_changed = true;
+                    }
+                    lens.with_glass(tint)
+                })
+                .collect();
+            next_glass = Some(glass);
+            rows_changed = *materials != wardrobe.materials;
+        }
+
+        let target_likeness = match incoming_likeness {
+            Some(likeness) => {
+                if !likeness.is_sound() {
+                    return Ok(Restyled::Refused(CharacterRefused::Likeness));
+                }
+                likeness
+            }
+            None => wardrobe.likeness,
+        };
+        let entity_changed = target_likeness != wardrobe.likeness || lenses_changed;
+
+        let next_rig = if let Some(ref rig_bytes) = incoming_rig {
+            match part {
+                Part::Character(acting) => {
+                    if *rig_digest == incoming_rig_digest {
+                        None
+                    } else {
+                        let Some(spec) = read::<RigSpec>(turn.read(rig_bytes)) else {
+                            return Ok(Restyled::Refused(CharacterRefused::Unreadable));
+                        };
+                        let mut refitted = match acting.rig.refitted(&acting.form, &acting.form, &spec) {
+                            Ok(rig) => rig,
+                            Err(why) => return Ok(Restyled::Refused(CharacterRefused::Rig(why))),
+                        };
+                        refitted.replant(&self.underfoot);
+                        Some((spec, refitted, incoming_rig_digest))
+                    }
+                }
+                Part::Prop(_) | Part::Ground(_) => return Ok(Restyled::NeedsFullRebuild),
+            }
+        } else {
+            None
+        };
+
+        if rows_changed && wardrobe.rows_storage().is_none() {
+            return Ok(Restyled::NeedsFullRebuild);
+        }
+        if entity_changed && wardrobe.entity_uniforms().is_none() {
+            return Ok(Restyled::NeedsFullRebuild);
+        }
+
+        let rows_blob = if rows_changed {
+            let Some(ref materials) = incoming_materials else {
+                return Ok(Restyled::NeedsFullRebuild);
+            };
+            match turn.put(Material::rows(materials)) {
+                Ok(bytes) => Some(bytes),
+                Err(_) => return Ok(Restyled::Refused(CharacterRefused::Renderer)),
+            }
+        } else {
+            None
+        };
+
+        let entity_blob = if entity_changed {
+            let entity = match self.role {
+                Role::Entity { entity, .. } => entity,
+                Role::Ground => EntityId(0),
+            };
+            let bones = u32::try_from(part.bones()).unwrap_or(u32::MAX);
+            match turn.put(layout::entity(entity.0, bones, &target_likeness, &next_lenses)) {
+                Ok(bytes) => Some(bytes),
+                Err(_) => return Ok(Restyled::Refused(CharacterRefused::Renderer)),
+            }
+        } else {
+            None
+        };
+
+        let rig_updated = next_rig.is_some();
+        if let Act::On { rig_digest, part, wardrobe, .. } = &mut self.act {
+            wardrobe.write_appearance(
+                AppearanceWrite {
+                    rows: rows_blob,
+                    entity: entity_blob,
+                    materials: incoming_materials,
+                    likeness: incoming_likeness,
+                    lenses: lenses_changed.then_some(next_lenses),
+                    glass_materials: next_glass,
+                },
+                turn,
+            )?;
+            if let Some((spec, refitted, digest)) = next_rig {
+                if let Part::Character(acting) = part {
+                    acting.spec = spec;
+                    acting.rig = refitted;
+                }
+                *rig_digest = digest;
+            }
+        }
+        if rig_updated {
+            self.show(turn)?;
+        }
+
+        Ok(Restyled::Applied)
     }
 
     /// The number of the next fitting, or of the next move to another frame.
@@ -157,7 +370,7 @@ impl Performer {
 
     /// Swaps in `fitting`, and moves what is drawn then on by `advance`.
     pub fn swap(&mut self, fitting: Fitting, advance: Advance, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Fitting { held, mut part, mut wardrobe, terrain, .. } = fitting;
+        let Fitting { held, geometry, rig_digest, mut part, mut wardrobe, terrain, .. } = fitting;
         let followed = match &self.act {
             Act::On { part: last, .. } => part.follow(last),
             Act::Offstage => Ok(()),
@@ -172,7 +385,7 @@ impl Performer {
         part.replant(&self.underfoot);
 
         let drawn = wardrobe.list();
-        let last = mem::replace(&mut self.act, Act::On { part, wardrobe });
+        let last = mem::replace(&mut self.act, Act::On { geometry, rig_digest, part, wardrobe: Box::new(wardrobe) });
         self.step(advance);
         self.show(turn)?;
         turn.to(path::<Renderer>(())).send(&drawn)?;
@@ -197,7 +410,7 @@ impl Performer {
 
     /// Updates each part's level of detail for the current vantage without re-writing an unchanged pose.
     fn refine(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Act::On { part, wardrobe } = &mut self.act else {
+        let Act::On { part, wardrobe, .. } = &mut self.act else {
             return Ok(());
         };
         let posed = part.pose(self.spare_nanos);
@@ -207,7 +420,7 @@ impl Performer {
 
     /// Writes the pose, and tells the stage what of it lights and shades others.
     fn show(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Act::On { part, wardrobe } = &mut self.act else {
+        let Act::On { part, wardrobe, .. } = &mut self.act else {
             return Ok(());
         };
         let posed = part.pose(self.spare_nanos);
@@ -308,7 +521,7 @@ impl Performer {
 
     /// Enriches a GPU depth+census hit with live posed bone, part label, or terrain cell metadata.
     pub fn handle_enrich_pick(&self, enrich: EnrichPick) -> Picked {
-        let Act::On { part, wardrobe } = &self.act else {
+        let Act::On { part, wardrobe, .. } = &self.act else {
             return Picked::Miss;
         };
         match part {
@@ -337,7 +550,7 @@ impl Performer {
 
     /// Answers an ADR-0055 `EntryDescriber::DescribeEntry` query for one draw-list entry.
     pub fn handle_describe_entry(&self, describe: DescribeEntry) -> EntryDescribed {
-        let Act::On { part, wardrobe } = &self.act else {
+        let Act::On { part, wardrobe, .. } = &self.act else {
             return EntryDescribed::Unknown;
         };
         let map = wardrobe.entry_map();

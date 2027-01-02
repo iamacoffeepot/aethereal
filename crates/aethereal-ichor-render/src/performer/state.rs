@@ -1,25 +1,40 @@
 //! What a performer keeps from one turn to the next, which has one layout in every build (ADR-0006).
 
-use super::{Performed, Piece, Restaged};
+use super::{Lens, Performed, Piece, Restaged};
 use crate::pick::CutMaterial;
 use crate::stage::Screen;
 use crate::{Likeness, Material};
 use aethereal_actor::{Bytes, Held};
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, Digest, Plain};
 use aethereal_ichor_mesh::{BakedLevel, Layer, PartLabel, Span};
 use aethereal_ichor_rig::{Rig, RigSpec};
-use aethereal_ichor_sdf::{BoneId, Form, Heights, RigidPose, Terrain};
+use aethereal_ichor_sdf::{BoneId, Form, Heights, MaterialId, RigidPose, Terrain};
 use aethereal_math::Aabb;
 use aethereal_render::mesh::MeshId;
 use aethereal_render::placement::PlacementId;
 use aethereal_render::storage::StorageId;
 use aethereal_render::uniforms::UniformsId;
 
+/// Content-addressed fingerprint of the baked geometry owned by an active [`Performer`](super::Performer).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub enum GeometryKey {
+    Character { form: Digest, sculpts: Vec<Digest>, cell_meters_bits: u32, halvings: u8 },
+    Prop { form: Digest, sculpts: Vec<Digest>, cell_meters_bits: u32, halvings: u8 },
+    Ground { terrain: Digest },
+}
+
+/// Content digest of the active rig specification, when the active part is rigged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum RigDigest {
+    Unrigged,
+    Rigged(Digest),
+}
+
 /// What is drawn now.
 #[derive(Bound)]
 pub enum Act {
     Offstage,
-    On { part: Part, wardrobe: Wardrobe },
+    On { geometry: GeometryKey, rig_digest: RigDigest, part: Part, wardrobe: Box<Wardrobe> },
 }
 
 /// What is being made to be drawn in its place.
@@ -118,12 +133,37 @@ pub struct Cut {
 }
 
 /// All that an entity is drawn from.
-#[derive(Debug, Clone, Default, PartialEq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain)]
 pub struct Wardrobe {
     pub cuts: Vec<Cut>,
     pub pieces: Vec<(Piece, Sewn)>,
     /// Mapping from draw-list entry index to [`Cut`] index, recorded whenever `list()` builds a `DrawList`.
     pub entries: Vec<(u32, u32)>,
+    /// Allocated material row count of `Piece::Rows` on the GPU.
+    pub rows_capacity: u32,
+    /// Glass lenses baked into `Piece::Entity`, kept so material and likeness updates can rewrite it in place.
+    pub lenses: Vec<Lens>,
+    /// Material slots that were `Medium::Glass` when `lenses` were extracted.
+    pub glass_materials: Vec<MaterialId>,
+    /// Active likeness currently written to `Piece::Entity`.
+    pub likeness: Likeness,
+    /// Active materials currently written to `Piece::Rows`.
+    pub materials: Vec<Material>,
+}
+
+impl Default for Wardrobe {
+    fn default() -> Self {
+        Self {
+            cuts: Vec::new(),
+            pieces: Vec::new(),
+            entries: Vec::new(),
+            rows_capacity: 0,
+            lenses: Vec::new(),
+            glass_materials: Vec::new(),
+            likeness: Likeness::PLAIN,
+            materials: Vec::new(),
+        }
+    }
 }
 
 /// How far a fitting has come.
@@ -143,6 +183,8 @@ pub enum Stitch {
 pub struct Fitting {
     pub number: u64,
     pub held: Held<Performed>,
+    pub geometry: GeometryKey,
+    pub rig_digest: RigDigest,
     pub part: Part,
     pub materials: Vec<Material>,
     pub likeness: Likeness,

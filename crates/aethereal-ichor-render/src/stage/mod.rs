@@ -16,8 +16,8 @@ pub use target::{Output, OutputTexture, Resize, Screen, StageTarget};
 use crate::performer::{Footprint, GroundLaid, Performed, Restaged};
 use crate::pick::{Pick, Picked};
 use crate::{
-    Direct, Enter, Entered, EntityLights, Grounded, Leave, Left, Look, Mount, Performer, Replace, Replaced, SetGround,
-    SetMood, SetSuspended, SetTimeScale, SetWind, Share, Shared, StepStage, StorybookMood,
+    Direct, Enter, Entered, EntityLights, Grounded, Leave, Left, Look, Mount, Performer, Replace, Replaced, Restyle,
+    Restyled, SetGround, SetMood, SetSuspended, SetTimeScale, SetWind, Share, Shared, StepStage, StorybookMood,
 };
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Ended, Fault, Portability, Prepare, ProtocolRef, Reply, Tick, Turn, Upgrades, actor,
@@ -183,6 +183,13 @@ pub struct PickingEnrich {
     pub id: u64,
 }
 
+/// Ask context for `Performer::restyle` during a [`Restyle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.restyling")]
+pub struct Restyling {
+    pub id: u64,
+}
+
 /// What a program begins its [`Stage`] by.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.stage_settings")]
@@ -232,6 +239,11 @@ impl Stage {
     #[request]
     fn replace(&mut self, replace: Replace, turn: &mut Turn<'_, Self>) -> Result<Reply<Replaced>, Fault> {
         self.handle_replace(replace, turn)
+    }
+
+    #[request]
+    fn restyle(&mut self, restyle: Restyle, turn: &mut Turn<'_, Self>) -> Result<Reply<Restyled>, Fault> {
+        self.handle_restyle(restyle, turn)
     }
 
     #[request]
@@ -414,5 +426,10 @@ impl Stage {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.handle_pick_enriched(mail, turn)
+    }
+
+    #[answer]
+    fn restyled(&mut self, mail: (Answered<Restyled>, Restyling), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_restyled(mail, turn)
     }
 }

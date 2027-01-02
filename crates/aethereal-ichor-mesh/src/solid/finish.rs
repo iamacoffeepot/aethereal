@@ -5,7 +5,7 @@ use super::probe::Probe;
 use super::spots::Spot;
 use crate::coat::{Coat, Strand};
 use crate::grain::{Grains, laid};
-use crate::pack::pack_direction;
+use crate::pack::{pack_direction, rest_vertex};
 use crate::work::Work;
 use crate::{Delta, Progress, RestVertex, Span};
 use aethereal_ichor_sdf::{Field, MaterialId};
@@ -166,18 +166,5 @@ fn vertex<F: Field>(probe: &mut Probe<'_, F>, grains: &Grains, spot: &Spot, mate
     let bend = bend(probe, at, along, mass_normal.cross(along));
     let coat = Coat { paint, crest: bend, crevice: -bend, strand: Strand::Nowhere };
 
-    RestVertex {
-        position: at,
-        normal: pack_direction(normal),
-        mass_normal: pack_direction(mass_normal),
-        flow: pack_direction(laid(grain, normal)),
-        bones: skin.bones,
-        weights: skin.weights,
-        material: material.0,
-        crest: coat.crest(),
-        cover: coat.cover(),
-        paint: coat.paint(),
-        line: coat.line(),
-        wash: coat.wash(),
-    }
+    rest_vertex(at, normal, mass_normal, laid(grain, normal), skin, material, &coat)
 }

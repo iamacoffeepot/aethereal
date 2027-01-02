@@ -14,13 +14,13 @@ pub use making::{Effects, main_frame};
 pub use scene::air_block;
 
 use super::state::{
-    Act, Asker, Clock, Company, Gating, Laying, Made, Order, Owed, PendingPick, PickPhase, Resizing, Scene, Showing,
-    Standing, Step, Studio,
+    Act, Asker, Clock, Company, Gating, Laying, Made, Order, Owed, PendingPick, PendingRestyle, PickPhase, Resizing,
+    Scene, Showing, Standing, Step, Studio,
 };
 use super::target::Screen;
 use super::{
-    Awaiting, BakerSource, Fixture, Output, PickTarget, PickingEnrich, PickingTarget, SetBaker, Stage, StageConfig,
-    StageTarget, WatchParent,
+    Awaiting, BakerSource, Fixture, Output, PickTarget, PickingEnrich, PickingTarget, Restyling, SetBaker, Stage,
+    StageConfig, StageTarget, WatchParent,
 };
 use crate::performer::{
     Advance, Costume, EnrichPick, Exit, Floor, Footprint, GroundLaid, MOST_ADVANCED_NANOS, Perform, Performed,
@@ -29,8 +29,8 @@ use crate::performer::{
 use crate::pick::{CensusPixel, Pick, Picked, decode_census_word, unproject_depth, uv_to_pixel};
 use crate::{
     CharacterRefused, Direct, Enter, Entered, EntityId, EntityLights, Grounded, Leave, Left, Look, Mount, Performer,
-    Replace, Replaced, SceneBindings, SetGround, SetMood, SetSuspended, SetTimeScale, SetWind, Shared, StepStage,
-    Subject, shaders,
+    Replace, Replaced, Restyle, RestyleTarget, Restyled, SceneBindings, SetGround, SetMood, SetSuspended, SetTimeScale,
+    SetWind, Shared, StepStage, Subject, shaders,
 };
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Fault, Held, Level, Prepare, ProtocolRef, Reply, Spawn, Tick, Turn, child, path,
@@ -177,6 +177,26 @@ impl Company {
         };
         let costume = subject_costume(subject);
         self.ask((key, performer), costume, Asker::Replace(entity, held), turn)
+    }
+
+    fn restyle(&mut self, restyle: Restyle, held: Held<Restyled>, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
+        let performer = match restyle.target {
+            RestyleTarget::Entity(entity) => self.standing(entity).map(|standing| standing.performer),
+            RestyleTarget::Ground => match self.ground {
+                Laying::Laid(performer) => Some(performer),
+                Laying::Bare => None,
+            },
+        };
+        let Some(performer) = performer else {
+            turn.answer(held, &Restyled::MissingTarget)?;
+            return Ok(());
+        };
+        let id = self.next_number;
+        self.next_number += 1;
+        self.restyling.push(PendingRestyle { id, held });
+        turn.to(performer).ask(&restyle.change, &Restyling { id })?;
+
+        Ok(())
     }
 
     fn set_ground(
@@ -638,6 +658,13 @@ impl Stage {
         Ok(Reply::Later(later))
     }
 
+    pub fn handle_restyle(&mut self, restyle: Restyle, turn: &mut Turn<'_, Self>) -> Result<Reply<Restyled>, Fault> {
+        let (held, later) = turn.hold();
+        self.order(Order::Restyle(Box::new(restyle), held), turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
     pub fn handle_leave(&mut self, leave: Leave, turn: &mut Turn<'_, Self>) -> Result<Reply<Left>, Fault> {
         let (held, later) = turn.hold();
         self.order(Order::Leave(leave, held), turn)?;
@@ -692,6 +719,7 @@ impl Stage {
         match order {
             Order::Enter(enter, held) => company.enter(enter, held, self.scene.vantage(), turn),
             Order::Replace(replace, held) => company.replace(replace, held, turn),
+            Order::Restyle(restyle, held) => company.restyle(*restyle, held, turn),
             Order::Leave(Leave { entity }, held) => {
                 let had = company.standing(entity).is_some();
                 company.leave(entity, held, &mut self.scene, turn)?;
@@ -939,6 +967,7 @@ impl Stage {
             owed: Vec::new(),
             pick_targets,
             picks: Vec::new(),
+            restyling: Vec::new(),
             next_key: GROUND + 1,
             next_number: 0,
         };
@@ -1122,6 +1151,31 @@ impl Stage {
 
         Ok(())
     }
+
+    /// Completes an in-flight [`Restyle`] request and wakes a paused stage when the slot change was applied.
+    pub fn handle_restyled(
+        &mut self,
+        (answered, Restyling { id }): (Answered<Restyled>, Restyling),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Act::Standing(company) = &mut self.act else {
+            return Ok(());
+        };
+        let Some(place) = company.restyling.iter().position(|pending| pending.id == id) else {
+            return Ok(());
+        };
+        let pending = company.restyling.remove(place);
+        let reply = match answered {
+            Answered::Yes(restyled) => restyled,
+            Answered::No(_) => Restyled::MissingTarget,
+        };
+        if reply == Restyled::Applied {
+            self.mark_dirty();
+        }
+        turn.answer(pending.held, &reply)?;
+
+        Ok(())
+    }
 }
 
 /// Answers what was asked of a stage that has no frames.
@@ -1129,6 +1183,7 @@ fn refuse(order: Order, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
     match order {
         Order::Enter(_, held) => turn.answer(held, &Entered::Refused(CharacterRefused::Renderer))?,
         Order::Replace(Replace { entity, .. }, held) => turn.answer(held, &Replaced::Absent(entity))?,
+        Order::Restyle(_, held) => turn.answer(held, &Restyled::Refused(CharacterRefused::Renderer))?,
         Order::Leave(Leave { entity }, held) => turn.answer(held, &Left::Absent(entity))?,
         Order::Ground(_, held) => turn.answer(held, &Grounded::Refused(CharacterRefused::Renderer.into()))?,
         Order::Share(held) => turn.answer(held, &Shared::Renderer)?,

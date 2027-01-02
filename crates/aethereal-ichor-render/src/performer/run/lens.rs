@@ -3,21 +3,24 @@
 
 use crate::stage::Block;
 use crate::{Material, Medium};
+use aethereal_data::Plain;
 use aethereal_ichor_mesh::{RestVertex, unpack_direction};
-use aethereal_ichor_sdf::BoneId;
+use aethereal_ichor_sdf::{BoneId, MaterialId};
 use aethereal_math::{Vec2, Vec3};
 
 /// The most lenses that light is thrown through. Of any more it is not.
 const MOST_LENSES: usize = 2;
 
 /// A round lens at rest.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
 pub struct Lens {
     middle: Vec3,
     radius: f32,
     normal: Vec3,
     /// What moves it, as its vertices say: a part that is baked from a form is of many bones, and names none.
     bone: BoneId,
+    /// Which material slot supplied its glass tint, so in-place material updates can refresh `glass`.
+    material: MaterialId,
     /// What it lets through, as its material says.
     glass: Vec3,
 }
@@ -35,6 +38,7 @@ struct Told {
     radius: f32,
     normal: Vec3,
     bone: BoneId,
+    material: MaterialId,
     glass: Vec3,
     /// How far apart the two corners it is told by are, in shares of the radius: the farther, the truer.
     span: f32,
@@ -42,13 +46,13 @@ struct Told {
 
 impl Told {
     /// What the edge from `one` to `other` says. One that is a point on its lens, or in the world, says nothing.
-    fn by(one: &RestVertex, other: &RestVertex, glass: Vec3) -> Option<Self> {
+    fn by(one: &RestVertex, other: &RestVertex, material: MaterialId, glass: Vec3) -> Option<Self> {
         let span = (on_lens(one) - on_lens(other)).length();
         let radius = (one.position - other.position).length() / span;
         let is_told = radius.is_finite() && radius > 0.0;
         let (normal, up, at) = (unpack_direction(one.normal), unpack_direction(one.flow), on_lens(one));
         let middle = one.position - (normal.cross(up) * at.x + up * at.y) * radius;
-        is_told.then_some(Self { middle, radius, normal, bone: BoneId(one.bones[0]), glass, span })
+        is_told.then_some(Self { middle, radius, normal, bone: BoneId(one.bones[0]), material, glass, span })
     }
 }
 
@@ -70,9 +74,27 @@ impl Lens {
             radius: told.radius,
             normal: told.normal,
             bone: told.bone,
+            material: told.material,
             glass: told.glass,
         };
         lenses.into_iter().map(laid).take(MOST_LENSES).collect()
+    }
+
+    /// Which material slot supplied this lens's tint.
+    #[must_use]
+    pub const fn material(self) -> MaterialId {
+        self.material
+    }
+
+    /// The current glass tint colour.
+    pub const fn glass(self) -> Vec3 {
+        self.glass
+    }
+
+    /// Returns this lens with its glass tint updated to `glass`.
+    #[must_use]
+    pub const fn with_glass(self, glass: Vec3) -> Self {
+        Self { glass, ..self }
     }
 
     /// `lenses` as the shader's `Entity` holds them. One that is not there has no radius.
@@ -96,7 +118,7 @@ fn told(vertices: &[RestVertex], triangle: [u32; 3], materials: &[Material]) -> 
     let (one, two, three) = (one?, two?, three?);
     let material = materials.get(usize::from(one.material)).filter(|material| material.medium == Medium::Glass)?;
     let edges = [(one, two), (two, three), (three, one)];
-    let told = edges.into_iter().filter_map(|(from, to)| Told::by(from, to, material.base));
+    let told = edges.into_iter().filter_map(|(from, to)| Told::by(from, to, MaterialId(one.material), material.base));
     told.max_by(|one, other| one.span.total_cmp(&other.span))
 }
 

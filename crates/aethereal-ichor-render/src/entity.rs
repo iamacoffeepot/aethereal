@@ -206,3 +206,54 @@ pub struct Direct {
     /// What it is to do.
     pub intent: Intent,
 }
+
+/// Which live target on a [`Stage`](crate::Stage) a [`Restyle`] updates in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.restyle_target")]
+pub enum RestyleTarget {
+    /// A live entity standing on the stage.
+    Entity(EntityId),
+    /// The stage's live ground.
+    Ground,
+}
+
+/// Non-geometry slots to update in place on a live performer without re-baking its meshes.
+#[derive(Debug, Clone, PartialEq, Bound)]
+#[kind(name = "ichor.render.slot_change")]
+pub enum SlotChange {
+    /// Updates material rows and likeness uniforms without touching the rig or geometry.
+    Materials { materials: Vec<Material>, likeness: Likeness },
+    /// Updates only material rows without touching likeness, rig, or geometry.
+    MaterialRows { materials: Vec<Material> },
+    /// Updates only the likeness uniform block without touching materials, rig, or geometry.
+    Likeness(Likeness),
+    /// Replaces a character's [`RigSpec`](aethereal_ichor_rig::RigSpec) in place while keeping its live motion.
+    Rig(Bytes),
+    /// Updates materials, likeness, and rig together in one atomic turn.
+    Appearance { materials: Vec<Material>, likeness: Likeness, rig: Bytes },
+}
+
+/// Asks [`Stage`](crate::Stage) to apply a zero-bake non-geometry update to a live entity or ground. Answered with
+/// [`Restyled`].
+#[derive(Debug, Clone, PartialEq, Bound)]
+#[kind(name = "ichor.render.restyle")]
+pub struct Restyle {
+    pub target: RestyleTarget,
+    pub change: SlotChange,
+}
+
+/// What [`Restyle`] is answered with.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "ichor.render.restyled")]
+pub enum Restyled {
+    /// The slot update was applied in place without re-baking geometry.
+    Applied,
+    /// The update cannot be applied in place (for example, material count exceeds allocated storage capacity, a veil
+    /// glass-medium slot changed, a rig change targeted a static prop or ground, or a rebuild or resize is in flight);
+    /// callers should fall back to [`Replace`] or [`SetGround`](crate::SetGround).
+    NeedsFullRebuild,
+    /// No active entity or ground stands at the requested target.
+    MissingTarget,
+    /// The incoming materials, likeness, or rig failed validation; the live performer is unchanged.
+    Refused(CharacterRefused),
+}

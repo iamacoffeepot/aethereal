@@ -16,6 +16,7 @@ mod offscreen;
 mod papers;
 mod pick;
 mod pictures;
+mod restyle;
 mod sitters;
 mod skin;
 mod soles;

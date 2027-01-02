@@ -2,9 +2,9 @@
 
 use crate::coat::{Coat, Strand};
 use crate::grain::laid;
-use crate::pack::{Skin, fraction8, pack_direction};
+use crate::pack::{Skin, fraction8, rest_vertex};
 use crate::work::Work;
-use crate::{BakeRefused, Layer, MeshPart, Progress, RestVertex};
+use crate::{BakeRefused, Layer, MeshPart, Progress};
 use aethereal_ichor_sdf::{BoneId, Cell, Heights, Paint, Terrain};
 use aethereal_math::Vec3;
 use core::mem;
@@ -206,20 +206,15 @@ impl GroundBake {
         let skin = Skin::whole(BoneId(0));
         let stands = self.stands(column, row);
         let coat = Coat { paint, crest: stands, crevice: -stands, strand: Strand::Nowhere };
-        self.part.vertices.push(RestVertex {
-            position: at,
-            normal: pack_direction(normal),
-            mass_normal: pack_direction(mass_normal),
-            flow: pack_direction(laid(Vec3::Z, normal)),
-            bones: skin.bones,
-            weights: skin.weights,
-            material: paint.material.0,
-            crest: coat.crest(),
-            cover: coat.cover(),
-            paint: coat.paint(),
-            line: coat.line(),
-            wash: coat.wash(),
-        });
+        self.part.vertices.push(rest_vertex(
+            at,
+            normal,
+            mass_normal,
+            laid(Vec3::Z, normal),
+            skin,
+            paint.material,
+            &coat,
+        ));
         vertex
     }
 

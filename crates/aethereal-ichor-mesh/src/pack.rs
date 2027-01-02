@@ -1,7 +1,8 @@
 //! How a vertex's numbers are packed: directions, weights, and parts of a whole.
 
-use crate::MOST_DROPPED_WEIGHT;
-use aethereal_ichor_sdf::{BoneId, Influences};
+use crate::coat::Coat;
+use crate::{Delta, MOST_DROPPED_WEIGHT, RestVertex};
+use aethereal_ichor_sdf::{BoneId, Influences, MaterialId};
 use aethereal_math::{Vec2, Vec3};
 
 /// The bones a vertex keeps.
@@ -125,6 +126,69 @@ fn signed16(part: f32) -> u16 {
 
 fn unsigned16(bytes: [u8; 2]) -> f32 {
     f32::from(i16::from_le_bytes(bytes)) / f32::from(i16::MAX)
+}
+
+/// Packs a procedural surface sample into a [`RestVertex`].
+#[must_use]
+pub fn rest_vertex(
+    position: Vec3,
+    normal: Vec3,
+    mass_normal: Vec3,
+    flow: Vec3,
+    skin: Skin,
+    material: MaterialId,
+    coat: &Coat,
+) -> RestVertex {
+    RestVertex {
+        position,
+        normal: pack_direction(normal),
+        mass_normal: pack_direction(mass_normal),
+        flow: pack_direction(flow),
+        bones: skin.bones,
+        weights: skin.weights,
+        material: material.0,
+        crest: coat.crest(),
+        cover: coat.cover(),
+        paint: coat.paint(),
+        line: coat.line(),
+        wash: coat.wash(),
+    }
+}
+
+/// Appends little-endian `u32` triangle indices to `out`.
+pub fn write_indices(indices: &[u32], out: &mut Vec<u8>) {
+    out.reserve(indices.len() * 4);
+    for index in indices {
+        out.extend(index.to_le_bytes());
+    }
+}
+
+/// Serializes `vertices` into the tightly packed 56-byte GPU vertex buffer layout.
+#[must_use]
+pub fn pack_vertices(vertices: &[RestVertex]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(vertices.len() * RestVertex::BYTES);
+    for vertex in vertices {
+        vertex.write(&mut bytes);
+    }
+    bytes
+}
+
+/// Serializes `indices` into little-endian 32-bit index buffer bytes.
+#[must_use]
+pub fn pack_indices(indices: &[u32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(indices.len() * 4);
+    write_indices(indices, &mut bytes);
+    bytes
+}
+
+/// Serializes `deltas` into the tightly packed 16-byte GPU morph-delta storage layout.
+#[must_use]
+pub fn pack_deltas(deltas: &[Delta]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(deltas.len() * Delta::BYTES);
+    for delta in deltas {
+        delta.write(&mut bytes);
+    }
+    bytes
 }
 
 #[cfg(test)]

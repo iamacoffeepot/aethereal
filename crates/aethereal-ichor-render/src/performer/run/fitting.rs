@@ -5,7 +5,7 @@ use crate::performer::state::{Cut, Fitting, Part, Sewn, Stitch, Wardrobe};
 use crate::performer::{Lens, Performer, Piece, Role, Sewing, Vantage};
 use crate::pick::CutMaterial;
 use crate::stage::{Fixture, Studio, picked};
-use crate::{Casts, Census, EntityId, Material, Surfaces, Veils, layout};
+use crate::{Casts, Census, EntityId, Likeness, Material, Medium, Surfaces, Veils, layout};
 use aethereal_actor::{Bytes, Fault, Level, Refused, Turn, path};
 use aethereal_ichor_mesh::{BakedForm, Layer, Morphs, RestVertex};
 use aethereal_ichor_rig::Posed;
@@ -17,7 +17,7 @@ use aethereal_render::inspect::SceneEntryMap;
 use aethereal_render::mesh::CreateMesh;
 use aethereal_render::placement::{Bind, Drawn, Join, Place, Resource};
 use aethereal_render::storage::{CreateStorage, CreateZeroedStorage, StorageId, WriteStorage};
-use aethereal_render::uniforms::{CreateUniforms, UniformsId};
+use aethereal_render::uniforms::{CreateUniforms, UniformsId, WriteUniforms};
 use aethereal_render::{Release, Renderer};
 use core::iter;
 
@@ -76,6 +76,52 @@ impl Wardrobe {
             return None;
         };
         Some(id)
+    }
+
+    /// Whether any baked cut lies on the veil layer where glass lenses can live.
+    #[must_use]
+    pub fn has_veils(&self) -> bool {
+        self.cuts.iter().any(|cut| cut.layer == Layer::Veil)
+    }
+
+    /// GPU storage handle holding this wardrobe's material rows.
+    #[must_use]
+    pub fn rows_storage(&self) -> Option<StorageId> {
+        self.storage(Piece::Rows)
+    }
+
+    /// GPU uniforms handle holding this wardrobe's entity block (likeness and lenses).
+    #[must_use]
+    pub fn entity_uniforms(&self) -> Option<UniformsId> {
+        self.uniforms(Piece::Entity)
+    }
+
+    /// Writes updated material rows and/or entity uniforms to the renderer in place.
+    pub fn write_appearance(&mut self, write: AppearanceWrite, turn: &mut Turn<'_, Performer>) -> Result<(), Fault> {
+        if let Some(bytes) = write.rows {
+            if let Some(storage) = self.rows_storage() {
+                turn.to(path::<Renderer>(())).send(&WriteStorage { storage, first: 0, bytes })?;
+            }
+        }
+        if let Some(bytes) = write.entity {
+            if let Some(uniforms) = self.entity_uniforms() {
+                turn.to(path::<Renderer>(())).send(&WriteUniforms { uniforms, first: 0, bytes })?;
+            }
+        }
+        if let Some(materials) = write.materials {
+            self.materials = materials;
+        }
+        if let Some(likeness) = write.likeness {
+            self.likeness = likeness;
+        }
+        if let Some(lenses) = write.lenses {
+            self.lenses = lenses;
+        }
+        if let Some(glass_materials) = write.glass_materials {
+            self.glass_materials = glass_materials;
+        }
+
+        Ok(())
     }
 
     /// Each part with its place.
@@ -249,10 +295,16 @@ impl Fitting {
         if let Part::Prop(prop) = &mut self.part {
             prop.bounds = baked.bounds;
         }
-        let shared = match self.shared(role, &self.lenses(&baked, turn), turn) {
+        let lenses = self.lenses(&baked, turn);
+        let shared = match self.shared(role, &lenses, turn) {
             Ok(shared) => shared,
             Err(refused) => return Ok(Err(refused)),
         };
+        self.wardrobe.rows_capacity = u32::try_from(self.materials.len().max(1)).unwrap_or(u32::MAX);
+        self.wardrobe.lenses = lenses;
+        self.wardrobe.glass_materials = glass_material_ids(&self.materials);
+        self.wardrobe.likeness = self.likeness;
+        self.wardrobe.materials = self.materials.clone();
         let [entity, palette, rows, still] = shared;
         let stored = |bytes| BundleStep::Storage(CreateStorage { bytes });
         let mut steps = vec![
@@ -390,4 +442,24 @@ fn cut_material(vertices: &[u8]) -> CutMaterial {
     } else {
         CutMaterial::Mixed
     }
+}
+
+/// Material indices whose medium is [`Medium::Glass`], in ascending slot order.
+pub fn glass_material_ids(materials: &[Material]) -> Vec<MaterialId> {
+    materials
+        .iter()
+        .enumerate()
+        .filter(|(_, material)| material.medium == Medium::Glass)
+        .filter_map(|(place, _)| u16::try_from(place).ok().map(MaterialId))
+        .collect()
+}
+
+/// Pre-encoded GPU buffer updates and host metadata for an atomic in-place appearance write.
+pub struct AppearanceWrite {
+    pub rows: Option<Bytes>,
+    pub entity: Option<Bytes>,
+    pub materials: Option<Vec<Material>>,
+    pub likeness: Option<Likeness>,
+    pub lenses: Option<Vec<Lens>>,
+    pub glass_materials: Option<Vec<MaterialId>>,
 }

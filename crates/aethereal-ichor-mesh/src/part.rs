@@ -1,3 +1,4 @@
+use crate::pack::{pack_deltas, pack_indices, pack_vertices};
 use crate::{BakeRefused, Delta, Layer, RestVertex, SolidMesh, Span};
 use aethereal_math::{Aabb, Vec3};
 
@@ -53,27 +54,19 @@ impl MeshPart {
     /// Its vertices as a mesh's are laid out.
     #[must_use]
     pub fn vertex_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.vertices.len() * RestVertex::BYTES);
-        for vertex in &self.vertices {
-            vertex.write(&mut bytes);
-        }
-        bytes
+        pack_vertices(&self.vertices)
     }
 
     /// Its indices, little-endian.
     #[must_use]
     pub fn index_bytes(&self) -> Vec<u8> {
-        self.indices.iter().flat_map(|index| index.to_le_bytes()).collect()
+        pack_indices(&self.indices)
     }
 
     /// Its deltas as a storage buffer of them is laid out.
     #[must_use]
     pub fn delta_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.deltas.len() * Delta::BYTES);
-        for delta in &self.deltas {
-            delta.write(&mut bytes);
-        }
-        bytes
+        pack_deltas(&self.deltas)
     }
 
     /// A box that holds every vertex, and every place one expression moves one to.
@@ -84,7 +77,7 @@ impl MeshPart {
             let deltas = &self.deltas[span.first_delta as usize..][..span.vertices as usize];
             vertices.iter().zip(deltas).map(|(vertex, delta)| vertex.position + delta.position)
         });
-        still.chain(moved).fold(Aabb::EMPTY, including)
+        bounds_of(still.chain(moved))
     }
 }
 
@@ -101,6 +94,16 @@ pub fn including(bounds: Aabb, at: Vec3) -> Aabb {
         Vec3::new(least(one.x, other.x), least(one.y, other.y), least(one.z, other.z))
     };
     Aabb { min: pick(bounds.min, at, |new, old| new < old), max: pick(bounds.max, at, |new, old| new > old) }
+}
+
+/// Folds `points` into a host-deterministic [`Aabb`] using [`including`].
+pub fn bounds_of(points: impl IntoIterator<Item = Vec3>) -> Aabb {
+    points.into_iter().fold(Aabb::EMPTY, including)
+}
+
+/// Folds `boxes` into a host-deterministic union [`Aabb`] using [`including`].
+pub fn union_bounds(boxes: impl IntoIterator<Item = Aabb>) -> Aabb {
+    bounds_of(boxes.into_iter().flat_map(|bounds| [bounds.min, bounds.max]))
 }
 
 #[expect(clippy::cast_possible_truncation, reason = "a part is held to 2^30 bytes")]

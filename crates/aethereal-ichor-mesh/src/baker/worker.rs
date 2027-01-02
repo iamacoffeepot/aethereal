@@ -1,7 +1,7 @@
 //! The blocking child that makes one bake, a slab a turn (ADR-0072), its partial mesh its own from one to the next.
 
 use super::Document;
-use crate::part::including;
+use crate::part::union_bounds;
 use crate::{
     BakeRefused, Baked, BakedForm, BakedLevel, BakedPart, Detail, FormBake, GroundBake, MeshPart, Morphs, PartLabel,
     Progress, SculptBake, SculptPart, Span,
@@ -67,7 +67,7 @@ pub enum Making {
     Ground(Box<GroundBake>),
 }
 
-/// Makes one bake for a [`Baker`], and closes.
+/// Makes one bake for a [`Baker`](super::Baker), and closes.
 ///
 /// The mesh so far is in its state and not a resource, as a guest keeps none (ADR-0010). It is not plain data, so a
 /// worker moved onto new code begins its bake again, from the document its next slab carries.
@@ -127,8 +127,7 @@ impl BakeWorker {
             Err(refused) => return Baked::Refused(refused),
         };
         let key = document.key(turn);
-        let corners = made.iter().map(Made::bounds).flat_map(|bounds| [bounds.min, bounds.max]);
-        let bounds = corners.fold(Aabb::EMPTY, including);
+        let bounds = union_bounds(made.iter().map(Made::bounds));
         let bytes = made.iter().map(Made::bytes).sum::<usize>() as u64;
         let parts: Result<Vec<BakedPart>, Refused> = made.into_iter().map(|part| part.put(turn)).collect();
 
@@ -205,31 +204,34 @@ impl Made {
     /// It as blobs. A sculpt's are laid out already.
     fn put(self, turn: &mut BlockingTurn<'_, BakeWorker>) -> Result<BakedPart, Refused> {
         let bounds = self.bounds();
-        match self {
+        let (layer, label, vertices, indices, levels, bone, deltas, spans) = match self {
             Self::Baked(part) => {
                 let level = BakedLevel { error_meters: 0.0, first_index: 0, indices: count(part.indices.len()) };
-                Ok(BakedPart {
-                    layer: part.layer,
-                    label: PartLabel::FormLayer(part.layer),
-                    vertices: turn.put(part.vertex_bytes())?,
-                    indices: turn.put(part.index_bytes())?,
-                    levels: vec![level],
-                    bone: BoneId(0),
-                    bounds,
-                    morphs: moves(part.delta_bytes(), part.spans, turn)?,
-                })
+                (
+                    part.layer,
+                    PartLabel::FormLayer(part.layer),
+                    part.vertex_bytes(),
+                    part.index_bytes(),
+                    vec![level],
+                    BoneId(0),
+                    part.delta_bytes(),
+                    part.spans,
+                )
             }
-            Self::Sculpted(part) => Ok(BakedPart {
-                layer: part.layer,
-                label: part.label,
-                vertices: turn.put(part.vertices)?,
-                indices: turn.put(part.indices)?,
-                levels: part.levels,
-                bone: part.bone,
-                bounds,
-                morphs: moves(part.deltas, part.spans, turn)?,
-            }),
-        }
+            Self::Sculpted(part) => {
+                (part.layer, part.label, part.vertices, part.indices, part.levels, part.bone, part.deltas, part.spans)
+            }
+        };
+        Ok(BakedPart {
+            layer,
+            label,
+            vertices: turn.put(vertices)?,
+            indices: turn.put(indices)?,
+            levels,
+            bone,
+            bounds,
+            morphs: moves(deltas, spans, turn)?,
+        })
     }
 }
 

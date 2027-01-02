@@ -1,6 +1,6 @@
 //! What is played: a character's form and rig, or the ground.
 
-use crate::performer::state::{Acting, Part, StaticProp, Underfoot};
+use crate::performer::state::{Acting, GeometryKey, Part, RigDigest, StaticProp, Underfoot};
 use crate::performer::{Costume, Performer, Role};
 use crate::{CharacterRefused, Likeness, LocalLight, Material};
 use aethereal_actor::{Bytes, Turn};
@@ -30,7 +30,43 @@ pub fn read<T: Plain>(bytes: &[u8]) -> Option<T> {
     from_bytes(bytes, &mut Budget::new(bytes.len().saturating_mul(READ_BYTES_PER_BYTE))).ok()
 }
 
+/// Normalizes `-0.0` so geometry keys treat signed zero consistently.
+fn detail_bits(cell_meters: f32) -> u32 {
+    if cell_meters == 0.0 {
+        0.0_f32.to_bits()
+    } else {
+        cell_meters.to_bits()
+    }
+}
+
 impl Costume {
+    /// Content-addressed fingerprint of the geometry inputs that determine the baked meshes.
+    pub fn geometry_key(&self, turn: &mut Turn<'_, Performer>) -> GeometryKey {
+        match self {
+            Self::Character(character) => GeometryKey::Character {
+                form: turn.hash(&character.form),
+                sculpts: character.sculpts.iter().map(|sculpt| turn.hash(sculpt)).collect(),
+                cell_meters_bits: detail_bits(character.detail.cell_meters),
+                halvings: character.detail.halvings,
+            },
+            Self::Prop(prop) => GeometryKey::Prop {
+                form: turn.hash(&prop.form),
+                sculpts: prop.sculpts.iter().map(|sculpt| turn.hash(sculpt)).collect(),
+                cell_meters_bits: detail_bits(prop.detail.cell_meters),
+                halvings: prop.detail.halvings,
+            },
+            Self::Ground { terrain, .. } => GeometryKey::Ground { terrain: turn.hash(terrain) },
+        }
+    }
+
+    /// Content digest of the rig specification when this costume is a rigged character.
+    pub fn rig_digest(&self, turn: &mut Turn<'_, Performer>) -> RigDigest {
+        match self {
+            Self::Character(character) => RigDigest::Rigged(turn.hash(&character.rig)),
+            Self::Prop(_) | Self::Ground { .. } => RigDigest::Unrigged,
+        }
+    }
+
     /// Everything of it that can be refused before a bake is: its part, its materials' rows, its likeness, and what to bake.
     pub fn read(
         self,
@@ -80,6 +116,15 @@ impl Costume {
 }
 
 impl Part {
+    /// How many material slots this part's document names.
+    pub const fn named_materials(&self) -> u16 {
+        match self {
+            Self::Character(acting) => acting.form.materials,
+            Self::Prop(prop) => prop.form.materials,
+            Self::Ground(terrain) => terrain.materials,
+        }
+    }
+
     pub fn bones(&self) -> usize {
         match self {
             Self::Character(acting) => acting.form.skeleton.bones.len().max(1),
