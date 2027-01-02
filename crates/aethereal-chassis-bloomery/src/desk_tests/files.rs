@@ -31,8 +31,8 @@ use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{QueryView, Reactors, View as _, ViewQueried};
 use aethereal_bloomery_stage::{
     AgentId, AgentLifetime, AgentStatus, BinaryKindBadge, BuiltinViewer, ColonyDeskDirective, PaneId, ProjectId,
-    ResolvedFileViewer, StageBus, StageBusCommand, StageId, StageViewerSnapshot, StageViewerSync, ViewerCandidate,
-    ViewerKind, ViewerMatcher,
+    ResolvedFileViewer, SeedViewerSnapshot, StageBus, StageBusCommand, StageId, ViewerCandidate, ViewerKind,
+    ViewerMatcher, ViewerSnapshot, Viewers,
 };
 use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput};
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
@@ -87,6 +87,8 @@ fn program_with_source_tools(with_guests: bool) -> Result<Harness<Bench>, Unhear
         .root::<StageBus>()
         .root::<crate::runtime::GitBridge>()
         .root::<crate::runtime::Colony>()
+        .root::<aethereal_ui::Screens<()>>()
+        .root::<Viewers<()>>()
         .root::<Toolbox<(SourceTools,), Tools>>()
         .root::<TestHost>()
         .draws::<(TestHost,)>()
@@ -541,7 +543,8 @@ fn a_diff_tab_numbers_its_rows_by_the_file_tints_them_and_pins_the_line_it_shows
     assert_eq!((removed.diff, removed.gutter.as_str()), (DiffLineKind::Removed, " 30"));
     assert_ne!(added.runs[0].colour, removed.runs[0].colour);
 
-    harness.tell(bus, &StageViewerSync { snapshot: resolved_character(DECK) })?;
+    let viewers = harness.root::<Viewers<()>>();
+    harness.tell(viewers, &SeedViewerSnapshot::new(resolved_character(DECK)))?;
     run(&mut harness, 3);
     assert!(!harness.state(desk)?.is_actor_file_viewer_active(), "a viewer shows the file, not the change to it");
 
@@ -566,7 +569,7 @@ fn the_hex_view_shows_the_bytes_of_the_file_and_not_of_the_text_made_of_it() -> 
     harness.settle_blocking();
     run(&mut harness, 6);
 
-    let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     let tree_prefix = DeskNode::files(FilesPaneNode::FilesTreeList).path().format_str();
     for (file, hex, ascii) in [("noise.dat", "00 ff 13 80", "...."), ("notes.txt", "61 0d 0a 62", "a..b")] {
         click_button_containing(&mut harness, desk, tree_prefix.as_str(), file)?;
@@ -576,7 +579,7 @@ fn the_hex_view_shows_the_bytes_of_the_file_and_not_of_the_text_made_of_it() -> 
             panic!("the character is resolved");
         };
         target.selected = ViewerKind::Builtin(BuiltinViewer::Hex);
-        harness.tell(bus, &StageViewerSync { snapshot })?;
+        harness.tell(viewers, &SeedViewerSnapshot::new(snapshot))?;
         run(&mut harness, 3);
 
         let rows = harness.state(desk)?.file_hex_line_items();
@@ -725,7 +728,7 @@ fn scrollable_center_tab_bar_preserves_min_width_with_ten_open_file_tabs() -> Re
 }
 
 /// What the host syncs once it resolves the bundle descriptor at `path` to the character viewer, on Project 1.
-fn resolved_character(path: &str) -> StageViewerSnapshot {
+fn resolved_character(path: &str) -> ViewerSnapshot {
     let selected = ViewerKind::Actor(KindName::new("ichor.viewer.character"));
     let character =
         ViewerCandidate { kind: selected.clone(), label: Str::from_static("Character"), supports_probe_pin: true };
@@ -745,7 +748,7 @@ fn resolved_character(path: &str) -> StageViewerSnapshot {
         fault_notice: None,
     };
 
-    StageViewerSnapshot {
+    ViewerSnapshot {
         revision: 2,
         known_kinds: aethereal_ichor_asset::KNOWN_KIND_NAMES.to_vec(),
         active_target: Some(target),
@@ -803,16 +806,14 @@ layer = "board"
         ],
     )?;
     wait_for_branch_heads(&mut harness, &["project/1"])?;
-    let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     harness.tell(
-        bus,
-        &StageViewerSync {
-            snapshot: StageViewerSnapshot {
-                revision: 1,
-                known_kinds: aethereal_ichor_asset::KNOWN_KIND_NAMES.to_vec(),
-                ..Default::default()
-            },
-        },
+        viewers,
+        &SeedViewerSnapshot::new(ViewerSnapshot {
+            revision: 1,
+            known_kinds: aethereal_ichor_asset::KNOWN_KIND_NAMES.to_vec(),
+            ..Default::default()
+        }),
     )?;
     run(&mut harness, 4);
 
@@ -891,7 +892,7 @@ layer = "board"
         "binary Envelope manifest must render schema-driven pretty JSON in Desk's Text viewer",
     );
 
-    harness.tell(bus, &StageViewerSync { snapshot: resolved_character("assets/wren/ichor.asset.bin") })?;
+    harness.tell(viewers, &SeedViewerSnapshot::new(resolved_character("assets/wren/ichor.asset.bin")))?;
     run(&mut harness, 4);
     assert!(harness.state(desk)?.is_actor_file_viewer_active());
     assert_eq!(harness.state(desk)?.file_viewer_button_label().as_str(), "Character");

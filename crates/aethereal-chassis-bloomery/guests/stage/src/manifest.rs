@@ -8,11 +8,10 @@
 
 use crate::{FileExtension, Stage, StagePlayback, ViewerMatcher, ViewerOrigin, ViewerSpec};
 use aethereal_actor::section as declared;
-use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, Blob, Head, Ref, Symbol};
+use aethereal_bloomery_journal::BYTES_PER_WRITTEN;
 use aethereal_bloomery_program::{WasmError, read_wasm_section};
 use aethereal_data::{
-    Budget, DecodeError, EncodeError, FixedStr, IntoKinds, Kind, KindId, KindKey, KindName, Plain, Str, from_bytes,
-    to_bytes,
+    Budget, DecodeError, EncodeError, IntoKinds, Kind, KindId, KindKey, KindName, Plain, Str, from_bytes, to_bytes,
 };
 use core::error::Error;
 use core::fmt;
@@ -25,19 +24,7 @@ pub const STAGE_SECTION_NAME: &str = "bloomery.stages";
 /// Maximum UTF-8 byte length of a [`Stage::LABEL`].
 pub const MAX_STAGE_LABEL_BYTES: usize = 128;
 
-/// Journal head pointing to the deployed [`StageSet`] (mirroring `reactors/active` for `ReactorSet`).
-pub const ACTIVE_STAGES: Head<StageSet> = Head::new(Symbol::new("stages/active"));
-
-/// Deployed stage `.wasm` bundles at [`ACTIVE_STAGES`] (Bloomery ADR-0003).
-///
-/// Stores only content-addressed `.wasm` [`Ref<Blob>`] entries; stage metadata is parsed directly from each module's
-/// `bloomery.stages` and `aethereal.declared` custom sections so the set can never drift from its binaries.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.stage_set")]
-pub struct StageSet {
-    /// Deployed stage `.wasm` bundles keyed by crate or bundle identifier.
-    pub bundles: BTreeMap<FixedStr<64>, Ref<Blob>>,
-}
+pub use aethereal_bloomery_program::{ACTIVE_STAGES, StageSet};
 
 /// Compile-time description of the typed input that launches a [`Stage`] (Bloomery ADR-0003).
 ///

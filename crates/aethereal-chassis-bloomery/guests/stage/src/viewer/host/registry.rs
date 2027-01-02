@@ -9,10 +9,8 @@
 
 use super::inspect::InspectedTarget;
 use super::prefs::ViewerPrefsStore;
+use crate::{BuiltinViewer, ViewerCandidate, ViewerDefaultScope, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec};
 use aethereal_bloomery_journal::StageId;
-use aethereal_bloomery_stage::{
-    BuiltinViewer, ViewerCandidate, ViewerDefaultScope, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec,
-};
 use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{KindKey, KindName, Plain, Str};
 use std::collections::BTreeSet;
@@ -80,6 +78,7 @@ impl ViewerRegistry {
                 out.push(spec.clone());
             }
         }
+
         out
     }
 
@@ -99,6 +98,7 @@ impl ViewerRegistry {
                 return Some(project_spec);
             }
         }
+
         self.all_specs().find(|spec| spec.origin == ViewerOrigin::Studio && spec.actor_kind == *actor_kind)
     }
 
@@ -113,6 +113,7 @@ impl ViewerRegistry {
                 }
             }
         }
+
         keys
     }
 

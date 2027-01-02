@@ -9,7 +9,10 @@ use crate::model::{
 };
 use crate::viewer::ViewMode;
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Services, Tick, actor};
-use aethereal_bloomery_stage::{OpenReason, OpenTarget, ProbePin, StageBus, StageControl, ViewerTargetKind};
+use aethereal_bloomery_agent::Colony;
+use aethereal_bloomery_journal::{Journal, JournalSettings, Vault, memory::Memory};
+use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
+use aethereal_bloomery_stage::{OpenReason, OpenTarget, ProbePin, StageBus, StageControl, ViewerTargetKind, Viewers};
 use aethereal_data::{
     Bound, Digest, FilePath, Kind, KindHead, KindId, Migrate, Plain, SchemaNodes, Str, text, to_envelope_bytes,
 };
@@ -20,6 +23,7 @@ use aethereal_files::{
 use aethereal_ichor_asset::Materials;
 use aethereal_ichor_render::{Likeness, Material, Medium};
 use aethereal_lattice::palette::{Opacity, Palette, Theme};
+use aethereal_library::Library;
 use aethereal_math::Vec2;
 use aethereal_math::Vec3;
 use aethereal_render::frame::Frame;
@@ -31,7 +35,7 @@ use aethereal_render::{Gpu, Renderer, RendererConfig};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_ui::{
-    PinConfig, PinMode, PinName, SandboxAction, SandboxInput, SandboxInputApplied, ScreenInspected, Viewport,
+    PinConfig, PinMode, PinName, SandboxAction, SandboxInput, SandboxInputApplied, ScreenInspected, Screens, Viewport,
     assert_no_layout_shift, assert_screen_clean,
 };
 use aethereal_window::{InitialWindows, Mode, Opening, Surface as WinSurface, WindowFeed, WindowId, Windows};
@@ -456,6 +460,39 @@ impl KindTestHost {
     }
 }
 
+impl Bootstrap<KindDesk> for Journal {
+    const SECTION: &'static str = "journal";
+    type Settings = JournalSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: JournalSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, KindDesk, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), settings.config())?;
+        Ok(())
+    }
+}
+
+impl Bootstrap<KindDesk> for Reactors {
+    const SECTION: &'static str = "reactors";
+    type Settings = ReactorSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: ReactorSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, KindDesk, Self>,
+    ) -> Result<(), Unbuilt> {
+        let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
+        cx.begin(&(), config)?;
+        Ok(())
+    }
+}
+
 impl Bootstrap<KindDesk> for KindTestHost {
     const SECTION: &'static str = "kind_test_host";
     type Settings = ();
@@ -481,11 +518,18 @@ fn build_harness() -> Result<Harness<KindDesk>, Unheard> {
         .root::<Renderer>()
         .root::<MemoryMount>()
         .root::<Files>()
+        .root::<Library>()
+        .root::<Journal>()
+        .root::<Reactors>()
         .root::<StageBus>()
+        .root::<Colony>()
+        .root::<Screens<()>>()
+        .root::<Viewers<()>>()
         .root::<KindTestHost>();
     let built = program.build().map_err(|err| Unheard::Program(err.to_string()))?;
     let mut harness = Harness::over(built)?;
-    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))));
+    let services = Services::none().with::<dyn Vault>(Arc::new(Memory::default()));
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     pump(&mut harness);
     Ok(harness)

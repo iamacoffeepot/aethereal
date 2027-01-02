@@ -98,8 +98,9 @@ pub use inspect::{
 };
 #[cfg(feature = "mail")]
 pub use mail::{
-    DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, UnwatchView, ViewBundleDescribed,
-    ViewQueried, ViewUpdated, ViewWatched, WatchId, WatchView,
+    AwaitBarrier, AwaitView, BarrierReached, DescribeReactorBundle, DescribeViewBundle, QueryView,
+    ReactorBundleDescribed, UnwatchView, ViewAvailable, ViewBundleDescribed, ViewQueried, ViewUpdated, ViewWatched,
+    WatchId, WatchView,
 };
 pub use manifest::{
     ManifestError, REACTOR_SECTION_NAME, ReactorBundleManifest, ReactorManifest, VIEW_SECTION_NAME, ViewBundleManifest,

@@ -8,8 +8,9 @@
 use crate::depths::Depths;
 use crate::inspect::{InspectReactors, ReactorsSnapshot};
 use crate::mail::{
-    DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, UnwatchView, ViewBundleDescribed,
-    ViewQueried, ViewUpdated, ViewWatched, WatchView,
+    AwaitBarrier, AwaitView, BarrierReached, DescribeReactorBundle, DescribeViewBundle, QueryView,
+    ReactorBundleDescribed, UnwatchView, ViewAvailable, ViewBundleDescribed, ViewQueried, ViewUpdated, ViewWatched,
+    WatchView,
 };
 use crate::{
     Cursors, Emission, ReactorBundleManifest, ReactorManifest, ReactorName, ReactorRef, ReactorSet, ViewBundleManifest,
@@ -136,8 +137,24 @@ pub struct Reactors {
     pub(crate) forwards: BTreeMap<u64, Held<ViewQueried>>,
     pub(crate) watch_forwards: BTreeMap<u64, Held<ViewWatched>>,
     pub(crate) held: VecDeque<HeldRequest>,
+    pub view_waiters: Vec<ViewWaiter>,
+    pub barrier_waiters: Vec<BarrierWaiter>,
     pub(crate) lane: Lane<Commit>,
     pub(crate) next: u64,
+}
+
+/// One [`AwaitView`] held until its named view becomes active or the root stops.
+#[derive(Bound)]
+pub struct ViewWaiter {
+    pub view: ViewName,
+    pub held: Held<ViewAvailable>,
+}
+
+/// One [`AwaitBarrier`] held until the root barrier and every active view reach `through`.
+#[derive(Bound)]
+pub struct BarrierWaiter {
+    pub through: Seq,
+    pub held: Held<BarrierReached>,
 }
 
 /// A query or watch request held until the root has replayed the log it began with.
@@ -394,6 +411,20 @@ impl Reactors {
         Ok(self.handle_inspect_reactors())
     }
 
+    #[request]
+    fn await_view(&mut self, request: AwaitView, turn: &mut Turn<'_, Self>) -> Result<Later<ViewAvailable>, Fault> {
+        self.handle_await_view(request, turn)
+    }
+
+    #[request]
+    fn await_barrier(
+        &mut self,
+        request: AwaitBarrier,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<BarrierReached>, Fault> {
+        self.handle_await_barrier(request, turn)
+    }
+
     #[cfg(feature = "host")]
     #[tell]
     fn advanced(&mut self, advanced: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -512,7 +543,7 @@ mod kind_tests {
         // host has none of.
         // Tripwire: the ids of `Reactors` and `ReactorConfig`, identical with `host` and with `mail` alone, which
         // `cargo xtask check` builds and tests both ways.
-        assert_eq!(u64::from_le_bytes(KindId::of::<Reactors>().plain_bytes()), 0xa3c8_98ee_f98b_7677);
+        assert_eq!(u64::from_le_bytes(KindId::of::<Reactors>().plain_bytes()), 0x9535_5c4c_8701_b2a5);
         assert_eq!(u64::from_le_bytes(KindId::of::<ReactorConfig>().plain_bytes()), 0xb6bf_efad_b2e7_0c11);
     }
 }

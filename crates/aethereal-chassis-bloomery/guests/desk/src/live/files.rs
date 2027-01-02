@@ -429,11 +429,7 @@ impl Desk {
                     self.file_status = Str::from_static("Could not decode file blob");
                     return;
                 };
-                let binary_kind = resolve_binary_kind_badge(
-                    &blob.0,
-                    &self.stage_hub.viewer.stages,
-                    &self.stage_hub.viewer.known_kinds,
-                );
+                let binary_kind = resolve_binary_kind_badge(&blob.0, &self.viewer.stages, &self.viewer.known_kinds);
                 if let Some(blob_ref) = self.find_cached_blob_for_path(file_path.as_str()) {
                     let kind_key = peek_blob_kind_key(&blob.0).map_or(PeekedKindKey::None, PeekedKindKey::Key);
                     let schema_type = if blob.0.len() <= MAX_SCHEMA_PEEK_BLOB_BYTES {

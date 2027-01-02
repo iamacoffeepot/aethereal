@@ -44,10 +44,10 @@
 //! after the library and the driver. `AcpSessions` follows the journal for ACP-backed sessions, launches trusted agent
 //! profiles through `Acp`, and serves each session's scoped tools over `AcpStack` through `Mcp`.
 //!
-//! [`Boot`] stands after `Screens`, the toolbox, and [`ViewerBridge`]: once the board says its defaults are pinned and
+//! [`Boot`] stands after `Screens`, the toolbox, and [`Viewers`]: once the board says its defaults are pinned and
 //! the tools have answered their list, it appends one [`Booted`](aethereal_bloomery_effects::lifecycle::Booted) to the
 //! journal for the launch, so a reactor subscribed to `Event<Booted>` answers each start. It restores what was deployed
-//! once `ViewerBridge` has published the stages of `stages/active`, so what was deployed last is what is live.
+//! once `Viewers` has published the stages of `stages/active`, so what was deployed last is what is live.
 //!
 //! ```text
 //! Screens ─ Ready ─> Boot ─ ListTools ─> Tools ─ Sheets ─> Boot ─ Append { Booted } ─> Journal ─> Reactors
@@ -125,7 +125,7 @@ pub use source::{SourceTools, SourceToolsConfig};
 pub use vfs::{
     BranchMount, HostWriteTool, HostWriteToolConfig, JournalMount, JournalMountConfig, JournalMountSettings,
 };
-pub use viewer::{ViewerBridge, ViewerBridgeConfig, ViewerBridgeSettings};
+pub use viewer::{Viewers, ViewersConfig, ViewersSettings};
 
 use aethereal_acp::protocol::AgentProfileName;
 use aethereal_acp::{AcpSettings, AgentProfile};

@@ -1,7 +1,7 @@
 //! Typed `PatchStage` and `InboxStage` hydration, action, and viewer-to-Desk navigation protocols
 //! (Bloomery ADR-0006, ADR-0007).
 //!
-//! Keeps [`StageGuest`](crate::StageGuest) ABI-stable for existing user stages while giving `ViewerBridge`, `Desk`,
+//! Keeps [`StageGuest`](crate::StageGuest) ABI-stable for existing user stages while giving `Viewers`, `Desk`,
 //! `PatchStage`, and `InboxStage` one typed actor-message seam with zero stringly-typed IDs.
 
 use crate::review::DomainReviewCard;
@@ -158,7 +158,7 @@ pub struct InboxStageActor;
 #[kind(name = "bloomery.colony.subscribe_desk_directives")]
 pub struct SubscribeColonyDirectives;
 
-/// Typed viewer-to-Desk navigation directive emitted by `ViewerBridge` (`PatchStage` / `InboxStage`).
+/// Typed viewer-to-Desk navigation directive emitted by `Viewers` (`PatchStage` / `InboxStage`).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.colony.desk_directive")]
 pub enum ColonyDeskDirective {

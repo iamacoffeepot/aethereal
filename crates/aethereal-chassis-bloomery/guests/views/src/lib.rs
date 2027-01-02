@@ -27,6 +27,7 @@ pub use aethereal_bloomery_git::{
     normalize_remote_branch, parse_remote_url, tracking_head_for, validate_author_identity, validate_remote_config,
     validate_secret_name,
 };
+pub use aethereal_bloomery_program::{ACTIVE_STAGES, StageSet};
 pub use agent::{
     AgentAnswer, AgentColonyEntry, AgentColonySnapshot, AgentConfig, AgentConfigChanged, AgentCreated, AgentDetail,
     AgentGeneration, AgentGenerationOpened, AgentId, AgentLastTurn, AgentModelChoice, AgentPatchClosed,
@@ -61,7 +62,7 @@ pub use release::{
     PROJECT_PREFIX, RELEASE_HEAD, Release, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
 };
 pub use version::{ReleaseVersion, VersionError};
-pub use view::{ActiveAgentsHead, GenesisQuery, GenesisSnapshot, GenesisView};
+pub use view::{ActiveAgentsHead, ActiveStagesHead, GenesisQuery, GenesisSnapshot, GenesisView};
 
 #[cfg(feature = "bundle")]
 aethereal_bloomery_reactor::views!(

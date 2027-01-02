@@ -2,7 +2,7 @@
 //! - Live `ColonySnapshot` projection into `Desk` (Inbox alerts, `HumanActor` / `BuildMedic`, agent `codeBranch`
 //!   and offered tools)
 //! - Retired hardcoded `ReviewStage` / `QueuePane` superseded by deployed `PatchStage` / `InboxStage`
-//! - `Inbox` `Code` (`human.rs`), `Open Stage`, patch open -> `StageViewerAction::OpenPatchStage`, and
+//! - `Inbox` `Code` (`human.rs`), `Open Stage`, patch open -> `ViewerAction::OpenPatchStage`, and
 //!   `ColonyDeskDirective` handling (`FocusAgentChat`, `FocusAgentCode`, `OpenHumanCode`)
 //! - Strict 4-theme (`Sumi`, `Obsidian`, `Kuro`, `Washi`) `Screen::inspect` audits at `1024x700` and `1440x900`
 

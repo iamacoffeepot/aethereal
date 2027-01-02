@@ -12,7 +12,7 @@ use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_llm::MediaRef;
 use aethereal_bloomery_stage::{
     PaneId, ProjectId, ProjectRosterState, StageAgentScope, StageBusCommand, StageControl, StageId, StagePlayback,
-    StageState, StageViewerAction, WorkerPhase,
+    StageState, ViewerAction, WorkerPhase,
 };
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
@@ -297,7 +297,6 @@ impl Desk {
             StageLens::App => format_pair("App"),
             StageLens::StageTab(tab_id) => {
                 let stage_label = self
-                    .stage_hub
                     .viewer
                     .open_stages
                     .iter()
@@ -346,7 +345,7 @@ impl Desk {
     #[must_use]
     pub fn default_lens_for_active_stage(&self) -> StageLens {
         let active_project = self.active_stage_id();
-        if let Some(tab) = self.stage_hub.viewer.open_stages.iter().rev().find(|t| t.project == active_project) {
+        if let Some(tab) = self.viewer.open_stages.iter().rev().find(|t| t.project == active_project) {
             StageLens::StageTab(tab.tab_id)
         } else if self.has_open_app_tab() {
             StageLens::App
@@ -361,7 +360,7 @@ impl Desk {
     #[must_use]
     pub fn fallback_lens_after_close(&self) -> StageLens {
         let active_project = self.active_stage_id();
-        if let Some(tab) = self.stage_hub.viewer.open_stages.iter().rev().find(|t| t.project == active_project) {
+        if let Some(tab) = self.viewer.open_stages.iter().rev().find(|t| t.project == active_project) {
             StageLens::StageTab(tab.tab_id)
         } else if self.has_open_app_tab() {
             StageLens::App
@@ -468,12 +467,12 @@ impl Desk {
             let Some(action_id) = action_id else {
                 return Ok(());
             };
-            return self.send_stage_command(
-                &StageBusCommand::Viewer(StageViewerAction::ControlStageTab {
+            return self.send_viewer_action(
+                &ViewerAction::ControlStageTab {
                     pane: PaneId::PRIMARY,
                     tab_id,
                     control: StageControl::TriggerAction(action_id),
-                }),
+                },
                 turn,
             );
         }
@@ -500,11 +499,8 @@ impl Desk {
         {
             self.notify_viewer_deactivate(turn)?;
         } else if let StageLens::StageTab(tab_id) = next {
-            if self.stage_hub.viewer.active_stage_tab != Some(tab_id) {
-                self.send_stage_command(
-                    &StageBusCommand::Viewer(StageViewerAction::SelectStageTab { pane: PaneId::PRIMARY, tab_id }),
-                    turn,
-                )?;
+            if self.viewer.active_stage_tab != Some(tab_id) {
+                self.send_viewer_action(&ViewerAction::SelectStageTab { pane: PaneId::PRIMARY, tab_id }, turn)?;
             }
         } else if next == StageLens::File {
             self.notify_viewer_open_active_file(turn)?;
@@ -884,6 +880,7 @@ impl Desk {
             self.sync_active_agent_for_stage(prev_stage, target, turn)?;
         }
         self.send_stage_command(&StageBusCommand::SelectStage(target), turn)?;
+        self.send_viewer_action(&ViewerAction::SetActiveStage(target), turn)?;
         self.sync_stage_rect(turn)?;
         self.settle_focus();
         Ok(())
@@ -957,12 +954,12 @@ impl Desk {
         }
         if let StageLens::StageTab(tab_id) = self.active_lens {
             self.set_stage_paused(true, turn)?;
-            self.send_stage_command(
-                &StageBusCommand::Viewer(StageViewerAction::PlaybackStageTab {
+            self.send_viewer_action(
+                &ViewerAction::PlaybackStageTab {
                     pane: PaneId::PRIMARY,
                     tab_id,
                     playback: StagePlayback::StepFrames(count),
-                }),
+                },
                 turn,
             )?;
             if self.recording.active {

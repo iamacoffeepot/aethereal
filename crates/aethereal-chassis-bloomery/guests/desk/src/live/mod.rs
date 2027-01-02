@@ -22,7 +22,8 @@ use aethereal_bloomery_journal::{Journal, Lane, Listen, Ref};
 use aethereal_bloomery_llm::{AgentProfileName, MediaRef, SessionId};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, WatchTicket};
 use aethereal_bloomery_stage::{
-    AgentId, StageBus, StageBusCommand, StageRect, SubscribeColonyDirectives, SubscribeObserver,
+    AgentId, PaneId, StageBus, StageBusCommand, StagePlayback, StageRect, SubscribeColonyDirectives, SubscribeObserver,
+    SubscribeViewers, ViewerAction, ViewerViewport, Viewers,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery, GenesisView};
@@ -309,6 +310,10 @@ impl Desk {
         turn.to(path::<StageBus>(())).send(&StageBusCommand::SetStageRect(initial_stage_rect))?;
         turn.to(path::<StageBus>(())).send(&StageBusCommand::SetPaused(false))?;
         turn.to(path::<StageBus>(())).send(&StageBusCommand::SetThemeDark(theme_dark))?;
+        turn.to(path::<Viewers>(())).send(&SubscribeViewers)?;
+        turn.to(path::<Viewers>(()))
+            .send(&ViewerAction::SetViewport(ViewerViewport::from_option(initial_stage_rect)))?;
+        turn.to(path::<Viewers>(())).send(&ViewerAction::SetThemeDark(theme_dark))?;
         let _ = self.drawer_cache.git_state.watch.watch(GitQuery::All, turn, DeskWatch::Git)?;
         turn.to(path::<GitBridge>(())).send(&SubscribeGitActivity)?;
         self.drawer_cache.git_state.activity_subscribed = true;
@@ -372,27 +377,38 @@ impl Desk {
         Ok(())
     }
 
-    /// Broadcasts the active Sumi Dark / Washi Light theme flag to [`StageBus`] so `VoidBackdrop` switches immediately.
-    pub fn sync_theme_to_stage_bus(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let is_dark = self.theme.is_dark();
-        self.send_stage_command(&StageBusCommand::SetThemeDark(is_dark), turn)
+    /// Sends a [`ViewerAction`] directly to live [`Viewers`], or applies it purely locally in sandbox mode.
+    pub fn send_viewer_action(&mut self, action: &ViewerAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            self.apply_sandbox_viewer_action(action);
+            return Ok(());
+        }
+        turn.to(path::<Viewers>(())).send(action)?;
+        Ok(())
     }
 
-    /// Sets the active stage's pause/input-gate state via [`StageBus`].
+    /// Broadcasts the active Sumi Dark / Washi Light theme flag to [`StageBus`] and [`Viewers`].
+    pub fn sync_theme_to_stage_bus(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let is_dark = self.theme.is_dark();
+        self.send_stage_command(&StageBusCommand::SetThemeDark(is_dark), turn)?;
+        self.send_viewer_action(&ViewerAction::SetThemeDark(is_dark), turn)
+    }
+
+    /// Sets the active stage's pause/input-gate state via [`StageBus`] or [`Viewers`].
     pub fn set_stage_paused(&mut self, paused: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.active_stage_supports_playback() {
             return Ok(());
         }
         if let crate::items::StageLens::StageTab(tab_id) = self.active_lens {
-            if let Some(tab) = self.stage_hub.viewer.open_stages.iter_mut().find(|item| item.tab_id == tab_id) {
+            if let Some(tab) = self.viewer.open_stages.iter_mut().find(|item| item.tab_id == tab_id) {
                 tab.paused = paused;
             }
-            return self.send_stage_command(
-                &StageBusCommand::Viewer(aethereal_bloomery_stage::StageViewerAction::PlaybackStageTab {
-                    pane: aethereal_bloomery_stage::PaneId::PRIMARY,
+            return self.send_viewer_action(
+                &ViewerAction::PlaybackStageTab {
+                    pane: PaneId::PRIMARY,
                     tab_id,
-                    playback: aethereal_bloomery_stage::StagePlayback::SetPaused(paused),
-                }),
+                    playback: StagePlayback::SetPaused(paused),
+                },
                 turn,
             );
         }
@@ -422,7 +438,8 @@ impl Desk {
             return Ok(());
         }
         self.stage_rect_sync = StageRectSync::from_rect(next);
-        self.send_stage_command(&StageBusCommand::SetStageRect(next), turn)
+        self.send_stage_command(&StageBusCommand::SetStageRect(next), turn)?;
+        self.send_viewer_action(&ViewerAction::SetViewport(ViewerViewport::from_option(next)), turn)
     }
 
     pub fn put_encoded<T: Plain>(value: &T, turn: &mut Turn<'_, Self>) -> Option<Bytes> {

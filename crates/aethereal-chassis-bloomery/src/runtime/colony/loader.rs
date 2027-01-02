@@ -1,7 +1,7 @@
 //! Deployed [`AgentSet`] (`ACTIVE_AGENTS` / `agents/active`) manifest validator and safe `Library::PublishBytes`
 //! group publishing state machine (Bloomery ADR-0005 §2.1).
 //!
-//! Mirrors `ViewerBridge`'s `ACTIVE_STAGES` loader: each bundle in `AgentSet` is validated against both
+//! Mirrors `Viewers`'s `ACTIVE_STAGES` loader: each bundle in `AgentSet` is validated against both
 //! `bloomery.agents` and `aethereal.declared` via [`read_agent_manifest`], waited behind `Library::Defaults` so
 //! `Library` is open, and published one module per `PublishBytes` group so a single refused module never blocks
 //! sibling agent bundles.

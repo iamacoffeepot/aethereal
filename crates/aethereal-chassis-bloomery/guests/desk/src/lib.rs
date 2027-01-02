@@ -60,7 +60,7 @@ use desk_state::{
     DeskWindow, DockDrag, FileIndexRoot, FollowedAgentSession, InlineAgentRename, OpenFile, PenPreview,
     PendingDraftBind, ProjectClickTracker, StageRectSync, StepPending,
 };
-pub use environment::DeskStageSnapshot;
+pub use environment::{DeskStageSnapshot, DeskViewerSnapshot};
 pub use git::{GitEditorMode, GitHeadOptionItem, GitRemoteCardItem, GitTargetSelection};
 pub use inbox::{InboxAlertItem, InboxEntry, InboxEntryKind, InboxReturnBar};
 pub use items::{
@@ -103,7 +103,7 @@ use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, Journal, Ref,
 use aethereal_bloomery_reactor::{Reactors, ViewQueried, ViewUpdated, ViewWatched};
 use aethereal_bloomery_stage::{
     ProbePinReply, ProjectId, StageBus, StageBusCommand, StageHubSnapshot, StageId, StageRuntimeFault,
-    StageUpgradeNotice,
+    StageUpgradeNotice, ViewerSnapshot, Viewers,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_daemons::{DaemonEvent, DaemonList, Daemons, DaemonsQuery, RestartResult, StopResult};
@@ -320,6 +320,7 @@ pub struct Desk {
     #[upgrade(required, map = DeskLink::carried)]
     link: DeskLink,
     pub stage_hub: StageHubSnapshot,
+    pub viewer: ViewerSnapshot,
     pub queued_messages: Vec<QueuedMessage>,
     #[upgrade(default = 1)]
     next_queued_message_id: u64,
@@ -829,7 +830,18 @@ impl Desk {
 #[actor(
     parent = Anywhere,
     key = u64,
-    depends(Files, Journal, Reactors, AcpSessions, Tools, StageBus, GitBridge, Colony, Daemons as DaemonsQuery),
+    depends(
+        Files,
+        Journal,
+        Reactors,
+        AcpSessions,
+        Tools,
+        StageBus,
+        GitBridge,
+        Colony,
+        Daemons as DaemonsQuery,
+        Viewers,
+    ),
     with(aethereal_ui::screen)
 )]
 impl Desk {
@@ -915,6 +927,7 @@ impl Desk {
             id: DeskId(text!("{}", config.name)),
             link: DeskLink::default(),
             stage_hub: initial_stage_hub,
+            viewer: ViewerSnapshot::default(),
             queued_messages: Vec::new(),
             next_queued_message_id: 1,
             active_agent: ActiveAgent::None,
@@ -1005,6 +1018,11 @@ impl Desk {
     }
 
     #[answer]
+    fn viewer_snapshot_read(&mut self, (answered, _): (Answered<ViewerSnapshot>, DeskViewerSnapshot)) {
+        self.on_sandbox_viewer_snapshot(answered);
+    }
+
+    #[answer]
     fn viewer_pin_probed(&mut self, (answered, ctx): (Answered<ProbePinReply>, viewer::DeskViewerPinProbe)) {
         self.on_viewer_pin_probed(answered, ctx);
     }
@@ -1037,15 +1055,10 @@ impl Desk {
                 self.drawer_cache.stage_upgrades.clear_porting(project);
             }
         }
-        let prev_active_stage_tab = self.stage_hub.viewer.active_stage_tab;
-        let prev_viewer_revision = self.stage_hub.viewer.revision;
         self.apply_project_roster(&snapshot.project_roster);
         self.stage_hub = snapshot;
-        if self.stage_hub.viewer.revision != prev_viewer_revision {
-            self.refresh_file_tree_cache();
-        }
         self.reconcile_playable_app_tabs(prev_stage, turn)?;
-        self.reconcile_standalone_stage_tabs(prev_active_stage_tab, turn)?;
+        self.reconcile_standalone_stage_tabs(self.viewer.active_stage_tab, turn)?;
         self.ensure_git_subscriptions(turn)?;
         self.ensure_colony_subscription(turn)?;
         self.reconcile_pending_draft_bind(turn)?;
@@ -1072,6 +1085,18 @@ impl Desk {
         if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
             self.query_agent_detail(agent_id, true, turn)?;
         }
+        self.sync_stage_rect(turn)
+    }
+
+    #[tell]
+    fn viewer_snapshot(&mut self, snapshot: ViewerSnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let prev_active_stage_tab = self.viewer.active_stage_tab;
+        let prev_viewer_revision = self.viewer.revision;
+        self.viewer = snapshot;
+        if self.viewer.revision != prev_viewer_revision {
+            self.refresh_file_tree_cache();
+        }
+        self.reconcile_standalone_stage_tabs(prev_active_stage_tab, turn)?;
         self.sync_stage_rect(turn)
     }
 

@@ -20,7 +20,7 @@ use aethereal_bloomery_desk_ui::thread::ChatPatchRef;
 use aethereal_bloomery_stage::{
     AgentControl, AgentId, AgentLifetime, AgentStatus, ColonyDeskDirective, HeadRef, PaneId, ProjectId,
     ProjectRosterState, StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageAgentSummary,
-    StageBusCommand, StageId, StageTabId, StageThoughtLevel, StageViewerAction,
+    StageBusCommand, StageId, StageTabId, StageThoughtLevel, ViewerAction,
 };
 use aethereal_data::{Plain, Str, text};
 use aethereal_render::text::Colour;
@@ -774,7 +774,7 @@ impl Desk {
         self.sync_colony_inbox_entries();
     }
 
-    /// Applies one typed [`ColonyDeskDirective`] sent from `ViewerBridge` (`PatchStage` / `InboxStage`).
+    /// Applies one typed [`ColonyDeskDirective`] sent from `Viewers` (`PatchStage` / `InboxStage`).
     pub fn apply_colony_directive(
         &mut self,
         directive: ColonyDeskDirective,
@@ -1066,14 +1066,10 @@ impl Desk {
                     return Ok(MoveOutcome::RejectedSameProject);
                 }
                 if let Some(tab_id) = tab {
-                    if let Some(entry) = self.stage_hub.viewer.open_stages.iter_mut().find(|item| item.tab_id == tab_id)
-                    {
+                    if let Some(entry) = self.viewer.open_stages.iter_mut().find(|item| item.tab_id == tab_id) {
                         entry.project = target_stage;
                     }
-                    self.send_stage_command(
-                        &StageBusCommand::Viewer(StageViewerAction::MoveStageTab { tab_id, project: target_stage }),
-                        turn,
-                    )?;
+                    self.send_viewer_action(&ViewerAction::MoveStageTab { tab_id, project: target_stage }, turn)?;
                     if self.active_stage_id() == project && self.active_lens == StageLens::StageTab(tab_id) {
                         let next = self.fallback_lens_after_close();
                         self.set_active_lens(next, turn)?;
@@ -1120,7 +1116,7 @@ impl Desk {
     #[must_use]
     pub fn project_has_contents(&self, project: ProjectId) -> bool {
         let stage = StageId::Project(project);
-        let has_open_stage_tab = self.stage_hub.viewer.open_stages.iter().any(|tab| tab.project == stage);
+        let has_open_stage_tab = self.viewer.open_stages.iter().any(|tab| tab.project == stage);
         let has_legacy_stage = self.stage_hub.stages.iter().any(|entry| entry.id == stage && !entry.is_blank);
         let has_live_agent = self.stage_hub.agents.iter().any(|agent| {
             agent.scope == StageAgentScope::Project(project)
@@ -1165,16 +1161,13 @@ impl Desk {
                 self.try_move_colony_node(ColonyNodeId::Agent(root_id), ColonyNodeId::Project(StageId::Void), turn)?;
         }
         let stage_tabs: Vec<StageTabId> =
-            self.stage_hub.viewer.open_stages.iter().filter(|tab| tab.project == stage).map(|tab| tab.tab_id).collect();
+            self.viewer.open_stages.iter().filter(|tab| tab.project == stage).map(|tab| tab.tab_id).collect();
         let moved_any_stage = !stage_tabs.is_empty();
         for tab_id in stage_tabs {
-            if let Some(tab) = self.stage_hub.viewer.open_stages.iter_mut().find(|item| item.tab_id == tab_id) {
+            if let Some(tab) = self.viewer.open_stages.iter_mut().find(|item| item.tab_id == tab_id) {
                 tab.project = StageId::Void;
             }
-            self.send_stage_command(
-                &StageBusCommand::Viewer(StageViewerAction::MoveStageTab { tab_id, project: StageId::Void }),
-                turn,
-            )?;
+            self.send_viewer_action(&ViewerAction::MoveStageTab { tab_id, project: StageId::Void }, turn)?;
         }
         if moved_any_agent || moved_any_stage {
             self.ensure_project_expanded(StageId::Void);
@@ -1198,14 +1191,8 @@ impl Desk {
         let Some(project) = stage.project() else {
             return Ok(false);
         };
-        self.stage_hub.viewer.open_stages.retain(|tab| tab.project != stage);
-        self.send_stage_command(
-            &StageBusCommand::Viewer(StageViewerAction::CloseProjectStageTabs {
-                pane: PaneId::PRIMARY,
-                project: stage,
-            }),
-            turn,
-        )?;
+        self.viewer.open_stages.retain(|tab| tab.project != stage);
+        self.send_viewer_action(&ViewerAction::CloseProjectStageTabs { pane: PaneId::PRIMARY, project: stage }, turn)?;
         self.archive_project_scoped_agents(project, turn)?;
         self.set_project_roster(project, ProjectRosterState::Deleted, turn)?;
         if self.active_stage_id() == stage {
@@ -1226,8 +1213,7 @@ impl Desk {
     #[must_use]
     pub fn disambiguated_stage_tabs_for_project(&self, project: StageId) -> Vec<(StageTabId, Str)> {
         let mut seen_counts: std::collections::BTreeMap<Str, u32> = std::collections::BTreeMap::new();
-        self.stage_hub
-            .viewer
+        self.viewer
             .open_stages
             .iter()
             .filter(|tab| tab.project == project)
@@ -2724,7 +2710,7 @@ impl Desk {
     ) -> Result<(), Fault> {
         let tab_id = StageTabId(raw_tab_id);
         let Some(current_project) =
-            self.stage_hub.viewer.open_stages.iter().find(|tab| tab.tab_id == tab_id).map(|tab| tab.project)
+            self.viewer.open_stages.iter().find(|tab| tab.tab_id == tab_id).map(|tab| tab.project)
         else {
             return Ok(());
         };

@@ -8,8 +8,8 @@ use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_journal::{HeadRef, StageId};
 use aethereal_bloomery_stage::{
     BinaryKindBadge, BuiltinViewer, OpenStageTab, PROBE_PIN_DEADLINE_MILLIS, PaneId, ProbeActiveViewerPin,
-    ProbePinReply, ResolvedFileViewer, StageBus, StageBusCommand, StageInputKind, StageManifest, StageTabId,
-    StageViewerAction, ViewerCandidate, ViewerDefaultScope, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec,
+    ProbePinReply, ResolvedFileViewer, StageInputKind, StageManifest, StageTabId, ViewerAction, ViewerCandidate,
+    ViewerDefaultScope, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec, Viewers,
 };
 use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{KindKey, KindName, Plain, Str, text};
@@ -237,7 +237,7 @@ impl Desk {
     /// as a viewer shows the file and not the change to it.
     #[must_use]
     pub fn active_resolved_file_viewer(&self) -> Option<&ResolvedFileViewer> {
-        let active_target = self.stage_hub.viewer.active_target.as_ref()?;
+        let active_target = self.viewer.active_target.as_ref()?;
         let active_tab = self.active_open_file_tab().filter(|tab| !tab.diff_mode.is_diff())?;
         if active_target.stage == self.active_stage_id() && active_target.path.as_str() == active_tab.path.as_str() {
             Some(active_target)
@@ -280,10 +280,8 @@ impl Desk {
         let candidate = self
             .active_resolved_file_viewer()
             .and_then(|resolved| resolved.candidates.iter().find(|candidate| candidate.kind == selected));
-        candidate.map_or_else(
-            || format_viewer_kind(&selected, &self.stage_hub.viewer.registered),
-            |candidate| candidate.label.clone(),
-        )
+        candidate
+            .map_or_else(|| format_viewer_kind(&selected, &self.viewer.registered), |candidate| candidate.label.clone())
     }
 
     /// Ordered candidate list for the viewer picker menu.
@@ -346,7 +344,7 @@ impl Desk {
         self.active_open_file_tab().map_or_else(Vec::new, |tab| format_hex_dump(&tab.head))
     }
 
-    /// Notifies host `ViewerBridge` that the currently focused open file tab is active in `PaneId::PRIMARY`.
+    /// Notifies host `Viewers` that the currently focused open file tab is active in `PaneId::PRIMARY`.
     pub fn notify_viewer_open_active_file(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(tab) = self.active_open_file_tab().cloned() else {
             return Ok(());
@@ -359,13 +357,10 @@ impl Desk {
         };
         let stage = self.active_stage_id();
         let head = self.head_ref_for_file_branch(tab.branch.as_str(), stage);
-        self.send_stage_command(
-            &StageBusCommand::Viewer(StageViewerAction::OpenFile { pane: PaneId::PRIMARY, stage, head, path }),
-            turn,
-        )
+        self.send_viewer_action(&ViewerAction::OpenFile { pane: PaneId::PRIMARY, stage, head, path }, turn)
     }
 
-    /// Notifies host `ViewerBridge` that one open file tab was closed so unused warm viewer slots unpin cleanly.
+    /// Notifies host `Viewers` that one open file tab was closed so unused warm viewer slots unpin cleanly.
     pub fn notify_viewer_close_file(
         &mut self,
         stage: StageId,
@@ -375,22 +370,16 @@ impl Desk {
         let Ok(path) = TreePath::parse(raw_path) else {
             return Ok(());
         };
-        self.send_stage_command(
-            &StageBusCommand::Viewer(StageViewerAction::CloseFile { pane: PaneId::PRIMARY, stage, path }),
-            turn,
-        )
+        self.send_viewer_action(&ViewerAction::CloseFile { pane: PaneId::PRIMARY, stage, path }, turn)
     }
 
     /// Suspends the active file viewer in `PaneId::PRIMARY` (for example when switching back to the `Stage` tab).
     pub fn notify_viewer_deactivate(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.send_stage_command(
-            &StageBusCommand::Viewer(StageViewerAction::DeactivatePane { pane: PaneId::PRIMARY }),
-            turn,
-        )
+        self.send_viewer_action(&ViewerAction::DeactivatePane { pane: PaneId::PRIMARY }, turn)
     }
 
     /// When an actor file viewer with `supports_probe_pin` is active and `viewport_point` lies inside its viewport
-    /// rectangle, asks `StageBus` -> `ViewerBridge` -> active viewer actor for semantic
+    /// rectangle, asks `Viewers` -> active viewer actor for semantic
     /// [`PinContext`](aethereal_bloomery_stage::PinContext) with a bounded deadline so the already-dropped `:pin_N:`
     /// enriches in-place without stalling the UI.
     pub fn maybe_probe_active_viewer_pin(
@@ -430,7 +419,7 @@ impl Desk {
         let file_path = Str::copy_str(resolved.path.as_str());
         let outer_deadline_millis = u64::from(PROBE_PIN_DEADLINE_MILLIS).saturating_add(50);
         let due = turn.now() + Duration::from_millis(outer_deadline_millis);
-        turn.to(path::<StageBus>(())).within(due).ask(
+        turn.to(path::<Viewers>(())).within(due).ask(
             &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: local_point },
             &DeskViewerPinProbe { pin_id, viewer_kind, path: file_path },
         )?;
@@ -454,19 +443,19 @@ impl Desk {
     /// Whether at least one per-project or Studio default viewer association is configured.
     #[must_use]
     pub fn has_viewer_defaults(&self) -> bool {
-        !self.stage_hub.viewer.defaults.is_empty()
+        !self.viewer.defaults.is_empty()
     }
 
     /// Whether at least one custom actor viewer is registered.
     #[must_use]
     pub fn has_registered_viewers(&self) -> bool {
-        !self.stage_hub.viewer.registered.is_empty()
+        !self.viewer.registered.is_empty()
     }
 
     /// Count badge shown beside `File Viewers` in the Settings nav rail when custom viewers are registered.
     #[must_use]
     pub fn settings_viewer_count_label(&self) -> Str {
-        text!("{}", self.stage_hub.viewer.registered.len())
+        text!("{}", self.viewer.registered.len())
     }
 
     /// Binary kind badge resolved for the active open file tab (from its decoded blob header or cached tree probe).
@@ -481,14 +470,14 @@ impl Desk {
         if let Some(resolved) = self.active_resolved_file_viewer() {
             for matcher in &resolved.detected_matchers {
                 if let ViewerMatcher::Kind(key) = matcher {
-                    for stage in &self.stage_hub.viewer.stages {
+                    for stage in &self.viewer.stages {
                         if let StageInputKind::BlobKind(name) = &stage.input {
                             if KindKey::name(name) == *key {
                                 return BinaryKindBadge::Named(name.clone());
                             }
                         }
                     }
-                    for name in &self.stage_hub.viewer.known_kinds {
+                    for name in &self.viewer.known_kinds {
                         if KindKey::name(name) == *key {
                             return BinaryKindBadge::Named(name.clone());
                         }
@@ -514,11 +503,10 @@ impl Desk {
     /// Projected configured defaults table rows for `Settings -> File Viewers`.
     #[must_use]
     pub fn viewer_default_rows(&self) -> Vec<ViewerDefaultRowItem> {
-        let specs = &self.stage_hub.viewer.registered;
-        let stages = &self.stage_hub.viewer.stages;
-        let known_kinds = &self.stage_hub.viewer.known_kinds;
-        self.stage_hub
-            .viewer
+        let specs = &self.viewer.registered;
+        let stages = &self.viewer.stages;
+        let known_kinds = &self.viewer.known_kinds;
+        self.viewer
             .defaults
             .iter()
             .enumerate()
@@ -534,10 +522,9 @@ impl Desk {
     /// Projected registered actor viewers for `Settings -> File Viewers`.
     #[must_use]
     pub fn registered_viewer_rows(&self) -> Vec<RegisteredViewerRowItem> {
-        let stages = &self.stage_hub.viewer.stages;
-        let known_kinds = &self.stage_hub.viewer.known_kinds;
-        self.stage_hub
-            .viewer
+        let stages = &self.viewer.stages;
+        let known_kinds = &self.viewer.known_kinds;
+        self.viewer
             .registered
             .iter()
             .enumerate()
@@ -592,13 +579,8 @@ impl Desk {
             return Ok(());
         };
         let stage = self.active_stage_id();
-        self.send_stage_command(
-            &StageBusCommand::Viewer(StageViewerAction::SelectViewer {
-                pane: PaneId::PRIMARY,
-                stage,
-                path,
-                viewer: chosen.kind.clone(),
-            }),
+        self.send_viewer_action(
+            &ViewerAction::SelectViewer { pane: PaneId::PRIMARY, stage, path, viewer: chosen.kind.clone() },
             turn,
         )
     }
@@ -612,12 +594,8 @@ impl Desk {
             return Ok(());
         };
         let viewer = self.active_file_viewer_kind();
-        self.send_stage_command(
-            &StageBusCommand::Viewer(StageViewerAction::SetDefault {
-                scope: ViewerDefaultScope::Project(project),
-                matcher,
-                viewer,
-            }),
+        self.send_viewer_action(
+            &ViewerAction::SetDefault { scope: ViewerDefaultScope::Project(project), matcher, viewer },
             turn,
         )
     }
@@ -628,14 +606,7 @@ impl Desk {
             return Ok(());
         };
         let viewer = self.active_file_viewer_kind();
-        self.send_stage_command(
-            &StageBusCommand::Viewer(StageViewerAction::SetDefault {
-                scope: ViewerDefaultScope::Studio,
-                matcher,
-                viewer,
-            }),
-            turn,
-        )
+        self.send_viewer_action(&ViewerAction::SetDefault { scope: ViewerDefaultScope::Studio, matcher, viewer }, turn)
     }
 
     /// Switches the Settings modal to the `File Viewers` tab.
@@ -648,18 +619,15 @@ impl Desk {
         let Ok(idx) = usize::try_from(index) else {
             return Ok(());
         };
-        let Some(entry) = self.stage_hub.viewer.defaults.get(idx).cloned() else {
+        let Some(entry) = self.viewer.defaults.get(idx).cloned() else {
             return Ok(());
         };
-        self.send_stage_command(
-            &StageBusCommand::Viewer(StageViewerAction::ClearDefault { scope: entry.scope, matcher: entry.matcher }),
-            turn,
-        )
+        self.send_viewer_action(&ViewerAction::ClearDefault { scope: entry.scope, matcher: entry.matcher }, turn)
     }
 
     /// Dismisses the active file viewer's fallback notice banner locally.
     pub fn dismiss_file_viewer_fault_notice(&mut self) {
-        if let Some(active) = self.stage_hub.viewer.active_target.as_mut() {
+        if let Some(active) = self.viewer.active_target.as_mut() {
             active.fault_notice = None;
         }
     }
@@ -667,8 +635,7 @@ impl Desk {
     /// Deployed standalone Stages projected into the `Stages` launcher dropdown menu (Bloomery ADR-0003).
     #[must_use]
     pub fn deployed_standalone_stage_items(&self) -> Vec<DeployedStageMenuItem> {
-        self.stage_hub
-            .viewer
+        self.viewer
             .standalone_stages()
             .enumerate()
             .map(|(index, manifest)| DeployedStageMenuItem { id: index as u64, label: manifest.label.clone() })
@@ -679,7 +646,7 @@ impl Desk {
     #[must_use]
     pub fn has_open_stage_tabs(&self) -> bool {
         let active_project = self.active_stage_id();
-        self.stage_hub.viewer.open_stages.iter().any(|tab| tab.project == active_project)
+        self.viewer.open_stages.iter().any(|tab| tab.project == active_project)
     }
 
     /// Open closable standalone Stage tabs owned by the active project, projected into `LensStrip` and disambiguating
@@ -703,7 +670,7 @@ impl Desk {
             return None;
         };
         let active_project = self.active_stage_id();
-        self.stage_hub.viewer.open_stages.iter().find(|tab| tab.tab_id == tab_id && tab.project == active_project)
+        self.viewer.open_stages.iter().find(|tab| tab.tab_id == tab_id && tab.project == active_project)
     }
 
     /// Launches a new independent instance of the standalone Stage at `index` scoped strictly to `project`.
@@ -716,20 +683,16 @@ impl Desk {
         let Ok(idx) = usize::try_from(index) else {
             return Ok(());
         };
-        let Some(manifest) = self.stage_hub.viewer.standalone_stages().nth(idx).cloned() else {
+        let Some(manifest) = self.viewer.standalone_stages().nth(idx).cloned() else {
             return Ok(());
         };
-        self.send_stage_command(
-            &StageBusCommand::Viewer(StageViewerAction::OpenStage {
-                pane: PaneId::PRIMARY,
-                project,
-                actor_kind: manifest.actor_kind,
-            }),
+        self.send_viewer_action(
+            &ViewerAction::OpenStage { pane: PaneId::PRIMARY, project, actor_kind: manifest.actor_kind },
             turn,
         )?;
         if self.is_sandbox() {
-            if let Some(tab_id) = self.stage_hub.viewer.active_stage_tab {
-                if self.stage_hub.viewer.open_stages.iter().any(|t| t.tab_id == tab_id && t.project == project) {
+            if let Some(tab_id) = self.viewer.active_stage_tab {
+                if self.viewer.open_stages.iter().any(|t| t.tab_id == tab_id && t.project == project) {
                     self.set_active_lens(crate::items::StageLens::StageTab(tab_id), turn)?;
                 }
             }
@@ -740,17 +703,13 @@ impl Desk {
     /// Focuses an already-open standalone Stage tab by its `StageTabId.0`.
     pub fn select_stage_tab(&mut self, turn: &mut Turn<'_, Self>, raw_id: u64) -> Result<(), Fault> {
         let tab_id = StageTabId(raw_id);
-        let Some(owner) = self.stage_hub.viewer.open_stages.iter().find(|tab| tab.tab_id == tab_id).map(|t| t.project)
-        else {
+        let Some(owner) = self.viewer.open_stages.iter().find(|tab| tab.tab_id == tab_id).map(|t| t.project) else {
             return Ok(());
         };
         if self.active_stage_id() != owner {
             self.select_stage(owner, turn)?;
         }
-        self.send_stage_command(
-            &StageBusCommand::Viewer(StageViewerAction::SelectStageTab { pane: PaneId::PRIMARY, tab_id }),
-            turn,
-        )?;
+        self.send_viewer_action(&ViewerAction::SelectStageTab { pane: PaneId::PRIMARY, tab_id }, turn)?;
         self.set_active_lens(crate::items::StageLens::StageTab(tab_id), turn)
     }
 
@@ -758,13 +717,9 @@ impl Desk {
     pub fn close_stage_tab(&mut self, turn: &mut Turn<'_, Self>, raw_id: u64) -> Result<(), Fault> {
         let tab_id = StageTabId(raw_id);
         let active_project = self.active_stage_id();
-        self.send_stage_command(
-            &StageBusCommand::Viewer(StageViewerAction::CloseStageTab { pane: PaneId::PRIMARY, tab_id }),
-            turn,
-        )?;
+        self.send_viewer_action(&ViewerAction::CloseStageTab { pane: PaneId::PRIMARY, tab_id }, turn)?;
         if self.active_lens == crate::items::StageLens::StageTab(tab_id) {
             let next = self
-                .stage_hub
                 .viewer
                 .open_stages
                 .iter()
@@ -772,11 +727,8 @@ impl Desk {
                 .find(|tab| tab.tab_id != tab_id && tab.project == active_project)
                 .map_or_else(|| self.fallback_lens_after_close(), |tab| crate::items::StageLens::StageTab(tab.tab_id));
             if let crate::items::StageLens::StageTab(next_id) = next {
-                self.send_stage_command(
-                    &StageBusCommand::Viewer(StageViewerAction::SelectStageTab {
-                        pane: PaneId::PRIMARY,
-                        tab_id: next_id,
-                    }),
+                self.send_viewer_action(
+                    &ViewerAction::SelectStageTab { pane: PaneId::PRIMARY, tab_id: next_id },
                     turn,
                 )?;
             }
@@ -785,21 +737,17 @@ impl Desk {
         Ok(())
     }
 
-    /// Reconciles `Desk::active_lens` when host `ViewerBridge` opens or closes a standalone Stage tab.
+    /// Reconciles `Desk::active_lens` when host `Viewers` opens or closes a standalone Stage tab.
     pub fn reconcile_standalone_stage_tabs(
         &mut self,
         prev_active_stage_tab: Option<StageTabId>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let active_project = self.active_stage_id();
-        let next_active = self.stage_hub.viewer.active_stage_tab;
+        let next_active = self.viewer.active_stage_tab;
         if let Some(tab_id) = next_active {
-            let owned_by_active = self
-                .stage_hub
-                .viewer
-                .open_stages
-                .iter()
-                .any(|tab| tab.tab_id == tab_id && tab.project == active_project);
+            let owned_by_active =
+                self.viewer.open_stages.iter().any(|tab| tab.tab_id == tab_id && tab.project == active_project);
             if owned_by_active
                 && next_active != prev_active_stage_tab
                 && self.active_lens != crate::items::StageLens::StageTab(tab_id)
@@ -809,12 +757,8 @@ impl Desk {
             }
         }
         if let crate::items::StageLens::StageTab(tab_id) = self.active_lens {
-            let still_valid = self
-                .stage_hub
-                .viewer
-                .open_stages
-                .iter()
-                .any(|tab| tab.tab_id == tab_id && tab.project == active_project);
+            let still_valid =
+                self.viewer.open_stages.iter().any(|tab| tab.tab_id == tab_id && tab.project == active_project);
             if !still_valid {
                 let fallback = self.fallback_lens_after_close();
                 self.set_active_lens(fallback, turn)?;

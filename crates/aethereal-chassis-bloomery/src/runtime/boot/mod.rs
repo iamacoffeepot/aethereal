@@ -26,7 +26,7 @@ use super::release::{
     PrepareBundledRefresh, PrepareGenesis, ReleaseVersion, embedded_source_pack,
 };
 use super::source::made_kinds;
-use super::viewer::{AwaitStageSet, StageSetSettled, ViewerBridge};
+use super::viewer::{AwaitStageSet, StageSetSettled, Viewers};
 use crate::splash::{self, BootError, UpdateBootSplash};
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, Fault, Guard, Level, ProtocolRef, Slept, Spawn, Turn, actor, path,
@@ -217,7 +217,7 @@ pub enum BootTimer {
 #[kind(name = "bloomery.boot.unput")]
 struct Unput;
 
-/// Context kept while [`ViewerBridge`] publishes the stages of `stages/active`.
+/// Context kept while [`Viewers`] publishes the stages of `stages/active`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.awaiting_stage_set")]
 pub struct AwaitingStageSet;
@@ -250,7 +250,7 @@ pub enum Stage {
     Appending { started_millis: u64 },
     /// Appending [`DeskPrewarm`] so the default desk ACP session warms in the background.
     Prewarming,
-    /// Waiting for [`ViewerBridge`] to have published the stages of `stages/active`. Both make kinds' heads, and the
+    /// Waiting for [`Viewers`] to have published the stages of `stages/active`. Both make kinds' heads, and the
     /// module a deploy last left live is to be published last.
     AwaitingStageSet,
     /// Re-publishing and re-pinning deployed user stages onto `Library` and `Screens`.
@@ -502,7 +502,7 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
         LibraryEffects,
         StageBus,
         SabiSeed,
-        ViewerBridge<D>
+        Viewers<D>
     ),
     spawns(GenesisPreparer)
 )]
@@ -992,7 +992,7 @@ impl<D: DefaultPins> Boot<D> {
         }
     }
 
-    /// [`ViewerBridge`] has published the stages of `stages/active`, or did not answer: what was deployed is restored.
+    /// [`Viewers`] has published the stages of `stages/active`, or did not answer: what was deployed is restored.
     #[answer]
     fn stage_set_settled(
         &mut self,
@@ -1178,7 +1178,7 @@ impl<D: DefaultPins> Boot<D> {
             turn,
             &UpdateBootSplash::opening_workspace(Str::from_static("Restoring open Studio stages"), 0.9),
         )?;
-        turn.to(path::<ViewerBridge<D>>(())).ask(&AwaitStageSet { through }, &AwaitingStageSet)?;
+        turn.to(path::<Viewers<D>>(())).ask(&AwaitStageSet { through }, &AwaitingStageSet)?;
         self.stage = Stage::AwaitingStageSet;
 
         Ok(())

@@ -26,7 +26,12 @@ aethereal-render = { path = "../../../aethereal-render", default-features = fals
 aethereal-ui = { path = "../../../aethereal-ui" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-bloomery-agent = { path = "../../../aethereal-bloomery-agent", features = ["host"] }
+aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal", features = ["memory"] }
+aethereal-bloomery-reactor = { path = "../../../aethereal-bloomery-reactor", default-features = false, features = ["host"] }
 aethereal-bloomery-stage = { path = "../stage", features = ["host"] }
+aethereal-library = { path = "../../../aethereal-library" }
+aethereal-ui = { path = "../../../aethereal-ui", features = ["board"] }
 aethereal-ichor-asset = { path = "../../../aethereal-ichor-asset", default-features = false }
 aethereal-ichor-render = { path = "../../../aethereal-ichor-render", default-features = false }
 aethereal-ichor-sdf = { path = "../../../aethereal-ichor-sdf" }

@@ -9,23 +9,25 @@ use aethereal_bloomery_agent::{
     AgentId, DataLink, HeadRef, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm,
     PatchReviewCard,
 };
-use aethereal_bloomery_agent::{DEFAULT_AGENT_KIND_NAME, colony_agent_path};
+use aethereal_bloomery_agent::{Colony, DEFAULT_AGENT_KIND_NAME, colony_agent_path};
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
-use aethereal_bloomery_journal::{Batch, Blob, Seq};
+use aethereal_bloomery_journal::{Batch, Blob, Journal, JournalSettings, Seq, Vault, memory::Memory};
 use aethereal_bloomery_patch::{
     ApplyPatch, DismissPatch, InboxAction, InboxStage, LoadInbox, LoadPatch, OpenAgentChat, OpenHumanCode, PatchAction,
     PatchResolution, PatchStage, ResolveInboxEntry, SetStageTheme, SetStageUiScale, SubscribeInboxActions,
     SubscribePatchActions,
 };
+use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
 use aethereal_bloomery_stage::{
     AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
     CostEntrySummary, CostProofTier, CostSummary, CritiqueVerdict, DomainReviewCard, ReviewCritique, ReviewDomain,
-    ReviewMetric, StageBus, StageControl, SteeringCadence, TrajectoryPhase,
+    ReviewMetric, StageBus, StageControl, SteeringCadence, TrajectoryPhase, Viewers,
 };
 #[cfg(feature = "bundled")]
 use aethereal_data::Kind;
 use aethereal_data::{ActorPath, Bound, KindName, Plain, Str};
 use aethereal_files::{Files, FilesConfig};
+use aethereal_library::Library;
 use aethereal_math::Vec2;
 use aethereal_render::Renderer;
 use aethereal_render::frame::Frame;
@@ -35,7 +37,7 @@ use aethereal_render::surface::WindowFormat;
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_ui::{
-    PinConfig, PinMode, PinName, SandboxAction, SandboxInput, SandboxInputApplied, ScreenInspected, Viewport,
+    PinConfig, PinMode, PinName, SandboxAction, SandboxInput, SandboxInputApplied, ScreenInspected, Screens, Viewport,
     assert_no_layout_shift, assert_screen_clean,
 };
 use aethereal_window::harness::open_one;
@@ -196,6 +198,39 @@ impl StageTestHost {
     }
 }
 
+impl Bootstrap<StageDesk> for Journal {
+    const SECTION: &'static str = "journal";
+    type Settings = JournalSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: JournalSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, StageDesk, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), settings.config())?;
+        Ok(())
+    }
+}
+
+impl Bootstrap<StageDesk> for Reactors {
+    const SECTION: &'static str = "reactors";
+    type Settings = ReactorSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: ReactorSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, StageDesk, Self>,
+    ) -> Result<(), Unbuilt> {
+        let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
+        cx.begin(&(), config)?;
+        Ok(())
+    }
+}
+
 impl Bootstrap<StageDesk> for StageTestHost {
     const SECTION: &'static str = "stage_test_host";
     type Settings = ();
@@ -220,11 +255,18 @@ fn build_harness() -> Result<Harness<StageDesk>, Unheard> {
         .root::<Windows>()
         .root::<Renderer>()
         .root::<Files>()
+        .root::<Library>()
+        .root::<Journal>()
+        .root::<Reactors>()
         .root::<StageBus>()
+        .root::<Colony>()
+        .root::<Screens<()>>()
+        .root::<Viewers<()>>()
         .root::<StageTestHost>();
     let built = program.build().map_err(|err| Unheard::Program(err.to_string()))?;
     let mut harness = Harness::over(built)?;
-    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))));
+    let services = Services::none().with::<dyn Vault>(Arc::new(Memory::default()));
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     pump(&mut harness);
     Ok(harness)
