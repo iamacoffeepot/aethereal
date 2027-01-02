@@ -2,7 +2,6 @@
 #![allow(clippy::suboptimal_flops)]
 
 mod scan;
-mod segment;
 
 use super::PACKAGE;
 use naga::front::wgsl;
@@ -62,7 +61,7 @@ fn validate(what: &str, text: &str) {
 #[test]
 fn each_piece_links_alone_into_wgsl_the_renderer_validates() {
     let names: Vec<&str> = PACKAGE.root.submodules.iter().map(|module| module.name).collect();
-    assert_eq!(names.len(), 8, "the package holds its eight modules: {names:?}");
+    assert_eq!(names.len(), 5, "the package holds its five modules: {names:?}");
 
     for name in names {
         validate(&format!("the module {name}"), &piece(name));
@@ -84,28 +83,6 @@ fn a_piece_linked_alone_keeps_its_functions_and_brings_what_it_imports() {
     for function in ["fn noise(", "fn fbm(", "fn _1aethereal_render_hash_hash("] {
         assert!(noise.contains(function), "the linked noise holds {function}:\n{noise}");
     }
-}
-
-// A program samples its own grid by what `bilinear` answers, as the module's documentation shows: the struct crosses
-// the package's edge and indexes the program's buffer.
-#[test]
-fn a_program_reads_its_grid_by_the_cells_and_weights_bilinear_answers() {
-    let linked = program(
-        "
-import aethereal_render::grid::bilinear;
-
-@group(0) @binding(0) var<storage, read> heights: array<f32>;
-
-fn height_at(uv: vec2<f32>) -> f32 {
-    let b = bilinear(uv, vec2(1000, 1000));
-    let near = mix(heights[b.cells.x], heights[b.cells.y], b.weights.x);
-    let far = mix(heights[b.cells.z], heights[b.cells.w], b.weights.x);
-    return mix(near, far, b.weights.y);
-}
-",
-    );
-
-    validate("the program sampling its grid", &linked);
 }
 
 /// The hash's mixing on 32 bits, as the shader's: `h = i·374761393 + j·668265263 + k·1274126177 + seed·1442695041`,
@@ -153,12 +130,6 @@ fn fbm(x: f32, z: f32, k: i32, seed: i32) -> f32 {
     (noise(x, z, k, seed) + 0.5 * noise(2.0 * x + 17.3, 2.0 * z - 9.1, k + 1, seed)) / 1.5
 }
 
-/// The shader's smooth minimum: `min(a, b) - h²k / 4`.
-fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
-    let h = (k - (a - b).abs()).max(0.0) / k;
-    a.min(b) - h * h * k / 4.0
-}
-
 // Tripwire: the hash's mixing matches JavaScript's `Math.imul` mixing bit for bit, and its fraction is the top 24
 // bits. The expected words were computed by the JavaScript generator the shader ports, under node.
 #[test]
@@ -196,20 +167,5 @@ fn the_noise_and_its_two_octave_sum_match_the_javascript() {
         let summed = fbm(x, z, k, seed);
         assert!((at - expected_noise).abs() < 1e-5, "noise at ({x}, {z}) is {at}, the JavaScript's {expected_noise}");
         assert!((summed - expected_sum).abs() < 1e-5, "fbm at ({x}, {z}) is {summed}, the JavaScript's {expected_sum}");
-    }
-}
-
-// Tripwire: the smooth minimum is `min(a, b) − h²k / 4`, as the JavaScript computes it under node.
-#[test]
-fn the_smooth_minimum_matches_the_javascript() {
-    let cases =
-        [((1.0, 1.0, 0.4), 0.9), ((0.3, 0.5, 0.4), 0.275), ((2.0, -1.0, 0.5), -1.0), ((0.9, 1.0, 0.25), 0.8775)];
-
-    for ((a, b, k), expected) in cases {
-        let smoothed = smooth_min(a, b, k);
-        assert!(
-            (smoothed - expected).abs() < 1e-6,
-            "smooth_min({a}, {b}, {k}) is {smoothed}, the JavaScript's {expected}"
-        );
     }
 }

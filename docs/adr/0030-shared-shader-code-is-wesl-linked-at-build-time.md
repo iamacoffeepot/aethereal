@@ -10,9 +10,7 @@ Every draw program, compute program, and effect hands the renderer its whole WGS
 Programs that share functions each carry a copy of them. A program on Aethereal that bakes its scene in compute and then draws it repeats the same generic functions across several modules today, and puts each module together by concatenating strings in Rust. The functions shared so far are generic, not that program's own:
 - an integer hash of `(i, j, k, seed)` to a fraction in [0, 1), mixed as JavaScript's `Math.imul` mixes, so a WGSL port of JavaScript can match it bit for bit: the top 24 bits, exact in `f32`;
 - value noise over that hash, and a sum of two octaves of it;
-- a smooth step and a smooth minimum;
-- colour: Oklab to linear sRGB, linear to sRGB encoding, and a filmic tone curve;
-- bilinear sampling of a grid of floats held in a storage buffer. WebGPU cannot filter 32-bit float textures by default.
+- colour: Oklab to linear sRGB, linear to sRGB encoding, and a filmic tone curve.
 
 Concatenating strings has three costs.
 - **What a module needs is written out by hand,** in the right order, by every program that uses it.
@@ -40,19 +38,16 @@ A linker turns a WESL module and what it imports into one WGSL module. It includ
 |---|---|
 | `hash` | the integer hash of `(i, j, k, seed)` to a fraction, `Math.imul`-compatible, the top 24 bits |
 | `noise` | value noise over the hash, and its two-octave sum |
-| `shape` | the smooth step and the smooth minimum |
 | `colour` | Oklab to linear sRGB, linear to sRGB encoding, and the filmic tone curve |
-| `grid` | the four cells and two weights of a bilinear sample of a grid of floats in a storage buffer, which the program reads and blends |
-| `segment` | a segment of two points, with the meanings of `aethereal-math`'s `Segment` (ADR-0005); WGSL has no enums, so its side is one of three `i32` constants, the sign it names |
 | `scan` | the exclusive and inclusive prefix sums of `u32` across a workgroup and its total, and the same counted from a carry; the workgroup size, 256 |
 | `compact` | where an ordered compaction writes each element a predicate keeps, densely and in order, and where the workgroup's kept elements end |
 
 - **A program imports what it uses,** and the linker includes what that uses in turn: importing `noise` brings `hash`. No program lists what a piece needs, or orders it.
 - **Names cannot collide,** because the linker renames every imported declaration after its path. A piece's names need no prefix, and a program names its own functions as it likes.
 - **The package is offered through cargo, as `wesl` packages a crate's shaders.** `aethereal-render`'s build script packages the modules as the WESL package `aethereal_render`, and the crate exports it as a static, `aethereal_render::shaders::PACKAGE`. A program's build script depends on `aethereal-render` and names that static among its compiler's dependencies, with the feature `shaders` alone when it has no use for the GPU side; `wesl` finds no package a crate carries on its own, and reads no dependencies from a `wesl.toml`. Each piece is declared `public`, as WESL requires of a declaration another package imports.
-- **`grid` does not read the buffer.** A module of a package cannot name a storage buffer the program declares, and passing one by pointer needs WGSL's `unrestricted_pointer_parameters`, which WebGPU does not enable by default. It answers the indices of the four cells around the point and the two weights, and the program reads the four cells and blends them.
+- **`scan` and `compact` read and write no buffer.** A module of a package cannot name a storage buffer the program declares, and passing one by pointer needs WGSL's `unrestricted_pointer_parameters`, which WebGPU does not enable by default. Each invocation hands its value, or whether its element is kept, the sums come back through workgroup memory the module declares, and the program reads and writes its own buffers.
 
-**Each piece is linked and validated as it is built.** A test in `aethereal-render` links each module of the package, alone, into a WGSL module, then parses and validates it with the `naga` the renderer uses. A reserved name, a built-in shadowed, or WGSL that WESL's parser and `naga` read differently fails there, before any program or page runs. The hash also has a test that it matches the JavaScript it ports, on a fixed set of inputs. The segment follows the table of cases `aethereal-math` asserts its own `Segment` against, and a test runs it on a GPU where the machine has one and compares its answers with the CPU's.
+**Each piece is linked and validated as it is built.** A test in `aethereal-render` links each module of the package, alone, into a WGSL module, then parses and validates it with the `naga` the renderer uses. A reserved name, a built-in shadowed, or WGSL that WESL's parser and `naga` read differently fails there, before any program or page runs. The hash also has a test that it matches the JavaScript it ports, on a fixed set of inputs.
 
 **A build script writes what `wesl` makes in an order of its own:** a package's modules by name, and a linked program's declarations by their text. `wesl` keeps both in hash maps, so their order differs each run, and as they are compiled into a crate, that crate and all that depend on it would differ from build to build, and a compiler cache would hold none of them. WGSL gives the order of a module's declarations no meaning.
 
