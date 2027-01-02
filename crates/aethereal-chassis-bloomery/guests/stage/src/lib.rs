@@ -7,10 +7,10 @@
 mod agent;
 mod audio;
 mod branch;
-pub mod colony;
 mod daemons;
 mod diff;
 pub mod manifest;
+pub mod patch;
 mod review;
 mod roster;
 mod sabi;
@@ -39,13 +39,6 @@ pub use audio::{
     sanitize_master_gain,
 };
 pub use branch::{BranchDiff, BranchDiffFile, BranchDiffStatus, DiffBranch};
-pub use colony::{
-    ApplyPatch, ColonyDeskDirective, DismissPatch, InboxAction, InboxActionHearing, InboxStageActor, LoadInbox,
-    LoadPatch, OpenAgentChat, OpenHumanCode, OpenInboxEntry, PatchAction, PatchActionHearing, PatchStageActor,
-    RecordPatchAttentionVerdict, ResolveInboxEntry, StageColonyAction, StageColonyAgent, StageColonySnapshot,
-    StageColonySync, StageColonyTool, StageColonyToolResult, StageDeployedAgent, SubscribeAgentBridge,
-    SubscribeColonyDirectives, SubscribeInboxActions, SubscribePatchActions,
-};
 pub use daemons::{
     StageDaemonAction, StageDaemonControlPhase, StageDaemonNotice, StageDaemonRecord, StageDaemonsAvailability,
     StageDaemonsSnapshot, StageDaemonsSync, SubscribeDaemonsBridge,
@@ -55,6 +48,12 @@ pub use manifest::{
     ACTIVE_STAGES, AnyEnvelope, Extension, ExtensionInput, MAX_STAGE_LABEL_BYTES, STAGE_SECTION_NAME,
     StageBundleManifest, StageInputForm, StageInputKind, StageInputSpec, StageManifest, StageManifestError, StageSet,
     read_stage_manifest,
+};
+pub use patch::{
+    ApplyPatch, ColonyDeskDirective, DismissPatch, InboxAction, InboxActionHearing, InboxStageActor, LoadInbox,
+    LoadPatch, OpenAgentChat, OpenHumanCode, OpenInboxEntry, PatchAction, PatchActionHearing, PatchStageActor,
+    RecordPatchAttentionVerdict, ResolveInboxEntry, SubscribeColonyDirectives, SubscribeInboxActions,
+    SubscribePatchActions,
 };
 pub use review::{
     AttachReviewCard, AudioComparison, AudioComparisonInput, CritiqueVerdict, DomainReviewAttached, DomainReviewCard,
@@ -464,7 +463,6 @@ pub struct StageHubSnapshot {
     /// Each project moved between active, archived, and deleted, as it stands now.
     pub project_roster: Vec<ProjectRosterChanged>,
     pub viewer: StageViewerSnapshot,
-    pub colony: StageColonySnapshot,
 }
 
 impl Default for StageHubSnapshot {
@@ -483,7 +481,6 @@ impl Default for StageHubSnapshot {
             audio: AudioSettingsSnapshot::default(),
             project_roster: Vec::new(),
             viewer: StageViewerSnapshot::default(),
-            colony: StageColonySnapshot::default(),
         }
     }
 }
@@ -611,8 +608,6 @@ pub enum StageBusCommand {
     DismissStageUpgrade(ProjectId),
     /// Moves a project between active, archived, and deleted, journaled so it stays there across launches.
     SetProjectRoster(ProjectRosterChanged),
-    /// Typed colony runtime command forwarded to host `AgentBridge`.
-    Colony(StageColonyAction),
     /// Typed navigation or direct tool feedback directive forwarded to `Desk` observers.
     ColonyDirective(ColonyDeskDirective),
     /// Host/test-only state upsert for synthetic stage snapshots (not part of [`StageGuest`]).
@@ -735,7 +730,7 @@ pub enum VerifiedPatchPin {
     },
 }
 
-/// Host-internal registration handing a receiver-verified [`Patch`] execution record from `AgentBridge` to
+/// Host-internal registration handing a receiver-verified [`Patch`] execution record from `ColonyRuntime` to
 /// `QueueBridge` so `PatchStage` actions (`Apply to main`, `Live Preview`, `Dismiss`, `LoadPatchFileDiff`,
 /// `RecordAttentionVerdict`) operate without legacy sender-side `enqueue_patch`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -846,7 +841,6 @@ type BackdropHearing = (BackdropControl,);
 pub struct StageGuest;
 
 type ObserverHearing = (StageHubSnapshot, StageRuntimeFault, StageUpgradeNotice);
-type AgentBridgeHearing = (StageColonyAction,);
 type ColonyDirectiveHearing = (ColonyDeskDirective,);
 type FrameBridgeHearing = (StageFrameUpdate,);
 type QueueBridgeHearing = (StageQueueAction,);
@@ -991,7 +985,6 @@ pub struct StageBus {
     audio_bridges: Subscribers<AudioBridgeHearing>,
     roster_listeners: Subscribers<RosterHearing>,
     viewer_bridges: Subscribers<ViewerBridgeHearing>,
-    agent_bridges: Subscribers<AgentBridgeHearing>,
     colony_directive_listeners: Subscribers<ColonyDirectiveHearing>,
     attached_viewers: Vec<AttachedViewer>,
     stage_tools: tools::StageToolsRegistry,
@@ -1008,7 +1001,6 @@ pub struct StageBus {
     daemons: StageDaemonsSnapshot,
     audio: AudioSettingsSnapshot,
     viewer: StageViewerSnapshot,
-    colony: StageColonySnapshot,
     title_overrides: Vec<(ProjectId, Str)>,
     next_blank_stage: ProjectId,
     theme_dark: bool,
@@ -1062,7 +1054,6 @@ impl StageBus {
                 .map(|(&project, &state)| ProjectRosterChanged { project, state })
                 .collect(),
             viewer: self.viewer.clone(),
-            colony: self.colony.clone(),
         }
     }
 
@@ -1448,36 +1439,22 @@ impl StageBus {
                 (queued.attention.has_findings() || queued.attention.has_overrides()).then(|| queued.attention.clone());
             return Some(LoadPatch { patch, diff_text, cost, attention, review_cards: queued.review_cards.clone() });
         }
-        self.colony.patches.iter().find(|item| item.patch.patch_id.raw() == patch_id).cloned()
+        None
     }
 
     pub fn build_load_inbox(&self) -> LoadInbox {
-        let mut inbox = self.colony.inbox.clone();
-        let mut next_entry_id = inbox.entries.iter().map(|entry| entry.id.raw()).max().unwrap_or(0);
+        let mut inbox = HumanInbox::default();
+        let mut next_entry_id: u64 = 0;
         for queued in &self.patches {
-            let already_present = inbox.entries.iter().any(|entry| {
-                entry.kind == InboxEntryKind::Patch
-                    && entry.attachments.iter().any(|link| {
-                        link.kind_key == <Patch as Kind>::KEY && link.blob == Self::queued_patch_diff_blob(queued)
-                    })
-            });
-            if already_present {
-                continue;
-            }
             next_entry_id = next_entry_id.saturating_add(1);
             let sender_agent = match &queued.branch {
                 HeadRef::DeskAgent(agent) => *agent,
                 _ => AgentId::new(1),
             };
-            let sender = self.colony.agents.iter().find(|entry| entry.agent_id == sender_agent).map_or_else(
-                || {
-                    colony_agent_path(
-                        &ActorPath::new("bloomery.agent_bridge.actor"),
-                        aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
-                        u64::from(sender_agent.raw()),
-                    )
-                },
-                |entry| entry.path.clone(),
+            let sender = colony_agent_path(
+                &ActorPath::new("bloomery.colony.runtime"),
+                aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
+                u64::from(sender_agent.raw()),
             );
             let body = if queued.summary.is_empty() {
                 queued.files_touched.clone()
@@ -1515,11 +1492,6 @@ impl StageBus {
                 turn.to(&self.viewer_bridges)
                     .send(&StageViewerEvent::HydratePatch { patch_id: queued.id, payload: Box::new(payload) })?;
             }
-        }
-        for payload in &self.colony.patches {
-            let patch_id = payload.patch.patch_id.raw();
-            turn.to(&self.viewer_bridges)
-                .send(&StageViewerEvent::HydratePatch { patch_id, payload: Box::new(payload.clone()) })?;
         }
         Ok(())
     }
@@ -1563,7 +1535,6 @@ impl StageBus {
             audio_bridges: Subscribers::new(),
             roster_listeners: Subscribers::new(),
             viewer_bridges: Subscribers::new(),
-            agent_bridges: Subscribers::new(),
             colony_directive_listeners: Subscribers::new(),
             attached_viewers: Vec::new(),
             stage_tools: tools::StageToolsRegistry::new(),
@@ -1580,7 +1551,6 @@ impl StageBus {
             daemons: StageDaemonsSnapshot::default(),
             audio: AudioSettingsSnapshot::default(),
             viewer: StageViewerSnapshot::default(),
-            colony: StageColonySnapshot::default(),
             title_overrides: Vec::new(),
             next_blank_stage: ProjectId::new(1),
             theme_dark: true,
@@ -1740,7 +1710,6 @@ impl StageBus {
         self.storage = snapshot.storage;
         self.daemons = snapshot.daemons;
         self.viewer = snapshot.viewer;
-        self.colony = snapshot.colony;
         self.project_roster.clear();
         for changed in snapshot.project_roster {
             self.project_roster.insert(changed.project, changed.state);
@@ -1873,17 +1842,6 @@ impl StageBus {
     }
 
     #[tell]
-    fn subscribe_agent_bridge(
-        &mut self,
-        _: SubscribeAgentBridge,
-        turn: &mut Turn<'_, Self, Speaks<AgentBridgeHearing>>,
-    ) -> Result<(), Fault> {
-        let who = *turn.from();
-        let _ = self.agent_bridges.subscribe(turn, who);
-        Ok(())
-    }
-
-    #[tell]
     fn subscribe_colony_directives(
         &mut self,
         _: SubscribeColonyDirectives,
@@ -1892,13 +1850,6 @@ impl StageBus {
         let who = *turn.from();
         let _ = self.colony_directive_listeners.subscribe(turn, who);
         Ok(())
-    }
-
-    #[tell]
-    fn sync_colony(&mut self, sync: StageColonySync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.colony = sync.snapshot;
-        self.push_hydration_updates(turn)?;
-        self.broadcast_snapshot(turn)
     }
 
     #[tell]
@@ -2170,7 +2121,7 @@ impl StageBus {
         Ok(())
     }
 
-    /// Host-internal registration forwarding a receiver-verified patch from `AgentBridge` to `QueueBridge`.
+    /// Host-internal registration forwarding a receiver-verified patch from `ColonyRuntime` to `QueueBridge`.
     #[tell]
     fn register_verified_patch(
         &mut self,
@@ -2267,11 +2218,6 @@ impl StageBus {
                         _ => {}
                     }
                     turn.to(&self.viewer_bridges).send(&StageViewerEvent::Action(action))?;
-                }
-            }
-            StageBusCommand::Colony(action) => {
-                if !self.agent_bridges.references().is_empty() {
-                    turn.to(&self.agent_bridges).send(&action)?;
                 }
             }
             StageBusCommand::ColonyDirective(directive) => {
@@ -2451,7 +2397,6 @@ impl StageBus {
         self.daemons_bridges.ended(&ended);
         self.audio_bridges.ended(&ended);
         self.roster_listeners.ended(&ended);
-        self.agent_bridges.ended(&ended);
         self.colony_directive_listeners.ended(&ended);
         self.viewer_bridges.ended(&ended);
         if self.viewer_bridges.references().is_empty() && !self.pending_viewer_probes.is_empty() {

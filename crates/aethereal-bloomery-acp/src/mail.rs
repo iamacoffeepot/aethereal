@@ -403,9 +403,20 @@ pub struct ColonySessionScope {
     pub scope: SessionScope,
 }
 
-/// Protocol spoken by the host colony runtime (`AgentBridge`) to receive per-session
-/// [`ToolScope`](aethereal_tools::ToolScope) updates from colony-bound ACP sessions.
-#[protocol(ColonySessionScope)]
+/// Per-turn token usage telemetry forwarded from [`AcpSessions`](crate::AcpSessions) to [`ColonyDispatcher`]
+/// so the host colony runtime delivers accurate `context_tokens` on `TurnDone` without scanning the journal.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.colony_turn_telemetry")]
+pub struct ColonyTurnTelemetry {
+    /// Bloomery session that completed a prompt turn.
+    pub session: SessionId,
+    /// Total context tokens reported by the agent for that turn.
+    pub context_tokens: u64,
+}
+
+/// Protocol spoken by the host colony runtime (`ColonyRuntime`) to receive per-session
+/// [`ToolScope`](aethereal_tools::ToolScope) and token telemetry updates from colony-bound ACP sessions.
+#[protocol(ColonySessionScope, ColonyTurnTelemetry)]
 pub struct ColonyDispatcher;
 
 /// Live [`ColonyDispatcher`] actor endpoint receiving colony session scope notifications.
@@ -437,7 +448,7 @@ pub enum ColonySupervisor {
     /// No colony bridge supervisor path is bound yet.
     #[default]
     Unset,
-    /// Logical [`ActorPath`] of the supervising `AgentBridge`.
+    /// Logical [`ActorPath`] of the supervising colony runtime.
     Root(ActorPath),
 }
 
@@ -538,7 +549,7 @@ pub struct ColonyAgentEntry {
 pub struct ColonySnapshot {
     /// Monotonically increasing colony snapshot revision.
     pub revision: u64,
-    /// Supervising `AgentBridge` [`ActorPath`] used to format and parse colony-relative paths.
+    /// Supervising colony runtime [`ActorPath`] used to format and parse colony-relative paths.
     pub supervisor: ColonySupervisor,
     /// All known colony agents in deterministic path order.
     pub agents: Vec<ColonyAgentEntry>,

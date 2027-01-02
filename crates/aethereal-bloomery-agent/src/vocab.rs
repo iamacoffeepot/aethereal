@@ -1,7 +1,7 @@
 //! `#![no_std]` colony manifest, [`AgentSet`], [`CodeSource`], and colony-relative [`ActorPath`] vocabulary shared
 //! across both actor guests/hosts and `no_std` reactor/view bundles (Bloomery ADR-0005 §2.1–2.2).
 
-use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, Blob, Head, HeadRef, Ref, Symbol};
+use aethereal_bloomery_journal::{AgentId, BYTES_PER_WRITTEN, Blob, Head, HeadRef, Ref, Symbol};
 use aethereal_bloomery_program::{WasmError, read_wasm_section};
 use aethereal_data::{
     ActorPath, Budget, DecodeError, FixedStr, KeyName, KindKey, KindName, Migrate, PathSegment, Plain, Str, from_bytes,
@@ -436,4 +436,27 @@ pub fn parse_relative_path(supervisor: &ActorPath, relative: &str) -> Result<Act
     }
 
     Ok(current)
+}
+
+/// Journal event recording the latest opaque ADR-0063 [`Envelope`](aethereal_data::Envelope) checkpoint of a live
+/// `#[agent]` actor's durable state so the colony runtime restores it across full Bloomery restarts
+/// (Bloomery ADR-0005).
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "bloomery.agent.state_saved")]
+pub struct AgentStateSaved {
+    /// Canonical logical colony [`ActorPath`] of the agent actor that saved this checkpoint.
+    pub actor: ActorPath,
+    /// Self-describing ADR-0063 envelope bytes encoding the actor's durable state.
+    pub state_envelope: Vec<u8>,
+}
+
+/// Journal event recording that the colony paused an agent or lifted its pause, by which the colony holds the same
+/// agents paused after a full Bloomery restart (Bloomery ADR-0005 §2.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "bloomery.agent.pause_changed")]
+pub struct AgentPauseChanged {
+    /// The agent paused or released.
+    pub agent_id: AgentId,
+    /// Whether the colony holds it paused from here on.
+    pub paused: bool,
 }

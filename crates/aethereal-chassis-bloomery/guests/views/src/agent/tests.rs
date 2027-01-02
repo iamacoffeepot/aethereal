@@ -256,3 +256,67 @@ fn a_prompt_recorded_after_its_agent_was_stopped_leaves_it_stopped() {
     let phase = view.detail(AgentId(1), 0).map(|detail| detail.summary.phase);
     assert_eq!(phase, Some(AgentPhase::Stopped));
 }
+
+#[test]
+fn colony_query_tracks_pauses_saved_states_and_turn_markers() {
+    // Catches AgentView dropping AgentPauseChanged, AgentStateSaved, archive-clears-pause, or turn sequence markers
+    // needed by ColonyRuntime without a direct Journal::Listen shadow scan.
+    use aethereal_bloomery_agent::{AgentPauseChanged, AgentStateSaved};
+    use aethereal_data::ActorPath;
+
+    let mut view = AgentView::default();
+    let agent_id = AgentId::new(7);
+    let session = agent_wire_session_id(agent_id.session(1)).expect("session");
+    let actor = ActorPath::new("bloomery.colony/bloomery.agents.default_agent:7");
+
+    let created = AgentCreated {
+        agent_id,
+        session: session.clone(),
+        generation: 1,
+        branch: HeadRef::DeskAgent(agent_id),
+        role: AgentRole::Agent,
+        scope: AgentScope::General,
+        title: Str::from_static("Worker"),
+        config: default_config(),
+        initial_prompt: Some(Str::from_static("Start")),
+        initial_media: Vec::new(),
+        system_prompt: Str::empty(),
+    };
+    assert!(view.fold_entry(&make_entry(1, &created)));
+    assert!(view.fold_entry(&make_entry(2, &AgentPauseChanged { agent_id, paused: true })));
+    assert!(
+        view.fold_entry(&make_entry(3, &AgentStateSaved { actor: actor.clone(), state_envelope: vec![1, 2, 3, 4] }))
+    );
+    assert!(view.fold_entry(&make_entry(
+        4,
+        &TurnCompleted {
+            session: session.clone(),
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: Str::from_static("Done"),
+            slots: BTreeMap::new(),
+        },
+    )));
+
+    let snap = view.colony_snapshot();
+    assert_eq!(snap.paused, vec![agent_id]);
+    assert_eq!(snap.saved_states.len(), 1);
+    assert_eq!(snap.saved_states[0].actor, actor);
+    assert_eq!(snap.saved_states[0].state_envelope, vec![1, 2, 3, 4]);
+    let rec = snap.agents.iter().find(|entry| entry.summary.agent_id == agent_id).expect("agent entry");
+    assert!(rec.paused);
+    assert_eq!(rec.last_prompt_seq, Seq::new(1));
+    assert_eq!(rec.last_settle_seq, Seq::new(4));
+    assert_eq!(
+        rec.last_turn,
+        AgentLastTurn::Completed {
+            seq: Seq::new(4),
+            session,
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: Str::from_static("Done"),
+        }
+    );
+
+    assert!(view.fold_entry(&make_entry(5, &AgentRosterChanged { agent_id, state: AgentRosterState::Archived })));
+    let after = view.colony_snapshot();
+    assert!(after.paused.is_empty(), "archiving an agent clears its persisted pause");
+}

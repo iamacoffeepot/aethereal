@@ -506,7 +506,8 @@ fn boot_bench(
         .root::<Mcp>()
         .root::<AcpSessions>()
         .root::<StageBus>()
-        .root::<crate::runtime::GitBridge>();
+        .root::<crate::runtime::GitBridge>()
+        .root::<crate::runtime::Colony>();
     let built = if with_queue_bridge {
         builder
             .root::<Toolbox<(QueueBridge,), Tools>>()

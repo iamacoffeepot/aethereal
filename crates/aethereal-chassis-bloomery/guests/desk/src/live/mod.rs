@@ -16,6 +16,7 @@ use crate::desk_state::StageRectSync;
 use crate::{Desk, Moment};
 use aethereal_actor::{Beginning, Bytes, Fault, Portability, Portable, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, QueryProfileModels};
+use aethereal_bloomery_agent::{Colony, SubscribeColony};
 use aethereal_bloomery_git::{GitBridge, GitQuery, SubscribeGitActivity};
 use aethereal_bloomery_journal::{Journal, Lane, Listen, Ref};
 use aethereal_bloomery_llm::{AgentProfileName, MediaRef, SessionId};
@@ -319,6 +320,8 @@ impl Desk {
         let _ = self.drawer_cache.git_state.watch.watch(GitQuery::All, turn, DeskWatch::Git)?;
         turn.to(path::<GitBridge>(())).send(&SubscribeGitActivity)?;
         self.drawer_cache.git_state.activity_subscribed = true;
+        turn.to(path::<Colony>(())).send(&SubscribeColony)?;
+        self.drawer_cache.colony.subscription = crate::colony::ColonySubscription::Subscribed;
         if let Ok(query_bytes) = to_bytes(&GenesisQuery::ForDesk(self.id.clone())) {
             if let Ok(query) = turn.put(query_bytes) {
                 turn.to(path::<Reactors>(()))

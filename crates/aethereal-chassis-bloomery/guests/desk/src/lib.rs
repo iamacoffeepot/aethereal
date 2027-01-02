@@ -90,6 +90,7 @@ use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, JobId, Portability, Sleep, Slept, Tick, Turn, Upgrades, actor, path,
 };
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, ProfileModels};
+use aethereal_bloomery_agent::{Colony, ColonySnapshot, ColonyToolResult};
 use aethereal_bloomery_git::{GitActivitySnapshot, GitBridge};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, Journal, Ref, Staged};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried, ViewUpdated, ViewWatched};
@@ -828,7 +829,7 @@ impl Desk {
 #[actor(
     parent = Anywhere,
     key = u64,
-    depends(Journal, Reactors, AcpSessions, Tools, StageBus, GitBridge),
+    depends(Journal, Reactors, AcpSessions, Tools, StageBus, GitBridge, Colony),
     with(aethereal_ui::screen)
 )]
 impl Desk {
@@ -1059,6 +1060,7 @@ impl Desk {
         self.reconcile_playable_app_tabs(prev_stage, turn)?;
         self.reconcile_standalone_stage_tabs(prev_active_stage_tab, turn)?;
         self.ensure_git_subscriptions(turn)?;
+        self.ensure_colony_subscription(turn)?;
         self.reconcile_pending_draft_bind(turn)?;
         self.reconcile_pending_created_agent(turn)?;
         let live_boot_sync = !self.is_sandbox()
@@ -1079,7 +1081,6 @@ impl Desk {
             self.sync_active_agent_for_stage(prev_stage, next_stage, turn)?;
         }
         self.sync_active_agent_running_state(prev_active_phase, turn)?;
-        self.sync_colony_snapshot();
         self.reconcile_storage_refresh(prev_storage_loaded);
 
         if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
@@ -1206,6 +1207,18 @@ impl Desk {
     #[tell]
     fn git_activity(&mut self, snapshot: GitActivitySnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.on_git_activity(snapshot, turn)
+    }
+
+    #[tell]
+    fn colony_snapshot(&mut self, snapshot: ColonySnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_colony_snapshot(snapshot, turn)
+    }
+
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+    fn colony_tool_result(&mut self, result: ColonyToolResult, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_colony_tool_result(result, turn);
+        Ok(())
     }
 
     #[answer]

@@ -44,10 +44,10 @@ mod tracker;
 pub use host::{AcpSession, AcpStack, WorkerConfig, defaults};
 pub use mail::{
     AgentToolsWorker, BindSessionColony, BindSessionRemote, BindSessionStage, ColonyAgentEntry, ColonyAgentId,
-    ColonyDispatcher, ColonySessionScope, ColonySnapshot, ColonySupervisor, ColonyWorker, HibernateSession,
-    ParentActorPath, ProfileModels, QueryProfileModels, RemoteEndpointTarget, SessionColony, SessionConfig, SessionKey,
-    SessionStage, SetSessionConfig, SetThoughtLevel, StageToolSnapshot, StageToolsWorker, ThoughtLevel,
-    UpdateColonySnapshot, UpdateStageTools,
+    ColonyDispatcher, ColonySessionScope, ColonySnapshot, ColonySupervisor, ColonyTurnTelemetry, ColonyWorker,
+    HibernateSession, ParentActorPath, ProfileModels, QueryProfileModels, RemoteEndpointTarget, SessionColony,
+    SessionConfig, SessionKey, SessionStage, SetSessionConfig, SetThoughtLevel, StageToolSnapshot, StageToolsWorker,
+    ThoughtLevel, UpdateColonySnapshot, UpdateStageTools,
 };
 pub use permission::{PermissionPolicy, Refusal, SERVER_NAME, Verdict};
 pub use root::AcpSessions;

@@ -103,7 +103,8 @@ const GUEST_NAMED_PACKAGES: [&str; 11] = [
 
 /// Capability crates whose guest-addressable actor marker lives behind `mail` so view/reactor bundles can still depend
 /// on their bare vocabulary without the actor runtime (ADR-0006, ADR-0065, ADR-0068).
-const MAIL_FEATURE_PACKAGES: [&str; 2] = ["aethereal-bloomery-reactor", "aethereal-bloomery-git"];
+const MAIL_FEATURE_PACKAGES: [&str; 3] =
+    ["aethereal-bloomery-reactor", "aethereal-bloomery-git", "aethereal-bloomery-agent"];
 
 /// The lint of [`GUEST_NAMED_PACKAGES`] built without `host` as a wasm guest builds them.
 const GUEST_NAMED_LINT: &[&str] = &[
@@ -284,6 +285,8 @@ impl Job {
                         "aethereal-bloomery-reactor",
                         "-p",
                         "aethereal-bloomery-git",
+                        "-p",
+                        "aethereal-bloomery-agent",
                         "--no-default-features",
                         "--features",
                         "mail",

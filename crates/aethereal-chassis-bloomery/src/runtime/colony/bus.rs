@@ -1,5 +1,5 @@
-//! Host colony runtime actor (`AgentBridge`) bridging `AgentBus`, `Journal` (`ACTIVE_AGENTS` + branch heads + Sabi
-//! builds), `Library`, `AcpSessions`, and `StageBus` (Bloomery ADR-0005, ADR-0006).
+//! Host colony runtime actor (`ColonyRuntime`) bridging `AgentBus`, [`Colony`], Views (`GenesisView`, `BranchView`,
+//! `BuildView`, `AgentView`), `Library`, `AcpSessions`, and `StageBus` patch verification (Bloomery ADR-0005, ADR-0006).
 
 #[path = "hotswap.rs"]
 mod hotswap;
@@ -22,49 +22,48 @@ use super::roster::{
 };
 use crate::runtime::queue::artifacts::BuildAnalyseStep;
 use aethereal_actor::{
-    Answered, Anywhere, Beginning, Bytes, Ended, Fault, Held, Level, NoContext, ProtocolRef, Reply, Sleep, Slept, Turn,
-    actor, path,
+    Answered, Anywhere, Beginning, Bytes, Ended, Fault, Held, Level, ProtocolRef, Reply, Sleep, Slept, Turn, actor,
+    path,
 };
 use aethereal_bloomery_acp::{
-    AcpSessions, AcpTurnTelemetry, AgentToolsWorker, BindSessionColony, ColonyAgentEntry, ColonyAgentId,
-    ColonyDispatcher, ColonySessionScope, ColonySnapshot, ColonySupervisor, ColonyWorker, ParentActorPath,
-    SessionColony, ThoughtLevel, UpdateColonySnapshot,
+    AcpSessions, AgentToolsWorker, BindSessionColony, ColonyAgentEntry, ColonyAgentId, ColonyDispatcher,
+    ColonySessionScope, ColonySnapshot as AcpColonySnapshot, ColonySupervisor, ColonyTurnTelemetry, ColonyWorker,
+    ParentActorPath, SessionColony, ThoughtLevel, UpdateColonySnapshot,
 };
 use aethereal_bloomery_agent::{
     ACTIVE_AGENTS, AgentActor, AgentBus, AgentBusEvent, AgentControl, AgentEvent, AgentLifetime, AgentMail,
-    AgentPauseChanged, AgentSet, AgentStateSaved, AgentStatus, AutoTriagePolicy, BroadcastEvent, CodeSource,
-    DataLinkPatch, DeliverControl, DeliverIdentity, DeliverMail, DeliverTimer, DeliverTurnDone, HumanInbox, InboxEntry,
-    InboxEntryId, InboxEntryKind, InitialPrompt, MAX_AGENT_TOOLS_PER_AGENT, Patch, PatchId, PatchPreviewWasm,
-    PatchReviewCard, PromptRequest, SessionScope, SpawnAgentSpec, SubscribeColonyBridge, TimerToken, TurnDone,
-    TurnOutcome, colony_human_path, declared_offers_tooling, is_human_actor_path, logical_actor_path,
-    read_agent_manifest,
+    AgentPauseChanged, AgentSet, AgentStateSaved, AgentStatus, AutoTriagePolicy, BroadcastEvent, CodeSource, Colony,
+    ColonyAction, ColonyAgent, ColonyArchetypeChoice, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride,
+    ColonyCompactThreshold, ColonyDeployedAgent, ColonyIdleHibernate, ColonyKnownGoodWasm, ColonyParent,
+    ColonyPatchSummary, ColonySelectedAgent, ColonySnapshot, ColonyTool, ColonyToolResult, DataLinkPatch,
+    DeliverControl, DeliverIdentity, DeliverMail, DeliverTimer, DeliverTurnDone, EmitColonyToolResult, HumanInbox,
+    InboxEntry, InboxEntryId, InboxEntryKind, InitialPrompt, MAX_AGENT_TOOLS_PER_AGENT, Patch, PatchId,
+    PatchPreviewWasm, PatchReviewCard, PromptRequest, SessionScope, SpawnAgentSpec, SubscribeColonyBridge,
+    SubscribeColonyRuntime, SyncColonySnapshot, TimerToken, TurnDone, TurnOutcome, colony_human_path,
+    declared_offers_tooling, is_human_actor_path, logical_actor_path, read_agent_manifest,
 };
 use aethereal_bloomery_agents::{
     HumanActor, HumanMailbox, MarkHumanInboxRead, ReadHumanActorInbox, RecordCircuitBreaker, RecordCompileError,
     RecordPatchEntry, ResolveHumanInboxEntry, ResolveHumanInboxPatch, SetHumanAutoTriage as HumanSetAutoTriage,
 };
-use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted};
+use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildStatus};
 use aethereal_bloomery_journal::{
-    Advanced, AgentId, Append, Appended, ArtifactRead, Batch, Blob, Cause, DispatchOutcome, EntriesRead, Entry,
-    Followed, Follower, GetHead, HeadIs, HeadMoved, HeadRef, Journal, Listen, ReadArtifact, Ref, SchemaRead, Seq,
-    Symbol, Unfollowed,
+    AgentId, Append, Appended, ArtifactRead, Batch, Blob, Cause, HeadMoved, HeadRef, Journal, ReadArtifact, Ref, Seq,
+    Symbol,
 };
-use aethereal_bloomery_llm::{
-    AgentProfileName, ModelId, SessionCancelled, SessionFaulted, SessionId, TurnCompleted, TurnStopReason, UserPrompted,
-};
-use aethereal_bloomery_stage::{
-    ColonyDeskDirective, LoadPatch, StageBus, StageBusCommand, StageColonyAction, StageColonyAgent,
-    StageColonySnapshot, StageColonySync, StageColonyTool, StageColonyToolResult, StageDeployedAgent, StageId,
-    SubscribeAgentBridge,
-};
+use aethereal_bloomery_llm::{AgentProfileName, ModelId, SessionId, TurnStopReason};
+use aethereal_bloomery_reactor::{Reactors, ViewUpdated, ViewWatched, WatchState, WatchTicket, Watched};
+use aethereal_bloomery_stage::{StageBus, StageId};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
-    AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentModelChoice, AgentPrompted, AgentRenamed,
-    AgentRescoped, AgentRosterChanged, AgentRosterState, AgentScope, AgentThoughtLevel, agent_wire_session_id,
+    ActiveAgentsHead, AgentAnswer, AgentColonySnapshot, AgentConfig, AgentLastTurn, AgentModelChoice, AgentPhase,
+    AgentQuery, AgentRosterState, AgentScope, AgentThoughtLevel, AgentView, BranchHead, BranchQuery, BranchSnapshot,
+    BranchView, BuildQuery, BuildSnapshot, BuildView, GenesisQuery, GenesisSnapshot, GenesisView,
+    agent_wire_session_id,
 };
 use aethereal_data::{
-    ActorId, ActorPath, Bound, Budget, FixedStr, Kind, KindId, KindKey, KindName, Plain, SchemaNodes, Str, from_bytes,
-    text, to_bytes, to_json,
+    ActorId, ActorPath, Bound, Budget, Ephemeral, FixedStr, Kind, KindKey, KindName, Plain, Str, from_bytes, text,
+    to_bytes, to_json,
 };
 use aethereal_library::{BytesPublished, BytesStaged, Defaulted, Defaults, Library, MadeModule, PublishBytes};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
@@ -81,10 +80,13 @@ use verify::{
     VerifyPatchJobDone, VerifyToolsListCtx,
 };
 
-/// Runtime configuration passed to [`AgentBridge`] at startup.
+/// Delay before retrying view watches when [`Reactors`] has not deployed `ACTIVE_REACTORS` yet.
+const WATCH_RETRY_DELAY_MILLIS: u64 = 50;
+
+/// Runtime configuration passed to [`ColonyRuntime`] at startup.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.config")]
-pub struct AgentBridgeConfig {
+#[kind(name = "bloomery.colony_runtime.config")]
+pub struct ColonyRuntimeConfig {
     /// Maximum child depth permitted beneath root agents.
     pub max_depth: u16,
     /// Ephemeral auto-archive policy for unselected `Done` ephemeral agents.
@@ -95,7 +97,7 @@ pub struct AgentBridgeConfig {
     pub compaction: CompactionTable,
 }
 
-impl Default for AgentBridgeConfig {
+impl Default for ColonyRuntimeConfig {
     fn default() -> Self {
         Self {
             max_depth: super::roster::DEFAULT_MAX_SPAWN_DEPTH,
@@ -107,16 +109,60 @@ impl Default for AgentBridgeConfig {
 }
 
 /// Optional settings wrapper for host bootstrap.
-pub type AgentBridgeSettings = AgentBridgeConfig;
+pub type ColonyRuntimeSettings = ColonyRuntimeConfig;
 
-/// Deferred post-fold reconciliation flags flushed once [`AgentBridge`]'s journal [`Follower`] catches up to head.
+/// Ask context identifying which reactive view watch answered [`ViewWatched`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.colony_runtime.watch")]
+pub enum ColonyWatch {
+    Genesis(WatchTicket),
+    Branch(WatchTicket),
+    Build(WatchTicket),
+    Agent(WatchTicket),
+}
+
+/// Whether a view watch has processed its initial historical snapshot yet.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.journal_sync_pending")]
-struct JournalSyncPending {
-    builds: bool,
-    reconcile: bool,
-    snapshot: bool,
-    identities: bool,
+#[kind(name = "bloomery.colony_runtime.view_sync_phase")]
+enum ViewSyncPhase {
+    #[default]
+    Initial,
+    Live,
+}
+
+/// Coalesced retry timer state when one or more view watches report `NotDeployed` at boot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.colony_runtime.retry_watch_phase")]
+enum RetryWatchPhase {
+    #[default]
+    Idle,
+    Armed,
+}
+
+/// Last observed durable fields for one agent from [`AgentView`], used to detect live deltas cleanly.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.colony_runtime.seen_agent_entry")]
+struct SeenAgentEntry {
+    generation: u32,
+    session: SessionId,
+    branch: HeadRef,
+    title: Str,
+    scope: AgentScope,
+    config: AgentConfig,
+    roster_state: AgentRosterState,
+    archive_count: u32,
+    last_prompt_seq: Seq,
+    last_turn_seq: Seq,
+    last_settle_seq: Seq,
+}
+
+/// Live reactive [`Watched`] handles held by [`ColonyRuntime`].
+#[derive(Default)]
+struct ColonyWatches {
+    genesis: Watched<GenesisView>,
+    branch: Watched<BranchView>,
+    build: Watched<BuildView>,
+    agent: Watched<AgentView>,
 }
 
 /// Ask context tracking one serialized `Journal::Append` committing coalesced [`AgentStateSaved`] checkpoints and
@@ -144,8 +190,7 @@ enum StateSaveAppendPhase {
     },
 }
 
-/// Ask context while reading [`AgentSet`], its `.wasm` bundles, branch [`Commit`]s, or candidate `.wasm` builds from
-/// `Journal`.
+/// Ask context while reading [`AgentSet`], its `.wasm` bundles, or candidate `.wasm` builds from `Journal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.reading_agents")]
 pub enum ReadingAgents {
@@ -153,8 +198,6 @@ pub enum ReadingAgents {
     AgentSet { generation: u64 },
     /// Reading one `.wasm` bundle listed inside [`AgentSet`] to validate `bloomery.agents`.
     AgentBundle { generation: u64, key: FixedStr<64>, module: Ref<Blob> },
-    /// Reading a branch head [`Commit`] artifact to resolve its immutable `Ref<Tree>`.
-    BranchCommit { commit: Ref<Commit> },
     /// Reading the compiled `.wasm` artifact for a reactive `(tree_hash, crate)` branch swap.
     ReactiveSwapArtifact { swap_id: u64 },
 }
@@ -182,18 +225,18 @@ pub struct PublishingAgentModule {
 #[kind(name = "bloomery.agent_bridge.reading_human_inbox")]
 pub struct ReadingHumanInbox;
 
-/// Ask context unifying `Answered<Called>` replies on [`AgentBridge`] (direct `/` tool calls and patch-verification
+/// Ask context unifying `Answered<Called>` replies on [`ColonyRuntime`] (direct `/` tool calls and patch-verification
 /// Sabi build tool calls).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.direct_tool_call")]
 pub enum BridgeToolCallContext {
-    /// Direct `0`-token `/` tool invocation dispatched from Desk through `StageBus`.
+    /// Direct `0`-token `/` tool invocation dispatched from Desk through `Colony`.
     Direct { agent_id: AgentId, tool_name: Str, output: Output },
     /// `plan_crate_graph` or `request_build` call made while verifying an unbuilt `PatchProposal`.
     VerifyBuild { verify_id: u64 },
 }
 
-/// Continuation for non-blocking [`Sleep`] timers managed by [`AgentBridge`].
+/// Continuation for non-blocking [`Sleep`] timers managed by [`ColonyRuntime`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.timer")]
 pub enum BridgeTimer {
@@ -201,9 +244,11 @@ pub enum BridgeTimer {
     AgentWakeup { target: ActorPath, token: TimerToken },
     /// Ephemeral auto-archive deadline check scheduled when an unselected ephemeral agent enters `Done`.
     EphemeralArchiveSweep { agent_id: AgentId, deadline_millis: u64 },
+    /// Retry subscribing to any view watches that answered `NotDeployed` while `Boot` was deploying reactors.
+    RetryWatches,
 }
 
-/// Live tool offer tracked for one logical [`ActorPath`] inside [`AgentBridge`].
+/// Live tool offer tracked for one logical [`ActorPath`] inside [`ColonyRuntime`].
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.agent_bridge.offered_tools_entry")]
 pub struct OfferedToolsEntry {
@@ -272,7 +317,7 @@ pub enum SpawnChildResult {
     Refused { error: RosterError },
 }
 
-/// Command to bind a live registered actor path to its durable [`AgentId`] on [`AgentBridge`].
+/// Command to bind a live registered actor path to its durable [`AgentId`] on [`ColonyRuntime`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.bind_actor_path")]
 pub struct BindAgentActorPath {
@@ -515,7 +560,7 @@ pub enum CodeInheritance {
     },
 }
 
-/// Query requesting a full read-only snapshot of [`AgentBridge`]'s colony state.
+/// Query requesting a full read-only snapshot of [`ColonyRuntime`]'s colony state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.query_state")]
 pub struct QueryColonyState;
@@ -560,11 +605,11 @@ struct RegisteredActorMeta {
     subscriptions: Vec<KindKey>,
 }
 
-/// Host colony runtime actor bridging `AgentBus`, `Journal` (`ACTIVE_AGENTS` + branch heads + Sabi builds + subscribed
-/// events), `Library`, `AcpSessions`, and `StageBus` (Bloomery ADR-0005, ADR-0006).
+/// Host colony runtime actor bridging `AgentBus`, [`Colony`], Views (`GenesisView`, `BranchView`, `BuildView`,
+/// `AgentView`), `Library`, `AcpSessions`, and `StageBus` patch verification (Bloomery ADR-0005, ADR-0006).
 #[derive(Bound)]
-#[kind(name = "bloomery.agent_bridge.actor")]
-pub struct AgentBridge {
+#[kind(name = "bloomery.colony.runtime")]
+pub struct ColonyRuntime {
     roster: AgentRoster,
     compaction: CompactionTable,
     circuit_breaker: CircuitBreaker,
@@ -581,7 +626,7 @@ pub struct AgentBridge {
     colony_revision: u64,
     cortex_requests: Vec<CortexRequest>,
     project_by_agent: BTreeMap<AgentId, StageId>,
-    patches: Vec<LoadPatch>,
+    patches: Vec<ColonyPatchSummary>,
     session_scopes: BTreeMap<AgentId, ToolScope>,
     published_kinds: BTreeMap<KindName, Ref<Blob>>,
     requested_builds: BTreeMap<Seq, RequestedBuildRecord>,
@@ -590,17 +635,19 @@ pub struct AgentBridge {
     completed_by_seq: BTreeMap<Seq, CompletedBuildRecord>,
     test_build_seqs: BTreeSet<Seq>,
     failed_builds: BTreeMap<Seq, FailedBuildRecord>,
-    analyse_steps: aethereal_data::Ephemeral<BTreeMap<Seq, BuildAnalyseStep>>,
+    analyse_steps: Ephemeral<BTreeMap<Seq, BuildAnalyseStep>>,
     pending_verifications: BTreeMap<u64, PendingVerification>,
     next_verify_id: u64,
     latest_turn_tokens: BTreeMap<SessionId, u64>,
-    follower: Follower,
+    watches: Ephemeral<ColonyWatches>,
+    branch_view_phase: ViewSyncPhase,
+    build_view_phase: ViewSyncPhase,
+    agent_view_phase: ViewSyncPhase,
+    retry_watch: RetryWatchPhase,
+    seen_agents: BTreeMap<AgentId, SeenAgentEntry>,
     bound_colony_sessions: BTreeMap<SessionId, AgentId>,
-    pending_sync: JournalSyncPending,
     branch_commits: BTreeMap<Symbol, Ref<Commit>>,
-    commit_trees: BTreeMap<Ref<Commit>, Ref<Tree>>,
     branch_trees: BTreeMap<Symbol, Ref<Tree>>,
-    reading_commits: BTreeSet<Ref<Commit>>,
     live_human: LiveHumanActor,
     human_code_source: CodeSource,
     live_actors: BTreeMap<AgentId, LiveAgentActor>,
@@ -618,7 +665,7 @@ pub struct AgentBridge {
     next_state_save_append_id: u64,
 }
 
-impl AgentBridge {
+impl ColonyRuntime {
     /// Returns `true` while any `AgentStateSaved` checkpoint or change of an agent's pause is queued or awaiting
     /// `Journal::Append` commit.
     #[must_use]
@@ -630,9 +677,10 @@ impl AgentBridge {
     /// The pauses and releases the journal does not hold yet: wherever it and the roster disagree, so no way a pause
     /// begins or ends can go unwritten.
     ///
-    /// There are none to tell before the journal is read through, as the roster is still being brought up to it.
+    /// There are none to tell before [`AgentView`] delivers its initial snapshot, as the roster is still being brought
+    /// up to durable state.
     fn unjournaled_pauses(&self) -> Vec<AgentPauseChanged> {
-        if !self.follower.is_caught_up() {
+        if !matches!(self.watches.agent.state(), WatchState::Ready { .. }) {
             return Vec::new();
         }
 
@@ -822,7 +870,7 @@ impl AgentBridge {
         }
     }
 
-    fn build_colony_snapshot(&mut self, turn: &Turn<'_, Self>) -> ColonySnapshot {
+    fn build_acp_colony_snapshot(&mut self, turn: &Turn<'_, Self>) -> AcpColonySnapshot {
         self.colony_revision = self.colony_revision.saturating_add(1);
         let supervisor = self.roster.supervisor().clone();
         let dispatcher = ColonyWorker::Active(turn.me().protocol::<ColonyDispatcher>());
@@ -928,7 +976,7 @@ impl AgentBridge {
             });
         }
 
-        ColonySnapshot {
+        AcpColonySnapshot {
             revision: self.colony_revision,
             supervisor: ColonySupervisor::Root(supervisor),
             agents,
@@ -936,13 +984,17 @@ impl AgentBridge {
         }
     }
 
-    fn build_stage_colony_snapshot(&self) -> StageColonySnapshot {
+    fn build_colony_ui_snapshot(&self) -> ColonySnapshot {
         let mut agents = Vec::new();
         for record in self.roster.iter() {
-            let effective = effective_code_source(&self.roster, record.agent_id).ok();
-            let inherited_from = match effective {
-                Some(ResolvedCodeSource::Branch { owner, .. }) if owner != record.agent_id => Some(owner),
-                _ => None,
+            let code_override = match &record.code_source {
+                CodeSource::Branch(head) => ColonyCodeOverride::LocalBranch(head.clone()),
+                CodeSource::Inherit => match effective_code_source(&self.roster, record.agent_id).ok() {
+                    Some(ResolvedCodeSource::Branch { owner, .. }) if owner != record.agent_id => {
+                        ColonyCodeOverride::FollowingAncestor(owner)
+                    }
+                    _ => ColonyCodeOverride::FollowingMain,
+                },
             };
             let tools = self
                 .offered_by_path
@@ -952,27 +1004,29 @@ impl AgentBridge {
                         .colony_tools
                         .iter()
                         .chain(entry.session_tools.iter())
-                        .map(|sheet| StageColonyTool {
-                            name: sheet.name.clone(),
-                            description: sheet.description.clone(),
-                        })
+                        .map(|sheet| ColonyTool { name: sheet.name.clone(), description: sheet.description.clone() })
                         .collect()
                 })
                 .unwrap_or_default();
-            let done_deadline_millis = match record.ephemeral_timer {
-                super::roster::EphemeralTimerState::Counting { deadline_millis } => Some(deadline_millis),
+            let archive_countdown = match record.ephemeral_timer {
+                super::roster::EphemeralTimerState::Counting { deadline_millis } => {
+                    ColonyArchiveCountdown::DeadlineMillis(deadline_millis)
+                }
                 super::roster::EphemeralTimerState::Inactive | super::roster::EphemeralTimerState::HeldBySelection => {
-                    None
+                    ColonyArchiveCountdown::Inactive
                 }
             };
             let project = self.project_by_agent.get(&record.agent_id).copied().unwrap_or(StageId::Void);
             let (crate_name, source_file) = self.manifest_metadata(&record.archetype);
-            agents.push(StageColonyAgent {
+            let parent = self.roster.parent_id_of(record.agent_id).map_or(ColonyParent::Root, ColonyParent::Agent);
+            let last_known_good_wasm =
+                record.last_known_good_wasm.blob().map_or(ColonyKnownGoodWasm::Absent, ColonyKnownGoodWasm::Blob);
+            agents.push(ColonyAgent {
                 agent_id: record.agent_id,
                 path: record.actor_path.clone(),
                 crate_name,
                 label: record.label.clone(),
-                parent: self.roster.parent_id_of(record.agent_id),
+                parent,
                 project,
                 depth: u8::try_from(self.roster.depth_of(record.agent_id)).unwrap_or(u8::MAX),
                 lifetime: record.lifetime,
@@ -981,38 +1035,34 @@ impl AgentBridge {
                 archived: record.is_archived(),
                 provider: Str::copy_str(record.provider.as_str()),
                 model: record.model.model().map_or_else(Str::empty, |m| Str::copy_str(m.as_str())),
-                code_branch: match &record.code_source {
-                    CodeSource::Branch(head) => Some(head.clone()),
-                    CodeSource::Inherit => None,
-                },
-                inherited_from,
+                code_override,
                 source_file,
                 tools,
-                done_deadline_millis,
-                last_known_good_wasm: record.last_known_good_wasm.blob(),
+                archive_countdown,
+                last_known_good_wasm,
             });
         }
         let deployed_agents = self
             .loader
             .deployed_agents
             .iter()
-            .map(|entry| StageDeployedAgent {
+            .map(|entry| ColonyDeployedAgent {
                 actor_kind: entry.manifest.actor_kind.clone(),
                 label: entry.manifest.label.clone(),
                 default_prompt: entry.manifest.default_prompt.clone(),
                 offers_tooling: entry.offers_tooling,
             })
             .collect();
-        let ephemeral_auto_archive_seconds = match self.roster.ephemeral_policy() {
-            EphemeralArchivePolicy::Manual => None,
-            EphemeralArchivePolicy::AfterSeconds(seconds) => Some(seconds),
+        let ephemeral_auto_archive = match self.roster.ephemeral_policy() {
+            EphemeralArchivePolicy::Manual => ColonyArchivePolicy::Manual,
+            EphemeralArchivePolicy::AfterSeconds(seconds) => ColonyArchivePolicy::AfterSeconds(seconds),
         };
         let human_source_path =
             self.loader.human_manifest().map_or_else(Str::empty, |manifest| manifest.source_file.clone());
-        StageColonySnapshot {
+        ColonySnapshot {
             revision: self.colony_revision,
             agents,
-            selected: self.roster.selected(),
+            selected: ColonySelectedAgent::from_option(self.roster.selected()),
             inbox: self.effective_inbox(),
             patches: self.patches.clone(),
             deployed_agents,
@@ -1020,16 +1070,16 @@ impl AgentBridge {
             circuit_breaker_tripped: self.circuit_breaker.is_tripped(),
             max_spawn_depth: u8::try_from(self.roster.max_depth()).unwrap_or(u8::MAX),
             max_autonomous_hops: self.circuit_breaker.max_autonomous_hops(),
-            ephemeral_auto_archive_seconds,
+            ephemeral_auto_archive,
             human_source_path,
         }
     }
 
     pub(super) fn publish_colony_snapshot(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let snapshot = self.build_colony_snapshot(turn);
-        turn.to(path::<AcpSessions>(())).send(&UpdateColonySnapshot { snapshot })?;
-        let stage_snapshot = self.build_stage_colony_snapshot();
-        turn.to(path::<StageBus>(())).send(&StageColonySync { snapshot: stage_snapshot })?;
+        let acp_snapshot = self.build_acp_colony_snapshot(turn);
+        turn.to(path::<AcpSessions>(())).send(&UpdateColonySnapshot { snapshot: acp_snapshot })?;
+        let colony_snapshot = self.build_colony_ui_snapshot();
+        turn.to(path::<Colony>(())).send(&SyncColonySnapshot { snapshot: colony_snapshot })?;
         self.flush_agent_saves(turn)
     }
 
@@ -1108,229 +1158,497 @@ impl AgentBridge {
         Ok(paused)
     }
 
-    fn ingest_journal_entry(
-        &mut self,
-        entry: &Entry,
-        schemas: &BTreeMap<KindId, SchemaNodes>,
-        is_live: bool,
-        commits_to_read: &mut Vec<Ref<Commit>>,
-        live_turns: &mut Vec<TurnCompleted>,
-    ) -> DispatchOutcome<()> {
-        entry
-            .dispatch(schemas)
-            .on(|moved: HeadMoved| {
-                if moved.symbol == ACTIVE_AGENTS.symbol() {
-                    if let Some(agent_set_ref) = moved.to.typed::<AgentSet>() {
-                        self.loader.latest_agent_set = AgentSetRef::At(agent_set_ref);
-                    }
-                    return;
-                }
-                if let Some(commit_ref) = moved.to.typed::<Commit>() {
-                    self.branch_commits.insert(moved.symbol, commit_ref);
-                    if let Some(&tree) = self.commit_trees.get(&commit_ref) {
-                        if self.branch_trees.insert(moved.symbol, tree) != Some(tree) {
-                            self.pending_sync.reconcile = true;
-                        }
-                    } else if self.reading_commits.insert(commit_ref) {
-                        commits_to_read.push(commit_ref);
-                    }
-                }
-            })
-            .on(|created: AgentCreated| {
-                let has_initial_prompt = created.initial_prompt.is_some();
-                self.roster.sync_desk_agent(DeskAgentSpec {
-                    agent_id: created.agent_id,
-                    label: created.title,
-                    provider: created.config.profile,
-                    model: model_selection_from_choice(created.config.model),
-                    effort: effort_selection_from_thought(created.config.thought_level),
-                    app_branch: created.branch,
-                    session: created.session,
-                });
-                if is_live && has_initial_prompt {
-                    self.roster.mark_turn_started(created.agent_id);
-                }
-                self.project_by_agent.insert(created.agent_id, stage_id_from_scope(created.scope));
-                self.pending_sync.reconcile = true;
-                self.pending_sync.snapshot = true;
-            })
-            .on(|prompted: AgentPrompted| {
-                if is_live && self.roster.mark_turn_started(prompted.agent_id) {
-                    self.pending_sync.snapshot = true;
-                }
-            })
-            .on(|opened: AgentGenerationOpened| {
-                self.roster.sync_desk_generation(
-                    opened.agent_id,
-                    opened.session,
-                    opened.branch,
-                    opened.config.profile,
-                    model_selection_from_choice(opened.config.model),
-                    effort_selection_from_thought(opened.config.thought_level),
-                );
-                self.pending_sync.reconcile = true;
-                self.pending_sync.snapshot = true;
-                self.pending_sync.identities = true;
-            })
-            .on(|renamed: AgentRenamed| {
-                if self.roster.rename(renamed.agent_id, renamed.title).is_ok() {
-                    self.pending_sync.snapshot = true;
-                }
-            })
-            .on(|rescoped: AgentRescoped| {
-                self.project_by_agent.insert(rescoped.agent_id, stage_id_from_scope(rescoped.scope));
-                self.pending_sync.snapshot = true;
-            })
-            .on(|changed: AgentConfigChanged| {
-                if self.roster.sync_desk_config(
-                    changed.agent_id,
-                    changed.config.profile,
-                    model_selection_from_choice(changed.config.model),
-                    effort_selection_from_thought(changed.config.thought_level),
-                ) {
-                    self.pending_sync.snapshot = true;
-                    self.pending_sync.identities = true;
-                }
-            })
-            .on(|changed: AgentRosterChanged| match changed.state {
-                AgentRosterState::Active | AgentRosterState::Recent => {
-                    if self.roster.get(changed.agent_id).is_some_and(AgentRecord::is_archived)
-                        && self.roster.restore_agent(changed.agent_id, true).is_ok()
-                    {
-                        self.pending_sync.reconcile = true;
-                        self.pending_sync.snapshot = true;
-                    }
-                }
-                AgentRosterState::Archived | AgentRosterState::Deleted => {
-                    let is_active = self.roster.get(changed.agent_id).is_some_and(AgentRecord::is_active);
-                    if is_active {
-                        // Archiving ends a pause, and will again whenever this entry is replayed.
-                        for agent_id in self.roster.archive_subtree(changed.agent_id).unwrap_or_default() {
-                            self.journaled_pauses.remove(&agent_id);
-                        }
-                        self.pending_sync.snapshot = true;
-                    }
-                }
-            })
-            .on(|requested: BuildRequested| {
-                self.requested_builds
-                    .insert(entry.seq, RequestedBuildRecord { tree: requested.tree, target: requested.target });
-            })
-            .on(|step: StepCompleted| {
-                if step.stage == BuildStage::Analyse {
-                    self.analyse_steps
-                        .insert(step.build, BuildAnalyseStep { result: step.result, staged: step.staged });
-                }
-            })
-            .on(|completed: BuildCompleted| {
-                if let Some(requested) = self.requested_builds.get(&completed.build) {
-                    let record = CompletedBuildRecord {
-                        build: completed.build,
-                        tree: requested.tree,
-                        target: completed.target.clone(),
-                        wasm: completed.wasm,
-                    };
-                    let key = TreeCrateKey::new(requested.tree, completed.target.as_str());
-                    self.completed_by_seq.insert(completed.build, record.clone());
-                    if self.test_build_seqs.contains(&completed.build) {
-                        self.completed_test_by_tree.insert(key, record);
-                    } else {
-                        self.completed_by_tree.insert(key, record);
-                    }
-                    self.pending_sync.builds = true;
-                    self.pending_sync.reconcile = true;
-                }
-            })
-            .on(|failed: BuildFailed| {
-                self.failed_builds.insert(
-                    failed.build,
-                    FailedBuildRecord {
-                        target: failed.target,
-                        failed_crate: failed.failed_crate,
-                        detail: failed.detail,
-                        diagnostics: failed.diagnostics,
-                    },
-                );
-                self.pending_sync.builds = true;
-                self.pending_sync.reconcile = true;
-            })
-            .on(|prompted: UserPrompted| {
-                if is_live
-                    && let Some(agent_id) = self.roster.find_by_session(&prompted.session)
-                    && self.roster.mark_turn_started(agent_id)
-                {
-                    self.pending_sync.snapshot = true;
-                }
-            })
-            .on(|completed: TurnCompleted| {
-                if let Some(agent_id) = self.roster.find_by_session(&completed.session) {
-                    let (status, detail) = match completed.stop_reason {
-                        TurnStopReason::EndTurn | TurnStopReason::MaxTokens | TurnStopReason::MaxTurns => {
-                            (AgentStatus::Resting, Str::empty())
-                        }
-                        TurnStopReason::Refusal => {
-                            let detail = if completed.assistant_text.as_str().trim().is_empty() {
-                                Str::from_static("Turn refused")
-                            } else {
-                                completed.assistant_text.clone()
-                            };
-                            (AgentStatus::Error, detail)
-                        }
-                    };
-                    if self.roster.finish_turn(agent_id, status, detail) {
-                        self.pending_sync.snapshot = true;
-                    }
-                }
-                if is_live {
-                    live_turns.push(completed);
-                }
-            })
-            .on(|faulted: SessionFaulted| {
-                if let Some(agent_id) = self.roster.find_by_session(&faulted.session)
-                    && self.roster.finish_turn(agent_id, AgentStatus::Error, faulted.detail)
-                {
-                    self.pending_sync.snapshot = true;
-                }
-            })
-            .on(|cancelled: SessionCancelled| {
-                if let Some(agent_id) = self.roster.find_by_session(&cancelled.session)
-                    && self.roster.clear_thinking(agent_id)
-                {
-                    self.pending_sync.snapshot = true;
-                }
-            })
-            .on(|telemetry: AcpTurnTelemetry| {
-                if let Some(usage) = telemetry.usage {
-                    let context_tokens = usage.total_tokens.max(
-                        usage
-                            .input_tokens
-                            .saturating_add(usage.cached_read_tokens)
-                            .saturating_add(usage.cached_write_tokens)
-                            .saturating_add(usage.output_tokens),
-                    );
-                    self.latest_turn_tokens.insert(telemetry.session, context_tokens);
-                }
-            })
-            .on(|changed: AgentPauseChanged| {
-                // Only this bridge writes these, so a live one says what the roster already does, or did before.
-                if !is_live {
-                    self.note_journaled_pause(changed);
-                    self.roster.replay_pause(changed.agent_id, changed.paused);
-                    self.pending_sync.snapshot = true;
-                }
-            })
-            .on(|saved: AgentStateSaved| {
-                if !is_live
-                    || (matches!(self.state_save_append, StateSaveAppendPhase::Idle)
-                        && !self.dirty_state_saves.contains(&saved.actor))
-                {
-                    self.saved_actor_states.insert(saved.actor, saved.state_envelope);
-                }
-            })
-            .finish()
+    fn has_event_subscriber(&self, key: KindKey) -> bool {
+        self.registered_actors.values().any(|meta| meta.subscriptions.contains(&key))
     }
 
-    /// Tells the live actor at `target` what the bridge holds of `agent_id`: who it is, and that it is paused when it
+    fn latest_view_seq(&self) -> Seq {
+        [self.watches.genesis.seq(), self.watches.branch.seq(), self.watches.build.seq(), self.watches.agent.seq()]
+            .into_iter()
+            .flatten()
+            .max()
+            .unwrap_or(Seq::ZERO)
+    }
+
+    fn any_watch_needs_retry(&self) -> bool {
+        matches!(self.watches.genesis.state(), WatchState::NotDeployed | WatchState::Faulted)
+            || matches!(self.watches.branch.state(), WatchState::NotDeployed | WatchState::Faulted)
+            || matches!(self.watches.build.state(), WatchState::NotDeployed | WatchState::Faulted)
+            || matches!(self.watches.agent.state(), WatchState::NotDeployed | WatchState::Faulted)
+    }
+
+    fn arm_watch_retry(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.retry_watch == RetryWatchPhase::Armed {
+            return Ok(());
+        }
+        self.retry_watch = RetryWatchPhase::Armed;
+        let until = turn.now() + Duration::from_millis(WATCH_RETRY_DELAY_MILLIS);
+        turn.run(&Sleep { until }, &BridgeTimer::RetryWatches)?;
+        Ok(())
+    }
+
+    pub(super) fn ensure_view_watches(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut watches = core::mem::take(&mut *self.watches);
+        let result = (|| -> Result<(), Fault> {
+            if matches!(watches.genesis.state(), WatchState::Idle | WatchState::NotDeployed | WatchState::Faulted) {
+                let _ = watches.genesis.watch(GenesisQuery::Current, turn, ColonyWatch::Genesis)?;
+            }
+            if matches!(watches.branch.state(), WatchState::Idle | WatchState::NotDeployed | WatchState::Faulted) {
+                let _ = watches.branch.watch(BranchQuery::All, turn, ColonyWatch::Branch)?;
+            }
+            if matches!(watches.build.state(), WatchState::Idle | WatchState::NotDeployed | WatchState::Faulted) {
+                let _ = watches.build.watch(BuildQuery::All, turn, ColonyWatch::Build)?;
+            }
+            if matches!(watches.agent.state(), WatchState::Idle | WatchState::NotDeployed | WatchState::Faulted) {
+                let _ = watches.agent.watch(AgentQuery::Colony, turn, ColonyWatch::Agent)?;
+            }
+            Ok(())
+        })();
+        *self.watches = watches;
+        result
+    }
+
+    fn sync_genesis_view(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(snapshot) = self.watches.genesis.value().cloned() else {
+            return Ok(());
+        };
+        self.apply_genesis_view(&snapshot, turn)
+    }
+
+    fn apply_genesis_view(&mut self, snapshot: &GenesisSnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let ActiveAgentsHead::At(agent_set_ref) = snapshot.active_agents {
+            self.loader.latest_agent_set = AgentSetRef::At(agent_set_ref);
+            self.maybe_load_agent_set(turn)?;
+        }
+        Ok(())
+    }
+
+    fn sync_branch_view(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let WatchState::Ready { seq, value } = self.watches.branch.state() else {
+            return Ok(());
+        };
+        let seq = *seq;
+        let snapshot = value.clone();
+        self.apply_branch_view(seq, &snapshot, turn)
+    }
+
+    fn apply_branch_view(
+        &mut self,
+        seq: Seq,
+        snapshot: &BranchSnapshot,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let is_live = self.branch_view_phase == ViewSyncPhase::Live;
+        let wants_head_moved = is_live && self.has_event_subscriber(HeadMoved::KEY);
+        let mut tree_changed = false;
+        let mut moved_events = Vec::new();
+
+        for BranchHead { head, commit, tree } in &snapshot.heads {
+            let commit_changed = self.branch_commits.insert(*head, *commit) != Some(*commit);
+            if self.branch_trees.insert(*head, *tree) != Some(*tree) {
+                tree_changed = true;
+            }
+            if commit_changed && wants_head_moved {
+                if let Some(event) = AgentEvent::from_value(seq, &HeadMoved { symbol: *head, to: commit.erase() }) {
+                    moved_events.push(event);
+                }
+            }
+        }
+        self.branch_view_phase = ViewSyncPhase::Live;
+
+        for event in moved_events {
+            turn.to(path::<AgentBus>(())).send(&BroadcastEvent { event })?;
+        }
+        if tree_changed {
+            self.reconcile_all_agents(turn)?;
+        }
+        Ok(())
+    }
+
+    fn sync_build_view(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let WatchState::Ready { seq, value } = self.watches.build.state() else {
+            return Ok(());
+        };
+        let seq = *seq;
+        let snapshot = value.clone();
+        self.apply_build_view(seq, &snapshot, turn)
+    }
+
+    fn apply_build_view(&mut self, seq: Seq, snapshot: &BuildSnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let is_live = self.build_view_phase == ViewSyncPhase::Live;
+        let wants_completed = is_live && self.has_event_subscriber(BuildCompleted::KEY);
+        let wants_failed = is_live && self.has_event_subscriber(BuildFailed::KEY);
+        let mut build_events = Vec::new();
+        let mut builds_changed = false;
+
+        for output in &snapshot.analyse_outputs {
+            self.analyse_steps
+                .insert(output.build, BuildAnalyseStep { result: output.result, staged: output.staged.clone() });
+        }
+
+        for entry in snapshot.active.iter().chain(snapshot.queued.iter()).chain(snapshot.ended.iter().rev()) {
+            self.requested_builds.entry(entry.build).or_insert_with(|| RequestedBuildRecord {
+                tree: entry.record.request.tree,
+                target: entry.record.request.target.clone(),
+            });
+
+            match &entry.record.status {
+                BuildStatus::Running => {}
+                BuildStatus::Completed { wasm, cached_steps, ran_steps, diagnostics } => {
+                    if let std::collections::btree_map::Entry::Vacant(slot) = self.completed_by_seq.entry(entry.build) {
+                        let record = CompletedBuildRecord {
+                            build: entry.build,
+                            tree: entry.record.request.tree,
+                            target: entry.record.request.target.clone(),
+                            wasm: *wasm,
+                        };
+                        let key = TreeCrateKey::new(record.tree, record.target.as_str());
+                        slot.insert(record.clone());
+                        if self.test_build_seqs.contains(&entry.build) {
+                            self.completed_test_by_tree.insert(key, record);
+                        } else {
+                            self.completed_by_tree.insert(key, record);
+                        }
+                        builds_changed = true;
+                        if wants_completed {
+                            let completed = BuildCompleted {
+                                build: entry.build,
+                                target: entry.record.request.target.clone(),
+                                wasm: *wasm,
+                                cached_steps: *cached_steps,
+                                ran_steps: *ran_steps,
+                                diagnostics: diagnostics.clone(),
+                            };
+                            if let Some(event) = AgentEvent::from_value(seq, &completed) {
+                                build_events.push(event);
+                            }
+                        }
+                    }
+                }
+                BuildStatus::Failed { failed_crate, detail, diagnostics } => {
+                    if let std::collections::btree_map::Entry::Vacant(slot) = self.failed_builds.entry(entry.build) {
+                        slot.insert(FailedBuildRecord {
+                            target: entry.record.request.target.clone(),
+                            failed_crate: failed_crate.clone(),
+                            detail: detail.clone(),
+                            diagnostics: diagnostics.clone(),
+                        });
+                        builds_changed = true;
+                        if wants_failed {
+                            let failed = BuildFailed {
+                                build: entry.build,
+                                target: entry.record.request.target.clone(),
+                                failed_crate: failed_crate.clone(),
+                                detail: detail.clone(),
+                                diagnostics: diagnostics.clone(),
+                            };
+                            if let Some(event) = AgentEvent::from_value(seq, &failed) {
+                                build_events.push(event);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.build_view_phase = ViewSyncPhase::Live;
+
+        for event in build_events {
+            turn.to(path::<AgentBus>(())).send(&BroadcastEvent { event })?;
+        }
+        if builds_changed {
+            self.resume_pending_verifications_for_builds(turn)?;
+            self.reconcile_all_agents(turn)?;
+        }
+        Ok(())
+    }
+
+    fn sync_agent_view(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(AgentAnswer::Colony(snapshot)) = self.watches.agent.value().cloned() else {
+            return Ok(());
+        };
+        self.apply_agent_view(snapshot, turn)
+    }
+
+    fn apply_agent_view(&mut self, snapshot: AgentColonySnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        #[derive(Clone, Copy)]
+        enum TurnDeltaKind {
+            Prompted,
+            TurnCompleted,
+            Settled,
+        }
+
+        let is_live = self.agent_view_phase == ViewSyncPhase::Live;
+        let mut needs_reconcile = false;
+        let mut needs_snapshot = false;
+        let mut needs_identities = false;
+        let mut live_turns: Vec<(AgentId, SessionId, TurnStopReason, Str)> = Vec::new();
+
+        for saved in snapshot.saved_states {
+            if !is_live
+                || (matches!(self.state_save_append, StateSaveAppendPhase::Idle)
+                    && !self.dirty_state_saves.contains(&saved.actor))
+            {
+                self.saved_actor_states.insert(saved.actor, saved.state_envelope);
+            }
+        }
+
+        for entry in snapshot.agents {
+            let summary = entry.summary;
+            let agent_id = summary.agent_id;
+            let cur_turn_seq = match &entry.last_turn {
+                AgentLastTurn::None => Seq::ZERO,
+                AgentLastTurn::Completed { seq, .. } => *seq,
+            };
+            let prev = self.seen_agents.get(&agent_id).cloned();
+
+            let (prev_prompt_seq, prev_turn_seq, prev_settle_seq) = match &prev {
+                None => {
+                    self.roster.sync_desk_agent(DeskAgentSpec {
+                        agent_id,
+                        label: summary.title.clone(),
+                        provider: summary.config.profile.clone(),
+                        model: model_selection_from_choice(summary.config.model.clone()),
+                        effort: effort_selection_from_thought(summary.config.thought_level),
+                        app_branch: summary.branch.clone(),
+                        session: summary.session.clone(),
+                    });
+                    self.project_by_agent.insert(agent_id, stage_id_from_scope(summary.scope));
+                    needs_reconcile = true;
+                    needs_snapshot = true;
+
+                    if matches!(summary.roster_state, AgentRosterState::Archived | AgentRosterState::Deleted) {
+                        if self.roster.get(agent_id).is_some_and(AgentRecord::is_active) {
+                            for archived_id in self.roster.archive_subtree(agent_id).unwrap_or_default() {
+                                self.journaled_pauses.remove(&archived_id);
+                            }
+                        }
+                    } else if !is_live {
+                        if summary.phase == AgentPhase::Faulted {
+                            let _ = self.roster.finish_turn(agent_id, AgentStatus::Error, summary.detail.clone());
+                        } else if let AgentLastTurn::Completed {
+                            seq,
+                            session,
+                            stop_reason: TurnStopReason::Refusal,
+                            assistant_text,
+                        } = &entry.last_turn
+                        {
+                            let is_latest = *session == summary.session
+                                && *seq >= entry.last_settle_seq
+                                && *seq >= entry.last_prompt_seq;
+                            if is_latest {
+                                let detail = if assistant_text.as_str().trim().is_empty() {
+                                    Str::from_static("Turn refused")
+                                } else {
+                                    assistant_text.clone()
+                                };
+                                let _ = self.roster.finish_turn(agent_id, AgentStatus::Error, detail);
+                            }
+                        }
+                    }
+
+                    (Seq::ZERO, Seq::ZERO, Seq::ZERO)
+                }
+                Some(prev) => {
+                    if summary.generation != prev.generation
+                        || summary.session != prev.session
+                        || summary.branch != prev.branch
+                    {
+                        self.roster.sync_desk_generation(
+                            agent_id,
+                            summary.session.clone(),
+                            summary.branch.clone(),
+                            summary.config.profile.clone(),
+                            model_selection_from_choice(summary.config.model.clone()),
+                            effort_selection_from_thought(summary.config.thought_level),
+                        );
+                        needs_reconcile = true;
+                        needs_snapshot = true;
+                        needs_identities = true;
+                    } else if summary.config != prev.config
+                        && self.roster.sync_desk_config(
+                            agent_id,
+                            summary.config.profile.clone(),
+                            model_selection_from_choice(summary.config.model.clone()),
+                            effort_selection_from_thought(summary.config.thought_level),
+                        )
+                    {
+                        needs_snapshot = true;
+                        needs_identities = true;
+                    }
+
+                    if summary.title != prev.title && self.roster.rename(agent_id, summary.title.clone()).is_ok() {
+                        needs_snapshot = true;
+                    }
+                    if summary.scope != prev.scope {
+                        self.project_by_agent.insert(agent_id, stage_id_from_scope(summary.scope));
+                        needs_snapshot = true;
+                    }
+
+                    if entry.archive_count > prev.archive_count
+                        && self.roster.get(agent_id).is_some_and(AgentRecord::is_active)
+                    {
+                        for archived_id in self.roster.archive_subtree(agent_id).unwrap_or_default() {
+                            self.journaled_pauses.remove(&archived_id);
+                        }
+                        needs_snapshot = true;
+                    }
+                    match summary.roster_state {
+                        AgentRosterState::Active | AgentRosterState::Recent => {
+                            if self.roster.get(agent_id).is_some_and(AgentRecord::is_archived)
+                                && self.roster.restore_agent(agent_id, true).is_ok()
+                            {
+                                needs_reconcile = true;
+                                needs_snapshot = true;
+                            }
+                        }
+                        AgentRosterState::Archived | AgentRosterState::Deleted => {
+                            if self.roster.get(agent_id).is_some_and(AgentRecord::is_active) {
+                                for archived_id in self.roster.archive_subtree(agent_id).unwrap_or_default() {
+                                    self.journaled_pauses.remove(&archived_id);
+                                }
+                                needs_snapshot = true;
+                            }
+                        }
+                    }
+
+                    (prev.last_prompt_seq, prev.last_turn_seq, prev.last_settle_seq)
+                }
+            };
+
+            if is_live {
+                let mut deltas: Vec<(Seq, TurnDeltaKind)> = Vec::new();
+                if entry.last_prompt_seq > prev_prompt_seq {
+                    deltas.push((entry.last_prompt_seq, TurnDeltaKind::Prompted));
+                }
+                if cur_turn_seq > prev_turn_seq {
+                    deltas.push((cur_turn_seq, TurnDeltaKind::TurnCompleted));
+                }
+                if entry.last_settle_seq > prev_settle_seq && entry.last_settle_seq != cur_turn_seq {
+                    deltas.push((entry.last_settle_seq, TurnDeltaKind::Settled));
+                }
+                deltas.sort_by_key(|(seq, _)| *seq);
+
+                for (_, kind) in deltas {
+                    match kind {
+                        TurnDeltaKind::Prompted => {
+                            if self.roster.mark_turn_started(agent_id) {
+                                needs_snapshot = true;
+                            }
+                        }
+                        TurnDeltaKind::TurnCompleted => {
+                            if let AgentLastTurn::Completed { session, stop_reason, assistant_text, .. } =
+                                &entry.last_turn
+                            {
+                                if self.roster.get(agent_id).is_some_and(|rec| rec.session.matches(session)) {
+                                    let (status, detail) = match stop_reason {
+                                        TurnStopReason::EndTurn
+                                        | TurnStopReason::MaxTokens
+                                        | TurnStopReason::MaxTurns => (AgentStatus::Resting, Str::empty()),
+                                        TurnStopReason::Refusal => {
+                                            let detail = if assistant_text.as_str().trim().is_empty() {
+                                                Str::from_static("Turn refused")
+                                            } else {
+                                                assistant_text.clone()
+                                            };
+                                            (AgentStatus::Error, detail)
+                                        }
+                                    };
+                                    if self.roster.finish_turn(agent_id, status, detail) {
+                                        needs_snapshot = true;
+                                    }
+                                    live_turns.push((agent_id, session.clone(), *stop_reason, assistant_text.clone()));
+                                }
+                            }
+                        }
+                        TurnDeltaKind::Settled => {
+                            if summary.phase == AgentPhase::Faulted {
+                                if self.roster.finish_turn(agent_id, AgentStatus::Error, summary.detail.clone()) {
+                                    needs_snapshot = true;
+                                }
+                            } else if self.roster.clear_thinking(agent_id) {
+                                needs_snapshot = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            self.seen_agents.insert(
+                agent_id,
+                SeenAgentEntry {
+                    generation: summary.generation,
+                    session: summary.session,
+                    branch: summary.branch,
+                    title: summary.title,
+                    scope: summary.scope,
+                    config: summary.config,
+                    roster_state: summary.roster_state,
+                    archive_count: entry.archive_count,
+                    last_prompt_seq: entry.last_prompt_seq,
+                    last_turn_seq: cur_turn_seq,
+                    last_settle_seq: entry.last_settle_seq,
+                },
+            );
+        }
+
+        if !is_live {
+            for agent_id in snapshot.paused {
+                self.note_journaled_pause(AgentPauseChanged { agent_id, paused: true });
+                self.roster.replay_pause(agent_id, true);
+                needs_snapshot = true;
+            }
+        }
+
+        self.agent_view_phase = ViewSyncPhase::Live;
+
+        let archived_live: Vec<AgentId> = self
+            .live_actors
+            .keys()
+            .copied()
+            .filter(|id| self.roster.get(*id).is_some_and(AgentRecord::is_archived))
+            .collect();
+        if !archived_live.is_empty() {
+            self.deliver_archive_controls(&archived_live, turn)?;
+        }
+
+        self.sync_colony_session_bindings(turn)?;
+
+        for (agent_id, session, stop_reason, assistant_text) in live_turns {
+            if let Some(record) = self.roster.get(agent_id) {
+                let context_tokens = self.latest_turn_tokens.get(&session).copied().unwrap_or(0);
+                let outcome = match stop_reason {
+                    TurnStopReason::EndTurn | TurnStopReason::MaxTokens | TurnStopReason::MaxTurns => {
+                        TurnOutcome::Completed
+                    }
+                    TurnStopReason::Refusal => TurnOutcome::Failed,
+                };
+                let done = TurnDone {
+                    session: aethereal_bloomery_journal::AgentSessionId::new(record.agent_id, 1),
+                    outcome,
+                    context_tokens,
+                    context_limit_tokens: 0,
+                    summary: assistant_text,
+                    attachments: Vec::new(),
+                };
+                turn.to(path::<AgentBus>(())).send(&DeliverTurnDone { target: record.actor_path.clone(), done })?;
+            }
+        }
+
+        if needs_reconcile {
+            self.reconcile_all_agents(turn)?;
+        }
+        if needs_identities {
+            self.push_all_live_identities(turn)?;
+        }
+        if needs_snapshot {
+            self.publish_colony_snapshot(turn)?;
+        } else {
+            self.flush_agent_saves(turn)?;
+        }
+        Ok(())
+    }
+
+    /// Tells the live actor at `target` what the colony holds of `agent_id`: who it is, and that it is paused when it
     /// is held so.
     ///
     /// A control sent while no actor stood at the path reached nobody, so an agent paused before its actor is live has
@@ -1389,107 +1707,6 @@ impl AgentBridge {
             }
         }
         Ok(())
-    }
-
-    fn flush_journal_sync(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let archived_live: Vec<AgentId> = self
-            .live_actors
-            .keys()
-            .copied()
-            .filter(|id| self.roster.get(*id).is_some_and(AgentRecord::is_archived))
-            .collect();
-        if !archived_live.is_empty() {
-            self.deliver_archive_controls(&archived_live, turn)?;
-        }
-
-        self.sync_colony_session_bindings(turn)?;
-        self.maybe_load_agent_set(turn)?;
-
-        let pending = core::mem::take(&mut self.pending_sync);
-        if pending.builds {
-            self.resume_pending_verifications_for_builds(turn)?;
-        }
-        if pending.reconcile {
-            self.reconcile_all_agents(turn)?;
-        }
-        if pending.identities {
-            self.push_all_live_identities(turn)?;
-        }
-        if pending.snapshot {
-            self.publish_colony_snapshot(turn)?;
-        }
-        Ok(())
-    }
-
-    fn follow_journal(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(next) = self.follower.next_read() {
-            next.ask(&mut turn.to(path::<Journal>(())), &NoContext)?;
-        }
-        if self.follower.is_rested() {
-            self.flush_journal_sync(turn)?;
-        }
-        Ok(())
-    }
-
-    fn handle_journal_read(&mut self, read: Result<(), Unfollowed>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Err(error) = read {
-            turn.log(Level::Warn, format_args!("agent bridge cannot follow the journal: {error}"));
-        }
-
-        let mut commits_to_read = Vec::new();
-        let mut live_turns = Vec::new();
-        let mut subscribed_events = Vec::new();
-        let mut follower = core::mem::take(&mut self.follower);
-        let passed = follower.fold(|Followed { entry, schemas, is_live }| {
-            let outcome = self.ingest_journal_entry(entry, schemas, is_live, &mut commits_to_read, &mut live_turns);
-            if !matches!(outcome, DispatchOutcome::NeedsSchema(_))
-                && let Some(event) = AgentEvent::from_subscribed_entry(entry, |key| {
-                    self.registered_actors.values().any(|meta| meta.subscriptions.contains(&key))
-                })
-            {
-                subscribed_events.push(event);
-            }
-            outcome
-        });
-        self.follower = follower;
-
-        for entry in passed {
-            turn.log(Level::Warn, format_args!("agent bridge skipped unreadable journal entry: {entry}"));
-        }
-        for event in subscribed_events {
-            turn.to(path::<AgentBus>(())).send(&BroadcastEvent { event })?;
-        }
-        for commit in commits_to_read {
-            turn.to(path::<Journal>(()))
-                .ask(&ReadArtifact { digest: commit.digest() }, &ReadingAgents::BranchCommit { commit })?;
-        }
-        for completed in live_turns {
-            if let Some(record) = self.roster.iter().find(|r| r.session.matches(&completed.session)) {
-                let context_tokens = self.latest_turn_tokens.get(&completed.session).copied().unwrap_or(0);
-                let outcome = match completed.stop_reason {
-                    TurnStopReason::EndTurn | TurnStopReason::MaxTokens | TurnStopReason::MaxTurns => {
-                        TurnOutcome::Completed
-                    }
-                    TurnStopReason::Refusal => TurnOutcome::Failed,
-                };
-                let done = TurnDone {
-                    session: aethereal_bloomery_journal::AgentSessionId::new(record.agent_id, 1),
-                    outcome,
-                    context_tokens,
-                    context_limit_tokens: 0,
-                    summary: completed.assistant_text,
-                    attachments: Vec::new(),
-                };
-                turn.to(path::<AgentBus>(())).send(&DeliverTurnDone { target: record.actor_path.clone(), done })?;
-            }
-        }
-
-        self.follow_journal(turn)
-    }
-
-    pub(super) fn start_head_scan(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.follower.check();
-        self.follow_journal(turn)
     }
 
     fn maybe_load_agent_set(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -1579,7 +1796,7 @@ impl AgentBridge {
         };
         let append_id = self.next_state_save_append_id;
         self.next_state_save_append_id = self.next_state_save_append_id.saturating_add(1);
-        let expect_head = self.follower.cursor();
+        let expect_head = self.latest_view_seq();
         turn.to(path::<Journal>(()))
             .ask(&Append { expect_head, batch: batch_blob.clone() }, &AppendingAgentState { append_id })?;
         self.state_save_append = StateSaveAppendPhase::InFlight { append_id, batch: batch_blob, pauses };
@@ -1635,38 +1852,35 @@ impl AgentBridge {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Some(actor_path) = self.roster.get(agent_id).map(|record| record.actor_path.clone()) else {
-            let result = StageColonyToolResult {
+            let result = ColonyToolResult {
                 agent_id,
                 tool_name,
                 succeeded: false,
                 output: text!("unknown colony agent {agent_id}"),
             };
-            turn.to(path::<StageBus>(()))
-                .send(&StageBusCommand::ColonyDirective(ColonyDeskDirective::ToolResult(result)))?;
+            turn.to(path::<Colony>(())).send(&EmitColonyToolResult(result))?;
             return Ok(());
         };
         let Some(offered) = self.offered_by_path.get(&actor_path).cloned() else {
-            let result = StageColonyToolResult {
+            let result = ColonyToolResult {
                 agent_id,
                 tool_name,
                 succeeded: false,
                 output: Str::from_static("Agent has no live offered tools."),
             };
-            turn.to(path::<StageBus>(()))
-                .send(&StageBusCommand::ColonyDirective(ColonyDeskDirective::ToolResult(result)))?;
+            turn.to(path::<Colony>(())).send(&EmitColonyToolResult(result))?;
             return Ok(());
         };
         let Some(sheet) =
             offered.colony_tools.iter().chain(offered.session_tools.iter()).find(|s| s.name == tool_name).cloned()
         else {
-            let result = StageColonyToolResult {
+            let result = ColonyToolResult {
                 agent_id,
                 tool_name: tool_name.clone(),
                 succeeded: false,
                 output: text!("Agent offers no tool `{tool_name}`."),
             };
-            turn.to(path::<StageBus>(()))
-                .send(&StageBusCommand::ColonyDirective(ColonyDeskDirective::ToolResult(result)))?;
+            turn.to(path::<Colony>(())).send(&EmitColonyToolResult(result))?;
             return Ok(());
         };
         let args = if arguments_json.as_str().trim().is_empty() {
@@ -1677,26 +1891,24 @@ impl AgentBridge {
         let wire_bytes = match sheet.input.bytes_of(args, &mut Budget::new(1 << 20)) {
             Ok(bytes) => bytes,
             Err(error) => {
-                let result = StageColonyToolResult {
+                let result = ColonyToolResult {
                     agent_id,
                     tool_name,
                     succeeded: false,
                     output: text!("Invalid JSON arguments: {error}"),
                 };
-                turn.to(path::<StageBus>(()))
-                    .send(&StageBusCommand::ColonyDirective(ColonyDeskDirective::ToolResult(result)))?;
+                turn.to(path::<Colony>(())).send(&EmitColonyToolResult(result))?;
                 return Ok(());
             }
         };
         let Ok(input) = turn.put(wire_bytes) else {
-            let result = StageColonyToolResult {
+            let result = ColonyToolResult {
                 agent_id,
                 tool_name,
                 succeeded: false,
                 output: Str::from_static("Failed to allocate tool input bytes."),
             };
-            turn.to(path::<StageBus>(()))
-                .send(&StageBusCommand::ColonyDirective(ColonyDeskDirective::ToolResult(result)))?;
+            turn.to(path::<Colony>(())).send(&EmitColonyToolResult(result))?;
             return Ok(());
         };
         let call = Call { tool: tool_name.clone(), input, caller: Caller::Owner };
@@ -1708,23 +1920,26 @@ impl AgentBridge {
 
 #[actor(
     parent = Anywhere,
-    depends(AgentBus, Journal, Library, AcpSessions, StageBus, Tools),
+    depends(AgentBus, Colony, Journal, Reactors, Library, AcpSessions, StageBus, Tools),
     spawns(AgentActor, HumanMailbox)
 )]
-impl AgentBridge {
-    fn begin(config: AgentBridgeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+impl ColonyRuntime {
+    fn begin(config: ColonyRuntimeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<AgentBus>(())).send(&SubscribeColonyBridge)?;
-        turn.to(path::<Journal>(())).send(&Listen)?;
-        turn.to(path::<StageBus>(())).send(&SubscribeAgentBridge)?;
+        turn.to(path::<Colony>(())).send(&SubscribeColonyRuntime)?;
+
+        let mut watches = ColonyWatches::default();
+        let _ = watches.genesis.watch(GenesisQuery::Current, turn, ColonyWatch::Genesis)?;
+        let _ = watches.branch.watch(BranchQuery::All, turn, ColonyWatch::Branch)?;
+        let _ = watches.build.watch(BuildQuery::All, turn, ColonyWatch::Build)?;
+        let _ = watches.agent.watch(AgentQuery::Colony, turn, ColonyWatch::Agent)?;
 
         let loader = AgentBundleLoader::default();
-        turn.to(path::<Journal>(())).ask_bare(&GetHead)?;
-
         let supervisor = turn.path().clone();
         let roster = AgentRoster::with_supervisor(supervisor.clone(), config.max_depth, config.ephemeral_policy);
         let dispatcher = ColonyWorker::Active(turn.me().protocol::<ColonyDispatcher>());
         turn.to(path::<AcpSessions>(())).send(&UpdateColonySnapshot {
-            snapshot: ColonySnapshot {
+            snapshot: AcpColonySnapshot {
                 revision: 0,
                 supervisor: ColonySupervisor::Root(supervisor),
                 agents: Vec::new(),
@@ -1755,17 +1970,19 @@ impl AgentBridge {
             completed_by_seq: BTreeMap::new(),
             test_build_seqs: BTreeSet::new(),
             failed_builds: BTreeMap::new(),
-            analyse_steps: aethereal_data::Ephemeral::default(),
+            analyse_steps: Ephemeral::default(),
             pending_verifications: BTreeMap::new(),
             next_verify_id: 1,
             latest_turn_tokens: BTreeMap::new(),
-            follower: Follower::default(),
+            watches: Ephemeral::new(watches),
+            branch_view_phase: ViewSyncPhase::Initial,
+            build_view_phase: ViewSyncPhase::Initial,
+            agent_view_phase: ViewSyncPhase::Initial,
+            retry_watch: RetryWatchPhase::Idle,
+            seen_agents: BTreeMap::new(),
             bound_colony_sessions: BTreeMap::new(),
-            pending_sync: JournalSyncPending::default(),
             branch_commits: BTreeMap::new(),
-            commit_trees: BTreeMap::new(),
             branch_trees: BTreeMap::new(),
-            reading_commits: BTreeSet::new(),
             live_human: LiveHumanActor::Unspawned,
             human_code_source: CodeSource::Inherit,
             live_actors: BTreeMap::new(),
@@ -1823,6 +2040,13 @@ impl AgentBridge {
             }
         }
         self.push_identity_and_children(scope.agent_id, turn)
+    }
+
+    /// Receives live per-turn token usage telemetry from [`AcpSessions`] for [`DeliverTurnDone`].
+    #[tell]
+    fn colony_turn_telemetry(&mut self, telemetry: ColonyTurnTelemetry) -> Result<(), Fault> {
+        self.latest_turn_tokens.insert(telemetry.session, telemetry.context_tokens);
+        Ok(())
     }
 
     /// Binds a live registered actor path to its durable [`AgentId`] and pushes its authoritative [`AgentIdentity`].
@@ -1957,7 +2181,7 @@ impl AgentBridge {
             Ok(()) => {
                 self.clear_failed_swaps_subtree(cmd.agent_id);
                 self.publish_colony_snapshot(turn)?;
-                self.start_head_scan(turn)?;
+                self.ensure_view_watches(turn)?;
                 self.reconcile_all_agents(turn)?;
                 Ok(OpenCodeBranchResult::Opened)
             }
@@ -1971,7 +2195,7 @@ impl AgentBridge {
         self.human_code_source = cmd.source;
         self.failed_swaps.remove(&SwapSlot::Human);
         self.publish_colony_snapshot(turn)?;
-        self.start_head_scan(turn)?;
+        self.ensure_view_watches(turn)?;
         self.reconcile_human(turn)
     }
 
@@ -2122,11 +2346,11 @@ impl AgentBridge {
         )
     }
 
-    /// Handles live Desk and Viewer colony actions routed through [`StageBus`].
+    /// Handles live Desk and Viewer colony actions routed directly through [`Colony`].
     #[tell]
-    fn on_stage_colony_action(&mut self, action: StageColonyAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn on_colony_action(&mut self, action: ColonyAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match action {
-            StageColonyAction::CreateAgent { project, label, archetype, provider, model, lifetime } => {
+            ColonyAction::CreateAgent { project, label, archetype, provider, model, lifetime } => {
                 let Ok(profile) =
                     AgentProfileName::parse(provider.as_str()).or_else(|_| AgentProfileName::parse("agy"))
                 else {
@@ -2134,7 +2358,7 @@ impl AgentBridge {
                 };
                 let mut spec = RootAgentSpec::persistent_default(label, profile);
                 spec.lifetime = lifetime;
-                if let Some(kind) = archetype {
+                if let ColonyArchetypeChoice::Kind(kind) = archetype {
                     spec.archetype = kind;
                 }
                 if !model.is_empty() {
@@ -2151,12 +2375,12 @@ impl AgentBridge {
                     self.publish_colony_snapshot(turn)?;
                 }
             }
-            StageColonyAction::KeepAgent { agent_id } => {
+            ColonyAction::KeepAgent { agent_id } => {
                 if self.roster.keep_agent(agent_id).is_ok() {
                     self.publish_colony_snapshot(turn)?;
                 }
             }
-            StageColonyAction::RestoreAgent { agent_id, restore_subtree } => {
+            ColonyAction::RestoreAgent { agent_id, restore_subtree } => {
                 if let Ok(restored) = self.roster.restore_agent(agent_id, restore_subtree) {
                     self.sync_colony_session_bindings(turn)?;
                     for id in restored {
@@ -2165,8 +2389,7 @@ impl AgentBridge {
                     self.publish_colony_snapshot(turn)?;
                 }
             }
-            StageColonyAction::ControlAgent { agent_id, control, reason } => {
-                let reason = reason.unwrap_or_else(Str::empty);
+            ColonyAction::ControlAgent { agent_id, control, reason } => {
                 let affected = match control {
                     AgentControl::Pause => self.roster.pause_subtree(agent_id, reason),
                     AgentControl::Resume => self.roster.resume_subtree(agent_id),
@@ -2192,30 +2415,30 @@ impl AgentBridge {
                     self.publish_colony_snapshot(turn)?;
                 }
             }
-            StageColonyAction::SelectAgent { agent_id } => {
+            ColonyAction::SelectAgent { selected } => {
                 let now_millis = Self::now_millis(turn);
-                let selected = SelectedAgent::from_option(agent_id);
+                let selected = SelectedAgent::from_option(selected.agent_id());
                 if let Some((released, deadline_millis)) = self.roster.select_agent(selected, now_millis) {
                     self.schedule_ephemeral_sweep(released, deadline_millis, turn)?;
                 }
                 self.publish_colony_snapshot(turn)?;
             }
-            StageColonyAction::OpenCodeBranch { agent_id, branch } => {
+            ColonyAction::OpenCodeBranch { agent_id, branch } => {
                 if open_code_branch(&mut self.roster, agent_id, branch).is_ok() {
                     self.clear_failed_swaps_subtree(agent_id);
                     self.publish_colony_snapshot(turn)?;
-                    self.start_head_scan(turn)?;
+                    self.ensure_view_watches(turn)?;
                     self.reconcile_all_agents(turn)?;
                 }
             }
-            StageColonyAction::ResetCodeBranch { agent_id } => {
+            ColonyAction::ResetCodeBranch { agent_id } => {
                 if reset_code_branch(&mut self.roster, agent_id).is_ok() {
                     self.clear_failed_swaps_subtree(agent_id);
                     self.publish_colony_snapshot(turn)?;
                     self.reconcile_all_agents(turn)?;
                 }
             }
-            StageColonyAction::PromoteCodeBranch { agent_id, summary, diff_text, diff_blob, build_ids } => {
+            ColonyAction::PromoteCodeBranch { agent_id, summary, diff_text, diff_blob, build_ids } => {
                 if diff_text.as_str().trim().is_empty() {
                     return Ok(());
                 }
@@ -2255,13 +2478,7 @@ impl AgentBridge {
                                 HeadRef::EngineMain.to_ref_name(),
                             );
                             self.patches.retain(|existing| existing.patch.patch_id != patch_id);
-                            self.patches.push(LoadPatch {
-                                patch,
-                                diff_text,
-                                cost: None,
-                                attention: None,
-                                review_cards: Vec::new(),
-                            });
+                            self.patches.push(ColonyPatchSummary { patch, diff_text });
                             self.deliver_human_notice(
                                 PendingHumanNotice::PatchEntry(RecordPatchEntry {
                                     sender,
@@ -2278,13 +2495,13 @@ impl AgentBridge {
                     }
                 }
             }
-            StageColonyAction::HotSwapCodeBranch { agent_id } => {
+            ColonyAction::HotSwapCodeBranch { agent_id } => {
                 self.clear_failed_swaps_subtree(agent_id);
-                self.start_head_scan(turn)?;
+                self.ensure_view_watches(turn)?;
                 self.reconcile_agent(agent_id, turn)?;
                 self.publish_colony_snapshot(turn)?;
             }
-            StageColonyAction::SendHumanMail { target, body } => {
+            ColonyAction::SendHumanMail { target, body } => {
                 self.circuit_breaker.record_human_input();
                 if let Some(target_path) = self.roster.get(target).map(|r| r.actor_path.clone()) {
                     let mail = AgentMail::new(self.human_logical_path(), body).at_millis(Self::now_millis(turn));
@@ -2292,16 +2509,16 @@ impl AgentBridge {
                     self.publish_colony_snapshot(turn)?;
                 }
             }
-            StageColonyAction::InvokeAgentTool { agent_id, tool_name, arguments_json } => {
+            ColonyAction::InvokeAgentTool { agent_id, tool_name, arguments_json } => {
                 self.invoke_agent_tool_direct(agent_id, tool_name, arguments_json, turn)?;
             }
-            StageColonyAction::MarkInboxRead { entry_id } => {
+            ColonyAction::MarkInboxRead { entry_id } => {
                 self.deliver_human_notice(PendingHumanNotice::MarkRead(MarkHumanInboxRead { entry_id }), turn)?;
             }
-            StageColonyAction::ResolveInboxEntry { entry_id } => {
+            ColonyAction::ResolveInboxEntry { entry_id } => {
                 self.deliver_human_notice(PendingHumanNotice::ResolveEntry(ResolveHumanInboxEntry { entry_id }), turn)?;
             }
-            StageColonyAction::ResolvePatch { patch_id } => {
+            ColonyAction::ResolvePatch { patch_id } => {
                 let matching_diff_blob =
                     self.patches.iter().find(|p| p.patch.patch_id == patch_id).map(|p| p.patch.diff_blob);
                 let prev_len = self.patches.len();
@@ -2316,27 +2533,27 @@ impl AgentBridge {
                     self.publish_colony_snapshot(turn)?;
                 }
             }
-            StageColonyAction::SetHumanAutoTriage { policy } => {
+            ColonyAction::SetHumanAutoTriage { policy } => {
                 self.deliver_human_notice(PendingHumanNotice::SetAutoTriage(HumanSetAutoTriage { policy }), turn)?;
             }
-            StageColonyAction::UpdateSettings {
+            ColonyAction::UpdateSettings {
                 max_spawn_depth,
                 max_autonomous_hops,
-                ephemeral_auto_archive_seconds,
+                ephemeral_auto_archive,
                 compact_after_tokens,
-                idle_hibernate_seconds,
+                idle_hibernate,
             } => {
                 self.roster.set_max_depth(u16::from(max_spawn_depth));
                 self.circuit_breaker.set_max_autonomous_hops(max_autonomous_hops);
-                let policy = match ephemeral_auto_archive_seconds {
-                    Some(seconds) => EphemeralArchivePolicy::AfterSeconds(seconds),
-                    None => EphemeralArchivePolicy::Manual,
+                let policy = match ephemeral_auto_archive {
+                    ColonyArchivePolicy::AfterSeconds(seconds) => EphemeralArchivePolicy::AfterSeconds(seconds),
+                    ColonyArchivePolicy::Manual => EphemeralArchivePolicy::Manual,
                 };
                 self.roster.set_ephemeral_policy(policy);
-                if let Some(tokens) = compact_after_tokens {
+                if let ColonyCompactThreshold::Tokens(tokens) = compact_after_tokens {
                     self.compaction.default_policy.compact_after_tokens = u64::from(tokens);
                 }
-                if let Some(seconds) = idle_hibernate_seconds {
+                if let ColonyIdleHibernate::Seconds(seconds) = idle_hibernate {
                     self.compaction.default_policy.idle_hibernate_seconds = seconds;
                 }
                 self.push_all_live_identities(turn)?;
@@ -2386,7 +2603,7 @@ impl AgentBridge {
         Ok(CodeInheritance::Resolved { effective_source, promotion_target, last_known_good_wasm })
     }
 
-    /// Answers a full read-only snapshot of [`AgentBridge`]'s live colony state.
+    /// Answers a full read-only snapshot of [`ColonyRuntime`]'s live colony state.
     #[request]
     fn query_state(&mut self, _: QueryColonyState) -> Result<ColonyStateSnapshot, Fault> {
         let human = match &self.live_human {
@@ -2548,7 +2765,7 @@ impl AgentBridge {
                     self.human_code_source = source;
                     self.failed_swaps.remove(&SwapSlot::Human);
                     self.publish_colony_snapshot(turn)?;
-                    self.start_head_scan(turn)?;
+                    self.ensure_view_watches(turn)?;
                     return self.reconcile_human(turn);
                 }
                 let Some(id) = self.roster.find_by_actor_path(&actor) else {
@@ -2564,7 +2781,7 @@ impl AgentBridge {
                 }
                 self.clear_failed_swaps_subtree(id);
                 self.publish_colony_snapshot(turn)?;
-                self.start_head_scan(turn)?;
+                self.ensure_view_watches(turn)?;
                 self.reconcile_all_agents(turn)
             }
             AgentBusEvent::VerifyPatchRequested { actor, request_id, sender, proposal } => {
@@ -2599,45 +2816,65 @@ impl AgentBridge {
         }
     }
 
-    /// Journal advanced: advance the shared [`Follower`] and fold Desk agents, [`ACTIVE_AGENTS`], branch commits,
-    /// builds, and subscribed `on = [...]` events.
+    /// Receives pushed [`ViewUpdated`] notifications from `GenesisView`, `BranchView`, `BuildView`, and `AgentView`.
     #[tell]
-    fn on_journal_advanced(&mut self, Advanced { head }: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.follower.advanced(head);
-        self.follow_journal(turn)
+    fn on_view_updated(&mut self, updated: ViewUpdated, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let genesis_changed = self.watches.genesis.on_updated(&updated, turn);
+        let branch_changed = self.watches.branch.on_updated(&updated, turn);
+        let build_changed = self.watches.build.on_updated(&updated, turn);
+        let agent_changed = self.watches.agent.on_updated(&updated, turn);
+
+        if genesis_changed {
+            self.sync_genesis_view(turn)?;
+        }
+        if branch_changed {
+            self.sync_branch_view(turn)?;
+        }
+        if build_changed {
+            self.sync_build_view(turn)?;
+        }
+        if agent_changed {
+            self.sync_agent_view(turn)?;
+        }
+        if self.any_watch_needs_retry() {
+            self.arm_watch_retry(turn)?;
+        }
+        Ok(())
     }
 
-    /// Initial `Journal::GetHead` answer establishing the history boundary for live turn notifications.
+    /// Processes [`ViewWatched`] answers for `GenesisView`, `BranchView`, `BuildView`, and `AgentView`.
     #[answer]
-    fn on_journal_head_is(&mut self, answered: Answered<HeadIs>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let read = self.follower.head_is(&answered);
-        self.handle_journal_read(read, turn)
-    }
-
-    /// Processes a page of journal entries through [`Follower`] (with automatic schema migration for prior layouts).
-    #[answer]
-    fn on_journal_entries_read(
+    fn on_view_watched(
         &mut self,
-        answered: Answered<EntriesRead>,
+        (answered, which): (Answered<ViewWatched>, ColonyWatch),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let read = self.follower.entries_read(&answered, |entries| turn.read(entries));
-        self.handle_journal_read(read, turn)
+        let mut watches = core::mem::take(&mut *self.watches);
+        let changed = match which {
+            ColonyWatch::Genesis(ticket) => watches.genesis.on_watched(ticket, answered, turn),
+            ColonyWatch::Branch(ticket) => watches.branch.on_watched(ticket, answered, turn),
+            ColonyWatch::Build(ticket) => watches.build.on_watched(ticket, answered, turn),
+            ColonyWatch::Agent(ticket) => watches.agent.on_watched(ticket, answered, turn),
+        };
+        *self.watches = watches;
+        let changed = changed?;
+
+        if changed {
+            match which {
+                ColonyWatch::Genesis(_) => self.sync_genesis_view(turn)?,
+                ColonyWatch::Branch(_) => self.sync_branch_view(turn)?,
+                ColonyWatch::Build(_) => self.sync_build_view(turn)?,
+                ColonyWatch::Agent(_) => self.sync_agent_view(turn)?,
+            }
+        }
+        if self.any_watch_needs_retry() {
+            self.arm_watch_retry(turn)?;
+        }
+        Ok(())
     }
 
-    /// Receives a prior schema fetched by [`Follower`] so migrated entries (such as older `AgentCreated`) fold cleanly.
-    #[answer]
-    fn on_journal_schema_read(
-        &mut self,
-        answered: Answered<SchemaRead>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let read = self.follower.schema_read(answered);
-        self.handle_journal_read(read, turn)
-    }
-
-    /// Processes `Journal::ReadArtifact` replies while loading [`AgentSet`], its `.wasm` bundles, branch commits, or
-    /// candidate reactive-swap `.wasm` builds.
+    /// Processes `Journal::ReadArtifact` replies while loading [`AgentSet`], its `.wasm` bundles, or candidate
+    /// reactive-swap `.wasm` builds.
     #[answer]
     fn on_agents_read(
         &mut self,
@@ -2645,27 +2882,6 @@ impl AgentBridge {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match ctx {
-            ReadingAgents::BranchCommit { commit } => {
-                self.reading_commits.remove(&commit);
-                let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
-                    return Ok(());
-                };
-                let mut budget = Budget::new(AGENT_JOURNAL_DECODE_BUDGET_BYTES);
-                if let Ok(decoded) = from_bytes::<Commit>(turn.read(&payload), &mut budget) {
-                    self.commit_trees.insert(commit, decoded.tree);
-                    let mut changed = false;
-                    for (&symbol, &head_commit) in &self.branch_commits {
-                        if head_commit == commit && self.branch_trees.insert(symbol, decoded.tree) != Some(decoded.tree)
-                        {
-                            changed = true;
-                        }
-                    }
-                    if changed {
-                        self.reconcile_all_agents(turn)?;
-                    }
-                }
-                Ok(())
-            }
             ReadingAgents::ReactiveSwapArtifact { swap_id } => {
                 self.finish_reactive_swap_artifact_read(swap_id, answered, turn)
             }
@@ -2898,6 +3114,10 @@ impl AgentBridge {
                 }
                 Ok(())
             }
+            BridgeTimer::RetryWatches => {
+                self.retry_watch = RetryWatchPhase::Idle;
+                self.ensure_view_watches(turn)
+            }
         }
     }
 
@@ -2956,9 +3176,8 @@ impl AgentBridge {
                     Answered::Yes(Called::Refused(reason)) => (false, reason),
                     Answered::No(why) => (false, text!("Tool call did not answer: {why:?}")),
                 };
-                let result = StageColonyToolResult { agent_id, tool_name, succeeded, output };
-                turn.to(path::<StageBus>(()))
-                    .send(&StageBusCommand::ColonyDirective(ColonyDeskDirective::ToolResult(result)))?;
+                let result = ColonyToolResult { agent_id, tool_name, succeeded, output };
+                turn.to(path::<Colony>(())).send(&EmitColonyToolResult(result))?;
                 Ok(())
             }
             BridgeToolCallContext::VerifyBuild { verify_id } => {
@@ -3047,14 +3266,14 @@ impl AgentBridge {
     }
 }
 
-impl<H: Host> Bootstrap<H> for AgentBridge {
-    const SECTION: &'static str = "agent_bridge";
+impl<H: Host> Bootstrap<H> for ColonyRuntime {
+    const SECTION: &'static str = "colony_runtime";
     type Settings = ();
     type Needs = ();
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), AgentBridgeConfig::default())?;
+        cx.begin(&(), ColonyRuntimeConfig::default())?;
         Ok(())
     }
 }

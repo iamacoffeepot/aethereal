@@ -1,19 +1,19 @@
-//! General receiver-owned [`PatchProposal`] verification mechanics for [`AgentBridge`] (Bloomery ADR-0006 §2.3).
+//! General receiver-owned [`PatchProposal`] verification mechanics for [`ColonyRuntime`] (Bloomery ADR-0006 §2.3).
 //!
 //! Executes strictly pure host mechanics for ANY requesting `#[agent]` actor (`HumanActor`, `.../human/patch-gate`,
 //! or a supervising parent agent):
-//! 1. Checks `AgentBridge`'s `(tree, crate)` Sabi build index (reusing a cached build in `0`ms, failing fast on a known
+//! 1. Checks `ColonyRuntime`'s `(tree, crate)` Sabi build index (reusing a cached build in `0`ms, failing fast on a known
 //!    `BuildFailed`, waiting for an in-flight build, or triggering `plan_crate_graph` + `request_build` via `Tools`).
 //! 2. Runs an asynchronous [`VerifyPatchJob`] over `dyn Vault` computing unified diff hunks (`diff_trees_in_vault`),
 //!    the merge into the target ([`check_merge`]), and `sabi-cost` / `sabi-attention` evidence evaluation, staging the
 //!    enriched [`Patch`] and diff [`Blob`] artifacts into `Vault`.
 //! 3. Delivers typed [`PatchVerified`] back to the requesting actor over `AgentBus`, and when the requester is
-//!    `HumanActor`, projects [`LoadPatch`] + [`VerifiedPatchRegistration`] through [`StageBus`] so `PatchStage`
+//!    `HumanActor`, projects [`VerifiedPatchRegistration`] through [`StageBus`] so `PatchStage`
 //!    (`Apply to main`, `Live Preview`, `Dismiss`, `LoadPatchFileDiff`, `RecordAttentionVerdict`) works seamlessly.
 
 use super::hotswap::{CompletedBuildRecord, FailedBuildRecord, TreeCrateKey, normalize_crate_key};
-use super::{AgentBridge, BridgeToolCallContext};
-use crate::runtime::agent::patch_diff::ShownDiff;
+use super::{BridgeToolCallContext, ColonyRuntime};
+use crate::runtime::colony::patch_diff::ShownDiff;
 use crate::runtime::queue::artifacts::{
     BuildAnalyseStep, BuildSabiArtifacts, SabiOutputSlot, decode_sabi_blob_text, plan_output_reads,
 };
@@ -21,16 +21,16 @@ use crate::runtime::queue::sabi::{SabiEvaluation, SabiEvaluator, SabiPatchInput}
 use crate::runtime::source::{Cache, check_merge};
 use aethereal_actor::{Answered, Fault, Job, Level, Runner, Running, Turn, path};
 use aethereal_bloomery_agent::{
-    AgentBus, AgentId, DataLinkPatch, DeliverPatchVerified, HeadRef, Patch, PatchId, PatchPreviewWasm, PatchProposal,
-    PatchTestSummary, PatchVerificationOutcome, PatchVerified, ProposalBase, ProposalBuildRef, ProposalCrateTarget,
-    ProposalTree, is_human_actor_path,
+    AgentBus, AgentId, ColonyPatchSummary, DataLinkPatch, DeliverPatchVerified, HeadRef, Patch, PatchId,
+    PatchPreviewWasm, PatchProposal, PatchTestSummary, PatchVerificationOutcome, PatchVerified, ProposalBase,
+    ProposalBuildRef, ProposalCrateTarget, ProposalTree, is_human_actor_path,
 };
 use aethereal_bloomery_build::BuildGraph;
 use aethereal_bloomery_journal::{Batch, Blob, Found, Ref, Seq, StageId, Vault, stage_batch};
 use aethereal_bloomery_program::unpack;
 use aethereal_bloomery_programs::{BuildQueued, PlanCrateGraph, PlanMode, RequestBuild};
 use aethereal_bloomery_stage::{
-    AttentionSummary, CostSummary, LoadPatch, MergeStatus, PatchCommitRef, PatchTreeRef, StageBus, VerifiedPatchPin,
+    AttentionSummary, CostSummary, MergeStatus, PatchCommitRef, PatchTreeRef, StageBus, VerifiedPatchPin,
     VerifiedPatchRegistration,
 };
 use aethereal_bloomery_test::{IgnorePolicy, ListTests, RunTests, TestCaseOutcome, TestList, TestReport};
@@ -81,7 +81,7 @@ pub struct TestVerificationState {
     pub ignored: u32,
 }
 
-/// Asynchronous phase of one in-flight host patch verification owned by [`AgentBridge`].
+/// Asynchronous phase of one in-flight host patch verification owned by [`ColonyRuntime`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.verify_phase")]
 pub enum VerifyPhase {
@@ -514,7 +514,7 @@ async fn load_sabi_artifacts_from_vault(
     collected
 }
 
-impl AgentBridge {
+impl ColonyRuntime {
     /// Starts host-side verification for a [`PatchProposal`] requested by any live `#[agent]` actor.
     pub(super) fn start_patch_verification(
         &mut self,
@@ -1056,7 +1056,7 @@ impl AgentBridge {
                     verify_id,
                     PendingVerification { meta, phase: VerifyPhase::AwaitingBuild { head_tree, crate_dir, build } },
                 );
-                self.start_head_scan(turn)
+                self.ensure_view_watches(turn)
             }
             VerifyPhase::PlanningTestBuild { state } => {
                 self.on_test_plan_answered(verify_id, meta, state, answered, turn)
@@ -1195,15 +1195,9 @@ impl AgentBridge {
 
                 if is_human_actor_path(&meta.requester) {
                     let patch_id = patch.patch_id;
-                    let load_patch = LoadPatch {
-                        patch: patch.clone(),
-                        diff_text,
-                        cost: Some(cost.clone()),
-                        attention: Some(attention.clone()),
-                        review_cards: Vec::new(),
-                    };
+                    let summary = ColonyPatchSummary { patch: patch.clone(), diff_text };
                     self.patches.retain(|existing| existing.patch.patch_id != patch_id);
-                    self.patches.push(load_patch);
+                    self.patches.push(summary);
 
                     let crate_dir = meta.proposal.crate_target.as_str().map_or(crate_target, Str::copy_str);
                     let registration = VerifiedPatchRegistration {
@@ -1519,7 +1513,7 @@ impl AgentBridge {
                 verify_id,
                 PendingVerification { meta, phase: VerifyPhase::AwaitingTestBuild { state, build: inflight_seq } },
             );
-            return self.start_head_scan(turn);
+            return self.ensure_view_watches(turn);
         }
 
         let revision = state.revision;
@@ -1643,7 +1637,7 @@ impl AgentBridge {
 
         self.pending_verifications
             .insert(verify_id, PendingVerification { meta, phase: VerifyPhase::AwaitingTestBuild { state, build } });
-        self.start_head_scan(turn)
+        self.ensure_view_watches(turn)
     }
 
     fn handle_test_build_failed(

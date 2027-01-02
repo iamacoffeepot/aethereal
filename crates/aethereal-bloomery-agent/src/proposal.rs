@@ -10,7 +10,7 @@ use aethereal_bloomery_journal::{HeadRef, Ref, Seq};
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{ActorPath, Migrate, Plain, Str};
 use alloc::boxed::Box;
-use std::vec::Vec;
+use alloc::vec::Vec;
 
 /// Candidate Merkle tree snapshot selector on a [`PatchProposal`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Plain, Migrate)]

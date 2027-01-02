@@ -5,10 +5,11 @@ use crate::Desk;
 use crate::desk_state::ActiveAgent;
 use crate::items::{DrawerTab, StageLens};
 use aethereal_actor::{Fault, Turn};
+use aethereal_bloomery_agent::ColonyAction;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_stage::{
     AgentId, HumanInbox, InboxEntryId, InboxEntryKind as ColonyInboxEntryKind, PaneId, PatchId, QueuedPatch,
-    StageBusCommand, StageColonyAction, StageId, StageInputKind, StageViewerAction, is_human_actor_path,
+    StageBusCommand, StageId, StageInputKind, StageViewerAction, is_human_actor_path,
 };
 use aethereal_data::Kind;
 use aethereal_data::{Str, text};
@@ -177,11 +178,11 @@ impl Desk {
         self.unified_patch_count() + alerts
     }
 
-    /// Count of deduplicated pending patches across `stage_hub.patches` and `stage_hub.colony.patches`.
+    /// Count of deduplicated pending patches across `stage_hub.patches` and `Colony`'s snapshot patches.
     #[must_use]
     pub fn unified_patch_count(&self) -> usize {
         let mut count = self.stage_hub.patches.len();
-        for colony_patch in &self.stage_hub.colony.patches {
+        for colony_patch in &self.drawer_cache.colony.snapshot.patches {
             let pid = colony_patch.patch.patch_id.raw();
             if !self.stage_hub.patches.iter().any(|p| p.id == pid) {
                 count = count.saturating_add(1);
@@ -261,10 +262,10 @@ impl Desk {
 }
 
 impl Desk {
-    /// Synchronizes live `HumanInbox` entries pushed from host `AgentBridge` into Desk's inbox projection.
+    /// Synchronizes live `HumanInbox` entries pushed from host `ColonyRuntime` into Desk's inbox projection.
     pub fn sync_colony_inbox_entries(&mut self) {
         const COLONY_ENTRY_OFFSET: u64 = 1_000_000;
-        let colony_entries = self.stage_hub.colony.inbox.entries.clone();
+        let colony_entries = self.drawer_cache.colony.snapshot.inbox.entries.clone();
         self.drawer_cache.inbox.entries.retain(|entry| entry.id < COLONY_ENTRY_OFFSET);
         for entry in colony_entries {
             if entry.kind == ColonyInboxEntryKind::Patch {
@@ -272,13 +273,16 @@ impl Desk {
             }
             let (sender_id, sender_name) = if is_human_actor_path(&entry.sender) {
                 (None, Str::from_static("Human"))
-            } else if let Some(agent) = self.stage_hub.colony.agents.iter().find(|a| a.path == entry.sender) {
+            } else if let Some(agent) = self.drawer_cache.colony.snapshot.agents.iter().find(|a| a.path == entry.sender)
+            {
                 (Some(agent.agent_id), self.agent_title_by_id(agent.agent_id))
             } else {
                 (None, text!("{}", entry.sender))
             };
             let project = sender_id
-                .and_then(|id| self.stage_hub.colony.agents.iter().find(|a| a.agent_id == id).map(|a| a.project))
+                .and_then(|id| {
+                    self.drawer_cache.colony.snapshot.agents.iter().find(|a| a.agent_id == id).map(|a| a.project)
+                })
                 .unwrap_or_else(|| self.active_stage_id());
             let kind = match entry.kind {
                 ColonyInboxEntryKind::CompileError => InboxEntryKind::CompileError {
@@ -289,8 +293,8 @@ impl Desk {
                     diagnostic: entry.body.clone(),
                 },
                 ColonyInboxEntryKind::CircuitBreaker => InboxEntryKind::CircuitBreaker {
-                    turns_used: self.stage_hub.colony.circuit_breaker_hops,
-                    turn_cap: self.stage_hub.colony.max_autonomous_hops,
+                    turns_used: self.drawer_cache.colony.snapshot.circuit_breaker_hops,
+                    turn_cap: self.drawer_cache.colony.snapshot.max_autonomous_hops,
                 },
                 ColonyInboxEntryKind::Message | ColonyInboxEntryKind::Patch | ColonyInboxEntryKind::Artifact(_) => {
                     InboxEntryKind::Message
@@ -326,10 +330,7 @@ impl Desk {
         let is_compile_error = matches!(entry.kind, InboxEntryKind::CompileError { .. });
         if entry_id >= 1_000_000 {
             let live_id = InboxEntryId::new(entry_id - 1_000_000);
-            self.send_stage_command(
-                &StageBusCommand::Colony(StageColonyAction::MarkInboxRead { entry_id: live_id }),
-                turn,
-            )?;
+            self.send_colony_action(&ColonyAction::MarkInboxRead { entry_id: live_id }, turn)?;
         }
 
         if self.active_stage_id() != project {
@@ -350,7 +351,7 @@ impl Desk {
         Ok(())
     }
 
-    /// Dismisses a non-patch alert from `Inbox` and notifies `AgentBridge` when backed by `HumanInbox`.
+    /// Dismisses a non-patch alert from `Inbox` and notifies `ColonyRuntime` when backed by `HumanInbox`.
     pub fn dismiss_inbox_alert(&mut self, turn: &mut Turn<'_, Self>, entry_id: u64) -> Result<(), Fault> {
         if let Some(entry) = self.drawer_cache.inbox.entries.iter_mut().find(|e| e.id == entry_id) {
             entry.resolved = true;
@@ -358,10 +359,7 @@ impl Desk {
         }
         if entry_id >= 1_000_000 {
             let live_id = InboxEntryId::new(entry_id - 1_000_000);
-            self.send_stage_command(
-                &StageBusCommand::Colony(StageColonyAction::ResolveInboxEntry { entry_id: live_id }),
-                turn,
-            )?;
+            self.send_colony_action(&ColonyAction::ResolveInboxEntry { entry_id: live_id }, turn)?;
         }
         Ok(())
     }
@@ -384,20 +382,17 @@ impl Desk {
     /// Dismisses a patch from the queue and resolves any matching `HumanInbox` entry.
     pub fn discard_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         self.send_stage_command(&StageBusCommand::DiscardPatch(id), turn)?;
-        self.send_stage_command(
-            &StageBusCommand::Colony(StageColonyAction::ResolvePatch { patch_id: PatchId::new(id) }),
-            turn,
-        )?;
+        self.send_colony_action(&ColonyAction::ResolvePatch { patch_id: PatchId::new(id) }, turn)?;
         self.sync_stage_rect(turn)
     }
 
     /// Opens the real `Human` mailbox actor source file (`human_source_path`) from the repository tree (loading
     /// `BranchView` automatically if the Files tab has not been opened yet — never substituting a fake stub).
     pub fn open_human_code(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let path = if self.stage_hub.colony.human_source_path.is_empty() {
+        let path = if self.drawer_cache.colony.snapshot.human_source_path.is_empty() {
             Str::from_static("human.rs")
         } else {
-            self.stage_hub.colony.human_source_path.clone()
+            self.drawer_cache.colony.snapshot.human_source_path.clone()
         };
         let branch = if self.file_branch.is_empty() {
             text!("engine/main")

@@ -8,11 +8,15 @@ description = "Programmable #[agent] actor contract, colony mail vocabulary, Hum
 
 [features]
 default = ["actor"]
-actor = [
+# Guest-addressable `Colony` actor and direct colony/inbox/mail vocabulary with zero proc-macro or host deps.
+mail = [
   "aethereal-bloomery-journal/actor",
   "dep:aethereal-actor",
-  "dep:aethereal-bloomery-derive",
   "dep:aethereal-tools",
+]
+actor = [
+  "mail",
+  "dep:aethereal-bloomery-derive",
 ]
 # Compiles the sample `#[agent]` guest crate at `guests/sample` to `wasm32-unknown-unknown` with `--cfg aethereal_guest`
 # on native targets so tests verify real compiled `.wasm` custom sections.

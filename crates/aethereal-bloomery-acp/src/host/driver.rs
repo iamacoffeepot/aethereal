@@ -6,10 +6,10 @@ use super::worker::{AcpSession, WorkerConfig};
 use crate::mail::{
     AgentToolsWorker, ApplyColonySnapshot, ApplySessionColony, ApplySessionConfig, ApplySessionRemote,
     ApplySessionStage, ApplySessionTools, ApplyStageTools, BindSessionColony, BindSessionRemote, BindSessionStage,
-    ColonySessionScope, ColonySnapshot, ColonyWorker, McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt,
-    SessionColony, SessionConfig, SessionKey, SessionStage, SetSessionConfig, SetThoughtLevel, StageToolSnapshot,
-    StageToolsWorker, StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked, UpdateColonySnapshot,
-    UpdateStageTools,
+    ColonySessionScope, ColonySnapshot, ColonyTurnTelemetry, ColonyWorker, McpListening, Prewarm, Register, Registered,
+    RunEnded, RunPrompt, SessionColony, SessionConfig, SessionKey, SessionStage, SetSessionConfig, SetThoughtLevel,
+    StageToolSnapshot, StageToolsWorker, StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked,
+    UpdateColonySnapshot, UpdateStageTools,
 };
 use crate::root::{
     AcpSessions, Appending, Bearer, Booting, Following, IdleCheck, Page, Paging, Port, Subscriber, Waiting, Worker,
@@ -529,6 +529,12 @@ impl AcpSessions {
             }
             Folded::TurnCompleted { session } => {
                 self.schedule_idle_hibernation(&session, turn)?;
+                Ok(())
+            }
+            Folded::TurnTelemetry { session, context_tokens } => {
+                if let ColonyWorker::Active(dispatcher) = self.colony_snapshot.dispatcher {
+                    turn.to(dispatcher).send(&ColonyTurnTelemetry { session, context_tokens })?;
+                }
                 Ok(())
             }
             Folded::Cancelled { session } => {

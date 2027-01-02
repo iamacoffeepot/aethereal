@@ -1,12 +1,13 @@
 //! Pure journal event folding and state transitions for [`AgentView`](super::AgentView).
 
 use super::{
-    AgentConfigChanged, AgentCreated, AgentGeneration, AgentGenerationOpened, AgentPatchClosed, AgentPatchLinked,
-    AgentPhase, AgentPinned, AgentPrompted, AgentRecord, AgentRenamed, AgentRescoped, AgentRole, AgentRosterChanged,
-    AgentRosterState, AgentTimelineItem, AgentView, LinkedPatch,
+    AgentConfigChanged, AgentCreated, AgentGeneration, AgentGenerationOpened, AgentLastTurn, AgentPatchClosed,
+    AgentPatchLinked, AgentPhase, AgentPinned, AgentPrompted, AgentRecord, AgentRenamed, AgentRescoped, AgentRole,
+    AgentRosterChanged, AgentRosterState, AgentTimelineItem, AgentView, LinkedPatch,
 };
 use crate::MAIN_SOURCE;
-use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved};
+use aethereal_bloomery_agent::{AgentPauseChanged, AgentStateSaved};
+use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, Seq};
 use aethereal_bloomery_llm::{
     ContentBlock, SessionCancelled, SessionCompacted, SessionFaulted, ToolCallSettled, TurnCompleted, UserPrompted,
 };
@@ -44,6 +45,8 @@ pub fn fold_entry_with_schemas(
         .on(|ev: SessionCancelled| on_cancelled(view, entry, ev))
         .on(|ev: SessionFaulted| on_faulted(view, entry, ev))
         .on(|ev: HeadMoved| on_head_moved(view, ev))
+        .on(|ev: AgentPauseChanged| on_pause_changed(view, ev))
+        .on(|ev: AgentStateSaved| on_state_saved(view, ev))
         .finish()
 }
 
@@ -93,6 +96,14 @@ pub fn on_created(view: &mut AgentView, entry: &Entry, created: AgentCreated) ->
         generations: vec![generation_entry],
         patches: Vec::new(),
         timeline: Vec::new(),
+        last_turn: AgentLastTurn::None,
+        last_prompt_seq: if created.initial_prompt.is_some() {
+            entry.seq
+        } else {
+            Seq::ZERO
+        },
+        last_settle_seq: Seq::ZERO,
+        archive_count: 0,
     };
     view.by_session.insert(created.session, (created.agent_id, created.generation));
     view.agents.insert(created.agent_id, record);
@@ -139,9 +150,16 @@ pub fn on_config_changed(view: &mut AgentView, entry: &Entry, changed: AgentConf
 }
 
 pub fn on_roster_changed(view: &mut AgentView, entry: &Entry, changed: AgentRosterChanged) -> bool {
+    let is_archived = matches!(changed.state, AgentRosterState::Archived | AgentRosterState::Deleted);
+    if is_archived {
+        view.paused.remove(&changed.agent_id);
+    }
     let Some(record) = view.agents.get_mut(&changed.agent_id) else {
         return false;
     };
+    if is_archived {
+        record.archive_count = record.archive_count.saturating_add(1);
+    }
     record.roster_state = changed.state;
     if changed.state == AgentRosterState::Active {
         record.last_activity_seq = record.last_activity_seq.max(entry.seq);
@@ -183,6 +201,7 @@ pub fn on_agent_prompted(view: &mut AgentView, entry: &Entry, prompted: AgentPro
     let Some(record) = view.agents.get_mut(&prompted.agent_id) else {
         return false;
     };
+    record.last_prompt_seq = record.last_prompt_seq.max(entry.seq);
     touch_activity(record, entry);
     true
 }
@@ -231,6 +250,7 @@ pub fn on_user_prompted(view: &mut AgentView, entry: &Entry, prompted: UserPromp
         record.phase = AgentPhase::Running;
         record.detail = Str::from_static("Running turn");
     }
+    record.last_prompt_seq = record.last_prompt_seq.max(entry.seq);
 
     record.timeline.push(AgentTimelineItem::UserTurn {
         seq: entry.seq,
@@ -286,6 +306,13 @@ pub fn on_turn_completed(view: &mut AgentView, entry: &Entry, completed: TurnCom
     if record.detail.is_empty() {
         record.detail = Str::from_static("Completed turn");
     }
+    record.last_settle_seq = record.last_settle_seq.max(entry.seq);
+    record.last_turn = AgentLastTurn::Completed {
+        seq: entry.seq,
+        session: completed.session,
+        stop_reason: completed.stop_reason,
+        assistant_text: completed.assistant_text.clone(),
+    };
     record.timeline.push(AgentTimelineItem::AssistantTurn {
         seq: entry.seq,
         recorded_at_millis: entry.recorded_at_millis,
@@ -331,6 +358,7 @@ pub fn on_cancelled(view: &mut AgentView, entry: &Entry, cancelled: SessionCance
     let Some(record) = view.agents.get_mut(&agent_id) else {
         return false;
     };
+    record.last_settle_seq = record.last_settle_seq.max(entry.seq);
     if record.session == cancelled.session {
         record.phase = AgentPhase::Stopped;
         record.detail = Str::from_static("Stopped");
@@ -352,6 +380,7 @@ pub fn on_faulted(view: &mut AgentView, entry: &Entry, faulted: SessionFaulted) 
     let Some(record) = view.agents.get_mut(&agent_id) else {
         return false;
     };
+    record.last_settle_seq = record.last_settle_seq.max(entry.seq);
     if record.session == faulted.session {
         record.phase = AgentPhase::Faulted;
         record.detail = faulted.detail.clone();
@@ -397,4 +426,20 @@ fn truncate_summary(raw: &str, max_bytes: usize) -> Str {
         end -= 1;
     }
     text!("{}…", &trimmed[..end])
+}
+
+pub fn on_pause_changed(view: &mut AgentView, changed: AgentPauseChanged) -> bool {
+    if changed.paused {
+        view.paused.insert(changed.agent_id)
+    } else {
+        view.paused.remove(&changed.agent_id)
+    }
+}
+
+pub fn on_state_saved(view: &mut AgentView, saved: AgentStateSaved) -> bool {
+    if view.saved_states.get(&saved.actor) == Some(&saved.state_envelope) {
+        return false;
+    }
+    view.saved_states.insert(saved.actor, saved.state_envelope);
+    true
 }

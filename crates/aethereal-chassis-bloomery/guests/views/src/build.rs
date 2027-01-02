@@ -4,14 +4,15 @@
 
 use crate::{DEPLOYED_SOURCE, MAIN_SOURCE};
 use aethereal_bloomery_build::{
-    BaseLayer, BuildCompleted, BuildFailed, BuildProgress, BuildRecord, BuildRequested, BuildStatus, SabiToolchain,
-    StepCompleted, StepFailed,
+    BaseLayer, BuildCompleted, BuildFailed, BuildProgress, BuildRecord, BuildRequested, BuildStage, BuildStatus,
+    SabiBlob, SabiToolchain, StepCompleted, StepFailed,
 };
 use aethereal_bloomery_journal::{Blob, Entry, Head, HeadMoved, ProjectId, Ref, Seq, Symbol};
 use aethereal_bloomery_program::FaultError;
 use aethereal_bloomery_reactor::view;
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_data::{KindName, Migrate, Plain, Str, text};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 /// The head pointing at the [`SabiToolchain`] a build requested without naming one is built with.
@@ -40,6 +41,20 @@ pub enum BuildQuery {
         /// Target crate name (or directory leaf; `-` and `_` are normalized identically).
         target: Str,
     },
+    /// Every build (active, queued, and all ended) along with recorded `BuildStage::Analyse` step outputs.
+    All,
+}
+
+/// Recorded `BuildStage::Analyse` output blobs for one build, answered by [`BuildQuery::All`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_analyse_output")]
+pub struct BuildAnalyseOutput {
+    /// Journal sequence number of the `BuildRequested` entry.
+    pub build: Seq,
+    /// Journal blob holding the framed `sabi_contracts::AnalyseResult`.
+    pub result: Ref<Blob>,
+    /// Framed artifacts staged alongside `result` (including every `OutputFile.bytes`).
+    pub staged: Vec<SabiBlob>,
 }
 
 /// One build as [`BuildView`] answers it: the position of its request, which names it, and what its events told.
@@ -149,6 +164,9 @@ pub struct BuildSnapshot {
     pub queued: Vec<BuildEntry>,
     /// The builds that ended, latest first.
     pub ended: Vec<BuildEntry>,
+    /// Recorded `BuildStage::Analyse` outputs for builds answered by [`BuildQuery::All`], [`BuildQuery::Build`], or
+    /// [`BuildQuery::Builds`].
+    pub analyse_outputs: Vec<BuildAnalyseOutput>,
 }
 
 /// Pure view folded from [`SABI_TOOLCHAIN`] and [`BASE_LAYER`]'s [`HeadMoved`], and every build's events: its
@@ -171,6 +189,8 @@ pub struct BuildView {
     deployed: Option<(Ref<Commit>, Ref<Tree>)>,
     /// The latest deploy recorded.
     last_deploy: Option<BuildDeployed>,
+    /// Latest `BuildStage::Analyse` step outputs keyed by build request `Seq`.
+    analyse_outputs: BTreeMap<Seq, BuildAnalyseOutput>,
 }
 
 impl BuildView {
@@ -201,10 +221,18 @@ impl BuildView {
                     .map(|(build, record)| BuildEntry { build, record: record.clone() })
                     .collect();
             }
-            BuildQuery::Build(build) => self.place_one(&mut snapshot, *build),
+            BuildQuery::Build(build) => {
+                self.place_one(&mut snapshot, *build);
+                if let Some(analyse) = self.analyse_outputs.get(build) {
+                    snapshot.analyse_outputs.push(analyse.clone());
+                }
+            }
             BuildQuery::Builds(builds) => {
                 for build in builds {
                     self.place_one(&mut snapshot, *build);
+                    if let Some(analyse) = self.analyse_outputs.get(build) {
+                        snapshot.analyse_outputs.push(analyse.clone());
+                    }
                 }
             }
             BuildQuery::CompletedForTree { tree, target } => {
@@ -220,6 +248,19 @@ impl BuildView {
                 if let Some((build, record)) = found {
                     snapshot.ended.push(BuildEntry { build, record: record.clone() });
                 }
+            }
+            BuildQuery::All => {
+                for (build, record) in self.progress.unfinished() {
+                    snapshot.place(BuildEntry { build, record: record.clone() });
+                }
+                snapshot.ended = self
+                    .progress
+                    .builds()
+                    .filter(|(_, record)| record.status != BuildStatus::Running)
+                    .map(|(build, record)| BuildEntry { build, record: record.clone() })
+                    .collect();
+                snapshot.ended.reverse();
+                snapshot.analyse_outputs = self.analyse_outputs.values().cloned().collect();
             }
         }
 
@@ -341,7 +382,11 @@ impl BuildView {
     }
 
     #[on]
-    fn step_completed(&mut self, _: StepCompleted, entry: &Entry) -> Result<(), FaultError> {
+    fn step_completed(&mut self, step: StepCompleted, entry: &Entry) -> Result<(), FaultError> {
+        if step.stage == BuildStage::Analyse {
+            self.analyse_outputs
+                .insert(step.build, BuildAnalyseOutput { build: step.build, result: step.result, staged: step.staged });
+        }
         self.progressed(entry)
     }
 

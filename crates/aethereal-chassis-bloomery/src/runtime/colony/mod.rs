@@ -1,4 +1,4 @@
-//! Colony host runtime (`AgentBridge`) managing Bloomery's live replaceable `HumanActor`, programmable `#[agent]`
+//! Colony host runtime (`ColonyRuntime`) managing Bloomery's live replaceable `HumanActor`, programmable `#[agent]`
 //! supervision tree via native `ActorPath`, nearest-ancestor `codeBranch` inheritance and strictly monotonic promotion,
 //! last-known-good `.wasm` rollback, per-`(provider, model)` compaction policies, autonomous turn circuit breaker,
 //! `ACTIVE_AGENTS` bundle loading, and `AcpSessions` colony tool bridging (Bloomery ADR-0005, ADR-0006).
@@ -13,8 +13,8 @@ pub mod roster;
 mod tests;
 
 pub use bus::{
-    AgentBridge, AgentBridgeConfig, AgentBridgeSettings, BindAgentActorPath, BindAgentSession, CodeBuildResult,
-    CodeInheritance, ColonyStateSnapshot, ControlAgent, ControlAgentResult, CortexRequest, CreateRootAgent,
+    BindAgentActorPath, BindAgentSession, CodeBuildResult, CodeInheritance, ColonyRuntime, ColonyRuntimeConfig,
+    ColonyRuntimeSettings, ColonyStateSnapshot, ControlAgent, ControlAgentResult, CortexRequest, CreateRootAgent,
     CreateRootResult, ForwardTurnDone, HumanActorSnapshot, KeepAgent, MarkInboxEntryRead, OpenCodeBranch,
     OpenCodeBranchResult, PromoteCodeBranch, PromoteCodeBranchResult, PromotionPatchRef, QueryCodeInheritance,
     QueryColonyState, ReadColonyInbox, RecordCodeBuild, RecordCodeBuildResult, ResolveInboxEntry, RestoreAgent,

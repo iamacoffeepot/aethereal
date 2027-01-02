@@ -141,6 +141,7 @@ fn the_desk_plans_with_its_guest_dependencies_and_none_of_its_native_chassis_s()
         "aethereal_actor",
         "aethereal_audio",
         "aethereal_bloomery_acp",
+        "aethereal_bloomery_agent",
         "aethereal_bloomery_backdrop",
         "aethereal_bloomery_desk_ui",
         "aethereal_bloomery_git",

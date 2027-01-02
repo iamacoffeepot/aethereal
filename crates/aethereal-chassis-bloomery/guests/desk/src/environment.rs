@@ -59,7 +59,93 @@ impl Desk {
         Ok(())
     }
 
-    /// Applies the one-shot read-only [`StageHubSnapshot`] cloned from live [`StageBus`] into this sandboxed desk.
+    /// Applies one [`aethereal_bloomery_agent::ColonyAction`] locally when `Desk` runs in sandbox mode.
+    pub fn apply_sandbox_colony_action(&mut self, action: &aethereal_bloomery_agent::ColonyAction) {
+        if let aethereal_bloomery_agent::ColonyAction::PromoteCodeBranch {
+            agent_id,
+            summary,
+            diff_text,
+            diff_blob,
+            build_ids,
+        } = action
+        {
+            if diff_text.as_str().trim().is_empty() {
+                return;
+            }
+            let source_branch = aethereal_bloomery_stage::HeadRef::DeskAgent(*agent_id);
+            let duplicate = self
+                .drawer_cache
+                .colony
+                .snapshot
+                .patches
+                .iter()
+                .any(|existing| existing.patch.source_branch == source_branch);
+            if duplicate {
+                return;
+            }
+            let next_id = self
+                .drawer_cache
+                .colony
+                .snapshot
+                .patches
+                .iter()
+                .map(|lp| lp.patch.patch_id.raw())
+                .chain(self.stage_hub.patches.iter().map(|p| p.id))
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            self.drawer_cache.colony.snapshot.patches.push(aethereal_bloomery_agent::ColonyPatchSummary {
+                patch: aethereal_bloomery_stage::Patch {
+                    patch_id: aethereal_bloomery_stage::PatchId::new(next_id),
+                    author: *agent_id,
+                    source_branch,
+                    target_branch: aethereal_bloomery_stage::HeadRef::EngineMain,
+                    summary: summary.clone(),
+                    diff_blob: *diff_blob,
+                    build_ids: build_ids.clone(),
+                    review_card: aethereal_bloomery_stage::PatchReviewCard::Absent,
+                    sabi_evidence: Vec::new(),
+                    preview_wasm: aethereal_bloomery_stage::PatchPreviewWasm::Absent,
+                },
+                diff_text: diff_text.clone(),
+            });
+            let next_entry = self
+                .drawer_cache
+                .colony
+                .snapshot
+                .inbox
+                .entries
+                .iter()
+                .map(|item| item.id.raw())
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            let sender =
+                self.drawer_cache.colony.snapshot.agents.iter().find(|entry| entry.agent_id == *agent_id).map_or_else(
+                    || {
+                        aethereal_bloomery_stage::colony_agent_path(
+                            &aethereal_data::ActorPath::new("bloomery.colony.runtime"),
+                            aethereal_data::KindName::new(aethereal_bloomery_stage::DEFAULT_AGENT_KIND_NAME),
+                            u64::from(agent_id.raw()),
+                        )
+                    },
+                    |entry| entry.path.clone(),
+                );
+            self.drawer_cache.colony.snapshot.inbox.entries.push(aethereal_bloomery_stage::InboxEntry {
+                id: aethereal_bloomery_stage::InboxEntryId::new(next_entry),
+                kind: aethereal_bloomery_stage::InboxEntryKind::Patch,
+                sender,
+                title: summary.clone(),
+                body: Str::from_static("Local code override ready for review."),
+                attachments: Vec::new(),
+                created_at_millis: self.wall_now_secs.saturating_mul(1000),
+                read: false,
+                resolved: false,
+            });
+            self.sync_colony_inbox_entries();
+        }
+    }
+
     pub fn on_sandbox_stage_snapshot(&mut self, answered: Answered<StageHubSnapshot>) {
         if let Answered::Yes(snapshot) = answered {
             self.stage_hub = snapshot;
@@ -198,96 +284,7 @@ impl Desk {
                 }
             }
             StageBusCommand::Agent(agent_action) => self.apply_sandbox_agent_action(agent_action),
-            StageBusCommand::Colony(colony_action) => {
-                if let aethereal_bloomery_stage::StageColonyAction::PromoteCodeBranch {
-                    agent_id,
-                    summary,
-                    diff_text,
-                    diff_blob,
-                    build_ids,
-                } = colony_action
-                {
-                    if !diff_text.as_str().trim().is_empty() {
-                        let source_branch = aethereal_bloomery_stage::HeadRef::DeskAgent(*agent_id);
-                        let duplicate = self
-                            .stage_hub
-                            .colony
-                            .patches
-                            .iter()
-                            .any(|existing| existing.patch.source_branch == source_branch);
-                        if !duplicate {
-                            let next_id = self
-                                .stage_hub
-                                .colony
-                                .patches
-                                .iter()
-                                .map(|lp| lp.patch.patch_id.raw())
-                                .chain(self.stage_hub.patches.iter().map(|p| p.id))
-                                .max()
-                                .unwrap_or(0)
-                                .saturating_add(1);
-                            let load_patch = aethereal_bloomery_stage::LoadPatch {
-                                patch: aethereal_bloomery_stage::Patch {
-                                    patch_id: aethereal_bloomery_stage::PatchId::new(next_id),
-                                    author: *agent_id,
-                                    source_branch,
-                                    target_branch: aethereal_bloomery_stage::HeadRef::EngineMain,
-                                    summary: summary.clone(),
-                                    diff_blob: *diff_blob,
-                                    build_ids: build_ids.clone(),
-                                    review_card: aethereal_bloomery_stage::PatchReviewCard::Absent,
-                                    sabi_evidence: Vec::new(),
-                                    preview_wasm: aethereal_bloomery_stage::PatchPreviewWasm::Absent,
-                                },
-                                diff_text: diff_text.clone(),
-                                cost: None,
-                                attention: None,
-                                review_cards: Vec::new(),
-                            };
-                            self.stage_hub.colony.patches.push(load_patch);
-                            let next_entry = self
-                                .stage_hub
-                                .colony
-                                .inbox
-                                .entries
-                                .iter()
-                                .map(|item| item.id.raw())
-                                .max()
-                                .unwrap_or(0)
-                                .saturating_add(1);
-                            self.stage_hub.colony.inbox.entries.push(aethereal_bloomery_stage::InboxEntry {
-                                id: aethereal_bloomery_stage::InboxEntryId::new(next_entry),
-                                kind: aethereal_bloomery_stage::InboxEntryKind::Patch,
-                                sender: self
-                                    .stage_hub
-                                    .colony
-                                    .agents
-                                    .iter()
-                                    .find(|entry| entry.agent_id == *agent_id)
-                                    .map_or_else(
-                                        || {
-                                            aethereal_bloomery_stage::colony_agent_path(
-                                                &aethereal_data::ActorPath::new("bloomery.agent_bridge.actor"),
-                                                aethereal_data::KindName::new(
-                                                    aethereal_bloomery_stage::DEFAULT_AGENT_KIND_NAME,
-                                                ),
-                                                u64::from(agent_id.raw()),
-                                            )
-                                        },
-                                        |entry| entry.path.clone(),
-                                    ),
-                                title: summary.clone(),
-                                body: Str::from_static("Local code override ready for review."),
-                                attachments: Vec::new(),
-                                created_at_millis: self.wall_now_secs.saturating_mul(1000),
-                                read: false,
-                                resolved: false,
-                            });
-                            self.sync_colony_inbox_entries();
-                        }
-                    }
-                }
-            }
+
             StageBusCommand::ColonyDirective(_) => {}
             StageBusCommand::SetProjectRoster(changed) => {
                 self.stage_hub.project_roster.retain(|entry| entry.project != changed.project);

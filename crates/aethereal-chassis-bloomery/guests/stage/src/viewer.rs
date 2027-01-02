@@ -6,7 +6,7 @@
 //! protocol types so both `aethereal-chassis-bloomery` (host `ViewerBridge`) and guest crates (`Desk` and third-party
 //! viewer actors packed over `aethereal-bloomery-sabi-base`) share one exact contract.
 
-use crate::colony::{InboxStageActor, LoadInbox, LoadPatch, PatchStageActor};
+use crate::patch::{InboxStageActor, LoadInbox, LoadPatch, PatchStageActor};
 use crate::{
     PlaybackStage, PublishStageState, StageAction, StageActor, StageControl, StageInputKind, StageManifest,
     StagePlayback, StageRect,

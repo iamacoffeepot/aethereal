@@ -10,12 +10,12 @@ use crate::items::{EffortLevel, StageLens};
 use crate::live::DeskQuery;
 use aethereal_actor::{Fault, Tick, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvents, SubscribeStream, UnsubscribeStream};
+use aethereal_bloomery_agent::{ColonyAction, ColonySelectedAgent};
 use aethereal_bloomery_desk_ui::thread::Thread;
 use aethereal_bloomery_llm::{MediaRef, SessionId, SessionQuery, SessionView};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View as _};
 use aethereal_bloomery_stage::{
-    StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageBus, StageBusCommand, StageColonyAction,
-    StageId, StageThoughtLevel,
+    StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageBusCommand, StageId, StageThoughtLevel,
 };
 use aethereal_bloomery_views::{AgentDetail, AgentId, AgentQuery, AgentView, agent_wire_session_id};
 use aethereal_data::{Str, to_bytes};
@@ -109,10 +109,10 @@ impl Desk {
             ActiveAgent::Agent(agent_id) => Some(agent_id),
             ActiveAgent::None | ActiveAgent::Main | ActiveAgent::Draft(_) => None,
         };
-        if !self.is_sandbox() {
-            turn.to(path::<StageBus>(()))
-                .send(&StageBusCommand::Colony(StageColonyAction::SelectAgent { agent_id: selected }))?;
-        }
+        self.send_colony_action(
+            &ColonyAction::SelectAgent { selected: ColonySelectedAgent::from_option(selected) },
+            turn,
+        )?;
         self.settle_focus();
         self.sync_chat_clock_timer(turn)?;
         Ok(())

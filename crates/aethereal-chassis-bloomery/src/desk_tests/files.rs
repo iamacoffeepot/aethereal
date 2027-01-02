@@ -31,8 +31,8 @@ use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{QueryView, Reactors, View as _, ViewQueried};
 use aethereal_bloomery_stage::{
     AgentId, AgentLifetime, AgentStatus, BinaryKindBadge, BuiltinViewer, ColonyDeskDirective, PaneId, ProjectId,
-    ResolvedFileViewer, StageBus, StageBusCommand, StageColonyAgent, StageColonySnapshot, StageColonySync, StageId,
-    StageViewerSnapshot, StageViewerSync, ViewerCandidate, ViewerKind, ViewerMatcher,
+    ResolvedFileViewer, StageBus, StageBusCommand, StageId, StageViewerSnapshot, StageViewerSync, ViewerCandidate,
+    ViewerKind, ViewerMatcher,
 };
 use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput};
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
@@ -85,6 +85,7 @@ fn program_with_source_tools(with_guests: bool) -> Result<Harness<Bench>, Unhear
         .root::<AcpSessions>()
         .root::<StageBus>()
         .root::<crate::runtime::GitBridge>()
+        .root::<crate::runtime::Colony>()
         .root::<Toolbox<(SourceTools,), Tools>>()
         .root::<TestHost>()
         .draws::<(TestHost,)>()
@@ -604,15 +605,19 @@ fn an_agent_s_code_opens_as_the_file_on_the_branch_it_runs_from() -> Result<(), 
     let (lifetime, status) = (AgentLifetime::Persistent, AgentStatus::Resting);
     let agents = vec![
         colony_agent((1, None), lifetime, status, MEDIC),
-        StageColonyAgent { code_branch: Some(own), ..colony_agent((2, None), lifetime, status, MEDIC) },
-        StageColonyAgent {
-            inherited_from: Some(AgentId::new(2)),
+        aethereal_bloomery_agent::ColonyAgent {
+            code_override: aethereal_bloomery_agent::ColonyCodeOverride::LocalBranch(own),
+            ..colony_agent((2, None), lifetime, status, MEDIC)
+        },
+        aethereal_bloomery_agent::ColonyAgent {
+            code_override: aethereal_bloomery_agent::ColonyCodeOverride::FollowingAncestor(AgentId::new(2)),
             ..colony_agent((3, Some(2)), lifetime, status, MEDIC)
         },
     ];
     let bus = harness.root::<StageBus>();
-    let snapshot = StageColonySnapshot { revision: 1, agents, ..Default::default() };
-    harness.tell(bus, &StageColonySync { snapshot })?;
+    let colony = harness.root::<crate::runtime::Colony>();
+    let snapshot = aethereal_bloomery_agent::ColonySnapshot { revision: 1, agents, ..Default::default() };
+    harness.tell(colony, &aethereal_bloomery_agent::SyncColonySnapshot { snapshot })?;
     run(&mut harness, 3);
 
     for (agent, line) in [(1, "pub struct Medic;"), (2, "pub struct FastMedic;"), (3, "pub struct FastMedic;")] {
