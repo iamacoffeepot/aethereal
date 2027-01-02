@@ -141,17 +141,20 @@ enum Link {
         connection: ActorRef<AcpConnection>,
         external: Str,
         capabilities: AgentCapabilities,
+        methods: Vec<AuthMethod>,
         fresh: bool,
         model: Option<Str>,
         mode: Option<Str>,
         applied: SessionConfig,
         remaining: Vec<SessionConfig>,
     },
-    /// The agent's session `external` is open; `fresh` while it is a new one that has been sent no prompt yet.
+    /// The agent's session `external` is open; `fresh` while it is a new one that has been sent no prompt yet. Its
+    /// `methods` are kept for a login that expires while it is open.
     Ready {
         connection: ActorRef<AcpConnection>,
         external: Str,
         capabilities: AgentCapabilities,
+        methods: Vec<AuthMethod>,
         fresh: bool,
         model: Option<Str>,
         mode: Option<Str>,
@@ -172,6 +175,20 @@ impl Link {
             | Self::Offering { .. }
             | Self::SyncingInitialTools { .. }
             | Self::Opening { .. } => None,
+        }
+    }
+
+    /// The ways to log in the agent offered as it initialized: none before it has.
+    fn methods(&self) -> &[AuthMethod] {
+        match self {
+            Self::Joining { methods, .. } | Self::Configuring { methods, .. } | Self::Ready { methods, .. } => methods,
+            Self::Closed
+            | Self::Drawing
+            | Self::Registering { .. }
+            | Self::Offering { .. }
+            | Self::SyncingInitialTools { .. }
+            | Self::Opening { .. }
+            | Self::Initializing { .. } => &[],
         }
     }
 }
