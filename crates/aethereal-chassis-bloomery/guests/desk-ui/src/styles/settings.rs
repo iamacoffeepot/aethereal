@@ -3,7 +3,7 @@
 use super::theme::{WorkbenchTheme, chrome, desk_modal_surface, rgb};
 use aethereal_data::Plain;
 use aethereal_lattice::styles::{gap, pad};
-use aethereal_render::text::{Colour, Font};
+use aethereal_render::text::{Align, Colour, Font};
 use aethereal_ui::prelude::*;
 
 /// Default logical width of the centered Studio Settings modal.
@@ -882,5 +882,195 @@ aethereal_ui::style! {
         font_size: 10.5,
         colour: chrome(theme).ink_muted,
         text_flow: Flow::BreakWord,
+    }
+
+    /// Grouped settings card inside `Settings -> Audio`.
+    pub settings_audio_card(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        padding: pad(12.0, 12.0, 10.0, 10.0),
+        gap: gap(0.0, 8.0),
+        radius: 7.0,
+        background: chrome(theme).drawer_card_bg,
+        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
+        align_items: Alignment::Stretch,
+        overflow: Overflow::Clip,
+        shrink: 0.0,
+    }
+
+    /// Top action group (`Refresh`, `Reconnect`) in the `Settings -> Audio` header row.
+    pub settings_audio_header_actions {
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Status summary row pairing the live badge, active device name, and sample-rate/channel readout.
+    pub settings_audio_status_row {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(8.0, 4.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Primary device name or inactive reason text inside the audio status strip.
+    pub settings_audio_status_name(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 12.5,
+        colour: chrome(theme).ink_primary,
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Monospace format readout (`48 kHz · 2 ch`) on the trailing edge of the audio status strip.
+    pub settings_audio_status_meta(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_secondary,
+        shrink: 0.0,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Master output control row pairing the fixed Mute/Unmute button, volume slider, and percentage readout.
+    pub settings_audio_master_row {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(10.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Master output volume slider track style inside `Settings -> Audio`.
+    pub settings_audio_volume_slider(theme: WorkbenchTheme, enabled: bool) {
+        let p = chrome(theme);
+        font_size: 8.0,
+        padding: pad(0.0, 0.0, 6.0, 6.0),
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(80.0),
+        colour: if enabled { p.accent_ink } else { p.disabled_ink },
+    }
+
+    /// Fixed-width right-aligned master volume percentage label (`0%`–`100%`) preventing horizontal jitter.
+    pub settings_audio_volume_readout(theme: WorkbenchTheme, muted: bool) {
+        let p = chrome(theme);
+        width: Length::Pixels(44.0),
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: if muted { p.ink_muted } else { p.ink_primary },
+        text_align: Align::Right,
+        shrink: 0.0,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Selectable list container for output devices inside `Settings -> Audio`.
+    pub settings_audio_device_list {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(0.0, 4.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+
+    /// Clickable output device row (`System Default` or an enumerated OS device) with quiet selection highlight.
+    pub settings_audio_device_row(theme: WorkbenchTheme, selected: bool, enabled: bool) {
+        let p = chrome(theme);
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        padding: pad(10.0, 10.0, 7.0, 7.0),
+        gap: gap(10.0, 0.0),
+        radius: 6.0,
+        background: if selected { p.row_selected } else { Colour::CLEAR },
+        border: Border { width: 1.0, colour: if selected { p.btn_border } else { Colour::CLEAR } },
+        align_items: Alignment::Center,
+        shrink: 0.0,
+        hover_background: if !enabled {
+            if selected { p.row_selected } else { Colour::CLEAR }
+        } else if selected {
+            p.row_selected_hover
+        } else {
+            p.row_hover
+        },
+        transition: Transition::fast(),
+    }
+
+    /// Outer circular radio indicator for an output device row.
+    pub settings_audio_radio_outer(theme: WorkbenchTheme, selected: bool) {
+        let p = chrome(theme);
+        width: Length::Pixels(14.0),
+        height: Length::Pixels(14.0),
+        radius: 7.0,
+        border: Border { width: 1.5, colour: if selected { p.accent_ink } else { p.btn_border } },
+        justify_content: Distribute::Center,
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Filled inner dot inside [`settings_audio_radio_outer`] when selected.
+    pub settings_audio_radio_inner(theme: WorkbenchTheme, selected: bool) {
+        let p = chrome(theme);
+        width: Length::Pixels(6.0),
+        height: Length::Pixels(6.0),
+        radius: 3.0,
+        background: if selected { p.accent_ink } else { Colour::CLEAR },
+        shrink: 0.0,
+    }
+
+    /// Flexible column holding device name and optional subtitle inside an output device row.
+    pub settings_audio_device_text_col {
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(0.0, 1.0),
+        align_items: Alignment::Stretch,
+    }
+
+    /// Output device display name inside [`settings_audio_device_row`].
+    pub settings_audio_device_title(theme: WorkbenchTheme, selected: bool, enabled: bool) {
+        let p = chrome(theme);
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: if !enabled {
+            p.disabled_ink
+        } else if selected {
+            p.ink_primary
+        } else {
+            p.ink_secondary
+        },
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Quiet secondary hint below `System Default` naming the current OS default device.
+    pub settings_audio_device_sub(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Quiet `"OS Default"` trailing pill on the device currently chosen as system default.
+    pub settings_audio_default_badge(theme: WorkbenchTheme) {
+        let p = chrome(theme);
+        padding: pad(6.0, 6.0, 2.0, 2.0),
+        radius: 4.0,
+        background: p.pill_bg,
+        border: Border { width: 1.0, colour: p.pill_border },
+        shrink: 0.0,
+    }
+
+    /// Label inside [`settings_audio_default_badge`].
+    pub settings_audio_default_badge_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 10.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
     }
 }

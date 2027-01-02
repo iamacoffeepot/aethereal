@@ -65,6 +65,7 @@
 
 pub mod agent;
 mod asked;
+pub mod audio;
 mod boot;
 pub mod build;
 pub mod daemons;
@@ -90,6 +91,10 @@ pub mod vfs;
 pub mod viewer;
 
 pub use agent::{AgentBridge, AgentBridgeConfig, AgentBridgeSettings};
+pub use audio::{
+    AudioBridgeSettings, AudioOutputBridge, AudioOutputBridgeConfig, AudioPrefsDocument, AudioPrefsLocation,
+    AudioPrefsStore,
+};
 pub use boot::{
     Appending, Boot, BootConfig, BootSettings, DeployedScreenTried, DeploysKept, Listing, Preparing, Reading, Stage,
     Staging, TrialOutcome,

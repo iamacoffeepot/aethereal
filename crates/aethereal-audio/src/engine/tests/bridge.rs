@@ -189,3 +189,71 @@ fn bridge_two_thread_stress_preserves_finite_output_and_retires_all_arcs_off_aud
     assert!(weak_banks.iter().all(|weak| weak.strong_count() == 0), "sample bank leaked");
     assert!(bridge.latest_telemetry().playhead_frames > 0, "consumer thread must advance playhead_frames");
 }
+
+#[test]
+fn master_output_gain_scales_smoothly_clamps_bounds_and_mute_outputs_exact_zero() {
+    // Catches master gain NaN propagation, out-of-range gain amplification, zipper steps, or non-zero leakage while muted.
+    let (bridge_ref, mut sink_ref) = AudioBridge::pair(MixerConfig::default());
+    let (bridge_scaled, mut sink_scaled) = AudioBridge::pair(MixerConfig::default());
+    let track = TrackId::new(1);
+
+    for bridge in [&bridge_ref, &bridge_scaled] {
+        assert!(bridge.send(AudioCommand::CreateTrack { track, instrument: None }).is_ok());
+        assert!(bridge.send(AudioCommand::NoteOn { track, pitch_midi: 60, velocity: 0.9, offset_frames: 0 }).is_ok());
+    }
+
+    let control = bridge_scaled.master_output();
+    assert_eq!(control.set_gain(2.5), 1.0, "gains above 1.0 must clamp to unity");
+    assert_eq!(control.set_gain(-0.4), 0.0, "negative gains must clamp to 0.0");
+    assert_eq!(control.set_gain(f32::NAN), 0.0, "NaN gain must sanitize to 0.0");
+    assert_eq!(control.set_gain(f32::INFINITY), 0.0, "infinite gain must sanitize to 0.0");
+    assert_eq!(control.set_gain(0.5), 0.5);
+
+    // First block covers the 8 ms de-click ramp (384 frames at 48 kHz), converging cleanly without NaN.
+    let mut ramp_ref = vec![0.0_f32; 512 * 2];
+    let mut ramp_scaled = vec![0.0_f32; 512 * 2];
+    sink_ref.process_block(&mut ramp_ref);
+    sink_scaled.process_block(&mut ramp_scaled);
+    assert!(ramp_scaled.iter().all(|sample| sample.is_finite()));
+
+    // Once settled, output samples match exact 0.5 scaling of the unity reference sink.
+    let mut steady_ref = vec![0.0_f32; 256 * 2];
+    let mut steady_scaled = vec![0.0_f32; 256 * 2];
+    sink_ref.process_block(&mut steady_ref);
+    sink_scaled.process_block(&mut steady_scaled);
+    assert!(steady_ref.iter().any(|sample| sample.abs() > 1e-4), "reference signal must be audible");
+    for (got, want) in steady_scaled.iter().zip(steady_ref.iter()) {
+        assert!((got - want * 0.5).abs() <= 1e-5, "got {got}, expected {}", want * 0.5);
+    }
+
+    // Muting must produce exact 0.0 on every sample immediately.
+    control.set_muted(true);
+    let mut muted_block = vec![1.0_f32; 128 * 2];
+    sink_scaled.process_block(&mut muted_block);
+    assert!(muted_block.iter().all(|&sample| sample == 0.0), "muted output must be exact zero");
+
+    // Unmuting must restore finite audible output cleanly.
+    control.set_muted(false);
+    let mut unmuted_block = vec![0.0_f32; 512 * 2];
+    sink_scaled.process_block(&mut unmuted_block);
+    assert!(unmuted_block.iter().all(|sample| sample.is_finite()));
+    assert!(unmuted_block.iter().any(|sample| sample.abs() > 1e-4), "unmuted signal must resume");
+}
+
+#[test]
+fn audio_sink_set_sample_rate_hertz_reconfigures_engine_and_renders_cleanly() {
+    // Catches stale DSP coefficients or panics when hardware device switching changes output sample rate.
+    let (bridge, mut sink) = AudioBridge::pair(MixerConfig::default());
+    let track = TrackId::new(1);
+    assert_eq!(sink.engine().sample_rate_hertz(), 48_000);
+    assert!(bridge.send(AudioCommand::CreateTrack { track, instrument: None }).is_ok());
+    assert!(bridge.send(AudioCommand::NoteOn { track, pitch_midi: 64, velocity: 0.85, offset_frames: 0 }).is_ok());
+
+    sink.set_sample_rate_hertz(44_100);
+    assert_eq!(sink.engine().sample_rate_hertz(), 44_100);
+
+    let mut block = vec![0.0_f32; 256 * 2];
+    sink.process_block(&mut block);
+    assert!(block.iter().all(|sample| sample.is_finite()));
+    assert!(block.iter().any(|sample| sample.abs() > 1e-4), "reconfigured sink must keep rendering audible audio");
+}

@@ -97,6 +97,18 @@ impl SmoothedValue {
         self.current
     }
 
+    /// Whether a parameter ramp is currently in progress.
+    #[must_use]
+    pub const fn is_ramping(&self) -> bool {
+        self.remaining_frames > 0
+    }
+
+    /// Current smoothed value without advancing the ramp.
+    #[must_use]
+    pub const fn current(&self) -> f32 {
+        self.current
+    }
+
     /// Immediately jumps to `value` without ramping.
     pub fn snap(&mut self, value: f32) {
         let safe = if value.is_finite() {

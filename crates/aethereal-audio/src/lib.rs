@@ -31,6 +31,7 @@ mod engine;
 mod ids;
 mod mail;
 mod mixer;
+mod output;
 mod root;
 mod score;
 
@@ -38,13 +39,14 @@ mod score;
 pub use engine::FsAudioAssetStore;
 #[cfg(feature = "engine")]
 pub use engine::{
-    AssetStoreError, AudioAssetStore, AudioBridge, AudioCommand, AudioSettings, AudioSink, CompiledScore, ConvolverIr,
-    DEFAULT_MAX_BLOCK_FRAMES, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_MAX_TRACKS, DEFAULT_MAX_VOICES,
-    DEFAULT_REVERB_PARTITION_FRAMES, DEFAULT_SAMPLE_RATE_HERTZ, DecodedAudio, MAX_WAV_SAMPLE_RATE_HERTZ,
-    MemoryAudioAssetStore, MixerConfig, MixerEngine, Mp3EncodeError, OfflineRender, RetiredAsset, SampleBank,
-    SampleBuffer, SampleLoadError, SampleRegion, SampleTrigger, SfzDocument, SfzParseError, SfzRegionSpec,
-    TimelineEvent, TimelineEventKind, WavDecodeError, decode_wav, encode_mp3, encode_wav_f32, encode_wav_pcm16,
-    parse_sfz, render_score_offline, render_score_tracks_offline, resample_stereo, resolve_sample_path,
+    AssetStoreError, AudioAssetStore, AudioBridge, AudioCommand, AudioOutputHost, AudioSettings, AudioSink,
+    CompiledScore, ConvolverIr, DEFAULT_MAX_BLOCK_FRAMES, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_MAX_TRACKS,
+    DEFAULT_MAX_VOICES, DEFAULT_REVERB_PARTITION_FRAMES, DEFAULT_SAMPLE_RATE_HERTZ, DecodedAudio,
+    MAX_WAV_SAMPLE_RATE_HERTZ, MasterOutputControl, MemoryAudioAssetStore, MixerConfig, MixerEngine, Mp3EncodeError,
+    OfflineRender, RetiredAsset, SampleBank, SampleBuffer, SampleLoadError, SampleRegion, SampleTrigger, SfzDocument,
+    SfzParseError, SfzRegionSpec, TimelineEvent, TimelineEventKind, WavDecodeError, decode_wav, encode_mp3,
+    encode_wav_f32, encode_wav_pcm16, parse_sfz, render_score_offline, render_score_tracks_offline, resample_stereo,
+    resolve_sample_path,
 };
 pub use ids::{AssetKey, InstrumentId, ReverbId, ScoreId, TrackId};
 pub use mail::{
@@ -54,6 +56,10 @@ pub use mail::{
     ReverbLoaded, SoundingNote, SubscribeTelemetry, TrackCreated, UnloadInstrument, UnsubscribeTelemetry,
 };
 pub use mixer::{BusCompressor, EqBand, MasterBus, SetMasterBus, SetTrackStrip, ThreeBandEq, TrackStrip};
+pub use output::{
+    AudioDeviceSelection, AudioInactiveReason, AudioOutputCommand, AudioOutputDevice, AudioOutputNotice,
+    AudioOutputStatus, AudioSettingsSnapshot, sanitize_master_gain,
+};
 pub use root::{Audio, AudioConfig, Bouncing, BouncingAudio, LoadingInstrument, LoadingReverb};
 pub use score::{
     LoadScore, Score, ScoreNote, ScorePedal, ScoreTrack, ScrubMode, ScrubSlice, SetTransport, TempoPoint,
