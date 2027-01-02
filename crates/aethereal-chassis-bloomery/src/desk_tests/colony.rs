@@ -24,7 +24,7 @@ use crate::tests::{Bench, desk_of};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_agent::{
     Colony, ColonyAgent, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride, ColonyKnownGoodWasm,
-    ColonyParent, ColonySnapshot, ColonyTool, SyncColonySnapshot,
+    ColonyParent, ColonySnapshot, ColonyTool, ReadColonySnapshot, SyncColonySnapshot,
 };
 use aethereal_bloomery_desk::styles::STAGE_LENS_STRIP_HEIGHT_PIXELS;
 use aethereal_bloomery_desk::{
@@ -34,9 +34,10 @@ use aethereal_bloomery_desk::{
     TitlebarNode,
 };
 use aethereal_bloomery_stage::{
-    AgentId, AgentLifetime, AgentStatus, CostSummary, DEFAULT_AGENT_KIND_NAME, HeadRef, MergeStatus, ProjectId,
-    QueuedPatch, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary, StageBus,
-    StageId, StageQueueSync, StageThoughtLevel, SteeringCadence, colony_agent_path,
+    AgentId, AgentLifetime, AgentStatus, CostSummary, DEFAULT_AGENT_KIND_NAME, HeadRef, InboxEntry, InboxEntryId,
+    InboxEntryKind, MergeStatus, ProjectId, QueuedPatch, StageAgentPhase, StageAgentRole, StageAgentRoster,
+    StageAgentScope, StageAgentSummary, StageBus, StageId, StageQueueSync, StageThoughtLevel, SteeringCadence,
+    colony_agent_path,
 };
 use aethereal_data::{ActorPath, KindName, Str, text};
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -438,17 +439,27 @@ fn right_panel_inbox_back_bar_hierarchy_trail_code_source_slash_tools_and_four_t
     let desk = desk_of(&mut harness)?;
     seed_colony_agents(&mut harness)?;
 
-    // Push a Needs You escalation into HumanInbox from ShaderLeaf (Agent 4).
-    harness.tell(
-        desk,
-        &ColonyCommand::PushInboxMessage {
-            sender_id: Some(AgentId::new(4)),
-            sender_name: Str::from_static("ShaderLeaf"),
-            project: StageId::Project(ProjectId::new(1)),
-            title: Str::from_static("Approve SSS falloff curve?"),
-            summary: Str::from_static("Need choice between Burley and Gaussian falloff."),
-        },
-    )?;
+    // ShaderLeaf (Agent 4) escalates into HumanInbox, as the colony host syncs it.
+    let colony = harness.root::<Colony>();
+    let asked = harness.ask(colony, &ReadColonySnapshot)?;
+    let Answered::Yes(mut snapshot) = harness.answer(asked)? else {
+        panic!("`Colony` answers `ReadColonySnapshot`");
+    };
+    let sender =
+        snapshot.agents.iter().find(|agent| agent.agent_id == AgentId::new(4)).expect("ShaderLeaf").path.clone();
+    snapshot.revision += 1;
+    snapshot.inbox.push(InboxEntry {
+        id: InboxEntryId::new(1),
+        kind: InboxEntryKind::Message,
+        sender,
+        title: Str::from_static("Approve SSS falloff curve?"),
+        body: Str::from_static("Need choice between Burley and Gaussian falloff."),
+        attachments: Vec::new(),
+        created_at_millis: 2100,
+        read: false,
+        resolved: false,
+    });
+    harness.tell(colony, &SyncColonySnapshot { snapshot })?;
     run(&mut harness, 2);
     let alert_id = harness.state(desk)?.inbox_alert_items()[0].id;
 

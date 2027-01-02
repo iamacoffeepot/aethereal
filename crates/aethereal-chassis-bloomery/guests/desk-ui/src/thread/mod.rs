@@ -148,15 +148,6 @@ impl Thread {
         )
     }
 
-    /// Attaches a clickable typed `Patch` reference chip to existing message `id`.
-    pub fn attach_patch_ref(&mut self, id: u64, patch_ref: ChatPatchRef) {
-        if let Some(message) = self.messages.iter_mut().find(|message| message.id == id) {
-            if !message.patch_refs.iter().any(|existing| existing.patch_id == patch_ref.patch_id) {
-                message.patch_refs.push(patch_ref);
-            }
-        }
-    }
-
     /// Sets the summary of the markup the person's turn `id` sent, once its screenshot is attached.
     pub fn attach(&mut self, id: u64, attachments: Str) {
         if let Some(message) = self.messages.iter_mut().find(|message| message.id == id) {

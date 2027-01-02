@@ -298,8 +298,7 @@ impl Desk {
                 }
                 self.sync_sandbox_app_tabs(false);
             }
-            StageBusCommand::ReviewAudioPreview(_)
-            | StageBusCommand::SetStageRect(_)
+            StageBusCommand::SetStageRect(_)
             | StageBusCommand::SetThemeDark(_)
             | StageBusCommand::SetBackdropVisible(_)
             | StageBusCommand::DismissStageUpgrade(_)

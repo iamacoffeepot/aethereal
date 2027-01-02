@@ -14,7 +14,6 @@ use aethereal_tools::{CallTool, Called, Caller, ToolSpec as _, Tools};
 /// Ephemeral Files `Diff vs. main` state held inside `DrawerViewCache`.
 #[derive(Debug, Default)]
 pub struct FileDiffState {
-    pub file_diff_vs_main: bool,
     pub file_branch_diff: Option<BranchDiff>,
     pub file_diff_status: Str,
 }

@@ -23,7 +23,7 @@ pub const STROKE_CHIP_TAG: u64 = 2 << 48;
 pub const REC_CHIP_TAG: u64 = 3 << 48;
 /// Mask extracting the payload value beneath a chip tag.
 pub const CHIP_PAYLOAD_MASK: u64 = (1 << 48) - 1;
-/// High-bit tag identifying a local uninitialized `Draft` agent tab inside `AgentTabItem::key`.
+/// High-bit tag identifying a local uninitialized `Draft` agent tab inside an agent switcher row's `agent_id`.
 pub const DRAFT_TAB_TAG: u64 = 1 << 62;
 
 /// Which horizontal edge anchors the Studio Dock (and Play-mode edge pull-tab).
@@ -281,24 +281,6 @@ pub struct NewAgentContinueItem {
     pub icon: aethereal_ui::prelude::SvgSource,
     pub icon_colour: Colour,
     pub motion: aethereal_bloomery_desk_ui::marks::MarkMotion,
-}
-
-/// One open tab inside the pure Chat Agent Tab Bar.
-#[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools, reason = "flat view-model flags read directly by view! markup")]
-pub struct AgentTabItem {
-    pub key: u64,
-    pub agent_id: u64,
-    pub is_main: bool,
-    pub active: bool,
-    pub can_close: bool,
-    pub show_more_btn: bool,
-    pub can_manage_live: bool,
-    pub can_rename: bool,
-    pub close_menu_label: Str,
-    pub title: Str,
-    pub branch_label: Str,
-    pub dot_colour: Colour,
 }
 
 /// One selectable model row inside the composer Model picker with precomputed `(model, effort)` submenu keys.

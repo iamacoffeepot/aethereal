@@ -1927,7 +1927,7 @@ fn studio_titlebar_drag_strip_and_borderless_perimeter_resize_edges_layout_clean
 #[test]
 fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() -> Result<(), Unheard> {
     use aethereal_bloomery_desk::styles::PROJECTS_SIDEBAR_WIDTH_PIXELS;
-    use aethereal_bloomery_desk::styles::{QUEUE_PANE_WIDTH_PIXELS, SIDEBAR_WIDTH_PIXELS, WorkbenchTheme};
+    use aethereal_bloomery_desk::styles::{SIDEBAR_WIDTH_PIXELS, WorkbenchTheme};
     use aethereal_bloomery_stage::StageRect;
 
     let mut harness = program()?;
@@ -2005,7 +2005,7 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
             height: 1100.0 - 113.0,
         })
     );
-    assert!(harness.state(desk)?.queue_pane_width_pixels() >= QUEUE_PANE_WIDTH_PIXELS);
+    assert!(harness.state(desk)?.queue_pane_width_pixels() >= 320.0);
 
     Ok(())
 }
@@ -3478,7 +3478,7 @@ fn active_agent_prompt_and_queued_message_capture_viewport_png_and_recording_med
 }
 
 #[test]
-fn project_scoped_files_flat_sidebar_and_archive_undo() -> Result<(), Unheard> {
+fn project_scoped_files_and_flat_sidebar() -> Result<(), Unheard> {
     use aethereal_bloomery_desk::{DrawerTab, StageLens};
     use aethereal_ui::ItemKey;
 

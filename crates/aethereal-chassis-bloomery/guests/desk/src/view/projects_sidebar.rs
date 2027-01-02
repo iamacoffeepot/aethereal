@@ -7,12 +7,12 @@ use crate::canvas::ResizeHandle;
 use crate::styles::{
     agent_dropdown_danger_label, agent_dropdown_label, agent_dropdown_panel, agent_dropdown_row,
     agent_notice_action_btn, agent_notice_action_text, agent_rename_bar, agent_rename_input,
-    archive_confirm_delete_btn, archive_confirm_delete_text, archive_search_input, archive_undo_toast_label,
-    archive_undo_toast_row, archived_project_row, archived_project_title, archived_restore_btn, archived_restore_text,
-    colony_children_list, colony_icon_slot, colony_tree_guide, colony_tree_label, colony_tree_meta, colony_tree_row,
-    colony_tree_select_btn, dropdown_caption, dropdown_list, full_width_popup, horizontal_rim, popup_menu_divider,
-    project_action_btn, project_group, project_meta_text, project_row_content, project_row_inner, project_row_shell,
-    project_select_btn, project_title_text, projects_archived_footer, projects_archived_label, projects_archived_list,
+    archive_confirm_delete_btn, archive_confirm_delete_text, archive_search_input, archived_project_row,
+    archived_project_title, archived_restore_btn, archived_restore_text, colony_children_list, colony_icon_slot,
+    colony_tree_guide, colony_tree_label, colony_tree_meta, colony_tree_row, colony_tree_select_btn, dropdown_caption,
+    dropdown_list, full_width_popup, horizontal_rim, popup_menu_divider, project_action_btn, project_group,
+    project_meta_text, project_row_content, project_row_inner, project_row_shell, project_select_btn,
+    project_title_text, projects_archived_footer, projects_archived_label, projects_archived_list,
     projects_archived_toggle, projects_header_add_text, projects_header_title, projects_new_footer_wrap,
     projects_sidebar_body, projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll,
     projects_sidebar_shell, projects_tree_new_btn, projects_tree_new_text, queue_inline_x_btn, rail_resize_handle,
@@ -393,24 +393,6 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                         click => self.create_blank_stage(),
                         Text { style: projects_tree_new_text(self.theme), "+ New Project" }
                     }
-                }
-            }
-            Row {
-                name: archive_undo_toast,
-                show: self.has_archive_undo_toast(),
-                style: archive_undo_toast_row(self.theme),
-                Text { style: archive_undo_toast_label(self.theme), "{self.archive_undo_label()}" }
-                Button {
-                    name: archive_undo_btn,
-                    style: agent_notice_action_btn(self.theme),
-                    click => self.undo_archive_project(),
-                    Text { style: agent_notice_action_text(self.theme, false), "Undo" }
-                }
-                Button {
-                    name: archive_undo_dismiss_btn,
-                    style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                    click => self.dismiss_archive_undo(),
-                    Text { style: remove_x_text(self.theme), "×" }
                 }
             }
             Column { style: horizontal_rim(self.header_rim()) }

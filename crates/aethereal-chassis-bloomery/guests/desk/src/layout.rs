@@ -561,37 +561,9 @@ impl Desk {
         marks::panel_collapse(true)
     }
 
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    #[must_use]
-    pub fn archive_icon(&self) -> SvgSource {
-        marks::archive()
-    }
-
     #[must_use]
     pub fn sidebar_hover_bg(&self) -> Colour {
         styles::chrome(self.theme).row_hover
-    }
-
-    /// Hover background for tree rows so hovering a selected row uses `row_selected_hover` and never erases selection.
-    #[must_use]
-    pub fn tree_row_hover_bg(&self, selected: bool) -> Colour {
-        let palette = styles::chrome(self.theme);
-        if selected {
-            palette.row_selected_hover
-        } else {
-            palette.row_hover
-        }
-    }
-
-    /// Hover background for popup menu rows (`popup_selected` when active, `popup_hover` at rest).
-    #[must_use]
-    pub fn popup_row_hover_bg(&self, selected: bool) -> Colour {
-        let palette = styles::chrome(self.theme);
-        if selected {
-            palette.popup_selected
-        } else {
-            palette.popup_hover
-        }
     }
 
     #[must_use]
@@ -731,11 +703,6 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn banner_rim(&self) -> Colour {
-        styles::chrome(self.theme).banner_border
-    }
-
-    #[must_use]
     pub fn stamp_frame_colour(&self) -> Colour {
         styles::chrome(self.theme).stamp_frame
     }
@@ -851,12 +818,6 @@ impl Desk {
     }
 
     #[must_use]
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    pub fn app_play_icon(&self) -> SvgSource {
-        marks::play()
-    }
-
-    #[must_use]
     pub fn play_pause_icon(&self) -> SvgSource {
         if self.active_stage_paused() {
             marks::play()
@@ -879,12 +840,6 @@ impl Desk {
     #[must_use]
     pub fn mark_pop_out(&self) -> SvgSource {
         marks::pop_out()
-    }
-
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    #[must_use]
-    pub fn mark_more_horizontal(&self) -> SvgSource {
-        marks::more_horizontal()
     }
 
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]

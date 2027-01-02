@@ -57,7 +57,7 @@ pub use patch::{
 };
 pub use review::{
     AttachReviewCard, AudioComparison, AudioComparisonInput, CritiqueVerdict, DomainReviewAttached, DomainReviewCard,
-    MetricStatus, ReviewAudioCommand, ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, VisualComparison,
+    MetricStatus, ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, VisualComparison,
     VisualComparisonInput, blob_ref_from_digest,
 };
 pub use roster::{ProjectRosterChanged, ProjectRosterState, SubscribeProjectRoster, SyncProjectRoster};
@@ -595,7 +595,6 @@ pub enum StageBusCommand {
         fingerprint: Str,
         verdict: AttentionVerdict,
     },
-    ReviewAudioPreview(ReviewAudioCommand),
     SetThemeDark(bool),
     SetBackdropVisible(bool),
     Agent(StageAgentAction),
@@ -652,7 +651,6 @@ pub enum StageQueueAction {
     CompletePatch(u64),
     SetSteeringCadence(SteeringCadence),
     RecordAttentionVerdict { patch_id: u64, frame_id: AttentionFrameId, fingerprint: Str, verdict: AttentionVerdict },
-    ReviewAudioPreview(ReviewAudioCommand),
     LoadPatchFileDiff { request_id: u64, patch_id: u64, path: Str },
     Agent(StageAgentAction),
     SetProjectRoster(ProjectRosterChanged),
@@ -1115,8 +1113,7 @@ impl StageBus {
                 }
                 updated
             }
-            StageQueueAction::ReviewAudioPreview(_)
-            | StageQueueAction::LoadPatchFileDiff { .. }
+            StageQueueAction::LoadPatchFileDiff { .. }
             | StageQueueAction::SetProjectRoster(_)
             | StageQueueAction::RegisterVerifiedPatch(_) => false,
             StageQueueAction::Agent(agent_action) => self.apply_standalone_agent_action(&agent_action),
@@ -2179,9 +2176,6 @@ impl StageBus {
             StageBusCommand::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict } => {
                 let action = StageQueueAction::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict };
                 self.dispatch_queue_action(action, turn)?;
-            }
-            StageBusCommand::ReviewAudioPreview(audio_command) => {
-                self.dispatch_queue_action(StageQueueAction::ReviewAudioPreview(audio_command), turn)?;
             }
             StageBusCommand::SetThemeDark(dark) => {
                 self.theme_dark = dark;

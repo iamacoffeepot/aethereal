@@ -49,17 +49,6 @@ impl Desk {
         self.stage_hub.agents.iter().find(|agent| agent.id == id)
     }
 
-    /// Status dot colour for the active agent in the right chat header.
-    /// Unified status dot colour for `Main` across header, sidebar, and switcher dropdown.
-    #[must_use]
-    pub fn main_agent_dot_colour(&self) -> Colour {
-        if self.is_waiting() && self.active_agent.is_main() {
-            self.working_dot_colour()
-        } else {
-            styles::chrome(self.theme).ink_muted
-        }
-    }
-
     /// Icon tint colour for active vs inactive Agent Bar icon buttons.
     #[must_use]
     pub fn agent_bar_glyph_colour(&self, active: bool) -> Colour {
@@ -162,7 +151,6 @@ impl Desk {
     pub fn show_chat_agent_rename_bar(&self) -> bool {
         match &self.agent_rename {
             crate::desk_state::InlineAgentRename::Idle => false,
-            crate::desk_state::InlineAgentRename::EditingDraft { .. } => true,
             crate::desk_state::InlineAgentRename::Editing { agent_id, .. } => {
                 !self.is_agent_visible_in_projects_sidebar(*agent_id)
             }
@@ -186,11 +174,6 @@ impl Desk {
                 .iter()
                 .find(|agent| agent.id == *agent_id)
                 .map_or_else(|| Str::from_static("Rename agent…"), |agent| agent.title.clone()),
-            crate::desk_state::InlineAgentRename::EditingDraft { draft_id, .. } => self
-                .draft_agent_tabs
-                .iter()
-                .find(|tab| tab.id == *draft_id)
-                .map_or_else(|| Str::from_static("Rename agent…"), |tab| tab.title.clone()),
         }
     }
 

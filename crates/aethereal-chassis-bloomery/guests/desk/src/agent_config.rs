@@ -17,7 +17,7 @@ use aethereal_bloomery_stage::{
 use aethereal_data::{Str, text};
 use aethereal_lattice::icons::Icon;
 use aethereal_render::text::Colour;
-use aethereal_ui::prelude::{Border, Side, SvgSource};
+use aethereal_ui::prelude::{Side, SvgSource};
 use core::mem;
 
 impl Desk {
@@ -344,23 +344,6 @@ impl Desk {
         } else {
             Icon::ChevronLeft.source()
         }
-    }
-
-    /// Background fill for borderless model, effort, and provider list rows inside composer popovers.
-    #[must_use]
-    pub fn model_option_bg(&self, active: bool) -> Colour {
-        if active {
-            styles::chrome(self.theme).popup_selected
-        } else {
-            Colour::CLEAR
-        }
-    }
-
-    /// Border for composer dropdown list rows (always borderless inside popups).
-    #[must_use]
-    pub fn model_option_border(&self, _active: bool) -> Border {
-        let _ = self;
-        Border { width: 0.0, colour: Colour::CLEAR }
     }
 
     /// Scroll thumb colour for bounded composer popovers.

@@ -101,34 +101,6 @@ impl Desk {
         self.select_drawer_files(turn)
     }
 
-    pub fn project_ctx_open_queue(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.select_stage_by_index(turn, index)?;
-        if !self.right_panel_open() {
-            self.enter_direct_mode(turn)?;
-        }
-        self.select_drawer_queue(turn)
-    }
-
-    pub fn select_agent_tab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
-        self.select_agent_tab_by_key(key, turn)
-    }
-
-    pub fn close_agent_tab_clicked(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
-        self.close_agent_tab_by_key(key, turn)
-    }
-
-    pub fn rename_agent_tab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
-        self.start_rename_agent_by_key(key, turn)
-    }
-
-    pub fn compact_agent_tab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
-        self.compact_agent_by_key(key, turn)
-    }
-
-    pub fn toggle_archive_agent_tab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
-        self.toggle_archive_agent_by_key(key, turn)
-    }
-
     pub fn open_history_popover_agent(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
         self.open_history_agent_inline(agent_id, turn)
     }
@@ -263,10 +235,8 @@ impl Desk {
         self.drawer_cache.file_branch_links.clear();
         self.drawer_cache.file_diff.file_branch_diff = None;
         if !self.file_can_diff_vs_main() {
-            self.drawer_cache.file_diff.file_diff_vs_main = false;
             self.drawer_cache.file_diff.file_diff_status = Str::empty();
         } else if self.files_panel_mode == crate::FilesPanelMode::Changed {
-            self.drawer_cache.file_diff.file_diff_vs_main = true;
             self.request_branch_diff(turn)?;
         }
         if let Some((_, tree)) = self.file_branches.iter().find(|(b, _)| b == &name).cloned() {

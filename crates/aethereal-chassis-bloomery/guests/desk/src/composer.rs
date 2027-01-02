@@ -47,11 +47,6 @@ impl Desk {
         self.has_attachments()
     }
 
-    #[must_use]
-    pub fn show_composer_step_buttons(&self) -> bool {
-        !self.paint_open() || self.sidebar_width_pixels() >= 460.0
-    }
-
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
     pub const fn show_void_hero(&self) -> bool {

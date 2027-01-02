@@ -27,12 +27,6 @@ pub struct InspectedTarget {
     pub is_utf8_text: bool,
 }
 
-/// How many bytes of a file at `path` are read to inspect it: its first [`UTF8_SNIFF_BYTES`].
-#[must_use]
-pub const fn inspected_bytes(_path: &TreePath) -> u64 {
-    UTF8_SNIFF_BYTES as u64
-}
-
 /// Inspects a file blob's bytes using only bounded header checks:
 /// - checks the 16-byte ADR-0063 framed header (or inner [`Envelope`] header) against `known_kind_keys` (avoiding
 ///   spurious matches on plain text),

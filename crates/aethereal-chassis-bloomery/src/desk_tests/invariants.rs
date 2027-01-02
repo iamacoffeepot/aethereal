@@ -312,7 +312,7 @@ fn assert_strict_zero_layout_defects(report: &ScreenInspected, label: &str) {
 
 #[test]
 fn four_theme_strict_viewport_and_scale_audit_matrix() -> Result<(), Unheard> {
-    use aethereal_bloomery_desk::{AppStageNode, ProjectsSidebarNode};
+    use aethereal_bloomery_desk::AppStageNode;
     use aethereal_bloomery_stage::{
         AgentId, AgentSessionId, AttentionSummary, CostSummary, HeadRef, MergeStatus, PatchDiffStats, QueuedPatch,
         StageAction, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary,
@@ -461,7 +461,6 @@ fn four_theme_strict_viewport_and_scale_audit_matrix() -> Result<(), Unheard> {
     assert_strict_zero_layout_defects(&inspect(&mut harness, desk)?, "Inbox right panel at 1024x700 (Washi)");
 
     let _ = AppStageNode::AppPlayBtn;
-    let _ = ProjectsSidebarNode::ArchiveUndoToast;
     Ok(())
 }
 

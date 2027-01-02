@@ -738,29 +738,6 @@ aethereal_ui::style! {
         text_flow: Flow::Unbroken,
     }
 
-    /// Constrained archive-undo toast strip inside the Projects Sidebar that never overflows narrow widths.
-    pub archive_undo_toast_row(theme: WorkbenchTheme) {
-        let palette = chrome(theme);
-        width: Length::Share(1.0),
-        min_width: Length::Pixels(0.0),
-        padding: pad(8.0, 6.0, 6.0, 6.0),
-        gap: gap(5.0, 0.0),
-        background: palette.header_bg,
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-
-    /// Ellipsizing status label inside `archive_undo_toast_row`.
-    pub archive_undo_toast_label(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 10.5,
-        colour: chrome(theme).ink_muted,
-        grow: 1.0,
-        shrink: 1.0,
-        min_width: Length::Pixels(0.0),
-        text_flow: Flow::Ellipsis,
-    }
-
     /// Monospace `/tool_name` label inside `slash_tool_row`.
     pub slash_tool_name(theme: WorkbenchTheme) {
         font: Font::Mono,
@@ -778,19 +755,6 @@ aethereal_ui::style! {
         shrink: 1.0,
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Ellipsis,
-    }
-
-    /// Full-width Center Stage body container for `InboxStage`.
-    pub colony_stage_body(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        grow: 1.0,
-        shrink: 1.0,
-        basis: Length::Pixels(0.0),
-        min_height: Length::Pixels(0.0),
-        padding: pad(16.0, 16.0, 12.0, 16.0),
-        gap: gap(0.0, 10.0),
-        background: chrome(theme).sidebar_bg,
-        align_items: Alignment::Stretch,
     }
 
     /// Compact per-`(provider, model)` TTL row inside Settings -> Agents.

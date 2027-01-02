@@ -6,7 +6,7 @@ use super::artifacts::{
 use super::fold::extract_runtime_fault;
 use super::{
     ArtifactContext, MainCommitHead, PatchRecord, PendingSteerCheck, ProfilesQuery, QueueBridge, ViewCheck, actions,
-    agents, diff, review,
+    agents, diff,
 };
 use crate::runtime::asked::Asked;
 use aethereal_acp::ProfileList;
@@ -90,10 +90,6 @@ impl QueueBridge {
             }
             ArtifactContext::OutputBlob { call, slot, digest } => {
                 self.on_output_blob_read(answered, call, slot, digest, turn)
-            }
-            ArtifactContext::ReviewAudio { blob } => {
-                review::on_review_audio_blob_read(self, answered, blob, turn);
-                Ok(())
             }
             ArtifactContext::PatchDiffBaseCommit { request_id, commit } => {
                 diff::on_base_commit_read(self, turn.artifact(commit.digest(), answered), request_id, turn)

@@ -19,12 +19,8 @@ pub const PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS: f32 = 160.0;
 pub const PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS: f32 = 360.0;
 /// Logical pixel width of the Chat Rail inside the Studio Dock (also its minimum resize width).
 pub const SIDEBAR_WIDTH_PIXELS: f32 = 368.0;
-/// Logical pixel width of the compact outward-expanding right-side Studio Drawer.
-pub const QUEUE_PANE_WIDTH_PIXELS: f32 = 320.0;
 /// Logical pixel width of the iconic floating Bloomery composer card and chat column on Void.
 pub const VOID_CARD_WIDTH_PIXELS: f32 = 580.0;
-/// Logical pixel width of the compact anchored Workspace Preferences popover panel.
-pub const PREFS_POPOVER_WIDTH_PIXELS: f32 = 248.0;
 /// Logical pixel height of the unified custom Studio window titlebar.
 pub const TITLEBAR_HEIGHT_PIXELS: f32 = 36.0;
 /// Logical pixel thickness of the borderless window resize strips.
@@ -963,7 +959,7 @@ mod tests {
         use crate::styles::{
             SETTINGS_MODAL_HEIGHT_PIXELS, SETTINGS_MODAL_WIDTH_PIXELS, agent_dropdown_panel,
             agent_history_popover_panel, agent_switcher_panel, delete_project_modal_card, effort_popover_panel,
-            effort_submenu_panel, file_branch_panel, prefs_popover_panel, settings_modal_card, tree_create_popover,
+            effort_submenu_panel, file_branch_panel, settings_modal_card, tree_create_popover,
         };
         use aethereal_lattice::styles::{RADIUS_MODAL_PIXELS, RADIUS_POPOVER_PIXELS};
         use aethereal_ui::Shadow;
@@ -980,7 +976,6 @@ mod tests {
                 assert!((expected_shadow.colour.alpha - 0.20).abs() < 0.001);
             }
             for (name, style) in [
-                ("prefs_popover_panel", prefs_popover_panel(theme)),
                 ("effort_popover_panel", effort_popover_panel(theme)),
                 ("effort_submenu_panel", effort_submenu_panel(theme)),
                 ("agent_dropdown_panel", agent_dropdown_panel(theme)),

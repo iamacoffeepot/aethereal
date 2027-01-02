@@ -66,12 +66,6 @@ pub struct HexDumpLineItem {
     pub ascii: Str,
 }
 
-/// Formats one typed [`ViewerMatcher`] for Settings and dropdown descriptions.
-#[must_use]
-pub fn format_viewer_matcher(matcher: &ViewerMatcher) -> Str {
-    format_viewer_matcher_with_kinds(matcher, &[], &[])
-}
-
 /// Formats one typed [`ViewerMatcher`], resolving [`ViewerMatcher::Kind`] to its human-readable [`KindName`] when
 /// present in `stages` or `known_kinds`.
 #[must_use]
@@ -670,12 +664,6 @@ impl Desk {
         }
     }
 
-    /// Whether at least one deployed standalone Stage (`type Input = ()`) is available in `ACTIVE_STAGES`.
-    #[must_use]
-    pub fn has_deployed_standalone_stages(&self) -> bool {
-        self.stage_hub.viewer.standalone_stages().next().is_some()
-    }
-
     /// Deployed standalone Stages projected into the `Stages` launcher dropdown menu (Bloomery ADR-0003).
     #[must_use]
     pub fn deployed_standalone_stage_items(&self) -> Vec<DeployedStageMenuItem> {
@@ -716,12 +704,6 @@ impl Desk {
         };
         let active_project = self.active_stage_id();
         self.stage_hub.viewer.open_stages.iter().find(|tab| tab.tab_id == tab_id && tab.project == active_project)
-    }
-
-    /// Launches a new independent instance of the standalone Stage at `index` inside the active project.
-    pub fn launch_standalone_stage(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        let project = self.active_stage_id();
-        self.launch_standalone_stage_in_project(project, index, turn)
     }
 
     /// Launches a new independent instance of the standalone Stage at `index` scoped strictly to `project`.

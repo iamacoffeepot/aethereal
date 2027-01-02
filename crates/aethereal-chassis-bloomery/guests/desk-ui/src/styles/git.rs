@@ -6,15 +6,6 @@ use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
 
 aethereal_ui::style! {
-    /// Quiet per-branch Git remote section container inside the Files scroll area.
-    pub git_remote_section {
-        width: Length::Share(1.0),
-        min_width: Length::Pixels(0.0),
-        padding: pad(0.0, 0.0, 2.0, 10.0),
-        gap: gap(0.0, 6.0),
-        align_items: Alignment::Stretch,
-        shrink: 0.0,
-    }
     /// Subtle monospace badge showing the configured `GitLinkPolicy` (`Refuse` / `Materialize` / `Skip`).
     pub git_policy_badge(theme: WorkbenchTheme) {
         height: Length::Pixels(18.0),

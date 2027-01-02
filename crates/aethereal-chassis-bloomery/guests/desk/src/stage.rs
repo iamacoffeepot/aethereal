@@ -12,7 +12,7 @@ use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_llm::MediaRef;
 use aethereal_bloomery_stage::{
     PaneId, ProjectId, ProjectRosterState, StageAgentScope, StageBusCommand, StageControl, StageId, StagePlayback,
-    StageRect, StageState, StageViewerAction, WorkerPhase,
+    StageState, StageViewerAction, WorkerPhase,
 };
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
@@ -99,12 +99,6 @@ impl Desk {
         self.active_stage_state().is_some_and(|state| state.is_blank)
     }
 
-    /// Whether the currently open project failed automatic upgrade and is awaiting an agent port.
-    #[must_use]
-    pub fn active_stage_is_upgrade_failed(&self) -> bool {
-        self.active_stage_id().project().is_some_and(|project| self.is_stage_upgrade_failed(project))
-    }
-
     /// Whether Desk is viewing a project stage that does not yet have a live mounted actor (for example a failed
     /// upgrade or one currently being ported by an agent).
     #[must_use]
@@ -120,36 +114,6 @@ impl Desk {
     #[must_use]
     pub const fn is_on_void(&self) -> bool {
         self.active_stage_id().is_void()
-    }
-
-    #[must_use]
-    pub fn blank_stage_rect(&self) -> StageRect {
-        self.stage_well_rect_ui().unwrap_or_else(|| StageRect {
-            x: 0.0,
-            y: 0.0,
-            width: self.viewport_width_pixels(),
-            height: self.viewport_height_pixels(),
-        })
-    }
-
-    #[must_use]
-    pub fn blank_stage_left_pixels(&self) -> f32 {
-        self.blank_stage_rect().x
-    }
-
-    #[must_use]
-    pub fn blank_stage_top_pixels(&self) -> f32 {
-        self.blank_stage_rect().y
-    }
-
-    #[must_use]
-    pub fn blank_stage_width_pixels(&self) -> f32 {
-        self.blank_stage_rect().width
-    }
-
-    #[must_use]
-    pub fn blank_stage_height_pixels(&self) -> f32 {
-        self.blank_stage_rect().height
     }
 
     #[must_use]

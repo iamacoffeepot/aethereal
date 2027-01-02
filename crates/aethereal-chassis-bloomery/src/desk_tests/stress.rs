@@ -1083,7 +1083,7 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
         .tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Void))?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::None, "no phantom Main agent on empty workspace");
-    assert!(!harness.state(desk)?.open_agent_tab_items().iter().any(|t| t.is_main));
+    assert!(harness.state(desk)?.agent_switcher_tree_items().iter().all(|row| row.label != "Main"));
     assert!(harness.state(desk)?.projects_sidebar_open());
     let pong_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
@@ -1100,7 +1100,10 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
         ActiveAgent::Agent(aethereal_bloomery_stage::AgentId::new(10)),
         "Pong selects its own project chat"
     );
-    assert!(on_pong.open_agent_tab_items().iter().all(|t| !t.is_main), "Void Main must NOT appear in Pong's tab bar");
+    assert!(
+        on_pong.agent_switcher_tree_items().iter().all(|row| row.label != "Main"),
+        "Void Main must NOT appear in the agent switcher"
+    );
 
     // 2. Running peer agent shows Stop button even after switching projects/tabs, and clicking Stop cancels it!
     assert!(on_pong.is_waiting(), "running peer agent keeps waiting state active");

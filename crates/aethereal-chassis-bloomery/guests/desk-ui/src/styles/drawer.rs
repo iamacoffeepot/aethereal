@@ -1,4 +1,4 @@
-//! Slide-out drawer, worker and patch queue cards, X-ray readout, Sabi review cards, and file browser.
+//! Slide-out drawer, worker and patch queue cards, X-ray readout, and file browser.
 
 use super::chat::pill_indicator_colour;
 use super::settings::{hover_tint, press_tint};
@@ -91,20 +91,6 @@ aethereal_ui::style! {
         radius: 3.0,
         background: pill_indicator_colour(tone, theme),
         shrink: 0.0,
-    }
-    /// Read-only headline inside an expanded patch diff card.
-    pub xray_headline(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 11.5,
-        colour: chrome(theme).ink_secondary,
-        text_flow: Flow::Wraps,
-    }
-    /// Monospace branch/file metadata inside an expanded patch diff card.
-    pub xray_mono(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 11.5,
-        colour: chrome(theme).ink_muted,
-        text_flow: Flow::Wraps,
     }
     /// Borderless tab strip (`Chat | Swarm | Queue | Files | Export`) harmonized with the center lens strip.
     pub drawer_tab_strip(_theme: WorkbenchTheme) {
@@ -671,53 +657,6 @@ aethereal_ui::style! {
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Wraps,
     }
-    /// Markdown executive summary card in the Review drawer.
-    pub review_md_card(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        radius: 9.0,
-        padding: pad(10.0, 10.0, 8.0, 8.0),
-        gap: gap(0.0, 6.0),
-        background: chrome(theme).drawer_card_bg,
-        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
-        align_items: Alignment::Stretch,
-        shrink: 0.0,
-    }
-    /// Salience / role pill badge (`DEFECT 86` or `HOTSPOT 64`) on an attention frame.
-    pub review_badge(colour: Colour) {
-        height: Length::Pixels(18.0),
-        radius: 5.0,
-        padding: pad(6.0, 6.0, 0.0, 0.0),
-        background: Colour { alpha: 0.18, ..colour },
-        border: Border { width: 1.0, colour: Colour { alpha: 0.55, ..colour } },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
-    /// Label inside a Sabi role/salience pill badge.
-    pub review_badge_text(colour: Colour) {
-        font: Font::Mono,
-        font_size: 11.5,
-        colour: colour,
-        text_flow: Flow::Unbroken,
-    }
-    /// Clickable collapsible per-file header button inside the GitHub-PR diff viewer.
-    pub review_file_header_btn(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        padding: pad(10.0, 10.0, 6.0, 6.0),
-        gap: gap(8.0, 0.0),
-        background: chrome(theme).header_bg,
-        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Start,
-        shrink: 0.0,
-    }
-    /// File path heading inside a collapsible diff file header.
-    pub review_file_header_text(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 12.0,
-        colour: chrome(theme).ink_primary,
-        text_flow: Flow::Unbroken,
-    }
     /// Subtle badge count text next to the Studio Drawer icon when workers/patches are active.
     pub queue_badge_text(theme: WorkbenchTheme, active: bool) {
         font: Font::Mono,
@@ -791,15 +730,6 @@ aethereal_ui::style! {
         colour: if active { chrome(theme).ink_primary } else { chrome(theme).ink_muted },
         shrink: 1.0,
         min_width: Length::Pixels(0.0),
-        text_flow: Flow::Ellipsis,
-    }
-    /// Monospace active/ready summary on the right of `queue_filter_bar`.
-    pub queue_filter_meta(theme: WorkbenchTheme) {
-        min_width: Length::Pixels(0.0),
-        shrink: 1.0,
-        font: Font::Mono,
-        font_size: 11.0,
-        colour: chrome(theme).ink_muted,
         text_flow: Flow::Ellipsis,
     }
     /// Subtle count pill next to `Queue` inside the drawer tab strip.

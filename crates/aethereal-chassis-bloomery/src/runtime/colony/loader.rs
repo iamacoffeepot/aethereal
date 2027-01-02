@@ -6,12 +6,10 @@
 //! `Library` is open, and published one module per `PublishBytes` group so a single refused module never blocks
 //! sibling agent bundles.
 
-use aethereal_actor::{Bytes, Level, Turn};
-use aethereal_bloomery_agent::{
-    AgentManifest, AgentManifestError, AgentSet, declared_offers_tooling, read_agent_manifest,
-};
+use aethereal_actor::Bytes;
+use aethereal_bloomery_agent::{AgentManifest, AgentSet};
 use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_data::{Bound, Budget, Digest, FixedStr, Key, Kind, KindName, Plain, from_bytes};
+use aethereal_data::{Bound, Digest, FixedStr, Key, Kind, KindName, Plain};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum decode budget for journal entries and [`AgentSet`], and minimum budget per agent bundle.
@@ -113,49 +111,6 @@ impl Default for AgentBundleLoader {
 }
 
 impl AgentBundleLoader {
-    /// Validates one fetched `.wasm` bundle blob from `AgentSet` and queues it for publishing when not already live.
-    pub fn keep_bundle<A>(
-        &mut self,
-        key: FixedStr<64>,
-        module: Ref<Blob>,
-        payload: &Bytes,
-        turn: &mut Turn<'_, A>,
-    ) -> Result<(), AgentManifestError>
-    where
-        A: aethereal_actor::Actor,
-    {
-        let bytes = turn.read(payload);
-        let budget_bytes = bytes.len().saturating_mul(4).max(AGENT_JOURNAL_DECODE_BUDGET_BYTES);
-        let mut budget = Budget::new(budget_bytes);
-        let wasm = match from_bytes::<Blob>(bytes, &mut budget) {
-            Ok(Blob(raw)) => raw,
-            Err(_) => bytes.to_vec(),
-        };
-
-        let manifest = read_agent_manifest(&wasm)?;
-        let mut deployed = Vec::with_capacity(manifest.agents.len());
-        for entry in manifest.agents {
-            let offers_tooling = declared_offers_tooling(&wasm, &entry.actor_kind).unwrap_or(false);
-            deployed.push(DeployedAgent { bundle_key: key, module, manifest: entry, offers_tooling });
-        }
-
-        self.pending_bundles.push(LoadedAgentBundle { key, module, agents: deployed });
-        if self.published_modules.get(&key) == Some(&module) {
-            return Ok(());
-        }
-
-        match turn.put(wasm) {
-            Ok(wasm_bytes) => {
-                self.unpublished_modules.push(UnpublishedAgentModule { key, module, wasm: wasm_bytes });
-            }
-            Err(refused) => {
-                turn.log(Level::Warn, format_args!("agent bundle `{key}` was not buffered for publish: {refused:?}"));
-            }
-        }
-
-        Ok(())
-    }
-
     /// Finalizes `pending_bundles` into `deployed_agents`, sorted deterministically by bundle key and deduplicated by
     /// `actor_kind`.
     pub fn finish_load(&mut self) {

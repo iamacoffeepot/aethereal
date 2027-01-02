@@ -540,24 +540,6 @@ pub struct SlashToolSuggestionItem {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.colony_command")]
 pub enum ColonyCommand {
-    /// Delivers a `Needs You` message alert into `Human`'s `Inbox`.
-    PushInboxMessage { sender_id: Option<AgentId>, sender_name: Str, project: StageId, title: Str, summary: Str },
-    /// Delivers a `CompileError` diagnostic into `Human`'s `Inbox`.
-    PushInboxCompileError {
-        sender_id: Option<AgentId>,
-        sender_name: Str,
-        project: StageId,
-        file_path: Str,
-        diagnostic: Str,
-    },
-    /// Delivers a `CircuitBreaker` autonomous turn-cap alert into `Human`'s `Inbox`.
-    PushInboxCircuitBreaker {
-        sender_id: Option<AgentId>,
-        sender_name: Str,
-        project: StageId,
-        turns_used: u32,
-        turn_cap: u32,
-    },
     /// Appends peer-agent mail (`from <sender>`) with optional clickable typed `Patch` chips to the active thread.
     PushPeerMessage { sender: Str, body: Str, patch_refs: Vec<ChatPatchRef>, now_seconds: u64 },
     /// Appends a subscribed-event trigger message (`on <event>`) to the active thread.
@@ -698,15 +680,6 @@ impl Desk {
     /// Applies one typed [`ColonyCommand`] delivered to [`Desk`].
     pub fn apply_colony_command(&mut self, command: ColonyCommand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match command {
-            ColonyCommand::PushInboxMessage { sender_id, sender_name, project, title, summary } => {
-                let _ = self.push_inbox_message(sender_id, sender_name, project, title, summary);
-            }
-            ColonyCommand::PushInboxCompileError { sender_id, sender_name, project, file_path, diagnostic } => {
-                let _ = self.push_inbox_compile_error(sender_id, sender_name, project, file_path, diagnostic);
-            }
-            ColonyCommand::PushInboxCircuitBreaker { sender_id, sender_name, project, turns_used, turn_cap } => {
-                let _ = self.push_inbox_circuit_breaker(sender_id, sender_name, project, turns_used, turn_cap);
-            }
             ColonyCommand::PushPeerMessage { sender, body, patch_refs, now_seconds } => {
                 self.wall_now_secs = now_seconds;
                 let _ = self.thread.from_peer_agent(sender, body, patch_refs, now_seconds);

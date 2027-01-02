@@ -4,6 +4,7 @@
 
 use super::driving::{click, click_at, click_node, hover, type_text};
 use super::{report_demo_stages, sample_pr4_agents, sample_sabi_review_patch};
+use crate::Desk;
 use crate::tests::{Bench, desk_of, program, run, window_of};
 use aethereal_acp::protocol::SessionUpdate;
 use aethereal_bloomery_acp::{AcpStreamEvent, ReportedModels, ReportedModes, StreamEvent};
@@ -31,6 +32,13 @@ fn switch_agent_via_switcher(harness: &mut Harness<Bench>, key: u64) -> Result<(
     click(harness, &row_btn)?;
     run(harness, 2);
     Ok(())
+}
+
+/// The key and title of each unsent draft the agent switcher lists.
+fn draft_rows(desk: &Desk) -> Vec<(u64, Str)> {
+    let rows = desk.agent_switcher_tree_items().into_iter();
+
+    rows.filter(|row| row.scope_meta == "Draft").map(|row| (row.key, row.label)).collect()
 }
 
 fn drop_spot_via_ui(harness: &mut Harness<Bench>, x: f32, y: f32) -> Result<(), Unheard> {
@@ -187,7 +195,7 @@ fn composer_draft_is_isolated_across_chat_tabs_and_projects() -> Result<(), Unhe
     run(&mut harness, 1);
 
     // Switch back to first tab (Chat 1) -> restores original text, pin, and MD preview state.
-    let first_tab_key = harness.state(desk)?.open_agent_tab_items()[0].key;
+    let first_tab_key = draft_rows(harness.state(desk)?)[0].0;
     switch_agent_via_switcher(&mut harness, first_tab_key)?;
     assert_eq!(harness.state(desk)?.state.draft(), main_draft_text.as_str());
     assert_eq!(harness.state(desk)?.picked_pins().len(), 1);
@@ -215,13 +223,11 @@ fn composer_draft_is_isolated_across_chat_tabs_and_projects() -> Result<(), Unhe
     let ActiveAgent::Draft(draft_id) = tab1_agent else {
         unreachable!();
     };
-    let tab1_key = harness
-        .state(desk)?
-        .open_agent_tab_items()
+    let tab1_key = draft_rows(harness.state(desk)?)
         .into_iter()
-        .find(|item| item.key != first_tab_key)
+        .find(|(key, _)| *key != first_tab_key)
         .expect("second draft tab present")
-        .key;
+        .0;
     assert!(tab1_key != 0 && draft_id != 0);
     switch_agent_via_switcher(&mut harness, tab1_key)?;
     assert_eq!(harness.state(desk)?.state.draft(), "Draft on tab 1");
@@ -367,11 +373,11 @@ fn chat_tabs_scroll_with_readable_min_width_sequential_names_draft_menu_and_hist
     }
     run(&mut harness, 2);
 
-    let tabs = harness.state(desk)?.open_agent_tab_items();
+    let tabs = draft_rows(harness.state(desk)?);
     assert_eq!(tabs.len(), 6, "6 sequential project draft tabs");
-    for (idx, tab) in tabs.iter().enumerate() {
+    for (idx, (_, title)) in tabs.iter().enumerate() {
         assert_eq!(
-            tab.title.as_str(),
+            title.as_str(),
             format!("Chat {}", idx + 1),
             "tabs keep sequential Chat N labels and never silently rename to New chat"
         );

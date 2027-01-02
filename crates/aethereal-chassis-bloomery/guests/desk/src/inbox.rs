@@ -79,97 +79,17 @@ pub struct InboxAlertItem {
 #[derive(Debug)]
 pub struct InboxWorkbenchState {
     pub entries: Vec<InboxEntry>,
-    pub next_id: u64,
     pub return_bar: InboxReturnBar,
     pub stage_tab_open: bool,
 }
 
 impl Default for InboxWorkbenchState {
     fn default() -> Self {
-        Self { entries: Vec::new(), next_id: 1, return_bar: InboxReturnBar::Hidden, stage_tab_open: false }
+        Self { entries: Vec::new(), return_bar: InboxReturnBar::Hidden, stage_tab_open: false }
     }
 }
 
 impl Desk {
-    /// Appends a typed `Message` (`Needs You`) escalation into `Human`'s `Inbox` and returns its entry id.
-    pub fn push_inbox_message(
-        &mut self,
-        sender_id: Option<AgentId>,
-        sender_name: Str,
-        project: StageId,
-        title: Str,
-        summary: Str,
-    ) -> u64 {
-        self.push_inbox_entry(sender_id, sender_name, project, title, summary, InboxEntryKind::Message)
-    }
-
-    /// Appends a typed `CompileError` diagnostic entry into `Human`'s `Inbox` and returns its entry id.
-    pub fn push_inbox_compile_error(
-        &mut self,
-        sender_id: Option<AgentId>,
-        sender_name: Str,
-        project: StageId,
-        file_path: Str,
-        diagnostic: Str,
-    ) -> u64 {
-        let title = text!("Compile error in {}", file_path.as_str());
-        let summary = diagnostic.clone();
-        self.push_inbox_entry(
-            sender_id,
-            sender_name,
-            project,
-            title,
-            summary,
-            InboxEntryKind::CompileError { file_path, diagnostic },
-        )
-    }
-
-    /// Appends a typed `CircuitBreaker` guardrail alert into `Human`'s `Inbox` and returns its entry id.
-    pub fn push_inbox_circuit_breaker(
-        &mut self,
-        sender_id: Option<AgentId>,
-        sender_name: Str,
-        project: StageId,
-        turns_used: u32,
-        turn_cap: u32,
-    ) -> u64 {
-        let title = text!("Turn cap reached ({turns_used}/{turn_cap})");
-        let summary = Str::from_static("Autonomous agent turns paused by colony guardrail.");
-        self.push_inbox_entry(
-            sender_id,
-            sender_name,
-            project,
-            title,
-            summary,
-            InboxEntryKind::CircuitBreaker { turns_used, turn_cap },
-        )
-    }
-
-    fn push_inbox_entry(
-        &mut self,
-        sender_id: Option<AgentId>,
-        sender_name: Str,
-        project: StageId,
-        title: Str,
-        summary: Str,
-        kind: InboxEntryKind,
-    ) -> u64 {
-        let id = self.drawer_cache.inbox.next_id.max(1);
-        self.drawer_cache.inbox.next_id = id.saturating_add(1);
-        self.drawer_cache.inbox.entries.push(InboxEntry {
-            id,
-            sender_id,
-            sender_name,
-            project,
-            title,
-            summary,
-            kind,
-            unread: true,
-            resolved: false,
-        });
-        id
-    }
-
     /// Total unread count across the unified `HumanInbox` (live pending patches + colony patches + unread alerts),
     /// matching both the side-panel `Inbox` tab and Center `InboxStage`.
     #[must_use]
@@ -264,9 +184,8 @@ impl Desk {
 impl Desk {
     /// Synchronizes live `HumanInbox` entries pushed from host `ColonyRuntime` into Desk's inbox projection.
     pub fn sync_colony_inbox_entries(&mut self) {
-        const COLONY_ENTRY_OFFSET: u64 = 1_000_000;
         let colony_entries = self.drawer_cache.colony.snapshot.inbox.entries.clone();
-        self.drawer_cache.inbox.entries.retain(|entry| entry.id < COLONY_ENTRY_OFFSET);
+        self.drawer_cache.inbox.entries.clear();
         for entry in colony_entries {
             if entry.kind == ColonyInboxEntryKind::Patch {
                 continue;
@@ -301,7 +220,7 @@ impl Desk {
                 }
             };
             self.drawer_cache.inbox.entries.push(InboxEntry {
-                id: COLONY_ENTRY_OFFSET.saturating_add(entry.id.raw()),
+                id: entry.id.raw(),
                 sender_id,
                 sender_name,
                 project,
@@ -328,10 +247,8 @@ impl Desk {
         let project = entry.project;
         let title = entry.title.clone();
         let is_compile_error = matches!(entry.kind, InboxEntryKind::CompileError { .. });
-        if entry_id >= 1_000_000 {
-            let live_id = InboxEntryId::new(entry_id - 1_000_000);
-            self.send_colony_action(&ColonyAction::MarkInboxRead { entry_id: live_id }, turn)?;
-        }
+        let live_id = InboxEntryId::new(entry_id);
+        self.send_colony_action(&ColonyAction::MarkInboxRead { entry_id: live_id }, turn)?;
 
         if self.active_stage_id() != project {
             self.select_stage(project, turn)?;
@@ -351,16 +268,14 @@ impl Desk {
         Ok(())
     }
 
-    /// Dismisses a non-patch alert from `Inbox` and notifies `ColonyRuntime` when backed by `HumanInbox`.
+    /// Dismisses a non-patch alert from `Inbox` and notifies `ColonyRuntime`.
     pub fn dismiss_inbox_alert(&mut self, turn: &mut Turn<'_, Self>, entry_id: u64) -> Result<(), Fault> {
         if let Some(entry) = self.drawer_cache.inbox.entries.iter_mut().find(|e| e.id == entry_id) {
             entry.resolved = true;
             entry.unread = false;
         }
-        if entry_id >= 1_000_000 {
-            let live_id = InboxEntryId::new(entry_id - 1_000_000);
-            self.send_colony_action(&ColonyAction::ResolveInboxEntry { entry_id: live_id }, turn)?;
-        }
+        let live_id = InboxEntryId::new(entry_id);
+        self.send_colony_action(&ColonyAction::ResolveInboxEntry { entry_id: live_id }, turn)?;
         Ok(())
     }
 

@@ -4,7 +4,7 @@ use crate::Desk;
 use crate::agents::{ThreadStreamCompleteness, ThreadSyncState, TimelineSyncWatermark};
 use crate::desk_state::{
     ActiveAgent, AgentConnectionNotice, ComposerDraftKey, DraftAgentTab, FollowedAgentSession, InlineAgentRename,
-    OpenAgentStage, OpenAgentTab, PendingAgentConfig, PendingDraftBind, SessionModelChoice,
+    OpenAgentStage, PendingAgentConfig, PendingDraftBind, SessionModelChoice,
 };
 use crate::items::{EffortLevel, StageLens};
 use crate::live::DeskQuery;
@@ -316,7 +316,6 @@ impl Desk {
             return;
         }
         self.draft_agent_tabs.retain(|tab| tab.id != draft_id);
-        self.open_agent_tabs.retain(|tab| *tab != OpenAgentTab::Draft(draft_id));
         self.project_active_agent.retain(|(_, active)| *active != ActiveAgent::Draft(draft_id));
         self.discard_composer_draft(ActiveAgent::Draft(draft_id));
     }
@@ -368,7 +367,6 @@ impl Desk {
             effort,
         });
         let project_key = self.active_stage_id();
-        self.open_agent_tabs.push(OpenAgentTab::Draft(draft_id));
         self.active_agent = ActiveAgent::Draft(draft_id);
         self.remember_project_agent(project_key, ActiveAgent::Draft(draft_id));
         self.switch_composer_draft(ComposerDraftKey { project: project_key, agent: ActiveAgent::Draft(draft_id) });
@@ -425,7 +423,6 @@ impl Desk {
             model,
             effort,
         });
-        self.open_agent_tabs.push(OpenAgentTab::Draft(draft_id));
         self.active_agent = ActiveAgent::Draft(draft_id);
         self.remember_project_agent(project, ActiveAgent::Draft(draft_id));
     }
@@ -520,14 +517,6 @@ impl Desk {
         };
         self.pending_draft_bind = PendingDraftBind::None;
         self.draft_agent_tabs.retain(|tab| tab.id != draft_id);
-        for slot in &mut self.open_agent_tabs {
-            if *slot == OpenAgentTab::Draft(draft_id) {
-                *slot = OpenAgentTab::Agent(agent_id);
-            }
-        }
-        if !self.open_agent_tabs.contains(&OpenAgentTab::Agent(agent_id)) {
-            self.open_agent_tabs.push(OpenAgentTab::Agent(agent_id));
-        }
         for (_, cached_agent) in &mut self.project_active_agent {
             if *cached_agent == ActiveAgent::Draft(draft_id) {
                 *cached_agent = ActiveAgent::Agent(agent_id);
@@ -556,50 +545,6 @@ impl Desk {
         Ok(())
     }
 
-    /// Closes an open agent tab: unsent `Draft` tabs are discarded cleanly; live `Agent` tabs hibernate and leave the
-    /// open tab bar while remaining reopenable from project history.
-    pub fn close_agent_tab(&mut self, tab: OpenAgentTab, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.open_agent_tabs.retain(|open| *open != tab);
-        match tab {
-            OpenAgentTab::Draft(draft_id) => {
-                self.draft_agent_tabs.retain(|draft| draft.id != draft_id);
-                self.discard_composer_draft(ActiveAgent::Draft(draft_id));
-                if self.active_agent == ActiveAgent::Draft(draft_id) {
-                    self.switch_to_stage_fallback_agent(turn)?;
-                }
-            }
-            OpenAgentTab::Agent(agent_id) => {
-                if let Some(summary) = self.stage_hub.agents.iter().find(|agent| agent.id == agent_id) {
-                    if summary.roster != StageAgentRoster::Archived {
-                        let action = StageAgentAction::Hibernate { agent_id };
-                        self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
-                    }
-                }
-                if self.active_agent == ActiveAgent::Agent(agent_id) {
-                    if let Some(&fallback) = self.open_agent_tabs.last() {
-                        self.activate_open_tab(fallback, turn)?;
-                    } else {
-                        self.switch_to_stage_fallback_agent(turn)?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Activates one [`OpenAgentTab`] (either a local Draft tab or an initialized peer agent).
-    pub fn activate_open_tab(&mut self, tab: OpenAgentTab, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        match tab {
-            OpenAgentTab::Draft(draft_id) => {
-                if !self.draft_agent_tabs.iter().any(|item| item.id == draft_id) {
-                    return Ok(());
-                }
-                self.switch_active_agent(ActiveAgent::Draft(draft_id), turn)
-            }
-            OpenAgentTab::Agent(agent_id) => self.switch_active_agent(ActiveAgent::Agent(agent_id), turn),
-        }
-    }
-
     /// Computes the next unused sequential `Chat <N>` label for `project` without renaming existing tabs.
     #[must_use]
     pub fn next_sequential_draft_title(&self, project: StageId) -> Str {
@@ -621,22 +566,10 @@ impl Desk {
         Str::from_static("Chat")
     }
 
-    /// Commits the inline agent or draft tab rename.
+    /// Commits the inline agent rename.
     pub fn commit_rename_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match self.agent_rename.clone() {
             InlineAgentRename::Idle => Ok(()),
-            InlineAgentRename::EditingDraft { draft_id, draft } => {
-                let trimmed = draft.as_str().trim();
-                self.agent_rename.cancel();
-                if !trimmed.is_empty() {
-                    if let Some(tab) = self.draft_agent_tabs.iter_mut().find(|item| item.id == draft_id) {
-                        tab.title = Str::copy_str(trimmed);
-                        tab.custom_title = true;
-                    }
-                }
-                self.settle_focus();
-                Ok(())
-            }
             InlineAgentRename::Editing { agent_id, draft } => {
                 let trimmed = draft.as_str().trim();
                 let action =

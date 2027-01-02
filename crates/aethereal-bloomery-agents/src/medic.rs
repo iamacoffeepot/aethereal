@@ -172,7 +172,6 @@ pub struct BuildMedic {
     wake_threshold: u32,
     branches: Vec<BranchFailureEntry>,
     paused: bool,
-    woken_turns: u32,
     #[upgrade(default = 0)]
     events_seen: u32,
     #[upgrade(default = Seq::ZERO)]
@@ -182,30 +181,6 @@ pub struct BuildMedic {
 }
 
 impl BuildMedic {
-    /// Current consecutive-failure threshold required before waking the LLM cortex.
-    #[must_use]
-    pub const fn wake_threshold(&self) -> u32 {
-        self.wake_threshold
-    }
-
-    /// Number of times this watcher has woken its LLM cortex across all branches.
-    #[must_use]
-    pub const fn woken_turns(&self) -> u32 {
-        self.woken_turns
-    }
-
-    /// Number of subscribed journal [`AgentEvent`] notifications processed at `0` LLM tokens.
-    #[must_use]
-    pub const fn events_seen(&self) -> u32 {
-        self.events_seen
-    }
-
-    /// Journal sequence number of the most recent [`AgentEvent`] observed by `on_event`.
-    #[must_use]
-    pub const fn last_event_seq(&self) -> Seq {
-        self.last_event_seq
-    }
-
     /// Current durable tracker for `branch`, if any build outcomes have been observed for it.
     #[must_use]
     pub fn branch_tracker(&self, branch: &HeadRef) -> Option<&BranchFailureTracker> {
@@ -238,7 +213,6 @@ impl BuildMedic {
             wake_threshold: config.wake_threshold.max(1),
             branches: Vec::new(),
             paused: false,
-            woken_turns: 0,
             events_seen: 0,
             last_event_seq: Seq::ZERO,
             mail_seen: 0,
@@ -328,7 +302,6 @@ impl BuildMedic {
         }
 
         entry.woken_count = entry.woken_count.saturating_add(1);
-        self.woken_turns = self.woken_turns.saturating_add(1);
         agent::report_status(
             turn,
             AgentStatus::Thinking,

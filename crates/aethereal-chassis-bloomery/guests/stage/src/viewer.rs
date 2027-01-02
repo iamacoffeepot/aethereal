@@ -688,13 +688,6 @@ impl StageViewerSnapshot {
         self.active_slot.as_ref().map(|slot| &slot.pin_name)
     }
 
-    /// Returns the currently active standalone Stage tab, if any.
-    #[must_use]
-    pub fn active_stage(&self) -> Option<&OpenStageTab> {
-        let tab_id = self.active_stage_tab?;
-        self.open_stages.iter().find(|item| item.tab_id == tab_id)
-    }
-
     /// Returns all deployed standalone stages (`type Input = ()`) ready to launch from Desk's Stages menu.
     pub fn standalone_stages(&self) -> impl Iterator<Item = &StageManifest> {
         self.stages.iter().filter(|stage| stage.is_standalone())

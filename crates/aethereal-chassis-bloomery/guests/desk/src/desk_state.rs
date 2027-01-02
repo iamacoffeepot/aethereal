@@ -71,28 +71,6 @@ impl OpenFile {
     }
 }
 
-/// Worker row currently expanded inside the Inbox drawer.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.expanded_worker")]
-pub enum ExpandedWorker {
-    #[default]
-    None,
-    Worker(u64),
-}
-
-impl ExpandedWorker {
-    pub const fn id(self) -> Option<u64> {
-        match self {
-            Self::None => None,
-            Self::Worker(id) => Some(id),
-        }
-    }
-
-    pub fn clear(&mut self) {
-        *self = Self::None;
-    }
-}
-
 /// Synchronization state of the stage viewport rectangle sent to `StageBus`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Plain)]
 #[kind(name = "bloomery.desk.stage_rect_sync")]
@@ -179,24 +157,6 @@ impl DockDrag {
     }
 }
 
-/// Optional user-placed position for the floating Queue/Files drawer on the Void stage.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "bloomery.desk.void_drawer_pos")]
-pub enum VoidDrawerPos {
-    #[default]
-    Auto,
-    Placed(Vec2),
-}
-
-/// Active pointer drag offset while repositioning the floating Void drawer.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "bloomery.desk.void_drawer_drag")]
-pub enum VoidDrawerDrag {
-    #[default]
-    Idle,
-    Dragging(Vec2),
-}
-
 /// Host window bound to [`crate::Desk`] when pinned onto a main window frame.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.desk_window")]
@@ -268,14 +228,6 @@ impl ActiveAgent {
     pub fn is_agent(self, id: AgentId) -> bool {
         matches!(self, Self::Agent(current) if current == id)
     }
-}
-
-/// One open chat tab tracked for the active project (either an uninitialized local draft or a live peer agent).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.open_agent_tab")]
-pub enum OpenAgentTab {
-    Draft(u64),
-    Agent(AgentId),
 }
 
 /// Local draft agent tab created immediately on `+` before its first prompt initializes a branch and ACP session.
@@ -508,16 +460,12 @@ pub enum InlineAgentRename {
         agent_id: AgentId,
         draft: Str,
     },
-    EditingDraft {
-        draft_id: u64,
-        draft: Str,
-    },
 }
 
 impl InlineAgentRename {
     #[must_use]
     pub const fn is_editing(&self) -> bool {
-        matches!(self, Self::Editing { .. } | Self::EditingDraft { .. })
+        matches!(self, Self::Editing { .. })
     }
 
     #[must_use]
@@ -529,12 +477,12 @@ impl InlineAgentRename {
     pub fn draft(&self) -> &str {
         match self {
             Self::Idle => "",
-            Self::Editing { draft, .. } | Self::EditingDraft { draft, .. } => draft.as_str(),
+            Self::Editing { draft, .. } => draft.as_str(),
         }
     }
 
     pub fn set_draft(&mut self, next: Str) {
-        if let Self::Editing { draft, .. } | Self::EditingDraft { draft, .. } = self {
+        if let Self::Editing { draft, .. } = self {
             *draft = next;
         }
     }
@@ -923,48 +871,6 @@ impl ProjectOpenFiles {
     }
 }
 
-/// Transient 1-click Undo toast displayed after archiving a project from the Projects sidebar.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub enum ArchiveUndoToast {
-    #[default]
-    Hidden,
-    Visible {
-        project: ProjectId,
-        title: Str,
-    },
-}
-
-impl ArchiveUndoToast {
-    /// Whether the undo toast is currently visible.
-    #[must_use]
-    pub const fn is_visible(&self) -> bool {
-        matches!(self, Self::Visible { .. })
-    }
-
-    /// Archived project id held by the toast, if visible.
-    #[must_use]
-    pub const fn project(&self) -> Option<ProjectId> {
-        match self {
-            Self::Hidden => None,
-            Self::Visible { project, .. } => Some(*project),
-        }
-    }
-
-    /// Archived project title held by the toast, if visible.
-    #[must_use]
-    pub fn title(&self) -> &str {
-        match self {
-            Self::Hidden => "",
-            Self::Visible { title, .. } => title.as_str(),
-        }
-    }
-
-    /// Dismisses the toast.
-    pub fn clear(&mut self) {
-        *self = Self::Hidden;
-    }
-}
-
 /// Ephemeral in-place rename state for renaming a project directly on its row in the Projects sidebar.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum ProjectRenameState {
@@ -1090,9 +996,7 @@ impl StorageRefreshState {
 
 #[cfg(test)]
 mod scoping_and_undo_tests {
-    use super::{
-        ArchiveUndoToast, FilesPanelMode, OpenFileDiffMode, ProjectClickTracker, ProjectOpenFiles, ProjectRenameState,
-    };
+    use super::{FilesPanelMode, OpenFileDiffMode, ProjectClickTracker, ProjectOpenFiles, ProjectRenameState};
     use aethereal_bloomery_stage::{ProjectId, StageId};
     use aethereal_data::Str;
 
@@ -1171,16 +1075,9 @@ mod scoping_and_undo_tests {
     }
 
     #[test]
-    fn archive_undo_toast_and_project_double_click_rename_state_work_cleanly() {
-        // Catches broken 1-click archive Undo state or double-click threshold regressions.
+    fn project_double_click_and_rename_state_work_cleanly() {
+        // Catches double-click threshold regressions.
         let project = ProjectId::new(3);
-        let mut toast = ArchiveUndoToast::Visible { project, title: Str::from_static("Bubble Shiba") };
-        assert!(toast.is_visible());
-        assert_eq!(toast.project(), Some(project));
-        assert_eq!(toast.title(), "Bubble Shiba");
-        toast.clear();
-        assert!(!toast.is_visible());
-
         let mut clicks = ProjectClickTracker::default();
         assert!(!clicks.record_and_is_double_click(project, 1000));
         assert!(clicks.record_and_is_double_click(project, 1300));

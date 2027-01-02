@@ -94,14 +94,6 @@ pub struct DeskModelQuery {
     pub profile: Str,
 }
 
-/// Context kept while asking `StageBus` -> `QueueBridge` to load one omitted/truncated patch file's full diff.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.patch_file_diff")]
-pub struct DeskPatchFileDiff {
-    pub patch_id: u64,
-    pub path: Str,
-}
-
 /// Context kept while asking `Journal` to read a Merkle tree directory or file blob for the Drawer File Viewer.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.artifact_read")]

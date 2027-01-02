@@ -90,15 +90,6 @@ impl ArchiveState {
     pub const fn is_archived(self) -> bool {
         !self.is_active()
     }
-
-    /// Root ancestor of the archive cascade when [`Self::ArchivedWithParent`].
-    #[must_use]
-    pub const fn archived_with_parent(self) -> Option<AgentId> {
-        match self {
-            Self::Active | Self::ArchivedDirectly => None,
-            Self::ArchivedWithParent(parent) => Some(parent),
-        }
-    }
 }
 
 /// Model selection within an agent's locked LLM provider.
@@ -375,12 +366,6 @@ impl AgentRecord {
     pub const fn is_paused(&self) -> bool {
         self.is_held() || matches!(self.status, AgentStatus::Paused)
     }
-
-    /// Returns `true` when this agent currently owns an explicit local `codeBranch` override.
-    #[must_use]
-    pub const fn owns_code_branch(&self) -> bool {
-        matches!(self.code_source, CodeSource::Branch(_))
-    }
 }
 
 /// Typed validation and lifecycle errors returned by [`AgentRoster`].
@@ -479,11 +464,6 @@ impl AgentRoster {
             selected: SelectedAgent::None,
             agents: BTreeMap::new(),
         }
-    }
-
-    /// Updates the supervising bridge [`ActorPath`] (typically called once in `ColonyRuntime::begin`).
-    pub fn set_supervisor(&mut self, supervisor: ActorPath) {
-        self.supervisor = supervisor;
     }
 
     /// Supervising bridge logical [`ActorPath`].
@@ -1186,27 +1166,9 @@ impl AgentRoster {
         Ok(restored)
     }
 
-    /// Earliest upcoming ephemeral auto-archive deadline across all active `Done` ephemeral agents.
-    #[must_use]
-    pub fn next_ephemeral_deadline_millis(&self) -> Option<u64> {
-        self.agents
-            .values()
-            .filter_map(|record| match record.ephemeral_timer {
-                EphemeralTimerState::Counting { deadline_millis } if record.is_active() => Some(deadline_millis),
-                _ => None,
-            })
-            .min()
-    }
-
     fn alloc_id(&mut self) -> AgentId {
         let id = AgentId::new(self.next_id);
         self.next_id = self.next_id.saturating_add(1);
         id
     }
-}
-
-/// Formats a [`RosterError`] into a wire-friendly [`Str`] for tool refusals and Desk feedback.
-#[must_use]
-pub fn format_roster_error(error: &RosterError) -> Str {
-    text!("{error}")
 }

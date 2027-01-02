@@ -438,66 +438,6 @@ pub struct DefaultAgent {
 }
 
 impl DefaultAgent {
-    /// Number of completed LLM cortex turns recorded by `on_turn_done`.
-    #[must_use]
-    pub const fn turn_count(&self) -> u32 {
-        self.turn_count
-    }
-
-    /// Number of `0`-token Rust reflex invocations handled without waking the LLM cortex.
-    #[must_use]
-    pub const fn reflex_count(&self) -> u32 {
-        self.reflex_count
-    }
-
-    /// Number of delayed timer wakeups handled by `on_timer`.
-    #[must_use]
-    pub const fn timer_count(&self) -> u32 {
-        self.timer_count
-    }
-
-    /// Number of subscribed journal [`AgentEvent`] notifications handled by `on_event`.
-    #[must_use]
-    pub const fn event_count(&self) -> u32 {
-        self.event_count
-    }
-
-    /// Number of incoming [`AgentMail`] messages handled by `on_mail`.
-    #[must_use]
-    pub const fn mail_count(&self) -> u32 {
-        self.mail_count
-    }
-
-    /// Current durable scratch note stored in actor state.
-    #[must_use]
-    pub const fn last_note(&self) -> &Str {
-        &self.last_note
-    }
-
-    /// Whether the built-in `0`-token `"ping"` -> `"pong"` reflex is enabled.
-    #[must_use]
-    pub const fn auto_reply_enabled(&self) -> bool {
-        self.auto_reply_enabled
-    }
-
-    /// Whether this agent is currently paused.
-    #[must_use]
-    pub const fn is_paused(&self) -> bool {
-        self.paused
-    }
-
-    /// Last authoritative colony identity and unforgeable session scopes delivered by the host.
-    #[must_use]
-    pub const fn identity(&self) -> &IdentityBinding {
-        &self.identity
-    }
-
-    /// Current code source last requested through `set_code_source`.
-    #[must_use]
-    pub const fn code_source(&self) -> &CodeSource {
-        &self.code_source
-    }
-
     fn is_authorized_caller(&self, caller: Caller) -> bool {
         match caller {
             Caller::Owner => true,
@@ -507,24 +447,6 @@ impl DefaultAgent {
             },
             Caller::Session { .. } => false,
         }
-    }
-
-    /// Active compaction and idle-hibernation policy owned by this actor.
-    #[must_use]
-    pub const fn policy(&self) -> CompactionPolicy {
-        self.policy
-    }
-
-    /// Number of transcript compactions triggered by this actor.
-    #[must_use]
-    pub const fn compaction_count(&self) -> u32 {
-        self.compaction_count
-    }
-
-    /// Number of idle hibernations triggered by this actor.
-    #[must_use]
-    pub const fn hibernation_count(&self) -> u32 {
-        self.hibernation_count
     }
 
     fn sender_logical_path(&self, turn: &Turn<'_, Self>) -> ActorPath {
