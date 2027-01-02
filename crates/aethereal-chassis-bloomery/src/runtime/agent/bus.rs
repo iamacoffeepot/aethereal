@@ -31,12 +31,13 @@ use aethereal_bloomery_acp::{
     SessionColony, ThoughtLevel, UpdateColonySnapshot,
 };
 use aethereal_bloomery_agent::{
-    ACTIVE_AGENTS, AgentActor, AgentBus, AgentBusEvent, AgentControl, AgentEvent, AgentLifetime, AgentMail, AgentSet,
-    AgentStateSaved, AgentStatus, AutoTriagePolicy, BroadcastEvent, CodeSource, DataLinkPatch, DeliverControl,
-    DeliverIdentity, DeliverMail, DeliverTimer, DeliverTurnDone, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind,
-    InitialPrompt, MAX_AGENT_TOOLS_PER_AGENT, Patch, PatchId, PatchPreviewWasm, PatchReviewCard, PromptRequest,
-    SessionScope, SpawnAgentSpec, SubscribeColonyBridge, TimerToken, TurnDone, TurnOutcome, colony_human_path,
-    declared_offers_tooling, is_human_actor_path, logical_actor_path, read_agent_manifest,
+    ACTIVE_AGENTS, AgentActor, AgentBus, AgentBusEvent, AgentControl, AgentEvent, AgentLifetime, AgentMail,
+    AgentPauseChanged, AgentSet, AgentStateSaved, AgentStatus, AutoTriagePolicy, BroadcastEvent, CodeSource,
+    DataLinkPatch, DeliverControl, DeliverIdentity, DeliverMail, DeliverTimer, DeliverTurnDone, HumanInbox, InboxEntry,
+    InboxEntryId, InboxEntryKind, InitialPrompt, MAX_AGENT_TOOLS_PER_AGENT, Patch, PatchId, PatchPreviewWasm,
+    PatchReviewCard, PromptRequest, SessionScope, SpawnAgentSpec, SubscribeColonyBridge, TimerToken, TurnDone,
+    TurnOutcome, colony_human_path, declared_offers_tooling, is_human_actor_path, logical_actor_path,
+    read_agent_manifest,
 };
 use aethereal_bloomery_agents::{
     HumanActor, HumanMailbox, MarkHumanInboxRead, ReadHumanActorInbox, RecordCircuitBreaker, RecordCompileError,
@@ -118,22 +119,29 @@ struct JournalSyncPending {
     identities: bool,
 }
 
-/// Ask context tracking one serialized `Journal::Append` committing coalesced [`AgentStateSaved`] checkpoints.
+/// Ask context tracking one serialized `Journal::Append` committing coalesced [`AgentStateSaved`] checkpoints and
+/// [`AgentPauseChanged`] events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.appending_agent_state")]
 pub struct AppendingAgentState {
     append_id: u64,
 }
 
-/// Single-in-flight append state machine for persisting live `#[agent]` state checkpoints to `Journal`.
+/// Single-in-flight append state machine for persisting live `#[agent]` state checkpoints and the colony's pauses to
+/// `Journal`.
 #[derive(Debug, Clone, Default, Bound)]
 #[kind(name = "bloomery.agent_bridge.state_save_append_phase")]
 enum StateSaveAppendPhase {
-    /// No `AgentStateSaved` journal append is currently in flight.
+    /// No append of agent states or pauses is currently in flight.
     #[default]
     Idle,
     /// One coalesced batch is being appended (retrying automatically on `Appended::HeadMoved`).
-    InFlight { append_id: u64, batch: Bytes },
+    InFlight {
+        append_id: u64,
+        batch: Bytes,
+        /// The pauses and releases in `batch`, which the journal holds once it commits.
+        pauses: Vec<AgentPauseChanged>,
+    },
 }
 
 /// Ask context while reading [`AgentSet`], its `.wasm` bundles, branch [`Commit`]s, or candidate `.wasm` builds from
@@ -604,15 +612,44 @@ pub struct AgentBridge {
     next_hot_swap_id: u64,
     pub(super) saved_actor_states: BTreeMap<ActorPath, Vec<u8>>,
     dirty_state_saves: BTreeSet<ActorPath>,
+    /// The agents the journal says are paused. Where the roster says otherwise, the journal is yet to be told.
+    journaled_pauses: BTreeSet<AgentId>,
     state_save_append: StateSaveAppendPhase,
     next_state_save_append_id: u64,
 }
 
 impl AgentBridge {
-    /// Returns `true` while any `AgentStateSaved` checkpoint is queued or awaiting `Journal::Append` commit.
+    /// Returns `true` while any `AgentStateSaved` checkpoint or change of an agent's pause is queued or awaiting
+    /// `Journal::Append` commit.
     #[must_use]
     pub fn has_pending_state_saves(&self) -> bool {
-        !self.dirty_state_saves.is_empty() || matches!(self.state_save_append, StateSaveAppendPhase::InFlight { .. })
+        let is_in_flight = matches!(self.state_save_append, StateSaveAppendPhase::InFlight { .. });
+        is_in_flight || !self.dirty_state_saves.is_empty() || !self.unjournaled_pauses().is_empty()
+    }
+
+    /// The pauses and releases the journal does not hold yet: wherever it and the roster disagree, so no way a pause
+    /// begins or ends can go unwritten.
+    ///
+    /// There are none to tell before the journal is read through, as the roster is still being brought up to it.
+    fn unjournaled_pauses(&self) -> Vec<AgentPauseChanged> {
+        if !self.follower.is_caught_up() {
+            return Vec::new();
+        }
+
+        self.roster
+            .iter()
+            .filter(|record| record.is_held() != self.journaled_pauses.contains(&record.agent_id))
+            .map(|record| AgentPauseChanged { agent_id: record.agent_id, paused: record.is_held() })
+            .collect()
+    }
+
+    /// Notes that the journal holds `change`.
+    fn note_journaled_pause(&mut self, change: AgentPauseChanged) {
+        if change.paused {
+            self.journaled_pauses.insert(change.agent_id);
+        } else {
+            self.journaled_pauses.remove(&change.agent_id);
+        }
     }
 
     /// Looks up the active [`ActiveActorTarget`] (`Head` or `Locked`) for a live root agent actor.
@@ -993,7 +1030,7 @@ impl AgentBridge {
         turn.to(path::<AcpSessions>(())).send(&UpdateColonySnapshot { snapshot })?;
         let stage_snapshot = self.build_stage_colony_snapshot();
         turn.to(path::<StageBus>(())).send(&StageColonySync { snapshot: stage_snapshot })?;
-        Ok(())
+        self.flush_agent_saves(turn)
     }
 
     fn schedule_ephemeral_sweep(
@@ -1165,9 +1202,12 @@ impl AgentBridge {
                     }
                 }
                 AgentRosterState::Archived | AgentRosterState::Deleted => {
-                    if self.roster.get(changed.agent_id).is_some_and(AgentRecord::is_active)
-                        && self.roster.archive_subtree(changed.agent_id).is_ok()
-                    {
+                    let is_active = self.roster.get(changed.agent_id).is_some_and(AgentRecord::is_active);
+                    if is_active {
+                        // Archiving ends a pause, and will again whenever this entry is replayed.
+                        for agent_id in self.roster.archive_subtree(changed.agent_id).unwrap_or_default() {
+                            self.journaled_pauses.remove(&agent_id);
+                        }
                         self.pending_sync.snapshot = true;
                     }
                 }
@@ -1269,6 +1309,14 @@ impl AgentBridge {
                             .saturating_add(usage.output_tokens),
                     );
                     self.latest_turn_tokens.insert(telemetry.session, context_tokens);
+                }
+            })
+            .on(|changed: AgentPauseChanged| {
+                // Only this bridge writes these, so a live one says what the roster already does, or did before.
+                if !is_live {
+                    self.note_journaled_pause(changed);
+                    self.roster.replay_pause(changed.agent_id, changed.paused);
+                    self.pending_sync.snapshot = true;
                 }
             })
             .on(|saved: AgentStateSaved| {
@@ -1490,11 +1538,17 @@ impl AgentBridge {
         Ok(())
     }
 
-    fn flush_dirty_state_saves(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if matches!(self.state_save_append, StateSaveAppendPhase::InFlight { .. }) || self.dirty_state_saves.is_empty()
-        {
+    /// Appends the agent states and pauses the journal does not hold yet as one batch, unless one is in flight: its
+    /// answer flushes what has changed since.
+    fn flush_agent_saves(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if matches!(self.state_save_append, StateSaveAppendPhase::InFlight { .. }) {
             return Ok(());
         }
+        let pauses = self.unjournaled_pauses();
+        if self.dirty_state_saves.is_empty() && pauses.is_empty() {
+            return Ok(());
+        }
+
         let dirty = core::mem::take(&mut self.dirty_state_saves);
         let mut batch = Batch::new();
         let mut count = 0_usize;
@@ -1508,12 +1562,19 @@ impl AgentBridge {
             }
             count += 1;
         }
+        for change in &pauses {
+            if let Err(error) = batch.event(change, Cause::Seed) {
+                turn.log(Level::Warn, format_args!("failed to stage the pause of agent {}: {error}", change.agent_id));
+                continue;
+            }
+            count += 1;
+        }
         if count == 0 {
             return Ok(());
         }
         let raw_batch = to_bytes(&batch)?;
         let Ok(batch_blob) = turn.put(raw_batch) else {
-            turn.log(Level::Warn, format_args!("failed to stage AgentStateSaved journal batch blob"));
+            turn.log(Level::Warn, format_args!("failed to stage the journal batch of agent states and pauses"));
             return Ok(());
         };
         let append_id = self.next_state_save_append_id;
@@ -1521,7 +1582,7 @@ impl AgentBridge {
         let expect_head = self.follower.cursor();
         turn.to(path::<Journal>(()))
             .ask(&Append { expect_head, batch: batch_blob.clone() }, &AppendingAgentState { append_id })?;
-        self.state_save_append = StateSaveAppendPhase::InFlight { append_id, batch: batch_blob };
+        self.state_save_append = StateSaveAppendPhase::InFlight { append_id, batch: batch_blob, pauses };
         Ok(())
     }
 
@@ -1716,6 +1777,7 @@ impl AgentBridge {
             next_hot_swap_id: 1,
             saved_actor_states: BTreeMap::new(),
             dirty_state_saves: BTreeSet::new(),
+            journaled_pauses: BTreeSet::new(),
             state_save_append: StateSaveAppendPhase::Idle,
             next_state_save_append_id: 1,
         })
@@ -2515,7 +2577,7 @@ impl AgentBridge {
                 }
                 self.saved_actor_states.insert(actor.clone(), raw);
                 self.dirty_state_saves.insert(actor);
-                self.flush_dirty_state_saves(turn)
+                self.flush_agent_saves(turn)
             }
             AgentBusEvent::ToolsRefused { actor, reason } => {
                 turn.log(Level::Warn, format_args!("agent `{actor}` tool offer refused by AgentBus: {reason}"));
@@ -2957,7 +3019,7 @@ impl AgentBridge {
         (answered, AppendingAgentState { append_id }): (Answered<Appended>, AppendingAgentState),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let StateSaveAppendPhase::InFlight { append_id: active_id, batch } = &self.state_save_append else {
+        let StateSaveAppendPhase::InFlight { append_id: active_id, batch, pauses } = &self.state_save_append else {
             return Ok(());
         };
         if *active_id != append_id {
@@ -2969,11 +3031,19 @@ impl AgentBridge {
                 .ask(&Append { expect_head: actual, batch: retry_batch }, &AppendingAgentState { append_id })?;
             return Ok(());
         }
-        if !matches!(answered, Answered::Yes(Appended::Committed { .. })) {
-            turn.log(Level::Warn, format_args!("AgentStateSaved journal append did not commit: {answered:?}"));
-        }
+
+        let pauses = pauses.clone();
         self.state_save_append = StateSaveAppendPhase::Idle;
-        self.flush_dirty_state_saves(turn)
+        // The pauses are still to be written, so flushing again at once could go round for ever: the next change does.
+        if !matches!(answered, Answered::Yes(Appended::Committed { .. })) {
+            turn.log(Level::Warn, format_args!("agent states and pauses did not commit to the journal: {answered:?}"));
+            return Ok(());
+        }
+
+        for change in pauses {
+            self.note_journaled_pause(change);
+        }
+        self.flush_agent_saves(turn)
     }
 }
 

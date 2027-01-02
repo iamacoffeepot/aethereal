@@ -1102,6 +1102,23 @@ impl AgentRoster {
         Ok(vec![agent_id])
     }
 
+    /// Holds or releases `agent_id` alone as the journal says it was left, when a restarted colony replays it.
+    pub fn replay_pause(&mut self, agent_id: AgentId, paused: bool) {
+        let Some(record) = self.agents.get_mut(&agent_id) else {
+            return;
+        };
+        if record.is_archived() || record.is_held() == paused {
+            return;
+        }
+
+        (record.pause_hold, record.status) = if paused {
+            (PauseHold::Held, AgentStatus::Paused)
+        } else {
+            (PauseHold::Released, AgentStatus::Resting)
+        };
+        record.status_detail = Str::empty();
+    }
+
     /// Returns `root` and all active descendants that should receive `StopTurn`, transitioning any currently
     /// [`AgentStatus::Thinking`] agent in the subtree back to [`AgentStatus::Resting`].
     pub fn stop_turn_subtree(&mut self, root: AgentId) -> Result<Vec<AgentId>, RosterError> {

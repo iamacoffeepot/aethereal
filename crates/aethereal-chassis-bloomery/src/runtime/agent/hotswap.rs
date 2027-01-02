@@ -966,14 +966,19 @@ impl AgentBridge {
                 turn.watch(new_actor);
                 let identity = self.identity_for(agent_id);
                 turn.to(new_actor).send(&identity)?;
+                let is_held = self.roster.get(agent_id).is_some_and(AgentRecord::is_held);
                 if let Some(raw_state) = self.saved_actor_states.get(&logical_path)
                     && let Ok(state_envelope) = turn.put(raw_state.clone())
                 {
                     turn.to(new_actor).send(&AgentStateRestore { state_envelope })?;
+                    // An agent's own code may save that it was paused, and the resume since have reached nobody.
+                    if !is_held {
+                        turn.to(new_actor).send(&AgentControl::Resume)?;
+                    }
                 }
                 // A pause sent while the slot stood empty reached nobody. It goes ahead of all other mail, and after
                 // the saved state, which may predate it.
-                if self.roster.get(agent_id).is_some_and(AgentRecord::is_held) {
+                if is_held {
                     turn.to(new_actor).send(&AgentControl::Pause)?;
                 }
 
