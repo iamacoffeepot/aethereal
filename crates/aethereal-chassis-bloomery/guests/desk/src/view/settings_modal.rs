@@ -1,6 +1,6 @@
-//! Centered Studio Settings modal (`Appearance | Agents | Git Remotes | File Viewers | Daemons | Storage`) subview.
+//! Centered Studio Settings modal (`Appearance | Agents | Git Remotes | File Viewers | Daemons | Audio | Storage`) subview.
 
-use super::{settings_daemons, settings_storage, settings_viewers};
+use super::{settings_audio, settings_daemons, settings_storage, settings_viewers};
 use crate::Desk;
 use crate::styles::{
     WorkbenchTheme, compact_glyph_slot, dropdown_caption, git_action_row, git_field_group, git_field_input,
@@ -122,6 +122,17 @@ aethereal_ui::subview! { SettingsModal for Desk, ui,
                                 show: self.has_any_daemons(),
                                 style: settings_nav_count_text(self.theme, self.is_settings_tab_daemons()),
                                 "{self.settings_daemon_count_label()}"
+                            }
+                        }
+                    }
+                    Button {
+                        name: settings_tab_audio_btn,
+                        style: settings_nav_btn(self.theme, self.is_settings_tab_audio()),
+                        click => self.select_settings_tab_audio(),
+                        Row { style: settings_nav_btn_inner,
+                            Text {
+                                style: settings_nav_btn_text(self.theme, self.is_settings_tab_audio()),
+                                "Audio"
                             }
                         }
                     }
@@ -704,6 +715,7 @@ aethereal_ui::subview! { SettingsModal for Desk, ui,
 
                         subview settings_viewers::SettingsViewersPane { show: self.is_settings_tab_file_viewers() }
                         subview settings_daemons::SettingsDaemonsPane { show: self.is_settings_tab_daemons() }
+                        subview settings_audio::SettingsAudioPane { show: self.is_settings_tab_audio() }
                         subview settings_storage::SettingsStoragePane { show: self.is_settings_tab_storage() }
                     }
                 }

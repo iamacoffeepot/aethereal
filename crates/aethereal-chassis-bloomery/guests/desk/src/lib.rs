@@ -9,6 +9,7 @@
 
 mod agent_config;
 mod agents;
+mod audio;
 mod colony;
 mod composer;
 mod daemons;
@@ -37,6 +38,7 @@ pub use aethereal_bloomery_desk_ui::{DiffLineKind, code, marks, styles, syntax, 
 use aethereal_bloomery_desk_ui::{canvas, state, thread};
 use aethereal_bloomery_views::ListedLink;
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
+pub use audio::AudioDeviceRowItem;
 pub use canvas::{DockAnchor, ToolMode};
 pub use colony::{
     AgentCode, AgentLifecycleState, AttentionLevel, CodeSourceState, ColonyCommand, ColonyMoveTargetItem, ColonyNodeId,
@@ -77,8 +79,8 @@ pub use upgrade::{
 };
 pub use view::{
     AgentStageNode, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, FileStageNode, FilesPaneNode, HistoryStageNode,
-    InboxPaneNode, InboxStageNode, LensStripNode, ProjectsSidebarNode, RightPanelNode, SettingsDaemonsPaneNode,
-    SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
+    InboxPaneNode, InboxStageNode, LensStripNode, ProjectsSidebarNode, RightPanelNode, SettingsAudioPaneNode,
+    SettingsDaemonsPaneNode, SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
 };
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};

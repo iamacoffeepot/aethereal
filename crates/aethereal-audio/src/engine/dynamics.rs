@@ -31,6 +31,12 @@ impl StereoBusCompressor {
         comp
     }
 
+    /// Updates the sample rate in hertz and recomputes attack/release coefficients.
+    pub fn set_sample_rate_hertz(&mut self, sample_rate_hertz: u32) {
+        self.sample_rate_hertz = sample_rate_hertz.max(8_000);
+        self.configure(self.settings);
+    }
+
     /// Updates compressor parameters without allocating.
     pub fn configure(&mut self, settings: BusCompressor) {
         self.settings = settings;
@@ -122,6 +128,11 @@ impl TruePeakLimiter {
         limiter.set_ceiling_decibels(ceiling_decibels);
 
         limiter
+    }
+
+    /// Updates the sample rate in hertz and recomputes release coefficient.
+    pub fn set_sample_rate_hertz(&mut self, sample_rate_hertz: u32) {
+        self.release_coeff = time_constant_coeff(60.0, sample_rate_hertz.max(8_000));
     }
 
     /// Updates the ceiling in decibels true peak (`-24.0..=0.0`).

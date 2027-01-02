@@ -310,7 +310,8 @@ impl Desk {
             | StageBusCommand::SetBackdropVisible(_)
             | StageBusCommand::DismissStageUpgrade(_)
             | StageBusCommand::RefreshStorageStats
-            | StageBusCommand::Daemon(_) => {}
+            | StageBusCommand::Daemon(_)
+            | StageBusCommand::Audio(_) => {}
             StageBusCommand::Viewer(action) => self.apply_sandbox_viewer_action(action),
         }
     }

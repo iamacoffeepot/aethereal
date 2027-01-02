@@ -63,7 +63,8 @@ mod running;
 mod serving;
 mod sizing;
 
-pub use audio::{AudioInactiveReason, AudioOutput};
+pub use aethereal_audio::AudioInactiveReason;
+pub use audio::AudioOutput;
 pub use gpu::{Screen, Unopened};
 pub use presenting::{FrameRate, Presenting, Unoffered, Unrated};
 pub use program::{RendererSettings, RunningSettings, WindowSettings, WindowsSettings};

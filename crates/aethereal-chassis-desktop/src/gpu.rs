@@ -3,12 +3,12 @@
 //! ADR-0029).
 
 use crate::Presenting;
-use crate::audio;
+use crate::audio::{self, AudioOutput};
 use crate::moding;
 use crate::presenting::Unoffered;
 use crate::serving::Drawing;
 use aethereal_actor::Service;
-use aethereal_audio::{AudioAssetStore, AudioSink, FsAudioAssetStore};
+use aethereal_audio::{AudioAssetStore, AudioInactiveReason, AudioOutputHost, AudioSink, FsAudioAssetStore};
 use aethereal_chassis_headless::{Serving, WorkerStack};
 use aethereal_data::Str;
 use aethereal_pace::Clockwork;
@@ -50,7 +50,7 @@ pub struct ServedScreen {
     pub windowing: Hosting,
     pub runners: Serving,
     pub clockwork: Clockwork,
-    pub audio: Option<AudioSink>,
+    pub audio: AudioOutput,
 }
 
 /// An end the host keeps, as the roots have given it.
@@ -245,9 +245,13 @@ impl<'a> Screen<'a> {
                         self.runners.serve(Service::<dyn AudioAssetStore>::of(Arc::new(FsAudioAssetStore::new(dir))));
                     }
                 }
-                Some(sink)
+                let output = AudioOutput::open(sink);
+                if let Some(host_service) = output.host_service() {
+                    self.runners.serve(Service::<dyn AudioOutputHost>::of(host_service));
+                }
+                output
             }
-            Served::Unserved => None,
+            Served::Unserved => AudioOutput::inactive(AudioInactiveReason::NotConfigured),
         };
 
         Ok(ServedScreen { drawing, windowing, runners: self.runners, clockwork: self.clockwork, audio })

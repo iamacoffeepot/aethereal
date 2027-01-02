@@ -5,6 +5,7 @@
 //! and worker/patch queue visibility routed through the Main orchestrator.
 
 mod agent;
+mod audio;
 mod branch;
 pub mod colony;
 mod daemons;
@@ -32,6 +33,11 @@ pub use agent::{
     StageAgentAction, StageAgentApplyOutcome, StageAgentPhase, StageAgentRole, StageAgentRoster,
     StageAgentRuntimeSettings, StageAgentScope, StageAgentSummary, StageHibernationPolicy, StageThoughtLevel,
     apply_stage_agent_action,
+};
+pub use audio::{
+    AudioDeviceSelection, AudioInactiveReason, AudioOutputCommand, AudioOutputDevice, AudioOutputNotice,
+    AudioOutputStatus, AudioSettingsSnapshot, StageAudioAction, StageAudioSync, SubscribeAudioBridge,
+    sanitize_master_gain,
 };
 pub use branch::{BranchDiff, BranchDiffFile, BranchDiffStatus, DiffBranch};
 pub use colony::{
@@ -463,6 +469,7 @@ pub struct StageHubSnapshot {
     pub git_remotes: Vec<StageGitRemoteStatus>,
     pub storage: StageStorageSnapshot,
     pub daemons: StageDaemonsSnapshot,
+    pub audio: AudioSettingsSnapshot,
     /// Each project moved between active, archived, and deleted, as it stands now.
     pub project_roster: Vec<ProjectRosterChanged>,
     pub viewer: StageViewerSnapshot,
@@ -483,6 +490,7 @@ impl Default for StageHubSnapshot {
             git_remotes: Vec::new(),
             storage: StageStorageSnapshot::default(),
             daemons: StageDaemonsSnapshot::default(),
+            audio: AudioSettingsSnapshot::default(),
             project_roster: Vec::new(),
             viewer: StageViewerSnapshot::default(),
             colony: StageColonySnapshot::default(),
@@ -609,6 +617,7 @@ pub enum StageBusCommand {
     /// Requests a fresh asynchronous storage and journal statistics scan from host `StorageBridge`.
     RefreshStorageStats,
     Daemon(StageDaemonAction),
+    Audio(StageAudioAction),
     /// Dismisses a failed stage-upgrade notice for `stage` so it stays hidden across Desk reloads.
     DismissStageUpgrade(ProjectId),
     /// Moves a project between active, archived, and deleted, journaled so it stays there across launches.
@@ -855,6 +864,7 @@ type QueueBridgeHearing = (StageQueueAction,);
 type GitBridgeHearing = (StageGitAction,);
 type StorageBridgeHearing = (StageStorageAction,);
 type DaemonsBridgeHearing = (StageDaemonAction,);
+type AudioBridgeHearing = (StageAudioAction,);
 type RosterHearing = (ProjectRosterChanged,);
 type ViewerBridgeHearing = (StageViewerEvent,);
 
@@ -991,6 +1001,7 @@ pub struct StageBus {
     git_bridges: Subscribers<GitBridgeHearing>,
     storage_bridges: Subscribers<StorageBridgeHearing>,
     daemons_bridges: Subscribers<DaemonsBridgeHearing>,
+    audio_bridges: Subscribers<AudioBridgeHearing>,
     roster_listeners: Subscribers<RosterHearing>,
     viewer_bridges: Subscribers<ViewerBridgeHearing>,
     agent_bridges: Subscribers<AgentBridgeHearing>,
@@ -1009,6 +1020,7 @@ pub struct StageBus {
     git_remotes: Vec<StageGitRemoteStatus>,
     storage: StageStorageSnapshot,
     daemons: StageDaemonsSnapshot,
+    audio: AudioSettingsSnapshot,
     viewer: StageViewerSnapshot,
     colony: StageColonySnapshot,
     title_overrides: Vec<(ProjectId, Str)>,
@@ -1058,6 +1070,7 @@ impl StageBus {
             git_remotes: self.git_remotes.clone(),
             storage: self.storage.clone(),
             daemons: self.daemons.clone(),
+            audio: self.audio.clone(),
             project_roster: self
                 .project_roster
                 .iter()
@@ -1574,6 +1587,7 @@ impl StageBus {
             git_bridges: Subscribers::new(),
             storage_bridges: Subscribers::new(),
             daemons_bridges: Subscribers::new(),
+            audio_bridges: Subscribers::new(),
             roster_listeners: Subscribers::new(),
             viewer_bridges: Subscribers::new(),
             agent_bridges: Subscribers::new(),
@@ -1592,6 +1606,7 @@ impl StageBus {
             git_remotes: Vec::new(),
             storage: StageStorageSnapshot::default(),
             daemons: StageDaemonsSnapshot::default(),
+            audio: AudioSettingsSnapshot::default(),
             viewer: StageViewerSnapshot::default(),
             colony: StageColonySnapshot::default(),
             title_overrides: Vec::new(),
@@ -1967,6 +1982,23 @@ impl StageBus {
     }
 
     #[tell]
+    fn subscribe_audio_bridge(
+        &mut self,
+        _: SubscribeAudioBridge,
+        turn: &mut Turn<'_, Self, Speaks<AudioBridgeHearing>>,
+    ) -> Result<(), Fault> {
+        let who = *turn.from();
+        let _ = self.audio_bridges.subscribe(turn, who);
+        Ok(())
+    }
+
+    #[tell]
+    fn sync_audio(&mut self, sync: StageAudioSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.audio = sync.snapshot;
+        self.broadcast_snapshot(turn)
+    }
+
+    #[tell]
     fn subscribe_viewer_bridge(
         &mut self,
         _: SubscribeViewerBridge,
@@ -2306,6 +2338,11 @@ impl StageBus {
                     turn.to(&self.daemons_bridges).send(&action)?;
                 }
             }
+            StageBusCommand::Audio(action) => {
+                if !self.audio_bridges.references().is_empty() {
+                    turn.to(&self.audio_bridges).send(&action)?;
+                }
+            }
             StageBusCommand::DismissStageUpgrade(stage) => {
                 self.stage_upgrades.remove(&stage);
             }
@@ -2462,6 +2499,7 @@ impl StageBus {
         self.git_bridges.ended(&ended);
         self.storage_bridges.ended(&ended);
         self.daemons_bridges.ended(&ended);
+        self.audio_bridges.ended(&ended);
         self.roster_listeners.ended(&ended);
         self.agent_bridges.ended(&ended);
         self.colony_directive_listeners.ended(&ended);

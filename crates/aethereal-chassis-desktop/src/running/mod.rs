@@ -13,7 +13,7 @@ mod pacing;
 mod window;
 mod windowing;
 
-use crate::audio::{AudioInactiveReason, AudioOutput};
+use crate::audio::AudioOutput;
 use crate::gpu::{Screen, ServedScreen};
 use crate::redrawing::Hold;
 use crate::serving::{Acquired, Drawing};
@@ -44,6 +44,8 @@ enum Woken {
     Windowing { requests: Vec<ResolvedWindowing>, ack: mpsc::SyncSender<WindowingAck> },
     /// The engine thread completed its current [`Order`].
     Done(Done),
+    /// The `cpal` audio stream reported a route change or device loss requiring off-thread recovery.
+    AudioRecovery,
 }
 
 /// What the engine wakes the event loop by: its proxy, through which any thread sends it [`Woken::Engine`]. A proxy is
@@ -257,8 +259,8 @@ struct Running {
     engine: EngineRunner,
     drawing: Box<Drawing>,
     windowing: Arc<Hosting>,
-    /// Live native `cpal` audio output stream kept alive for the desktop event loop (ADR-0073 §6).
-    _audio: AudioOutput,
+    /// Live native `cpal` audio output controller kept alive for the desktop event loop (ADR-0073 §6).
+    audio: AudioOutput,
     /// The cursors made of the images the windows showed, each made once (ADR-0055).
     cursors: MadeCursors<CustomCursor>,
     clock: Monotonic,
@@ -379,6 +381,7 @@ impl ApplicationHandler<Woken> for App {
                 let _ = ack.send(WindowingAck { quit });
             }
             Woken::Done(done) => running.on_done(done),
+            Woken::AudioRecovery => running.audio.recover_if_needed(),
         }
     }
 
@@ -387,7 +390,17 @@ impl ApplicationHandler<Woken> for App {
             return;
         };
         let now = self.clock.nanos();
-        match running.tick(now, self.stop_within) {
+        if running.audio.is_recovery_pending()
+            || running.audio.next_retry_at_nanos().is_some_and(|retry_at| now >= retry_at)
+        {
+            running.audio.recover_if_needed();
+        }
+        let next = match (running.tick(now, self.stop_within), running.audio.next_retry_at_nanos()) {
+            (Next::Wait, Some(retry_at)) => Next::LookAt(retry_at),
+            (Next::LookAt(at), Some(retry_at)) => Next::LookAt(at.min(retry_at)),
+            (other, _) => other,
+        };
+        match next {
             Next::Wait => event_loop.set_control_flow(ControlFlow::Wait),
             Next::Continue => event_loop.set_control_flow(ControlFlow::Poll),
             Next::LookAt(at) => {
@@ -441,14 +454,16 @@ impl App {
         );
         let pacing = Pacing::new(drawing.presenting(), self.clock.nanos());
         drawing.ask_next();
-        let audio_output =
-            audio.map_or_else(|| AudioOutput::inactive(AudioInactiveReason::NotConfigured), AudioOutput::open);
+        let wake_proxy = Arc::clone(&self.proxy);
+        audio.set_recovery_waker(Arc::new(move || {
+            let _ = wake_proxy.lock().unwrap_or_else(PoisonError::into_inner).send_event(Woken::AudioRecovery);
+        }));
 
         Ok(Running {
             engine: engine_runner,
             drawing,
             windowing,
-            _audio: audio_output,
+            audio,
             cursors: MadeCursors::default(),
             clock: self.clock,
             stopping: Stopping::Not,
