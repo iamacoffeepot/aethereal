@@ -517,6 +517,7 @@ fn a_sculpt_is_laid_out_as_the_shader_reads_it_however_it_is_cut_into_slabs() ->
         assert!(piece.vertices.iter().all(|vertex| part.bounds.contains_point(vertex.position)));
         assert!(piece.moves.iter().all(|moved| part.bounds.contains_point(moved.position)));
         assert_eq!(part.bone, BoneId(1), "the head pulls most, and is the form's second bone");
+        assert_eq!(part.label, crate::PartLabel::SculptPiece(piece.name.clone()));
     }
     Ok(())
 }

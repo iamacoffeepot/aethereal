@@ -813,3 +813,54 @@ fn coalesced_waiter_superseding_or_ending_preserves_other_waiter_and_last_ending
 
     Ok(())
 }
+
+#[test]
+fn baked_parts_preserve_form_layer_and_sculpt_piece_labels() -> Result<(), Unheard> {
+    // Catches bake output dropping piece names or conflating form layers with worn sculpt pieces.
+    let (mut harness, baker) = baking(Pace::EachTick, 512)?;
+    let form_bytes = harness.put(to_bytes(&ball(0.1))?)?;
+    let sculpt = crate::Sculpt {
+        bones: vec![text!("root")],
+        expressions: Vec::new(),
+        pieces: vec![crate::Piece {
+            name: text!("crown_piece"),
+            layer: crate::Layer::Solid,
+            material: aethereal_ichor_sdf::MaterialId(0),
+            fineness: 12,
+            vertices: [Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.1, 0.0, 0.0), Vec3::new(0.0, 0.1, 0.0)]
+                .map(|position| crate::SculptVertex {
+                    position,
+                    normal: crate::pack_direction(Vec3::Z),
+                    mass_normal: crate::pack_direction(Vec3::Z),
+                    flow: crate::NO_FLOW,
+                    bones: [0; 4],
+                    weights: [u16::MAX, 0, 0, 0],
+                    paint: [128, 128, 128, 255],
+                    line: [0; 4],
+                    wash: [128, 0, 0, 0],
+                })
+                .to_vec(),
+            levels: vec![crate::Level { error_meters: 0.0, vertices: 3, indices: vec![0, 1, 2] }],
+            runs: Vec::new(),
+            moves: Vec::new(),
+        }],
+    };
+    let sculpt_file = sculpt.to_file().expect("valid sculpt file");
+    let sculpt_bytes = harness.put(sculpt_file)?;
+
+    let asked = harness.ask(baker, &Bake { form: form_bytes, sculpts: vec![sculpt_bytes], detail: DETAIL })?;
+    harness.settle();
+    while !harness.state(baker)?.baking.is_empty() {
+        harness.advance(Duration::from_millis(8));
+        harness.settle_blocking();
+    }
+    let baked = match harness.answer(asked)? {
+        Answered::Yes(Baked::Made(form)) => form,
+        other => panic!("expected baked form, got {other:?}"),
+    };
+    assert_eq!(baked.parts.len(), 2);
+    assert_eq!(baked.parts[0].label, crate::PartLabel::FormLayer(crate::Layer::Solid));
+    assert_eq!(baked.parts[1].label, crate::PartLabel::SculptPiece(text!("crown_piece")));
+
+    Ok(())
+}

@@ -4,6 +4,7 @@ use super::Fixture;
 use super::target::{Output, Screen};
 use crate::mood::Palette;
 use crate::performer::{Floor, Footprint};
+use crate::pick::Picked;
 use crate::{
     Direct, Enter, Entered, EntityId, EntityLights, Grounded, Leave, Left, Look, Mount, Performer, Replace, Replaced,
     SetGround, Shared, StorybookMood,
@@ -12,6 +13,7 @@ use aethereal_actor::{ActorRef, Held, ProtocolRef};
 use aethereal_data::{Bound, Plain};
 use aethereal_ichor_mesh::Baking;
 use aethereal_ichor_rig::{Air, Wake, Wind};
+use aethereal_math::{Mat4, Vec2, Vec3};
 use aethereal_render::effect::MadeEffect;
 use aethereal_render::frame::Size;
 use aethereal_render::program::ProgramId;
@@ -55,9 +57,44 @@ pub struct Company {
     pub ground: Laying,
     pub entities: Vec<Standing>,
     pub owed: Vec<Owed>,
+    /// Logical target indices for GPU texture-first picking on the active main frame.
+    pub pick_targets: PickTargets,
+    /// In-flight `Pick` requests awaiting `ReadFrameTarget` and performer enrichment.
+    pub picks: Vec<PendingPick>,
     /// The key of the next performer, and the number of the next thing asked of one.
     pub next_key: u64,
     pub next_number: u64,
+}
+
+/// Logical target indices of the `Census` (`Uint`) and `near` (`Depth32`) targets in the main frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+pub struct PickTargets {
+    pub census: u32,
+    pub near: u32,
+}
+
+/// One in-flight [`Pick`](crate::Pick) awaiting GPU target readbacks and performer enrichment.
+#[derive(Bound)]
+pub struct PendingPick {
+    pub id: u64,
+    pub held: Held<Picked>,
+    pub pixel_uv: Vec2,
+    pub inverse_view_projection: Mat4,
+    pub eye_meters: Vec3,
+    pub phase: PickPhase,
+}
+
+/// Progress of a [`PendingPick`] across its two target readbacks and performer enrichment.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+pub enum PickPhase {
+    /// Waiting for both `Census` and `near` depth readbacks.
+    ReadingBoth,
+    /// `Census` arrived; waiting for `near` depth.
+    HaveCensus { word: u32 },
+    /// `near` depth arrived; waiting for `Census`.
+    HaveDepth { depth_ndc: f32 },
+    /// Both GPU readbacks arrived; waiting for the hit performer's `EnrichPick` answer.
+    Enriching,
 }
 
 /// Whether the main frame is being made at another size.
@@ -216,4 +253,5 @@ pub enum Made {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 pub struct Rigging {
     pub made: Vec<(Fixture, Made)>,
+    pub pick_targets: PickTargets,
 }

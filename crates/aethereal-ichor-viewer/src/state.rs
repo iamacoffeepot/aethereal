@@ -12,7 +12,7 @@ use aethereal_ichor_render::{
     Direct, EntityId, GroundRefused, Grounded, Output, Resize, SetMood, SetTimeScale, SetWind, StepStage, StorybookMood,
 };
 use aethereal_ichor_rig::{Intent, STEP_NANOS, Wind};
-use aethereal_math::{Aabb, Vec3};
+use aethereal_math::{Aabb, Rect2, Vec2, Vec3};
 use aethereal_render::frame::Size;
 use aethereal_render::texture::TextureId;
 use aethereal_ui::widgets::Texture;
@@ -61,13 +61,13 @@ pub enum StagePicture {
 }
 
 /// How the canvas was last laid out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Plain)]
 #[kind(name = "ichor.viewer.canvas_box")]
 enum CanvasBox {
     #[default]
     Unlaid,
-    /// At this size, in the screen's own pixels.
-    Laid(Size),
+    /// At this rectangle and whole-pixel size, in the screen's own pixels.
+    Laid { rect: Rect2, size: Size },
 }
 
 /// Which way the camera is turned.
@@ -308,8 +308,10 @@ impl ViewerState {
             StageCommand::Ground { is_shown: self.show_ground },
             self.direct(),
         ];
-        if let CanvasBox::Laid(size) = self.canvas {
-            commands.push(StageCommand::Resize(Resize { size }));
+        if let CanvasBox::Laid { size, .. } = self.canvas {
+            if size.width > 0 && size.height > 0 {
+                commands.push(StageCommand::Resize(Resize { size }));
+            }
         }
 
         commands
@@ -332,7 +334,14 @@ impl ViewerState {
             }
             CanvasEvent::Zoom { delta_steps } => self.camera.zoom(libm::powf(ZOOM_PER_STEP, delta_steps)),
             CanvasEvent::Resized(size) => {
-                self.canvas = CanvasBox::Laid(size);
+                let rect = match self.canvas {
+                    CanvasBox::Laid { rect, .. } => rect,
+                    #[expect(clippy::cast_precision_loss, reason = "viewport sides fit comfortably in f32")]
+                    CanvasBox::Unlaid => {
+                        Rect2 { min: Vec2::ZERO, max: Vec2::new(size.width as f32, size.height as f32) }
+                    }
+                };
+                self.canvas = CanvasBox::Laid { rect, size };
 
                 return StageCommand::Resize(Resize { size });
             }
@@ -346,8 +355,55 @@ impl ViewerState {
     pub const fn canvas_size(&self) -> Size {
         match self.canvas {
             CanvasBox::Unlaid => Size { width: 0, height: 0 },
-            CanvasBox::Laid(size) => size,
+            CanvasBox::Laid { size, .. } => size,
         }
+    }
+
+    /// Updates the laid-out canvas rectangle in the enclosing screen's pixel coordinates while preserving any
+    /// previously negotiated render-target size.
+    pub fn set_canvas_rect(&mut self, rect: Rect2) {
+        let valid = rect.min.x.is_finite()
+            && rect.min.y.is_finite()
+            && rect.max.x.is_finite()
+            && rect.max.y.is_finite()
+            && rect.width() > 0.0
+            && rect.height() > 0.0;
+        if !valid {
+            return;
+        }
+        let size = self.canvas_size();
+        self.canvas = CanvasBox::Laid { rect, size };
+    }
+
+    /// The canvas's laid-out rectangle in screen pixel coordinates, or `None` before layout.
+    #[must_use]
+    pub const fn canvas_rect(&self) -> Option<Rect2> {
+        match self.canvas {
+            CanvasBox::Unlaid => None,
+            CanvasBox::Laid { rect, .. } => Some(rect),
+        }
+    }
+
+    /// Maps a point in the enclosing screen's pixel coordinates into normalized `[0.0, 1.0]` UV coordinates inside
+    /// the laid-out 3D canvas, returning `None` when unlaid or when `stage_point` falls outside the canvas.
+    #[must_use]
+    pub fn canvas_uv_at(&self, stage_point: Vec2) -> Option<Vec2> {
+        let CanvasBox::Laid { rect, .. } = self.canvas else {
+            return None;
+        };
+        let size = rect.size();
+        if !(stage_point.x.is_finite() && stage_point.y.is_finite() && size.x > 0.0 && size.y > 0.0) {
+            return None;
+        }
+        if stage_point.x < rect.min.x
+            || stage_point.x > rect.max.x
+            || stage_point.y < rect.min.y
+            || stage_point.y > rect.max.y
+        {
+            return None;
+        }
+
+        Some(Vec2::new((stage_point.x - rect.min.x) / size.x, (stage_point.y - rect.min.y) / size.y))
     }
 
     /// Turns the camera to `preset`, and stops the turntable, which would turn it away again.
@@ -532,7 +588,7 @@ impl ViewerState {
         match self.canvas {
             CanvasBox::Unlaid => UNLAID_PIXELS,
             #[expect(clippy::cast_precision_loss, reason = "a picture's sides are small")]
-            CanvasBox::Laid(size) => size.height.max(1) as f32,
+            CanvasBox::Laid { size, .. } => size.height.max(1) as f32,
         }
     }
 

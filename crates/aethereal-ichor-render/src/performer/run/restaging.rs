@@ -95,7 +95,8 @@ impl Performer {
             if let Hung::Placed(placed) = moving.hung {
                 wardrobe.pieces.extend(placed);
             }
-            turn.to(path::<Renderer>(())).send(&wardrobe.list())?;
+            let drawn = wardrobe.list();
+            turn.to(path::<Renderer>(())).send(&drawn)?;
             for placed in last {
                 turn.to(path::<Renderer>(())).send(&placed.release())?;
             }

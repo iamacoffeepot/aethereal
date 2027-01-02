@@ -82,7 +82,16 @@ mod tests {
     /// A part a metre wide at rest about the origin, moved by the second bone, and drawn at its finest.
     fn cut() -> Cut {
         let bounds = Aabb { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) };
-        Cut { layer: Layer::Solid, spans: Vec::new(), levels: LEVELS.to_vec(), drawn: 0, bone: BoneId(1), bounds }
+        Cut {
+            layer: Layer::Solid,
+            label: aethereal_ichor_mesh::PartLabel::FormLayer(Layer::Solid),
+            material: crate::pick::CutMaterial::Mixed,
+            spans: Vec::new(),
+            levels: LEVELS.to_vec(),
+            drawn: 0,
+            bone: BoneId(1),
+            bounds,
+        }
     }
 
     /// The levels drawn as a pixel grows and shrinks through `millimeters`.

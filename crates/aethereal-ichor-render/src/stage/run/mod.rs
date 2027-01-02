@@ -14,14 +14,19 @@ pub use making::{Effects, main_frame};
 pub use scene::air_block;
 
 use super::state::{
-    Act, Asker, Clock, Company, Gating, Laying, Made, Order, Owed, Resizing, Scene, Showing, Standing, Step, Studio,
+    Act, Asker, Clock, Company, Gating, Laying, Made, Order, Owed, PendingPick, PickPhase, Resizing, Scene, Showing,
+    Standing, Step, Studio,
 };
 use super::target::Screen;
-use super::{Awaiting, BakerSource, Fixture, Output, SetBaker, Stage, StageConfig, StageTarget, WatchParent};
-use crate::performer::{
-    Advance, Costume, Exit, Floor, Footprint, GroundLaid, MOST_ADVANCED_NANOS, Perform, Performed, PerformerConfig,
-    Role, Vantage,
+use super::{
+    Awaiting, BakerSource, Fixture, Output, PickTarget, PickingEnrich, PickingTarget, SetBaker, Stage, StageConfig,
+    StageTarget, WatchParent,
 };
+use crate::performer::{
+    Advance, Costume, EnrichPick, Exit, Floor, Footprint, GroundLaid, MOST_ADVANCED_NANOS, Perform, Performed,
+    PerformerConfig, Role, Vantage,
+};
+use crate::pick::{CensusPixel, Pick, Picked, decode_census_word, unproject_depth, uv_to_pixel};
 use crate::{
     CharacterRefused, Direct, Enter, Entered, EntityId, EntityLights, Grounded, Leave, Left, Look, Mount, Performer,
     Replace, Replaced, SceneBindings, SetGround, SetMood, SetSuspended, SetTimeScale, SetWind, Shared, StepStage,
@@ -33,11 +38,13 @@ use aethereal_actor::{
 use aethereal_data::{Plain, Str, text};
 use aethereal_ichor_mesh::{self as mesh, Baker, Baking};
 use aethereal_ichor_rig::{Gaze, Intent};
+use aethereal_math::Vec2;
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::effect::Effected;
-use aethereal_render::frame::{FrameId, Framed, RunFrameOnce, SetFramePaused, Shaped};
+use aethereal_render::frame::{FrameId, Framed, RunFrameOnce, SetFramePaused, Shaped, TargetKind};
 use aethereal_render::program::Programmed;
+use aethereal_render::readback::{ReadFrameTarget, Region, TargetPixels};
 use aethereal_render::storage::{Stored, WriteStorage};
 use aethereal_render::uniforms::{Uniformed, WriteUniforms};
 use aethereal_window::{Event, Subscribe, Window};
@@ -378,6 +385,29 @@ impl Stage {
     #[must_use]
     pub const fn baker(&self) -> ProtocolRef<Baking> {
         self.baker
+    }
+
+    /// Live child ground performer reference, for tests.
+    #[cfg(test)]
+    #[must_use]
+    pub fn ground_performer(&self) -> Option<ActorRef<Performer>> {
+        let Act::Standing(company) = &self.act else {
+            return None;
+        };
+        match company.ground {
+            Laying::Bare => None,
+            Laying::Laid(performer) => Some(performer),
+        }
+    }
+
+    /// Live child entity performer reference, for tests.
+    #[cfg(test)]
+    #[must_use]
+    pub fn entity_performer(&self, entity: EntityId) -> Option<ActorRef<Performer>> {
+        let Act::Standing(company) = &self.act else {
+            return None;
+        };
+        company.standing(entity).map(|standing| standing.performer)
     }
 
     /// Switches which baker bakes future forms and grounds, forwarding to every active performer and closing an owned
@@ -869,7 +899,8 @@ impl Stage {
         }
 
         match rigging.main_frame(self.target) {
-            Some(Ok(frame)) => {
+            Some(Ok((frame, pick_targets))) => {
+                rigging.pick_targets = pick_targets;
                 turn.to(path::<Renderer>(())).ask(&frame, &Fixture::MainFrame)?;
                 Ok(())
             }
@@ -886,6 +917,7 @@ impl Stage {
             self.act = Act::Making { rigging, orders };
             return self.darken(Fixture::MainFrame, &"a fixture is missing", turn);
         };
+        let pick_targets = rigging.pick_targets;
         let company = Company {
             studio,
             baker: self.baker,
@@ -895,6 +927,8 @@ impl Stage {
             ground: Laying::Bare,
             entities: Vec::new(),
             owed: Vec::new(),
+            pick_targets,
+            picks: Vec::new(),
             next_key: GROUND + 1,
             next_number: 0,
         };
@@ -920,6 +954,161 @@ impl Stage {
         for order in orders {
             refuse(order, turn)?;
         }
+
+        Ok(())
+    }
+
+    /// Reads 1x1 `census` and `near` depth pixels from the active main frame via ADR-0048 `ReadFrameTarget`,
+    /// arming a paused offscreen frame with `RunFrameOnce` so inline captures never stall.
+    #[expect(clippy::cast_precision_loss, reason = "viewport dimensions fit comfortably in f32")]
+    pub fn handle_pick(&mut self, Pick { uv }: Pick, turn: &mut Turn<'_, Self>) -> Result<Reply<Picked>, Fault> {
+        if self.showing == Showing::Suspended {
+            return Ok(Reply::Now(Picked::Miss));
+        }
+        let Some((x, y)) = uv_to_pixel(uv, self.scene.width, self.scene.height) else {
+            return Ok(Reply::Now(Picked::Miss));
+        };
+        let Some(inverse_view_projection) = self.scene.clip_from_world().inverse() else {
+            return Ok(Reply::Now(Picked::Miss));
+        };
+        let eye_meters = self.scene.look.eye.translation;
+        let pixel_uv =
+            Vec2::new((x as f32 + 0.5) / self.scene.width as f32, (y as f32 + 0.5) / self.scene.height as f32);
+        let is_running = self.is_gating_running();
+        let Act::Standing(company) = &mut self.act else {
+            return Ok(Reply::Now(Picked::Miss));
+        };
+
+        let id = company.next_number;
+        company.next_number += 1;
+        let (held, later) = turn.hold();
+        let frame = company.studio.screen.frame();
+        let region = Region { x, y, width: 1, height: 1 };
+        let census_read = ReadFrameTarget { frame, target: company.pick_targets.census, region };
+        let depth_read = ReadFrameTarget { frame, target: company.pick_targets.near, region };
+        turn.to(path::<Renderer>(()))
+            .ask(&census_read, &PickingTarget { id, target: PickTarget::Census })?
+            .ask(&depth_read, &PickingTarget { id, target: PickTarget::Depth })?;
+        if !is_running {
+            company.run_once(turn)?;
+        }
+
+        company.picks.push(PendingPick {
+            id,
+            held,
+            pixel_uv,
+            inverse_view_projection,
+            eye_meters,
+            phase: PickPhase::ReadingBoth,
+        });
+
+        Ok(Reply::Later(later))
+    }
+
+    /// Combines arriving `census` and `near` depth 1x1 readbacks and dispatches `EnrichPick` to the hit performer.
+    pub fn handle_target_pixels(
+        &mut self,
+        (answered, PickingTarget { id, target }): (Answered<TargetPixels>, PickingTarget),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Act::Standing(company) = &mut self.act else {
+            return Ok(());
+        };
+        let Some(place) = company.picks.iter().position(|pick| pick.id == id) else {
+            return Ok(());
+        };
+
+        let decoded_value = match (target, answered) {
+            (PickTarget::Census, Answered::Yes(TargetPixels::Read { kind: TargetKind::Uint, pixels, .. })) => {
+                let bytes = turn.read(&pixels);
+                bytes.first_chunk::<4>().map(|chunk| (u32::from_le_bytes(*chunk), 0.0_f32))
+            }
+            (PickTarget::Depth, Answered::Yes(TargetPixels::Read { kind: TargetKind::Depth, pixels, .. })) => {
+                let bytes = turn.read(&pixels);
+                bytes.first_chunk::<4>().map(|chunk| (0_u32, f32::from_le_bytes(*chunk)))
+            }
+            _ => None,
+        };
+        let Some((word_value, depth_value)) = decoded_value else {
+            let pick = company.picks.remove(place);
+            turn.answer(pick.held, &Picked::Miss)?;
+            return Ok(());
+        };
+
+        let ready = match (target, company.picks[place].phase) {
+            (PickTarget::Census, PickPhase::ReadingBoth) => {
+                if word_value == 0 {
+                    let pick = company.picks.remove(place);
+                    turn.answer(pick.held, &Picked::Miss)?;
+                    return Ok(());
+                }
+                company.picks[place].phase = PickPhase::HaveCensus { word: word_value };
+                None
+            }
+            (PickTarget::Depth, PickPhase::ReadingBoth) => {
+                company.picks[place].phase = PickPhase::HaveDepth { depth_ndc: depth_value };
+                None
+            }
+            (PickTarget::Census, PickPhase::HaveDepth { depth_ndc }) => Some((word_value, depth_ndc)),
+            (PickTarget::Depth, PickPhase::HaveCensus { word }) => Some((word, depth_value)),
+            _ => None,
+        };
+
+        let Some((census_word, depth_ndc)) = ready else {
+            return Ok(());
+        };
+        let (pixel_uv, inverse_vp, eye_meters) = {
+            let pick = &company.picks[place];
+            (pick.pixel_uv, pick.inverse_view_projection, pick.eye_meters)
+        };
+        let unprojected = unproject_depth(pixel_uv, depth_ndc, inverse_vp, eye_meters);
+        let Some((world_position_meters, distance_meters)) = unprojected else {
+            let pick = company.picks.remove(place);
+            turn.answer(pick.held, &Picked::Miss)?;
+            return Ok(());
+        };
+
+        let target_performer = match decode_census_word(census_word) {
+            CensusPixel::Miss => None,
+            CensusPixel::Ground { material } => match company.ground {
+                Laying::Laid(performer) => Some((performer, material)),
+                Laying::Bare => None,
+            },
+            CensusPixel::Entity { entity, material } => {
+                company.standing(entity).map(|standing| (standing.performer, material))
+            }
+        };
+        let Some((performer, material)) = target_performer else {
+            let pick = company.picks.remove(place);
+            turn.answer(pick.held, &Picked::Miss)?;
+            return Ok(());
+        };
+
+        company.picks[place].phase = PickPhase::Enriching;
+        turn.to(performer)
+            .ask(&EnrichPick { world_position_meters, distance_meters, material }, &PickingEnrich { id })?;
+
+        Ok(())
+    }
+
+    /// Forwards the hit performer's enriched [`Picked`] answer back to the caller.
+    pub fn handle_pick_enriched(
+        &mut self,
+        (answered, PickingEnrich { id }): (Answered<Picked>, PickingEnrich),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Act::Standing(company) = &mut self.act else {
+            return Ok(());
+        };
+        let Some(place) = company.picks.iter().position(|pick| pick.id == id) else {
+            return Ok(());
+        };
+        let pick = company.picks.remove(place);
+        let reply = match answered {
+            Answered::Yes(picked) => picked,
+            Answered::No(_) => Picked::Miss,
+        };
+        turn.answer(pick.held, &reply)?;
 
         Ok(())
     }

@@ -3,8 +3,8 @@
 use super::Document;
 use crate::part::including;
 use crate::{
-    BakeRefused, Baked, BakedForm, BakedLevel, BakedPart, Detail, FormBake, GroundBake, MeshPart, Morphs, Progress,
-    SculptBake, SculptPart, Span,
+    BakeRefused, Baked, BakedForm, BakedLevel, BakedPart, Detail, FormBake, GroundBake, MeshPart, Morphs, PartLabel,
+    Progress, SculptBake, SculptPart, Span,
 };
 use aethereal_actor::{Anywhere, BlockingTurn, Fault, Portability, Refused, Upgrades, actor};
 use aethereal_data::{Bound, Budget, Digest, Ephemeral, Plain, from_bytes};
@@ -13,7 +13,7 @@ use aethereal_math::Aabb;
 use core::mem;
 
 /// Counted up with every change to what a bake makes of the same document and detail, as [`BakedForm::key`] says.
-const REVISION: u32 = 5;
+const REVISION: u32 = 6;
 
 /// How many bytes of a sculpt, unpacked, a cell counts for: reading so many takes about as long as looking at one.
 const BYTES_PER_CELL: u32 = 64;
@@ -210,6 +210,7 @@ impl Made {
                 let level = BakedLevel { error_meters: 0.0, first_index: 0, indices: count(part.indices.len()) };
                 Ok(BakedPart {
                     layer: part.layer,
+                    label: PartLabel::FormLayer(part.layer),
                     vertices: turn.put(part.vertex_bytes())?,
                     indices: turn.put(part.index_bytes())?,
                     levels: vec![level],
@@ -220,6 +221,7 @@ impl Made {
             }
             Self::Sculpted(part) => Ok(BakedPart {
                 layer: part.layer,
+                label: part.label,
                 vertices: turn.put(part.vertices)?,
                 indices: turn.put(part.indices)?,
                 levels: part.levels,

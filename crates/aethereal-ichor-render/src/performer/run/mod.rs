@@ -9,19 +9,25 @@ mod restaging;
 pub use lens::Lens;
 pub use part::MOST_ADVANCED_NANOS;
 
-use super::state::{Act, Fitting, Hanging, Hung, Next, Stitch, Underfoot, Wardrobe};
+use super::state::{Act, Fitting, Hanging, Hung, Next, Part, Stitch, Underfoot, Wardrobe};
 use super::{
-    Advance, Floor, Footprint, GroundLaid, Measuring, Perform, Performed, Performer, PerformerConfig, Role, Sewing,
-    Vantage,
+    Advance, EnrichPick, Floor, Footprint, GroundLaid, Measuring, Perform, Performed, Performer, PerformerConfig, Role,
+    Sewing, Vantage,
+};
+use crate::pick::{
+    CutMaterial, EntityHit, Picked, best_cut_label, enrich_ground_hit, layer_name, nearest_posed_bone, part_label_name,
+    part_label_property,
 };
 use crate::{CharacterRefused, EntityLights};
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Level, Reply, Turn, path};
+use aethereal_data::{Str, text};
 use aethereal_ichor_mesh::{BakeRefused, Baked};
 use aethereal_ichor_rig::{Footing, Ground, Intent};
 use aethereal_ichor_sdf::{Heights, Terrain};
 use aethereal_math::Vec3;
 use aethereal_render::Renderer;
 use aethereal_render::bundle::{BundleHandles, Bundled};
+use aethereal_render::inspect::{DescribeEntry, DescribedScene, ElementKind, EntryDescribed, InspectProperty};
 use core::mem;
 use part::{Baking, read, terrain};
 
@@ -150,7 +156,7 @@ impl Performer {
 
     /// Swaps in `fitting`, and moves what is drawn then on by `advance`.
     pub fn swap(&mut self, fitting: Fitting, advance: Advance, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Fitting { held, mut part, wardrobe, terrain, .. } = fitting;
+        let Fitting { held, mut part, mut wardrobe, terrain, .. } = fitting;
         let followed = match &self.act {
             Act::On { part: last, .. } => part.follow(last),
             Act::Offstage => Ok(()),
@@ -290,5 +296,90 @@ impl Performer {
             (_, Hanging::Moving(moving)) if moving.number == number => self.strike(turn),
             _ => Ok(()),
         }
+    }
+
+    /// Enriches a GPU depth+census hit with live posed bone, part label, or terrain cell metadata.
+    pub fn handle_enrich_pick(&self, enrich: EnrichPick) -> Picked {
+        let Act::On { part, wardrobe } = &self.act else {
+            return Picked::Miss;
+        };
+        match part {
+            Part::Ground(terrain) => {
+                Picked::Ground(enrich_ground_hit(terrain, enrich.world_position_meters, enrich.distance_meters))
+            }
+            Part::Character(acting) => {
+                let Role::Entity { entity, .. } = self.role else {
+                    return Picked::Miss;
+                };
+                let posed = part.pose(self.spare_nanos);
+                let bone =
+                    nearest_posed_bone(&acting.form.skeleton.bones, &posed.palette, enrich.world_position_meters);
+                let label = best_cut_label(&wardrobe.cuts, &posed, enrich.material, enrich.world_position_meters);
+                Picked::Entity(EntityHit {
+                    entity,
+                    part: label,
+                    material: enrich.material,
+                    bone,
+                    world_position_meters: enrich.world_position_meters,
+                    distance_meters: enrich.distance_meters,
+                })
+            }
+        }
+    }
+
+    /// Answers an ADR-0055 `EntryDescriber::DescribeEntry` query for one draw-list entry.
+    pub fn handle_describe_entry(&self, describe: DescribeEntry) -> EntryDescribed {
+        let Act::On { part, wardrobe } = &self.act else {
+            return EntryDescribed::Unknown;
+        };
+        let map = wardrobe.entry_map();
+        let Some(&cut_index) = map.lookup(describe.entry) else {
+            return EntryDescribed::Unknown;
+        };
+        if wardrobe.cuts.get(cut_index as usize).is_none() {
+            return EntryDescribed::Unknown;
+        }
+        let posed = part.pose(self.spare_nanos);
+        map.describe_with(describe.entry, |&index| {
+            let cut = &wardrobe.cuts[index as usize];
+            let moved = cut.moved(&posed);
+            let bounds = if moved.is_empty() {
+                posed.bounds
+            } else {
+                moved
+            };
+            let world_position = (!bounds.is_empty()).then(|| bounds.center());
+
+            let (id, name, kind, mut properties) = match self.role {
+                Role::Entity { entity, .. } => (
+                    text!("entity:{}/cut:{index}", entity.0),
+                    part_label_name(&cut.label),
+                    ElementKind::Mesh,
+                    vec![
+                        InspectProperty::text("role", Str::from_static("entity")),
+                        InspectProperty::int("entity_id", i64::from(entity.0)),
+                    ],
+                ),
+                Role::Ground => (
+                    text!("ground/cut:{index}"),
+                    Str::from_static("ground"),
+                    ElementKind::Scene3d,
+                    vec![InspectProperty::text("role", Str::from_static("ground"))],
+                ),
+            };
+
+            properties.push(InspectProperty::text("part", part_label_property(&cut.label)));
+            properties.push(InspectProperty::text("layer", layer_name(cut.layer)));
+            match cut.material {
+                CutMaterial::Single(mat) => properties.push(InspectProperty::int("material_id", i64::from(mat.0))),
+                CutMaterial::Mixed => properties.push(InspectProperty::text("material", Str::from_static("Mixed"))),
+            }
+            if !bounds.is_empty() {
+                properties.push(InspectProperty::vec3("bounds_min", bounds.min));
+                properties.push(InspectProperty::vec3("bounds_max", bounds.max));
+            }
+
+            DescribedScene { id, name, kind, world_position, screen_rect: None, properties }
+        })
     }
 }

@@ -1,9 +1,10 @@
 //! Interactive 3D Ichor Character bundle viewer stage (`CharacterManifest`, ICDR-0009).
 
 use crate::state::{
-    BakerLink, CameraFraming, DEFAULT_BOUNDS, INITIAL_STAGE_SIZE, MemAssetSource, OpenedPath, PREVIEW_DETAIL,
-    PREVIEW_ENTITY, RenderStage, SavedViewState, StageEntity, ViewportRect, format_pin_uv, mood_label, stage_fault,
-    studio_palette, viewport_key_path,
+    BakerLink, CameraFraming, DEFAULT_BOUNDS, INITIAL_STAGE_SIZE, MemAssetSource, OpenedPath, PIN_PICK_DEADLINE_MILLIS,
+    PREVIEW_DETAIL, PREVIEW_ENTITY, PendingPinProbe, PinPickCtx, RenderStage, SavedViewState, StageEntity,
+    ViewportRect, apply_pick_to_pin_context, format_pin_uv, format_uv, mood_label, stage_fault, studio_palette,
+    viewport_key_path,
 };
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Bytes, Ended, Fault, Portability, Reply, Tick, Turn, Upgrades, actor, path, path_as,
@@ -18,8 +19,8 @@ use aethereal_ichor_asset::{
 };
 use aethereal_ichor_mesh::{BakerDaemon, Baking};
 use aethereal_ichor_render::{
-    BakerSource, Enter, Entered, Grounded, Look, Output, Replace, Replaced, SetBaker, Stage as IchorStage, StageConfig,
-    StageTarget, StorybookMood,
+    BakerSource, Enter, Entered, Grounded, Look, Output, Pick, Picked, Replace, Replaced, SetBaker,
+    Stage as IchorStage, StageConfig, StageTarget, StorybookMood,
 };
 use aethereal_ichor_sdf::RigidPose;
 use aethereal_ichor_viewer::driver::send as send_stage_command;
@@ -33,6 +34,7 @@ use aethereal_render::pass::Interface;
 use aethereal_render::texture::TextureFormat;
 use aethereal_ui::prelude::*;
 use core::mem;
+use core::time::Duration;
 use std::collections::BTreeMap;
 
 /// Where an opened bundle's files are in its mount.
@@ -138,6 +140,8 @@ pub struct CharacterViewer {
     asset_name: Str,
     rig_family: Str,
     rect: ViewportRect,
+    pending_picks: Vec<PendingPinProbe>,
+    next_pick_id: u64,
 }
 
 aethereal_ui::style! {
@@ -263,6 +267,8 @@ impl CharacterViewer {
             asset_name: Str::empty(),
             rig_family: Str::empty(),
             rect: ViewportRect::Unlaid,
+            pending_picks: Vec::new(),
+            next_pick_id: 0,
         };
         stage::begin_viewer(config.name, turn)?;
         Ok(viewer)
@@ -337,14 +343,15 @@ impl CharacterViewer {
     }
 
     #[stage]
-    fn on_probe_pin(&mut self, probe: ProbePin, _turn: &mut Turn<'_, Self>) -> Result<Reply<ProbePinReply>, Fault> {
+    fn on_probe_pin(&mut self, probe: ProbePin, turn: &mut Turn<'_, Self>) -> Result<Reply<ProbePinReply>, Fault> {
         let name = if self.asset_name.is_empty() {
             self.current_path.as_path().map_or_else(|| Str::from_static("character"), |p| Str::copy_str(p.as_str()))
         } else {
             self.asset_name.clone()
         };
         let mood = mood_label(self.viewport.state().mood_preset());
-        let uv = format_pin_uv(probe.point, self.viewport.state().canvas_size());
+        let canvas_uv = self.viewport.canvas_uv_at(probe.point);
+        let uv = canvas_uv.map_or_else(|| format_pin_uv(probe.point, self.viewport.state().canvas_size()), format_uv);
         let summary = if self.rig_family.is_empty() {
             text!("{name} · {mood}")
         } else {
@@ -365,7 +372,21 @@ impl CharacterViewer {
         if !status_detail.is_empty() {
             fields.push((Str::from_static("status"), status_detail));
         }
-        Ok(Reply::Now(ProbePinReply { context: Some(PinContext { summary, fields }) }))
+        let fallback = PinContext { summary, fields };
+
+        if let (Some(uv), RenderStage::Live(stage_ref)) = (canvas_uv, self.stage) {
+            if self.active {
+                let id = self.next_pick_id;
+                self.next_pick_id = self.next_pick_id.saturating_add(1);
+                let (held, later) = turn.hold();
+                self.pending_picks.push(PendingPinProbe { id, held, fallback });
+                let due = turn.now() + Duration::from_millis(PIN_PICK_DEADLINE_MILLIS);
+                turn.to(stage_ref).within(due).ask(&Pick { uv }, &PinPickCtx { id })?;
+                return Ok(Reply::Later(later));
+            }
+        }
+
+        Ok(Reply::Now(ProbePinReply { context: Some(fallback) }))
     }
 
     #[on]
@@ -512,6 +533,21 @@ impl CharacterViewer {
     #[answer]
     fn on_grounded(&mut self, (answered, laying): (Answered<Grounded>, Laying)) -> Result<(), Fault> {
         self.viewport.state_mut().grounded(&answered, laying);
+        Ok(())
+    }
+
+    #[answer]
+    fn on_picked(
+        &mut self,
+        (answered, ctx): (Answered<Picked>, PinPickCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(place) = self.pending_picks.iter().position(|pending| pending.id == ctx.id) else {
+            return Ok(());
+        };
+        let pending = self.pending_picks.remove(place);
+        let context = apply_pick_to_pin_context(pending.fallback, &answered);
+        turn.answer(pending.held, &ProbePinReply { context: Some(context) })?;
         Ok(())
     }
 

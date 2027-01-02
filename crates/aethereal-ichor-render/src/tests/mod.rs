@@ -14,6 +14,7 @@ mod lights;
 mod media;
 mod offscreen;
 mod papers;
+mod pick;
 mod pictures;
 mod sitters;
 mod skin;

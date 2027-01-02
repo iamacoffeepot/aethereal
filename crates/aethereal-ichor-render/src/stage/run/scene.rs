@@ -216,7 +216,7 @@ impl Scene {
         (self.width as f32, self.height as f32)
     }
 
-    fn clip_from_world(&self) -> Mat4 {
+    pub fn clip_from_world(&self) -> Mat4 {
         let (width, height) = self.sides();
         let Look { eye, vertical_radians, near_meters, far_meters } = self.look;
         let seen = Mat4::perspective(vertical_radians, width / height, near_meters, far_meters);

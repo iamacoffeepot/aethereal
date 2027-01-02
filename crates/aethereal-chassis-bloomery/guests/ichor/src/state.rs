@@ -1,16 +1,18 @@
 //! Shared viewer persistence, in-memory bundle loading, and sculpt preview character helpers for Ichor stages.
 
-use aethereal_actor::{ActorRef, Bytes, Ended, Fault, ProtocolRef, Refused};
-use aethereal_bloomery_stage::StageRect;
+use aethereal_actor::{ActorRef, Answered, Bytes, Ended, Fault, Held, ProtocolRef, Refused};
+use aethereal_bloomery_stage::{PinContext, ProbePinReply, StageRect};
 use aethereal_data::{Budget, FilePath, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_ichor_asset::{AssetError, AssetSource};
 use aethereal_ichor_mesh::{Baking, Detail, Sculpt};
-use aethereal_ichor_render::{Character, EntityId, Likeness, Material, Medium, Stage as IchorStage, StorybookMood};
+use aethereal_ichor_render::{
+    Character, EntityId, Likeness, Material, Medium, Picked, Stage as IchorStage, StorybookMood,
+};
 use aethereal_ichor_rig::RigSpec;
 use aethereal_ichor_sdf::{
     Bone, BoneId, Expression, Form, MaterialId, NodeId, Paint, Parent, RigidPose, SdfNode, Shape, Skeleton, Solid,
 };
-use aethereal_ichor_viewer::{StageCommand, ViewerState};
+use aethereal_ichor_viewer::{PickDescription, StageCommand, ViewerState, describe_pick_fields};
 use aethereal_lattice::palette::{Opacity, Palette, Theme};
 use aethereal_math::{Aabb, Vec2, Vec3};
 use aethereal_render::frame::Size;
@@ -28,6 +30,10 @@ pub(crate) const DEFAULT_BOUNDS: Aabb = Aabb { min: Vec3::new(-0.8, 0.0, -0.8), 
 
 /// Default mesh bake detail for interactive studio previews.
 pub(crate) const PREVIEW_DETAIL: Detail = Detail { cell_meters: 0.02, halvings: 1 };
+
+/// Inner ADR-0041 deadline for GPU `Stage::Pick` queries during `ProbePin`, leaving margin below
+/// `PROBE_PIN_DEADLINE_MILLIS` (150ms) so headless or stalled renderers fall back cleanly to metadata.
+pub const PIN_PICK_DEADLINE_MILLIS: u64 = 80;
 
 /// Whether the viewer actor owns a live child [`aethereal_ichor_render::Stage`] (skipped only when no `Renderer` root
 /// is present in a headless test harness).
@@ -355,4 +361,103 @@ pub(crate) fn build_sculpt_preview_character(
         likeness: Likeness::PLAIN,
         detail: PREVIEW_DETAIL,
     })
+}
+
+/// Ask context carried across an in-flight `Stage::Pick` query triggered by `ProbePin`.
+#[derive(Debug, Clone, Copy, Plain)]
+#[kind(name = "bloomery.ichor.pin_pick")]
+pub struct PinPickCtx {
+    pub id: u64,
+}
+
+/// Held `ProbePinReply` waiting for the child `Stage::Pick` answer, alongside its fallback metadata context.
+#[derive(aethereal_data::Bound)]
+#[kind(name = "bloomery.ichor.pending_pin_probe")]
+pub struct PendingPinProbe {
+    pub id: u64,
+    pub held: Held<ProbePinReply>,
+    pub fallback: PinContext,
+}
+
+/// Formats normalized UV coordinates as `"u, v"`.
+#[must_use]
+pub fn format_uv(uv: Vec2) -> Str {
+    text!("{:.3}, {:.3}", uv.x.clamp(0.0, 1.0), uv.y.clamp(0.0, 1.0))
+}
+
+/// Enriches `fallback` with 3D semantic fields from `answered`, returning `fallback` unchanged on miss or failure.
+#[must_use]
+pub fn apply_pick_to_pin_context(fallback: PinContext, answered: &Answered<Picked>) -> PinContext {
+    let Answered::Yes(picked) = answered else {
+        return fallback;
+    };
+    match describe_pick_fields(picked) {
+        PickDescription::Miss => fallback,
+        PickDescription::Hit { summary, mut fields } => {
+            let summary = if fallback.summary.is_empty() {
+                summary
+            } else {
+                text!("{summary} · {}", fallback.summary)
+            };
+            fields.extend(fallback.fields);
+            PinContext { summary, fields }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+    use aethereal_ichor_mesh::PartLabel;
+    use aethereal_ichor_render::{EntityHit, GroundHit, GroundSurface, PickedBone};
+
+    fn base_context() -> PinContext {
+        PinContext {
+            summary: text!("sample · Morning"),
+            fields: vec![
+                (Str::from_static("asset"), text!("sample")),
+                (Str::from_static("mood"), Str::from_static("Morning")),
+                (Str::from_static("viewport_uv"), text!("0.500, 0.500")),
+                (Str::from_static("bundle_path"), text!("assets/sample")),
+            ],
+        }
+    }
+
+    #[test]
+    fn apply_pick_to_pin_context_enriches_entity_and_ground_and_preserves_fallback_on_miss() {
+        // Catches dropped fallback metadata fields or broken Miss/No fallback in viewer ProbePin answers.
+        let miss = apply_pick_to_pin_context(base_context(), &Answered::Yes(Picked::Miss));
+        assert_eq!(miss, base_context());
+
+        let entity = Picked::Entity(EntityHit {
+            entity: EntityId(1),
+            part: PartLabel::SculptPiece(text!("cape")),
+            material: MaterialId(2),
+            bone: PickedBone::Weighted { id: BoneId(4), name: text!("spine"), distance_meters: 0.08 },
+            world_position_meters: Vec3::new(0.1, 1.2, 0.3),
+            distance_meters: 2.5,
+        });
+        let enriched = apply_pick_to_pin_context(base_context(), &Answered::Yes(entity));
+        assert_eq!(enriched.summary, text!("cape · spine · mat 2 · sample · Morning"));
+        assert!(enriched.fields.contains(&(Str::from_static("hit_kind"), Str::from_static("entity"))));
+        assert!(enriched.fields.contains(&(Str::from_static("part"), text!("cape"))));
+        assert!(enriched.fields.contains(&(Str::from_static("bone_name"), text!("spine"))));
+        assert!(enriched.fields.contains(&(Str::from_static("bone_id"), text!("4"))));
+        assert!(enriched.fields.contains(&(Str::from_static("material_id"), text!("2"))));
+        assert!(enriched.fields.contains(&(Str::from_static("asset"), text!("sample"))));
+        assert!(enriched.fields.contains(&(Str::from_static("bundle_path"), text!("assets/sample"))));
+
+        let ground = Picked::Ground(GroundHit {
+            surface: GroundSurface::TerrainCell { column: 1, row: 2, material: MaterialId(0) },
+            world_position_meters: Vec3::new(0.0, 0.0, 1.0),
+            world_normal: Vec3::Y,
+            distance_meters: 3.0,
+        });
+        let enriched_ground = apply_pick_to_pin_context(base_context(), &Answered::Yes(ground));
+        assert_eq!(enriched_ground.summary, text!("ground (1, 2) · mat 0 · sample · Morning"));
+        assert!(enriched_ground.fields.contains(&(Str::from_static("hit_kind"), Str::from_static("ground"))));
+        assert!(enriched_ground.fields.contains(&(Str::from_static("ground_cell"), text!("1, 2"))));
+        assert!(enriched_ground.fields.contains(&(Str::from_static("world_normal"), text!("0.000, 1.000, 0.000"))));
+        assert!(enriched_ground.fields.contains(&(Str::from_static("mood"), Str::from_static("Morning"))));
+    }
 }

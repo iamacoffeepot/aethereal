@@ -12,6 +12,7 @@ use aethereal_lattice::controls::{
 };
 use aethereal_lattice::palette::{Ink, Palette, Surface};
 use aethereal_lattice::styles::{RADIUS_CONTROL_PIXELS, Spacing, body_small, mono_small, row_wrap, surfaced};
+use aethereal_math::Vec2;
 use aethereal_render::text::Align;
 use aethereal_ui::prelude::*;
 use aethereal_ui::widgets::Flow;
@@ -267,9 +268,18 @@ impl Viewport {
     #[must_use]
     pub fn laid_out(&mut self, screen: &Screen, at: &KeyPath) -> Option<StageCommand> {
         let laid = screen.laid(&canvas_at(at))?;
-        let event = CanvasEvent::resized(&laid, self.state.canvas_size())?;
+        let resized = CanvasEvent::resized(&laid, self.state.canvas_size());
+        self.state.set_canvas_rect(laid.content);
 
-        Some(self.state.on_canvas(event))
+        resized.map(|event| self.state.on_canvas(event))
+    }
+
+    /// Maps `stage_point` (in the screen's pixel coordinates) into normalized `[0.0, 1.0]` UV coordinates inside the
+    /// laid-out 3D canvas, returning `None` when the canvas is unlaid or `stage_point` lies outside it (for example on
+    /// the toolbar or drawer).
+    #[must_use]
+    pub fn canvas_uv_at(&self, stage_point: Vec2) -> Option<Vec2> {
+        self.state.canvas_uv_at(stage_point)
     }
 
     fn camera_segments() -> SegmentItems {
