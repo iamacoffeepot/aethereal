@@ -1,7 +1,7 @@
 //! The host's executor, where programs' modules are compiled into [`ProgramBundleCode`] that each
 //! [`ProgramRun`](crate::ProgramRun) actor instantiates and steps directly on its own worker thread (ADR-0064).
 
-use crate::{EffectCall, FaultReason, ResumeInput, StartRequest};
+use crate::{EffectCall, FaultReason, ResumeInput, StartRequest, Step};
 use aethereal_actor::{Cancels, Resource};
 use aethereal_bloomery_journal::{Batch, ErasedRef};
 use aethereal_data::{Digest, Str, text};
@@ -127,6 +127,20 @@ pub enum ExecutionStep {
         /// What failed.
         detail: Str,
     },
+}
+
+impl ExecutionStep {
+    /// The step a run's guest yielded, `step`, its run suspended as `run` when it waits: what an executor that runs a
+    /// module built with this crate answers with once it has read the step back. A program's own failure, as its
+    /// [`FaultError`](crate::FaultError) says it, is [`FaultReason::Failed`].
+    pub fn of_guest(step: Step, run: impl FnOnce() -> SuspendedRun) -> Self {
+        match step {
+            Step::Read(targets) => Self::NeedRead { run: run(), targets },
+            Step::Effect(call) => Self::NeedEffect { run: run(), call },
+            Step::Done { result, batch } => Self::Done { result, batch },
+            Step::Fault(detail) => Self::Fault { reason: FaultReason::Failed, detail },
+        }
+    }
 }
 
 /// What an in-place resumption of a [`SuspendedRun`] came to: its store stays in place when it yields again.

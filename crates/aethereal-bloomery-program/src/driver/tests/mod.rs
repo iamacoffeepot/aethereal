@@ -7,11 +7,12 @@ mod lifecycle;
 mod runs;
 
 use super::*;
+use crate::harness::ReplayedPrograms;
 use crate::samples::{Clocked, Double, Doubled, Number, Numbers, Sum, SumAll, custom, module, staged};
 use crate::section::{self, Declared};
 use crate::{
     ClockNow, Effect as EffectOf, EffectCall, Env, FaultError, FaultReason, Memoized, Program, ProgramName, ProgramRef,
-    Pure, Requested, ResumeInput, Run, SECTION_NAME, Sampled, StartRequest, Step, Transition,
+    Pure, Requested, ResumeInput, SECTION_NAME, Sampled, StartRequest, Transition,
 };
 use aethereal_actor::{Answered, Cancels, JobId, JobType, Service, Services, Time, Timer, WallTime};
 use aethereal_bloomery_journal::memory::Memory;
@@ -320,8 +321,8 @@ fn misdeclared() -> Blob {
 /// What the executor does for a program, by its name.
 #[derive(Clone, Copy)]
 enum Act {
-    /// Runs it through [`Run`].
-    Run(&'static Declared),
+    /// Runs it, as [`ReplayedPrograms`] does.
+    Run,
     /// Finishes at once with a batch that holds an event, which no program's run can stage.
     Forge,
     /// Asks for an effect nothing serves.
@@ -335,53 +336,20 @@ enum Act {
 }
 
 /// The executor's act for the program `name`.
-fn act(name: ProgramName) -> Option<Act> {
+fn act(name: ProgramName) -> Act {
     match name.as_str() {
-        "forge" => Some(Act::Forge),
-        "effect" => Some(Act::Effect),
-        "smuggle" => Some(Act::Smuggle),
-        "undeclared-clock" => Some(Act::UndeclaredClock),
-        "undeclared-ping" => Some(Act::UndeclaredPing),
-        _ => PROGRAMS.iter().find(|declared| declared.name() == name).map(|&declared| Act::Run(declared)),
+        "forge" => Act::Forge,
+        "effect" => Act::Effect,
+        "smuggle" => Act::Smuggle,
+        "undeclared-clock" => Act::UndeclaredClock,
+        "undeclared-ping" => Act::UndeclaredPing,
+        _ => Act::Run,
     }
 }
 
-/// An executor that compiles a bundle once it is handed its bytes, panicking on [`panicking`]'s, and suspends each run
-/// as what it was started on and resumed with, replaying it through a fresh [`Run`] at each step: a `Run` is the
-/// guest's, held on one thread, and a suspended run travels between threads.
+/// An executor that compiles a bundle once it is handed its bytes, panicking on [`panicking`]'s, and runs each of its
+/// programs as its [`Act`] says.
 struct Replaying;
-
-/// A suspended run: what it was started on, and each answer it was resumed with since.
-struct Replay {
-    declared: &'static Declared,
-    request: StartRequest,
-    answers: Vec<ResumeInput>,
-}
-
-impl Replay {
-    /// Replays the run, and answers with its step, suspending it again when it waits.
-    fn step(self) -> ExecutionStep {
-        let mut fresh = Run::new();
-        let mut step = self.declared.start(&mut fresh, self.request.input_ref, &self.request.input_bytes);
-        for answer in &self.answers {
-            step = fresh.resume(answer.clone());
-        }
-
-        match step {
-            Step::Read(targets) => ExecutionStep::NeedRead { run: SuspendedRun::new(self), targets },
-            Step::Effect(call) => ExecutionStep::NeedEffect { run: SuspendedRun::new(self), call },
-            Step::Done { result, batch } => ExecutionStep::Done { result, batch },
-            Step::Fault(detail) => ExecutionStep::Fault { reason: FaultReason::Trapped, detail },
-        }
-    }
-}
-
-impl Suspended for Replay {
-    fn resume(mut self: Box<Self>, input: ResumeInput, _: &dyn Cancels) -> ExecutionStep {
-        self.answers.push(input);
-        self.step()
-    }
-}
 
 /// A run that asks for `ClockNow` on its first resume, exercising the inline clock fast path.
 struct AskClockOnResume;
@@ -402,16 +370,13 @@ impl Suspended for Unanswerable {
     }
 }
 
-/// A compiled bundle for [`Replaying`], instantiating each program invocation through [`Replay`].
+/// A compiled bundle for [`Replaying`].
 struct ReplayingBundle;
 
 impl CompiledProgramBundle for ReplayingBundle {
-    fn start(&self, request: StartRequest, _: ExecutionLimits, _: &dyn Cancels) -> ExecutionStep {
-        let Some(act) = act(request.name) else {
-            return ExecutionStep::Fault { reason: FaultReason::UnknownProgram, detail: text!("no such program") };
-        };
-        match act {
-            Act::Run(declared) => Replay { declared, request, answers: Vec::new() }.step(),
+    fn start(&self, request: StartRequest, limits: ExecutionLimits, cancel: &dyn Cancels) -> ExecutionStep {
+        match act(request.name) {
+            Act::Run => ReplayedPrograms(PROGRAMS).start(request, limits, cancel),
             Act::Forge => forged(),
             Act::Effect => {
                 let call = EffectCall { kind_key: Number::KEY, kind_id: KindId::of::<Number>(), payload: Vec::new() };

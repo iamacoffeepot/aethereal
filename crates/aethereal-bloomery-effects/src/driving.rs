@@ -8,11 +8,12 @@ use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Journal, Journaled, ReadArtifact,
     ReadEntries, Ref, Seq,
 };
+use aethereal_bloomery_program::harness::ReplayedPrograms;
 use aethereal_bloomery_program::section::Declared;
 use aethereal_bloomery_program::{
     CompiledProgramBundle, Driver, DriverSettings, EffectCall, ExecutionLimits, ExecutionStep, Executor, Fault,
-    FaultReason, Program, ProgramBundleCode, ProgramCompiler, Requested, ResumeInput, Run, SECTION_NAME, StartRequest,
-    Step, Suspended, SuspendedRun, Transition, unpack,
+    FaultReason, Program, ProgramBundleCode, ProgramCompiler, Requested, ResumeInput, SECTION_NAME, StartRequest,
+    Suspended, SuspendedRun, Transition, unpack,
 };
 use aethereal_data::{Budget, Digest, Encode, EncodeError, Kind, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::InlineBlocking;
@@ -72,43 +73,9 @@ fn leb(value: usize) -> Vec<u8> {
     }
 }
 
-/// An executor that runs a bundle's programs through a fresh [`Run`] at each step, replaying what each was started on
-/// and resumed with: a `Run` is held on one thread, and a suspended run travels between threads. It keeps nothing, so
-/// needs no bundle's bytes.
+/// An executor that runs a bundle's programs natively, as [`ReplayedPrograms`] does, but for the calls it forges. It
+/// keeps nothing, so needs no bundle's bytes.
 pub struct Replaying(pub &'static Programs);
-
-/// A suspended run of one of a bundle's programs: which, what it was started on, and each answer it was resumed with
-/// since.
-struct Replay {
-    program: &'static Declared,
-    request: StartRequest,
-    answers: Vec<ResumeInput>,
-}
-
-impl Replay {
-    /// Replays the run, and answers with its step, suspending it again when it waits.
-    fn step(self) -> ExecutionStep {
-        let mut fresh = Run::new();
-        let mut step = self.program.start(&mut fresh, self.request.input_ref, &self.request.input_bytes);
-        for answer in &self.answers {
-            step = fresh.resume(answer.clone());
-        }
-
-        match step {
-            Step::Read(targets) => ExecutionStep::NeedRead { run: SuspendedRun::new(self), targets },
-            Step::Effect(call) => ExecutionStep::NeedEffect { run: SuspendedRun::new(self), call },
-            Step::Done { result, batch } => ExecutionStep::Done { result, batch },
-            Step::Fault(detail) => ExecutionStep::Fault { reason: FaultReason::Trapped, detail },
-        }
-    }
-}
-
-impl Suspended for Replay {
-    fn resume(mut self: Box<Self>, input: ResumeInput, _: &dyn Cancels) -> ExecutionStep {
-        self.answers.push(input);
-        self.step()
-    }
-}
 
 /// A run suspended at a forged effect, which its handler refuses, so it is never resumed.
 struct Refused;
@@ -123,18 +90,12 @@ impl Suspended for Refused {
 struct ReplayingBundle(&'static Programs);
 
 impl CompiledProgramBundle for ReplayingBundle {
-    fn start(&self, request: StartRequest, _: ExecutionLimits, _: &dyn Cancels) -> ExecutionStep {
+    fn start(&self, request: StartRequest, limits: ExecutionLimits, cancel: &dyn Cancels) -> ExecutionStep {
         if let Some(call) = (self.0.forge)(&request) {
             return ExecutionStep::NeedEffect { run: SuspendedRun::new(Refused), call };
         }
-        let Some(program) = self.0.declared.iter().copied().find(|program| program.name() == request.name) else {
-            return ExecutionStep::Fault {
-                reason: FaultReason::Failed,
-                detail: text!("the bundle has no such program"),
-            };
-        };
 
-        Replay { program, request, answers: Vec::new() }.step()
+        ReplayedPrograms(self.0.declared).start(request, limits, cancel)
     }
 }
 

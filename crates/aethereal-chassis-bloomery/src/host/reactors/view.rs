@@ -154,13 +154,7 @@ impl WasmView {
     /// What the step the module answered, or its halt, makes of the fold of the batch from `self.folding`.
     fn folded(&self, step: Result<ViewFoldStep, Halt>) -> LiveFold {
         match step {
-            Ok(ViewFoldStep::Read(targets)) => LiveFold::Read(targets),
-            Ok(ViewFoldStep::ReadSchema(kind_id)) => LiveFold::ReadSchema(kind_id),
-            Ok(ViewFoldStep::Done) => LiveFold::Done,
-            // The view's own failure, as its `FaultError` says it.
-            Ok(ViewFoldStep::Fault { entry, detail }) => {
-                LiveFold::Fault { reason: ViewFaultReason::Failed, entry, detail }
-            }
+            Ok(step) => LiveFold::of_guest(step),
             Err(halt) => {
                 let (reason, detail) = reason(halt);
                 LiveFold::Fault { reason, entry: self.folding, detail }

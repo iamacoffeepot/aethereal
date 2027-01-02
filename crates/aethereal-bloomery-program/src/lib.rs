@@ -38,6 +38,8 @@ mod env;
 mod event;
 mod fold;
 pub mod guest;
+#[cfg(all(feature = "driver", any(test, feature = "harness")))]
+pub mod harness;
 mod manifest;
 mod mode;
 mod name;

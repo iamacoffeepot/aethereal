@@ -8,16 +8,16 @@ use crate::programs::{
     DiffTrees, DiffTreesInput, DirectoryPath, EditFile, EditFileInput, FileEdit, ListTree, ListTreeInput, ReadFile,
 };
 use crate::samples::path;
-use aethereal_actor::{Answered, Cancels, Service, Services, WallTime};
+use aethereal_actor::{Answered, Service, Services, WallTime};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Journal, JournalSettings, Journaled,
     ReadArtifact, ReadEntries, Ref, Seq, Vault,
 };
+use aethereal_bloomery_program::harness::ReplayedPrograms;
 use aethereal_bloomery_program::{
-    CompiledProgramBundle, Declared, Driver, DriverSettings, ExecutionLimits, ExecutionStep, Executor, FaultReason,
-    Memoized, Program, ProgramBundleCode, ProgramCompiler, Requested, ResumeInput, Run, SECTION_NAME, StartRequest,
-    Step, Suspended, SuspendedRun, Transition, decode, section,
+    Declared, Driver, DriverSettings, Executor, Memoized, Program, ProgramBundleCode, ProgramCompiler, Requested,
+    SECTION_NAME, Transition, decode, section,
 };
 use aethereal_data::{Budget, Decode, Digest, Encode, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::harness::{Harness, Jobbed, Steps, Unheard, desk};
@@ -110,57 +110,12 @@ fn bundle() -> Blob {
     Blob(module)
 }
 
-/// A run suspended: what it was started on, and each answer it was resumed with since.
-struct Replay {
-    declared: &'static Declared,
-    request: StartRequest,
-    answers: Vec<ResumeInput>,
-}
-
-impl Replay {
-    /// Replays the run through a fresh [`Run`], a guest's runner being held on one thread, and answers with its step.
-    fn step(self) -> ExecutionStep {
-        let mut run = Run::new();
-        let mut step = self.declared.start(&mut run, self.request.input_ref, &self.request.input_bytes);
-        for answer in &self.answers {
-            step = run.resume(answer.clone());
-        }
-
-        match step {
-            Step::Read(targets) => ExecutionStep::NeedRead { run: SuspendedRun::new(self), targets },
-            Step::Effect(call) => ExecutionStep::NeedEffect { run: SuspendedRun::new(self), call },
-            Step::Done { result, batch } => ExecutionStep::Done { result, batch },
-            Step::Fault(detail) => ExecutionStep::Fault { reason: FaultReason::Failed, detail },
-        }
-    }
-}
-
-impl Suspended for Replay {
-    fn resume(mut self: Box<Self>, input: ResumeInput, _: &dyn Cancels) -> ExecutionStep {
-        self.answers.push(input);
-        self.step()
-    }
-}
-
-/// The tree programs' bundle, compiled.
-struct Programs;
-
-impl CompiledProgramBundle for Programs {
-    fn start(&self, request: StartRequest, _: ExecutionLimits, _: &dyn Cancels) -> ExecutionStep {
-        let Some(&declared) = PROGRAMS.iter().find(|declared| declared.name() == request.name) else {
-            return ExecutionStep::Fault { reason: FaultReason::UnknownProgram, detail: text!("no such program") };
-        };
-
-        Replay { declared, request, answers: Vec::new() }.step()
-    }
-}
-
 /// Compiles any bundle as the tree programs' bundle.
 struct Compiling;
 
 impl Executor for Compiling {
     fn compile(&self, _: Digest, _: &[u8]) -> Result<ProgramBundleCode, Str> {
-        Ok(ProgramBundleCode::new(Programs))
+        Ok(ProgramBundleCode::new(ReplayedPrograms(PROGRAMS)))
     }
 }
 
