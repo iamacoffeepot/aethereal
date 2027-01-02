@@ -14,5 +14,8 @@ pub trait AudioOutputHost: Send + Sync + 'static {
 
     /// Registers a reactive listener invoked whenever host audio output state changes (for example after automatic
     /// OS device-switch recovery).
+    ///
+    /// Listeners receive strictly monotonic revisions in serialized order and must act as non-reentrant notification
+    /// sinks (for example pushing onto a lock-free `Feed`) without synchronously calling back into `AudioOutputHost`.
     fn set_change_listener(&self, listener: Arc<dyn Fn(AudioSettingsSnapshot) + Send + Sync>);
 }

@@ -7,8 +7,8 @@ use super::recovery::{
     StreamErrorClass, classify_stream_error, resolve_device_target, retry_backoff_nanos,
 };
 use super::{
-    AudioDataPlatform, AudioOutput, f32_to_f64, f32_to_i16, f32_to_i32, f32_to_u16, render_into_output_slice,
-    sanitize_sample, select_output_config,
+    AudioDataPlatform, AudioOutput, LiveStream, ManagedAudioOutput, f32_to_f64, f32_to_i16, f32_to_i32, f32_to_u16,
+    render_into_output_slice, sanitize_sample, select_output_config,
 };
 use aethereal_audio::{
     AudioBridge, AudioCommand, AudioDeviceSelection, AudioInactiveReason, AudioOutputDevice, AudioOutputNotice,
@@ -416,4 +416,139 @@ fn audio_output_open_handles_headless_or_live_host_without_panicking() {
         assert!(output.inactive_reason().is_some());
     }
     drop(output);
+}
+
+#[test]
+fn close_transitions_to_closed_prevents_zombie_reopen_and_breaks_arc_cycles() {
+    // Catches post-drop zombie stream creation from lingering AudioOutputHost handles and Arc reference leaks.
+    let (_bridge, sink) = AudioBridge::pair(MixerConfig::default());
+    let managed = ManagedAudioOutput::new(sink);
+    let weak = std::sync::Arc::downgrade(&managed);
+
+    let before_close = managed.snapshot();
+    managed.close();
+    {
+        let guard = managed.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(matches!(guard.stream, LiveStream::Closed));
+    }
+
+    // Reopen, SelectDevice, and recover_if_needed after close must never reopen or advance revision.
+    let after_reopen = managed.reopen_stream(false, false);
+    assert_eq!(after_reopen.revision, before_close.revision);
+    let after_select = managed.apply_command(aethereal_audio::AudioOutputCommand::SelectDevice(
+        AudioDeviceSelection::Named(Str::from_static("Late Device")),
+    ));
+    assert_eq!(after_select.revision, before_close.revision);
+    managed.recover_if_needed();
+    assert_eq!(managed.next_retry_at_nanos(), None);
+
+    drop(managed);
+    assert_eq!(weak.strong_count(), 0, "ManagedAudioOutput must deallocate cleanly with zero Arc cycle");
+}
+
+#[test]
+fn early_recovery_request_before_waker_registration_wakes_immediately_on_register() {
+    // Catches lost startup wakeups when CoreAudio signals a default-device change between open() and set_recovery_waker().
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let (_bridge, sink) = AudioBridge::pair(MixerConfig::default());
+    let managed = ManagedAudioOutput::new(sink);
+    let generation = managed.stream_generation.load(Ordering::Acquire);
+    let err = cpal::Error::with_message(ErrorKind::DeviceChanged, "default output device changed");
+    managed.handle_stream_error(generation, &err);
+    assert!(managed.recovery_requested.load(Ordering::Acquire));
+
+    let wake_count = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&wake_count);
+    managed.set_recovery_waker(Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    assert_eq!(
+        wake_count.load(Ordering::SeqCst),
+        1,
+        "registering waker after an earlier recovery error must fire immediately"
+    );
+
+    // Late error from a superseded generation must be ignored completely.
+    let stale_generation = generation.wrapping_sub(1);
+    managed.recovery_requested.store(false, Ordering::Release);
+    managed.handle_stream_error(stale_generation, &err);
+    assert!(!managed.recovery_requested.load(Ordering::Acquire));
+    assert_eq!(wake_count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn lock_free_next_retry_at_nanos_mirrors_backoff_schedule_and_clears_on_idle_or_close() {
+    // Catches stale atomic retry deadlines or lock-free mirror drift from RecoveryStateMachine.
+    let (_bridge, sink) = AudioBridge::pair(MixerConfig::default());
+    let managed = ManagedAudioOutput::new(sink);
+    assert_eq!(managed.next_retry_at_nanos(), None);
+
+    managed.sync_next_retry_atomic(RecoverySchedule::BackoffUntil { nanos: 987_654_321 });
+    assert_eq!(managed.next_retry_at_nanos(), Some(987_654_321));
+
+    managed.sync_next_retry_atomic(RecoverySchedule::Immediate);
+    assert_eq!(managed.next_retry_at_nanos(), None);
+
+    managed.sync_next_retry_atomic(RecoverySchedule::BackoffUntil { nanos: 123_456 });
+    assert_eq!(managed.next_retry_at_nanos(), Some(123_456));
+    managed.close();
+    assert_eq!(managed.next_retry_at_nanos(), None);
+}
+
+#[test]
+fn notify_listener_drops_stale_and_duplicate_revisions_strictly() {
+    // Catches out-of-order listener notifications overwriting a newer snapshot with a stale revision.
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    let (_bridge, sink) = AudioBridge::pair(MixerConfig::default());
+    let managed = ManagedAudioOutput::new(sink);
+    let received: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_log = Arc::clone(&received);
+    managed.set_change_listener(Arc::new(move |snap| {
+        sink_log.lock().unwrap_or_else(PoisonError::into_inner).push(snap.revision);
+    }));
+
+    for revision in [2_u64, 5, 3, 5, 6, 1, 7] {
+        let mut snap = managed.snapshot();
+        snap.revision = revision;
+        managed.notify_listener(snap);
+    }
+
+    let got = received.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(got, vec![2, 5, 6, 7], "listener must only receive strictly increasing revisions");
+}
+
+#[test]
+fn concurrent_master_gain_and_mute_updates_keep_atomics_and_snapshot_consistent() {
+    // Catches divergence between lock-free MasterOutputControl atomics and AudioSettingsSnapshot under concurrent edits.
+    use aethereal_audio::AudioOutputCommand;
+    use std::sync::Arc;
+    use std::thread;
+
+    let (_bridge, sink) = AudioBridge::pair(MixerConfig::default());
+    let managed = ManagedAudioOutput::new(sink);
+
+    thread::scope(|scope| {
+        for worker in 0..4_u32 {
+            let controller = Arc::clone(&managed);
+            scope.spawn(move || {
+                for step in 0..50_u32 {
+                    let gain = f32::from((worker * 10 + step) as u16 % 101) / 100.0;
+                    let _ = controller.apply_command(AudioOutputCommand::SetMasterGain(gain));
+                    let _ = controller.apply_command(AudioOutputCommand::SetMuted((worker + step).is_multiple_of(2)));
+                }
+            });
+        }
+    });
+
+    let snap = managed.snapshot();
+    assert!(
+        (managed.master_output.gain() - snap.master_gain).abs() <= f32::EPSILON,
+        "master_output gain ({}) must match snapshot ({})",
+        managed.master_output.gain(),
+        snap.master_gain
+    );
+    assert_eq!(managed.master_output.is_muted(), snap.muted, "master_output mute must match snapshot mute");
 }

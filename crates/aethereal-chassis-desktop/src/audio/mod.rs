@@ -2,10 +2,10 @@
 //!
 //! When a desktop program lists [`Audio`](aethereal_audio::Audio), its bootstrap serves an [`AudioSink`] to the
 //! desktop host. [`AudioOutput::open`] queries the selected `cpal` output device (defaulting to
-//! [`AudioDeviceSelection::SystemDefault`](aethereal_audio::AudioDeviceSelection::SystemDefault)), selects a stream configuration matching the mixer sample rate when
-//! available, preallocates a reusable stereo scratch buffer before opening the stream, and shares `AudioSink` with the
-//! `cpal` data callback via a non-blocking `try_lock()` so zero heap allocations or blocking waits occur on the
-//! real-time audio thread.
+//! [`AudioDeviceSelection::SystemDefault`](aethereal_audio::AudioDeviceSelection::SystemDefault)), selects a stream
+//! configuration matching the mixer sample rate when available, preallocates a reusable stereo scratch buffer before
+//! opening the stream, and shares `AudioSink` with the `cpal` data callback via a non-blocking `try_lock()` so zero
+//! heap allocations or blocking waits occur on the real-time audio thread.
 //!
 //! When the operating system switches or disconnects the active output device (such as connecting or unplugging
 //! headphones on macOS), the error callback sets an atomic recovery flag and wakes the desktop event loop to tear down
@@ -28,7 +28,7 @@ use aethereal_chassis_headless::Monotonic;
 use aethereal_data::Str;
 use aethereal_substrate::Clock;
 use core::fmt;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, SampleFormat, SizedSample, Stream, SupportedStreamConfig, SupportedStreamConfigRange};
 use recovery::{
@@ -39,27 +39,45 @@ use std::env;
 use std::ffi::OsString;
 use std::io::{self, Write as _};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 /// Number of interleaved stereo `f32` samples preallocated for the `cpal` output callback scratch buffer.
 const SCRATCH_SAMPLES: usize = DEFAULT_MAX_BLOCK_FRAMES * 2;
 
-/// Active or stopped `cpal` hardware stream owned by [`ManagedAudioOutput`].
+/// Lifecycle state of the `cpal` hardware stream owned by [`ManagedAudioOutput`].
 enum LiveStream {
+    /// No hardware stream is currently running, but the controller may open or recover one.
     Stopped,
+    /// A hardware stream is currently running.
     Running { _stream: Stream },
-}
-
-/// Optional host wake callback invoked when the `cpal` error callback requests off-thread recovery.
-enum RecoveryWaker {
-    Unset,
-    Notify(Arc<dyn Fn() + Send + Sync>),
+    /// The owning [`AudioOutput`] was dropped; no replacement stream may ever be opened.
+    Closed,
 }
 
 /// Optional observer callback invoked whenever host audio output state changes.
 enum SnapshotListener {
     Unset,
     Notify(Arc<dyn Fn(AudioSettingsSnapshot) + Send + Sync>),
+}
+
+/// Monotonic watermark preventing stale out-of-order snapshots from overwriting newer ones on the listener feed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum LastNotifiedRevision {
+    #[default]
+    Never,
+    At(u64),
+}
+
+/// Serialized listener delivery state.
+struct ListenerDelivery {
+    target: SnapshotListener,
+    last_notified: LastNotifiedRevision,
+}
+
+impl Default for ListenerDelivery {
+    fn default() -> Self {
+        Self { target: SnapshotListener::Unset, last_notified: LastNotifiedRevision::Never }
+    }
 }
 
 /// Mutable host-side audio output state serialized strictly off the real-time audio callback thread.
@@ -82,23 +100,28 @@ struct ManagedAudioOutput {
     /// Atomic rather than one-mail-at-a-time: written asynchronously from `cpal`'s OS callback thread and read on the
     /// desktop event loop without locking.
     recovery_requested: AtomicBool,
-    /// Monotonic generation bumped before dropping an old stream so late callbacks from a prior stream are ignored.
+    /// Monotonic generation bumped inside `self.state.lock()` before dropping an old stream so late callbacks from a
+    /// prior stream are ignored and concurrent reopens never tag a newer stream with an older generation.
     ///
     /// Atomic rather than one-mail-at-a-time: read asynchronously from `cpal`'s OS callback thread.
     stream_generation: AtomicU64,
+    /// Lock-free mirror of `machine.schedule()`'s `BackoffUntil { nanos }` (`0` = none, `nanos + 1` = scheduled).
+    ///
+    /// Atomic rather than one-mail-at-a-time: read twice per `about_to_wait` on `winit`'s event loop so slow OS audio
+    /// device opens holding `self.state` on a background thread never stall the UI event loop.
+    next_retry_at_nanos_plus_one: AtomicU64,
     xrun_log_limiter: RateLimitedErrorLog,
     other_log_limiter: RateLimitedErrorLog,
     clock: Monotonic,
-    /// Wake callback notifying `winit`'s event loop that stream recovery is pending.
+    /// Single-assignment event-loop wake callback invoked lock-free from `cpal`'s error callback thread.
     ///
-    /// Mutex rather than one-mail-at-a-time: set during desktop startup and read via `try_lock()` from `cpal`'s OS
-    /// error callback thread.
-    waker: Mutex<RecoveryWaker>,
-    /// Listener pushing updated [`AudioSettingsSnapshot`]s back to the Studio audio bridge.
+    /// `OnceLock` rather than a mutex: eliminates both `try_lock()` dropped wakes and holding a lock across `wake()`.
+    waker: OnceLock<Arc<dyn Fn() + Send + Sync>>,
+    /// Serialized listener pushing strictly monotonic [`AudioSettingsSnapshot`]s back to the Studio audio bridge.
     ///
-    /// Mutex rather than one-mail-at-a-time: registered from a compute job and called from desktop recovery or control
-    /// threads.
-    listener: Mutex<SnapshotListener>,
+    /// Mutex rather than one-mail-at-a-time: registered from a compute job and invoked from desktop recovery or
+    /// control threads strictly after releasing `self.state`, never nested with `self.state`.
+    listener: Mutex<ListenerDelivery>,
     /// Host stream handle and recovery state machine.
     ///
     /// Mutex rather than one-mail-at-a-time: accessed from both the desktop event loop (recovery) and compute jobs
@@ -127,7 +150,8 @@ impl AudioOutputHost for DesktopAudioHost {
 
 /// Live or inactive native desktop audio output controller (ADR-0073 §6).
 ///
-/// Dropping an active `AudioOutput` stops and closes the underlying `cpal::Stream`.
+/// Dropping an active `AudioOutput` stops and closes the underlying `cpal::Stream` permanently so lingering
+/// `Service<dyn AudioOutputHost>` handles cannot reopen zombie hardware streams after shutdown.
 pub struct AudioOutput {
     mode: AudioOutputMode,
 }
@@ -160,19 +184,7 @@ impl AudioOutput {
     /// degrades gracefully to an inactive status while remaining ready to reconnect later.
     #[must_use]
     pub fn open(sink: AudioSink) -> Self {
-        let master_output = sink.master_output();
-        let managed = Arc::new(ManagedAudioOutput {
-            sink: Arc::new(Mutex::new(sink)),
-            master_output,
-            recovery_requested: AtomicBool::new(false),
-            stream_generation: AtomicU64::new(0),
-            xrun_log_limiter: RateLimitedErrorLog::new(ERROR_LOG_INTERVAL_NANOS),
-            other_log_limiter: RateLimitedErrorLog::new(ERROR_LOG_INTERVAL_NANOS),
-            clock: Monotonic::new(),
-            waker: Mutex::new(RecoveryWaker::Unset),
-            listener: Mutex::new(SnapshotListener::Unset),
-            state: Mutex::new(ManagedState { stream: LiveStream::Stopped, machine: RecoveryStateMachine::new() }),
-        });
+        let managed = ManagedAudioOutput::new(sink);
         let _ = managed.reopen_stream(false, false);
 
         Self { mode: AudioOutputMode::Managed(managed) }
@@ -188,10 +200,12 @@ impl AudioOutput {
     }
 
     /// Registers the event-loop wake callback invoked whenever `cpal` signals device-switch recovery.
+    ///
+    /// Immediately invokes `waker` if an OS route change already set `recovery_requested` between `AudioOutput::open`
+    /// and this registration, preventing lost startup wakeups.
     pub fn set_recovery_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
         if let AudioOutputMode::Managed(managed) = &self.mode {
-            let mut guard = managed.waker.lock().unwrap_or_else(PoisonError::into_inner);
-            *guard = RecoveryWaker::Notify(waker);
+            managed.set_recovery_waker(waker);
         }
     }
 
@@ -204,17 +218,14 @@ impl AudioOutput {
         }
     }
 
-    /// Next monotonic timestamp in nanoseconds when a backed-off automatic recovery retry is due, if any.
+    /// Lock-free read of the next monotonic timestamp in nanoseconds when a backed-off automatic recovery retry is
+    /// due, if any.
     #[must_use]
     pub fn next_retry_at_nanos(&self) -> Option<u64> {
         let AudioOutputMode::Managed(managed) = &self.mode else {
             return None;
         };
-        let guard = managed.state.lock().unwrap_or_else(PoisonError::into_inner);
-        match guard.machine.schedule() {
-            RecoverySchedule::BackoffUntil { nanos } => Some(nanos),
-            RecoverySchedule::Idle | RecoverySchedule::Immediate => None,
-        }
+        managed.next_retry_at_nanos()
     }
 
     /// Tears down a dead stream and reopens the selected output device when `cpal` requested recovery or a retry
@@ -272,6 +283,48 @@ impl AudioOutput {
 }
 
 impl ManagedAudioOutput {
+    fn new(sink: AudioSink) -> Arc<Self> {
+        let master_output = sink.master_output();
+        Arc::new(Self {
+            sink: Arc::new(Mutex::new(sink)),
+            master_output,
+            recovery_requested: AtomicBool::new(false),
+            stream_generation: AtomicU64::new(0),
+            next_retry_at_nanos_plus_one: AtomicU64::new(0),
+            xrun_log_limiter: RateLimitedErrorLog::new(ERROR_LOG_INTERVAL_NANOS),
+            other_log_limiter: RateLimitedErrorLog::new(ERROR_LOG_INTERVAL_NANOS),
+            clock: Monotonic::new(),
+            waker: OnceLock::new(),
+            listener: Mutex::new(ListenerDelivery::default()),
+            state: Mutex::new(ManagedState { stream: LiveStream::Stopped, machine: RecoveryStateMachine::new() }),
+        })
+    }
+
+    fn sync_next_retry_atomic(&self, schedule: RecoverySchedule) {
+        let encoded = match schedule {
+            RecoverySchedule::BackoffUntil { nanos } => nanos.saturating_add(1),
+            RecoverySchedule::Idle | RecoverySchedule::Immediate => 0,
+        };
+        self.next_retry_at_nanos_plus_one.store(encoded, Ordering::Release);
+    }
+
+    fn next_retry_at_nanos(&self) -> Option<u64> {
+        let encoded = self.next_retry_at_nanos_plus_one.load(Ordering::Acquire);
+        encoded.checked_sub(1)
+    }
+
+    fn set_recovery_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.waker.set(waker);
+        // Full sequential fence pairs with `recovery_requested.swap(true, SeqCst)` in `handle_stream_error` so on
+        // weakly ordered CPUs (ARM64) neither side can miss the other's publication.
+        fence(Ordering::SeqCst);
+        if self.recovery_requested.load(Ordering::SeqCst) {
+            if let Some(wake) = self.waker.get() {
+                wake();
+            }
+        }
+    }
+
     fn snapshot(&self) -> AudioSettingsSnapshot {
         let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         guard.machine.snapshot()
@@ -279,30 +332,37 @@ impl ManagedAudioOutput {
 
     fn set_change_listener(&self, listener: Arc<dyn Fn(AudioSettingsSnapshot) + Send + Sync>) {
         let mut guard = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
-        *guard = SnapshotListener::Notify(listener);
+        guard.target = SnapshotListener::Notify(listener);
+        guard.last_notified = LastNotifiedRevision::Never;
     }
 
     fn notify_listener(&self, snapshot: AudioSettingsSnapshot) {
-        let callback = {
-            let guard = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
-            match &*guard {
-                SnapshotListener::Unset => None,
-                SnapshotListener::Notify(cb) => Some(Arc::clone(cb)),
+        // Hold `self.listener` across monotonicity check + non-reentrant notification (never nested with `self.state`)
+        // so concurrent threads cannot deliver a stale snapshot after a newer revision.
+        let mut guard = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(guard.target, SnapshotListener::Unset) {
+            return;
+        }
+        if let LastNotifiedRevision::At(last) = guard.last_notified {
+            if snapshot.revision <= last {
+                return;
             }
-        };
-        if let Some(cb) = callback {
+        }
+        guard.last_notified = LastNotifiedRevision::At(snapshot.revision);
+        if let SnapshotListener::Notify(cb) = &guard.target {
             cb(snapshot);
         }
     }
 
     fn close(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.stream_generation.fetch_add(1, Ordering::AcqRel);
         self.recovery_requested.store(false, Ordering::Release);
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.stream = LiveStream::Stopped;
+        self.next_retry_at_nanos_plus_one.store(0, Ordering::Release);
+        guard.stream = LiveStream::Closed;
     }
 
-    fn handle_stream_error(self: &Arc<Self>, generation: u64, error: &cpal::Error) {
+    fn handle_stream_error(&self, generation: u64, error: &cpal::Error) {
         if self.stream_generation.load(Ordering::Acquire) != generation {
             return;
         }
@@ -311,13 +371,14 @@ impl ManagedAudioOutput {
         let message = error.to_string();
         match classify_stream_error(error.kind(), &message) {
             StreamErrorClass::RecoveryNeeded => {
-                let first_request = !self.recovery_requested.swap(true, Ordering::AcqRel);
+                let first_request = !self.recovery_requested.swap(true, Ordering::SeqCst);
+                // Pairs with `fence(SeqCst)` in `set_recovery_waker` to form a full Dekker barrier across
+                // `recovery_requested` and `waker` on weakly ordered architectures.
+                fence(Ordering::SeqCst);
                 if first_request {
                     log_audio_warning(format_args!("audio output route changed ({error}); scheduling stream recovery"));
-                    if let Ok(guard) = self.waker.try_lock() {
-                        if let RecoveryWaker::Notify(wake) = &*guard {
-                            wake();
-                        }
+                    if let Some(wake) = self.waker.get() {
+                        wake();
                     }
                 }
             }
@@ -336,11 +397,16 @@ impl ManagedAudioOutput {
 
     fn recover_if_needed(self: &Arc<Self>) {
         let now_nanos = self.clock.nanos();
-        let flagged = self.recovery_requested.swap(false, Ordering::AcqRel);
         let should_run = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if flagged {
+            if matches!(guard.stream, LiveStream::Closed) {
+                self.recovery_requested.store(false, Ordering::Release);
+                self.next_retry_at_nanos_plus_one.store(0, Ordering::Release);
+                return;
+            }
+            if self.recovery_requested.swap(false, Ordering::AcqRel) {
                 guard.machine.request_recovery();
+                self.sync_next_retry_atomic(guard.machine.schedule());
             }
             guard.machine.is_recovery_due(now_nanos)
         };
@@ -365,14 +431,18 @@ impl ManagedAudioOutput {
             AudioOutputCommand::SelectDevice(selection) => {
                 {
                     let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    if matches!(guard.stream, LiveStream::Closed) {
+                        return guard.machine.snapshot();
+                    }
                     guard.machine.set_selection(selection);
+                    self.sync_next_retry_atomic(guard.machine.schedule());
                 }
                 self.reopen_stream(false, true)
             }
             AudioOutputCommand::SetMasterGain(gain) => {
-                let clamped = self.master_output.set_gain(gain);
                 let snapshot = {
                     let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    let clamped = self.master_output.set_gain(gain);
                     let _ = guard.machine.set_master_gain(clamped);
                     guard.machine.snapshot()
                 };
@@ -380,9 +450,9 @@ impl ManagedAudioOutput {
                 snapshot
             }
             AudioOutputCommand::SetMuted(muted) => {
-                self.master_output.set_muted(muted);
                 let snapshot = {
                     let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    self.master_output.set_muted(muted);
                     guard.machine.set_muted(muted);
                     guard.machine.snapshot()
                 };
@@ -403,13 +473,20 @@ impl ManagedAudioOutput {
 
     fn reopen_stream(self: &Arc<Self>, automatic: bool, notify: bool) -> AudioSettingsSnapshot {
         let now_nanos = self.clock.nanos();
-        let next_generation = self.stream_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        self.recovery_requested.store(false, Ordering::Release);
 
         let snapshot = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            // Drop any prior hardware stream first so its real-time callback stops before we touch `sink`.
+            if matches!(guard.stream, LiveStream::Closed) {
+                return guard.machine.snapshot();
+            }
+
+            // Bump generation and tear down any prior hardware stream strictly under `self.state` so concurrent
+            // reopens never tag a newer stream with an older generation or clobber a fresh stream's flags.
+            let next_generation = self.stream_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
             guard.stream = LiveStream::Stopped;
+            self.recovery_requested.store(false, Ordering::Release);
+            self.xrun_log_limiter.reset();
+            self.other_log_limiter.reset();
 
             let enumerated = enumerate_output_device_descriptors();
             let resolved = resolve_device_target(guard.machine.selection(), &enumerated.devices);
@@ -446,6 +523,7 @@ impl ManagedAudioOutput {
 
             guard.stream = live_stream;
             guard.machine.apply_open_outcome(enumerated.devices, outcome, automatic, now_nanos);
+            self.sync_next_retry_atomic(guard.machine.schedule());
             guard.machine.snapshot()
         };
 
@@ -501,12 +579,13 @@ impl ManagedAudioOutput {
         let channel_count = selected.config.channels();
         let sample_format = selected.config.sample_format();
         let scratch = vec![0.0_f32; SCRATCH_SAMPLES];
+        let weak_self = Arc::downgrade(self);
         let stream = match build_output_stream_for_config(
             device,
             selected.config,
             Arc::clone(&self.sink),
             scratch,
-            Arc::clone(self),
+            weak_self,
             generation,
         ) {
             Ok(stream) => stream,
@@ -532,9 +611,6 @@ impl ManagedAudioOutput {
                 OpenDeviceOutcome::Failed { reason: AudioInactiveReason::StreamStartFailed, fallback_from },
             );
         }
-
-        self.xrun_log_limiter.reset();
-        self.other_log_limiter.reset();
 
         (
             LiveStream::Running { _stream: stream },
@@ -764,7 +840,7 @@ pub fn f32_to_f64(sample: f32) -> f64 {
 enum AudioDataPlatform {
     /// `$HOME/Library/Application Support/Aethereal/audio`.
     MacOs,
-    /// `%APPDATA%\Aetherealudio`.
+    /// `%APPDATA%\Aethereal\audio`.
     Windows,
     /// `$XDG_DATA_HOME/aethereal/audio`, or `$HOME/.local/share/aethereal/audio` when unset, empty, or relative.
     Unix,
@@ -840,7 +916,7 @@ fn build_output_stream_for_config(
     supported: SupportedStreamConfig,
     sink: Arc<Mutex<AudioSink>>,
     scratch: Vec<f32>,
-    managed: Arc<ManagedAudioOutput>,
+    managed: Weak<ManagedAudioOutput>,
     generation: u64,
 ) -> Result<Stream, cpal::Error> {
     let channel_count = usize::from(supported.channels());
@@ -912,7 +988,7 @@ fn build_typed_output_stream<S, F>(
     mut scratch: Vec<f32>,
     channel_count: usize,
     convert: F,
-    managed: Arc<ManagedAudioOutput>,
+    managed: Weak<ManagedAudioOutput>,
     generation: u64,
 ) -> Result<Stream, cpal::Error>
 where
@@ -931,7 +1007,9 @@ where
             }
         },
         move |error| {
-            managed.handle_stream_error(generation, &error);
+            if let Some(managed) = managed.upgrade() {
+                managed.handle_stream_error(generation, &error);
+            }
         },
         None,
     )
