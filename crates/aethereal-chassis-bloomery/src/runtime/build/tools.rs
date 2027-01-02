@@ -22,13 +22,11 @@
 
 use super::plan::{Planned, Sources, Unread, directory, plan};
 use crate::runtime::asked::Asked;
-use aethereal_actor::{
-    Answered, Anywhere, Beginning, Bytes, Fault, Held, JobId, Reply, Sleep, Slept, Turn, actor, path,
-};
+use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Held, JobId, Reply, Sleep, Slept, Turn, actor, path};
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested};
 use aethereal_bloomery_journal::{
-    Advanced, Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Journal, Listen, ReadArtifact,
-    ReadEntries, Ref, Seq,
+    Advanced, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Journal, Landed, Lane, Listen,
+    ReadArtifact, ReadEntries, Ref, Seq,
 };
 use aethereal_bloomery_programs::{BuildQueued, BuildStatus, PlanCrateGraph, PlanMode, RequestBuild, WaitForBuild};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
@@ -62,12 +60,10 @@ pub struct Querying {
     call: u64,
 }
 
-/// What the tools keep for an append of a request: which call it answers.
+/// What the tools keep for an append of a request: nothing, as their lane keeps the call it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build_tools.appending")]
-pub struct Appending {
-    call: u64,
-}
+pub struct Appending;
 
 /// What the tools keep for a read of a directory or a file a plan needs: which call it answers, and what was asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -121,8 +117,6 @@ enum WaitWake {
 enum Pending {
     /// `request_build`, asking `BuildView` for the seeded toolchain and base layer.
     Resolving { held: Held<Called>, request: RequestBuild },
-    /// `request_build`, appending its packed batch.
-    Requesting { held: Held<Called>, batch: Bytes },
     /// `build_status`, asking `BuildView`.
     Reading { held: Held<Called> },
     /// `wait_for_build`, asking `BuildView` whether `build` has settled (or for its final snapshot on timeout).
@@ -157,9 +151,9 @@ pub struct BuildTools {
     calls: BTreeMap<u64, Pending>,
     /// The number of the next call.
     next: u64,
-    /// The log's head as the journal last told it: an append is made against it, and made again against the head the
-    /// journal answers when another writer moved it.
-    head: Seq,
+    /// The requests on their way into the journal, each with the call it answers once it lands, and the log's head as
+    /// the journal last told it.
+    lane: Lane<Held<Called>>,
     /// Last journal entry inspected for terminal build events while `wait_for_build` calls are parked.
     scan_cursor: Seq,
     /// Whether a `ReadEntries` scan is currently in flight.
@@ -177,7 +171,7 @@ impl BuildTools {
         Ok(Self {
             calls: BTreeMap::new(),
             next: 0,
-            head: Seq::ZERO,
+            lane: Lane::default(),
             scan_cursor: Seq::ZERO,
             scanning: false,
             ended_builds: BTreeSet::new(),
@@ -219,7 +213,8 @@ impl BuildTools {
                     turn.answer(held, &Called::Refused(text!("the engine had no room to hold the request")))?;
                     return Ok(());
                 };
-                self.append(call, held, batch, turn)?;
+                self.lane.push(batch, held);
+                self.pump(turn)?;
             }
             Pending::Planning { held, tree, crate_dir, mode } => {
                 let (prebuilt, baseline) = match snapshot {
@@ -243,8 +238,8 @@ impl BuildTools {
                 });
                 self.plan(call, gathering, turn)?;
             }
-            // A call appending its request, parked waiting, or reading the tree asked nothing of the view: left as-is.
-            other @ (Pending::Requesting { .. } | Pending::Waiting { .. } | Pending::Gathering(_)) => {
+            // A call parked waiting or reading the tree asked nothing of the view: left as-is.
+            other @ (Pending::Waiting { .. } | Pending::Gathering(_)) => {
                 self.calls.insert(call, other);
             }
         }
@@ -278,43 +273,37 @@ impl BuildTools {
         self.plan(call, gathering, turn)
     }
 
-    /// What became of a request's append: answered with its build once committed, made again when another writer moved
+    /// What became of a request's append: answered with its build once committed, sent again when another writer moved
     /// the log, and refused otherwise.
     #[answer]
     fn appended(
         &mut self,
-        (answered, Appending { call }): (Answered<Appended>, Appending),
+        (answered, Appending): (Answered<Appended>, Appending),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let (held, batch) = match self.calls.remove(&call) {
-            Some(Pending::Requesting { held, batch }) => (held, batch),
-            // Another stage's call is not this answer's: it is left as it stands.
-            Some(other) => {
-                self.calls.insert(call, other);
-                return Ok(());
-            }
-            None => return Ok(()),
+        let appended = match answered {
+            Answered::Yes(appended) => appended,
+            Answered::No(_) => Appended::Failed,
         };
-        let called = match answered {
-            Answered::Yes(Appended::Committed { first, head }) => {
-                self.head = self.head.max(head);
-                Called::output(turn, to_bytes(&BuildQueued { build: first })?)
+        match self.lane.landed(appended) {
+            Landed::Committed { commit: held, first } => {
+                let called = Called::output(turn, to_bytes(&BuildQueued { build: first })?);
+                turn.answer(held, &called)?;
             }
-            Answered::Yes(Appended::HeadMoved { actual }) => {
-                self.head = actual;
-                return self.append(call, held, batch, turn);
+            Landed::Refused { commit: held, appended } => {
+                let why = text!("the journal did not append the request: {appended:?}");
+                turn.answer(held, &Called::Refused(why))?;
             }
-            refused => Called::Refused(text!("the journal did not append the request: {refused:?}")),
-        };
-        turn.answer(held, &called)?;
+            Landed::Retried | Landed::Unasked => {}
+        }
 
-        Ok(())
+        self.pump(turn)
     }
 
     /// The journal advanced: if any `wait_for_build` calls are parked, scan new entries for terminal build events.
     #[tell]
     fn advanced(&mut self, Advanced { head }: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.head = self.head.max(head);
+        self.lane.advanced(head);
         if self.has_waiters() {
             self.pump_scan(None, turn)?;
         }
@@ -333,7 +322,7 @@ impl BuildTools {
         let Answered::Yes(EntriesRead::Read { entries, head }) = answered else {
             return Ok(());
         };
-        self.head = self.head.max(head);
+        self.lane.advanced(head);
         let bytes = turn.read(&entries);
         let mut budget = Budget::new(bytes.len().saturating_mul(4).max(65_536));
         let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) else {
@@ -360,7 +349,7 @@ impl BuildTools {
                 self.recheck_waiter(call, false, turn)?;
             }
         }
-        if !page.is_empty() && self.scan_cursor < self.head && self.has_waiters() {
+        if !page.is_empty() && self.scan_cursor < self.lane.head() && self.has_waiters() {
             self.pump_scan(None, turn)?;
         }
 
@@ -476,11 +465,12 @@ impl BuildTools {
         Ok(Reply::Later(later))
     }
 
-    /// Appends the request `batch` for the call `call` against the head last told, holding `held` until it is.
-    fn append(&mut self, call: u64, held: Held<Called>, batch: Bytes, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        turn.to(path::<Journal>(()))
-            .ask(&Append { expect_head: self.head, batch: batch.clone() }, &Appending { call })?;
-        self.calls.insert(call, Pending::Requesting { held, batch });
+    /// Sends the lane's next append, when one waits and none is out.
+    fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(append) = self.lane.next_append() else {
+            return Ok(());
+        };
+        turn.to(path::<Journal>(())).ask(&append, &Appending)?;
 
         Ok(())
     }

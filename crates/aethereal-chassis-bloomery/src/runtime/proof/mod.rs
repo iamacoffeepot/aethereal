@@ -2,17 +2,17 @@
 //! `BranchView`.
 //!
 //! `record_proof` validates that at least one [`ProofClaim`](aethereal_bloomery_proof::ProofClaim) is provided,
-//! appends an immutable [`ProofRecorded`] event to `Journal` (retrying on `HeadMoved`), and answers the committed
-//! [`Seq`]. `query_proofs` queries `ProofView` for a content-addressed `Ref<Tree>` (or resolves a typed [`HeadRef`]
-//! through `BranchView` first) and evaluates [`TreeProofs::satisfies`](aethereal_bloomery_proof::TreeProofs::satisfies)
-//! when `required` keys are supplied.
+//! appends an immutable [`ProofRecorded`] event to `Journal`, each in its turn on the actor's [`Lane`], and answers the
+//! committed [`Seq`](aethereal_bloomery_journal::Seq). `query_proofs` queries `ProofView` for a content-addressed
+//! `Ref<Tree>` (or resolves a typed [`HeadRef`] through `BranchView` first) and evaluates
+//! [`TreeProofs::satisfies`](aethereal_bloomery_proof::TreeProofs::satisfies) when `required` keys are supplied.
 
 #[cfg(test)]
 mod tests;
 
 use crate::runtime::asked::Asked;
-use aethereal_actor::{Answered, Anywhere, Beginning, Bytes, Fault, Held, Reply, Turn, actor, path};
-use aethereal_bloomery_journal::{Advanced, Append, Appended, Batch, Cause, HeadRef, Journal, Listen, Ref, Seq};
+use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Held, Reply, Turn, actor, path};
+use aethereal_bloomery_journal::{Advanced, Appended, Batch, Cause, HeadRef, Journal, Landed, Lane, Listen, Ref};
 use aethereal_bloomery_proof::{ProofKey, ProofRecorded};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_tree::Tree;
@@ -27,9 +27,6 @@ use std::collections::BTreeMap;
 /// Maximum input bytes decoded for a proof tool call.
 const INPUT_BYTES: usize = 1 << 20;
 
-/// Maximum `HeadMoved` retries when appending a [`ProofRecorded`] batch.
-const MAX_APPEND_RETRIES: u8 = 8;
-
 /// Configuration for [`ProofTools`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.proof_tools.config")]
@@ -38,9 +35,7 @@ pub struct ProofToolsConfig;
 /// Ask context for `Journal::Append` from `record_proof`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.proof_tools.appending")]
-pub struct Appending {
-    call: u64,
-}
+pub struct Appending;
 
 /// Ask context for `Reactors::QueryView` from `query_proofs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -55,7 +50,6 @@ pub enum Querying {
 /// In-flight call state held by [`ProofTools`].
 #[derive(Bound)]
 enum Pending {
-    Recording { held: Held<Called>, batch: Bytes, retries: u8 },
     ResolvingHead { held: Held<Called>, head: HeadRef, required: Vec<ProofKey> },
     QueryingProofs { held: Held<Called>, required: Vec<ProofKey> },
 }
@@ -67,7 +61,8 @@ enum Pending {
 pub struct ProofTools {
     calls: BTreeMap<u64, Pending>,
     next: u64,
-    head: Seq,
+    /// The proofs on their way into the journal, each with the call it answers once it lands.
+    lane: Lane<Held<Called>>,
 }
 
 #[tools(host, async)]
@@ -76,12 +71,12 @@ impl ProofTools {
     fn begin(_: ProofToolsConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
 
-        Ok(Self { calls: BTreeMap::new(), next: 0, head: Seq::ZERO })
+        Ok(Self { calls: BTreeMap::new(), next: 0, lane: Lane::default() })
     }
 
     #[tell]
     fn advanced(&mut self, Advanced { head }: Advanced) -> Result<(), Fault> {
-        self.head = self.head.max(head);
+        self.lane.advanced(head);
 
         Ok(())
     }
@@ -89,36 +84,26 @@ impl ProofTools {
     #[answer]
     fn appended(
         &mut self,
-        (answered, Appending { call }): (Answered<Appended>, Appending),
+        (answered, Appending): (Answered<Appended>, Appending),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let (held, batch, retries) = match self.calls.remove(&call) {
-            Some(Pending::Recording { held, batch, retries }) => (held, batch, retries),
-            Some(other) => {
-                self.calls.insert(call, other);
-                return Ok(());
-            }
-            None => return Ok(()),
+        let appended = match answered {
+            Answered::Yes(appended) => appended,
+            Answered::No(_) => Appended::Failed,
         };
-
-        let called = match answered {
-            Answered::Yes(Appended::Committed { first, head }) => {
-                self.head = self.head.max(head);
-                let out = ProofCommitted { seq: first };
-                Called::output(turn, to_bytes(&out)?)
+        match self.lane.landed(appended) {
+            Landed::Committed { commit: held, first } => {
+                let called = Called::output(turn, to_bytes(&ProofCommitted { seq: first })?);
+                turn.answer(held, &called)?;
             }
-            Answered::Yes(Appended::HeadMoved { actual }) => {
-                self.head = actual;
-                if retries < MAX_APPEND_RETRIES {
-                    return self.send_append(call, held, batch, retries + 1, turn);
-                }
-                Called::Refused(text!("record_proof exceeded {MAX_APPEND_RETRIES} head-moved retries"))
+            Landed::Refused { commit: held, appended } => {
+                let why = text!("the journal did not append ProofRecorded: {appended:?}");
+                turn.answer(held, &Called::Refused(why))?;
             }
-            refused => Called::Refused(text!("the journal did not append ProofRecorded: {refused:?}")),
-        };
-        turn.answer(held, &called)?;
+            Landed::Retried | Landed::Unasked => {}
+        }
 
-        Ok(())
+        self.pump(turn)
     }
 
     #[answer]
@@ -149,9 +134,9 @@ impl ProofTools {
             ))));
         };
 
-        let call = self.next_call();
         let (held, later) = turn.hold();
-        self.send_append(call, held, batch, 0, turn)?;
+        self.lane.push(batch, held);
+        self.pump(turn)?;
 
         Ok(Reply::Later(later))
     }
@@ -174,18 +159,12 @@ impl ProofTools {
         call
     }
 
-    fn send_append(
-        &mut self,
-        call: u64,
-        held: Held<Called>,
-        batch: Bytes,
-        retries: u8,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let request = Append { expect_head: self.head, batch: batch.clone() };
-        turn.to(path::<Journal>(())).ask(&request, &Appending { call })?;
-
-        self.calls.insert(call, Pending::Recording { held, batch, retries });
+    /// Sends the lane's next append, when one waits and none is out.
+    fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(append) = self.lane.next_append() else {
+            return Ok(());
+        };
+        turn.to(path::<Journal>(())).ask(&append, &Appending)?;
 
         Ok(())
     }
