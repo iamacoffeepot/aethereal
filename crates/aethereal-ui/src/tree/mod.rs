@@ -1,5 +1,5 @@
 //! The tree a screen's view builds (ADR-0056): each node a widget with its settings, its resolved style, and its
-//! children in layout and draw order, a later child over an earlier one. A view builds it whole on every `Prepare`,
+//! children in layout and draw order, a later child over an earlier one. A view builds it whole in each `Prepare` that wants it,
 //! and it is compared with the last by value, so nothing marks what changed.
 //!
 //! Each node is told apart from its siblings by its [`Segment`]: its place among its parent's children in the markup,

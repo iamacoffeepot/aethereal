@@ -1,15 +1,20 @@
 //! A screen's runtime (ADR-0056: A screen is an actor): what the library keeps in the screen's actor, and what it does
 //! in each of the screen's turns that is the library's.
 //!
-//! In every `Prepare` (ADR-0020) the screen's view builds its tree whole, which is cheap, and hands it to
-//! [`Screen::prepare`], which compares it with the last:
+//! In the first `Prepare` (ADR-0020) after anything it reads may have changed, the screen's view builds its tree whole
+//! and hands it to [`Screen::prepare_at`], which compares it with the last:
 //!
 //! - **Identical, and nothing outside the tree changed since:** nothing more. No layout, no mail, and the renderer keeps
 //!   the last list (ADR-0031).
 //! - **Different:** the tree is laid out; a widget that would draw what it drew lists it again, the rest are drawn and
 //!   their draws compared with the last by key, and only what changed is sent; the draw list is sent when it changed.
 //!
-//! Nothing marks what changed, so nothing can be forgotten. What changes outside the tree goes through the library, so
+//! What a view reads may have changed after any turn of its actor but a `Prepare`, which [`Turned`] tells the screen of,
+//! and after a `Prepare` that laid out, looked at the tooltips, or settled an animation ([`Screen::wants_view`]): no
+//! handler marks what it changed, so nothing can be forgotten. In any other `Prepare` the last tree stands
+//! ([`Screen::prepare_last_at`]).
+//!
+//! What changes outside the tree goes through the library, so
 //! the library knows to lay out at the next `Prepare` though the tree is the same: a font's metrics coming, the
 //! screen's size, frame, or UI scale changing ([`Screen::resize`]), and input changing a widget's state or the screen's
 //! focus ([`Screen::pointed`], [`Screen::keyed`]).
@@ -67,6 +72,7 @@ mod streaming;
 mod targeted;
 #[cfg(test)]
 mod tests;
+mod turned;
 
 pub use crate::marks::Marking;
 pub use crate::{depends, handles};
@@ -88,6 +94,7 @@ pub use pictures::{Picturing, Texturing};
 pub use popups::Tipping;
 pub use program::{Meshing, MetricsAsked, Programming, Shaping, Uniforming, Whitening};
 pub use scrolls::{RowPlaces, Rows};
+pub use turned::{HoldsScreen, Turned};
 
 use crate::Jump;
 use crate::child::{self, calling};
@@ -424,6 +431,11 @@ impl TextOrderStats {
 #[derive(Debug, Default)]
 struct Worked {
     last: Last,
+    /// Whether the view would build the last tree again. Kept here, so a screen that moved onto new code builds its
+    /// view with it.
+    viewed: Viewed,
+    /// How many times the view was built for a `Prepare`.
+    views: u64,
     /// The number of the last tree built, counted from one, and of the last build that laid out otherwise than the
     /// tree before it.
     builds: u64,
@@ -505,6 +517,16 @@ impl Worked {
 
         difference
     }
+}
+
+/// Whether what a screen's view reads is as it was when the view was last built for a `Prepare`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Viewed {
+    /// It may have changed, or the view was not built yet: the next `Prepare` builds it.
+    #[default]
+    Stale,
+    /// It is as it was, so the view would build an equal tree.
+    Current,
 }
 
 /// The tree a screen last built.
@@ -740,6 +762,13 @@ impl Screen {
     #[must_use]
     pub fn layout_runs(&self) -> u64 {
         self.unkept.layouts.runs()
+    }
+
+    /// Cumulative number of times the screen's view was built for a `Prepare`: a `Prepare` of a screen nothing happened
+    /// to since the last builds none.
+    #[must_use]
+    pub fn views_built(&self) -> u64 {
+        self.unkept.views
     }
 
     /// Cumulative number of animation ticks handled by the targeted `O(dirty)` repaint fast path without running full
@@ -1062,9 +1091,44 @@ impl Screen {
     /// Prepares what the screen draws from `tree` at chassis timestamp `now` (used to age dormant off-screen GPU
     /// layers toward eviction).
     pub fn prepare_at(&mut self, tree: Tree, hotkeys: &[&'static str], now: Time) -> Prepared {
+        self.unkept.views += 1;
+        let difference = self.unkept.built(tree);
+
+        self.prepare_built(difference, hotkeys, now)
+    }
+
+    /// Prepares what the screen draws at chassis timestamp `now` from the tree its view last built, as
+    /// [`Self::prepare_at`] does handed an equal one: what the screen does when it does not
+    /// [want its view](Self::wants_view).
+    pub fn prepare_last_at(&mut self, hotkeys: &[&'static str], now: Time) -> Prepared {
+        if matches!(self.unkept.last, Last::Unbuilt) {
+            return Prepared { outcome: Outcome::Unchanged, orders: Orders::default() };
+        }
+
+        self.prepare_built(Difference::Same, hotkeys, now)
+    }
+
+    /// Whether this `Prepare` needs the screen's view built: what the view reads may have changed since it last was.
+    ///
+    /// A view reads its actor alone, so it builds an equal tree again until a turn of the actor runs or a `Prepare`
+    /// changes what the screen answers it: a layout, a look at the tooltips, or an animation that settled.
+    #[must_use]
+    pub fn wants_view(&self) -> bool {
+        self.unkept.viewed == Viewed::Stale || self.fresh == Fresh::Stale
+    }
+
+    /// Notes that a turn of the screen's actor other than its `Prepare` is about to run, so the next `Prepare` builds
+    /// its view.
+    pub fn turned(&mut self) {
+        self.unkept.viewed = Viewed::Stale;
+    }
+
+    /// Prepares what the screen draws from the last tree built, which differs from the one before it as `difference`
+    /// says.
+    fn prepare_built(&mut self, difference: Difference, hotkeys: &[&'static str], now: Time) -> Prepared {
         let mut orders = Orders::default();
         let animated = self.unkept.animator.advance(now) | self.unkept.popup_exits.advance(now);
-        let same = self.unkept.built(tree) == Difference::Same;
+        let same = difference == Difference::Same;
         self.settle_focus();
         self.settle_jumps();
         // A changed tree can change a tooltip's state only while the pointer is on some hit: on none, every tooltip
@@ -1079,52 +1143,30 @@ impl Screen {
         }
         self.follow_drag();
         let stale = self.fresh == Fresh::Stale;
+        let settled = animated && !self.has_active_animations();
+        self.unkept.viewed = if looks || settled {
+            Viewed::Stale
+        } else {
+            Viewed::Current
+        };
         let unchanged = same && !stale && !animated;
         if unchanged {
             return Prepared { outcome: Outcome::Unchanged, orders };
         }
-        let outcome = if same && !stale && animated {
+        let repainted = if same && !stale {
             targeted::try_repaint(self, &mut orders, now)
-                .unwrap_or_else(|| self.lay_out(&mut orders, hotkeys, (now, false)))
         } else {
-            self.lay_out(&mut orders, hotkeys, (now, !same || stale))
+            None
         };
+        let outcome = repainted.unwrap_or_else(|| {
+            // The view reads where the last layout put things, so a layout has it built again.
+            self.unkept.viewed = Viewed::Stale;
+            self.lay_out(&mut orders, hotkeys, (now, !same || stale))
+        });
         let revealed = matches!(outcome, Outcome::Laid) && self.settle_reveals();
         let sections_stale = mem::take(&mut self.unkept.sections_stale);
         self.fresh = match outcome {
             Outcome::Laid if sections_stale || revealed => Fresh::Stale,
-            Outcome::Laid | Outcome::Refused | Outcome::Unchanged => Fresh::Current,
-            Outcome::Waiting => Fresh::Waiting,
-        };
-        self.redrag();
-
-        Prepared { outcome, orders }
-    }
-
-    /// Re-prepares the last built tree at deterministic timestamp `now` without rebuilding the tree.
-    fn prepare_last_at(&mut self, hotkeys: &[&'static str], now: Time) -> Prepared {
-        let mut orders = Orders::default();
-        if matches!(self.unkept.last, Last::Unbuilt) {
-            return Prepared { outcome: Outcome::Unchanged, orders };
-        }
-        let animated = self.unkept.animator.advance(now) | self.unkept.popup_exits.advance(now);
-        let hover_due = self.hover == Hover::Moved || self.unkept.hover_intent.has_expired(now);
-        if hover_due {
-            self.hover(&mut orders, now);
-        }
-        let stale = self.fresh == Fresh::Stale;
-        if !stale && !animated {
-            return Prepared { outcome: Outcome::Unchanged, orders };
-        }
-        let outcome = if !stale && animated {
-            targeted::try_repaint(self, &mut orders, now)
-                .unwrap_or_else(|| self.lay_out(&mut orders, hotkeys, (now, false)))
-        } else {
-            self.lay_out(&mut orders, hotkeys, (now, stale))
-        };
-        let sections_stale = mem::take(&mut self.unkept.sections_stale);
-        self.fresh = match outcome {
-            Outcome::Laid if sections_stale => Fresh::Stale,
             Outcome::Laid | Outcome::Refused | Outcome::Unchanged => Fresh::Current,
             Outcome::Waiting => Fresh::Waiting,
         };
