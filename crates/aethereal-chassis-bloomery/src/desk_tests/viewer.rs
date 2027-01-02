@@ -17,7 +17,7 @@ use aethereal_bloomery_desk::styles::{
     FILE_STAGE_HEADER_HEIGHT_PIXELS, STAGE_LENS_STRIP_HEIGHT_PIXELS, TITLEBAR_HEIGHT_PIXELS,
 };
 use aethereal_bloomery_desk::viewer::{
-    format_hex_dump_lines, format_viewer_kind, format_viewer_matcher, format_viewer_scope,
+    format_hex_dump, format_viewer_kind, format_viewer_matcher, format_viewer_scope,
 };
 use aethereal_bloomery_desk::{
     ComposerNode, DeskNode, FileStageNode, FilesPaneNode, LensStripNode, ProjectsSidebarNode, RightPanelNode,
@@ -190,12 +190,12 @@ fn viewer_format_and_hex_dump_invariants() {
     );
     assert_eq!(format_viewer_kind(&ViewerKind::Builtin(BuiltinViewer::Hex), &specs).as_str(), "Hex");
 
-    let empty = format_hex_dump_lines(&[]);
+    let empty = format_hex_dump(&[]);
     assert_eq!(empty.len(), 1);
     assert_eq!(empty[0].offset.as_str(), "00000000");
     assert_eq!(empty[0].hex.as_str(), "(empty)");
 
-    let rows = format_hex_dump_lines(&[Str::from_static("Hello, Wren!\x01"), Str::from_static("Line2")]);
+    let rows = format_hex_dump(b"Hello, Wren!\x01\nLine2");
     assert_eq!(rows.len(), 2, "19 bytes ('Hello, Wren!\\x01\\nLine2') spans two 16-byte rows");
     assert_eq!(rows[0].offset.as_str(), "00000000");
     assert!(rows[0].hex.as_str().starts_with("48 65 6c 6c 6f 2c 20 57  72 65 6e 21 01 0a 4c 69"));

@@ -10,6 +10,7 @@ use aethereal_data::{Plain, Str};
 use aethereal_math::Vec2;
 use aethereal_window::WindowId;
 use core::mem;
+use std::sync::Arc;
 
 /// Multi-frame animated step queue active on the current paused stage.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
@@ -732,6 +733,9 @@ pub struct OpenFileTab {
     pub lines: Vec<Str>,
     pub total_lines: usize,
     pub remaining_lines: Vec<Str>,
+    /// The file's first bytes, as many as the `Hex` view shows, whatever its lines made of them: none until it is read,
+    /// and none for a diff.
+    pub head: Arc<[u8]>,
     pub markdown_rendered: bool,
     pub rendered_as_json: bool,
     pub binary_kind: BinaryKindBadge,
@@ -847,6 +851,7 @@ impl ProjectOpenFiles {
             lines,
             total_lines,
             remaining_lines: Vec::new(),
+            head: Arc::default(),
             markdown_rendered,
             rendered_as_json: false,
             binary_kind: BinaryKindBadge::None,

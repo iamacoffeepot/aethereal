@@ -4,6 +4,7 @@
 use super::{DeskArtifactRead, DeskQuery, DeskToolCall};
 use crate::desk_state::{FileIndexRoot, OpenFile, OpenFileDiffMode};
 use crate::drawer::{PeekedKindKey, PeekedSchemaType};
+use crate::viewer::MAX_HEX_PREVIEW_BYTES;
 use crate::{Desk, DeskNode, FileEntry, FileStageNode, FilesPanelMode, StageLens};
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Ref};
@@ -19,6 +20,7 @@ use aethereal_bloomery_views::{
 use aethereal_data::{Budget, Str, envelope_to_pretty_json, from_bytes, text};
 use aethereal_tools::{CallTool, Called, Caller, ToolSpec as _, Tools};
 use core::str;
+use std::sync::Arc;
 
 const MAX_INDEXED_FILES: usize = 8192;
 const MAX_INDEXED_DIRS: u32 = 2048;
@@ -431,6 +433,7 @@ impl Desk {
                 if let Some(tab) = self.drawer_cache.project_open_files.active_tab_mut(project) {
                     tab.total_lines = total_lines;
                     tab.remaining_lines = remaining_lines;
+                    tab.head = Arc::from(&blob.0[..blob.0.len().min(MAX_HEX_PREVIEW_BYTES)]);
                     tab.rendered_as_json = rendered_as_json;
                     tab.binary_kind = binary_kind;
                 }
