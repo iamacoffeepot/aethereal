@@ -11,6 +11,7 @@ use aethereal_actor::{
 use aethereal_data::{Bound, Budget, KindName, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_files::{Files, FilesConfig, MemoryMount, MemoryMountConfig, RegisterMount};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
+use aethereal_render::harness::gpu;
 use aethereal_render::mapping::{Mapped, Mapping};
 use aethereal_render::pass::Interface;
 use aethereal_render::stats::FrameBudget;
@@ -850,11 +851,8 @@ impl Bootstrap<RealGpuSandboxDesk> for Renderer {
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, RealGpuSandboxDesk, Self>) -> Result<(), Unbuilt> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok();
-        let requested = adapter
-            .and_then(|adapter| pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok());
-        let (device, queue, skipped) = if let Some((device, queue)) = requested {
+        let opened = gpu::primary("an offscreen sandbox's pixels");
+        let (device, queue, skipped) = if let Some((device, queue, _)) = opened {
             (device, queue, false)
         } else {
             let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());

@@ -25,11 +25,10 @@ use aethereal_guest_env_scenario::{
     BloomeryTreeAndJournalScenario, ChildNote, IdleScenario, InteractiveCounterSessionScenario, QuickFailScenario,
     QuickPassScenario, ReadOnlyTreeScenario, SpinScenario, UiVerificationScenario,
 };
+use aethereal_render::harness::gpu;
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, InlineBlocking, Unbuilt};
 use std::collections::BTreeMap;
-use std::env;
-use std::ffi::OsStr;
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -320,31 +319,6 @@ fn bloomery_environments_root_lists_bloomery_providers_and_serves_concurrent_cal
     Ok(())
 }
 
-/// Opens a primary GPU adapter honoring `AETHEREAL_REQUIRE_GPU=1` (matching `aethereal-render::host::test_gpu`).
-fn open_bloomery_test_gpu(purpose: &str) -> Option<(wgpu::Device, wgpu::Queue)> {
-    let required =
-        env::var_os("AETHEREAL_REQUIRE_GPU").as_deref().is_some_and(|raw| !raw.is_empty() && raw != OsStr::new("0"));
-    let mut described = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-    described.backends &= wgpu::Backends::PRIMARY;
-    let instance = wgpu::Instance::new(described);
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
-        Ok(adapter) => adapter,
-        Err(why) => {
-            assert!(!required, "AETHEREAL_REQUIRE_GPU is set, but no GPU adapter opened ({purpose}): {why}");
-            return None;
-        }
-    };
-    let limits = aethereal_render::Gpu::limits(&adapter.limits());
-    let descriptor = wgpu::DeviceDescriptor { required_limits: limits, ..wgpu::DeviceDescriptor::default() };
-    match pollster::block_on(adapter.request_device(&descriptor)) {
-        Ok(pair) => Some(pair),
-        Err(why) => {
-            assert!(!required, "AETHEREAL_REQUIRE_GPU is set, but device request failed ({purpose}): {why}");
-            None
-        }
-    }
-}
-
 /// Decodes PNG bytes into `(width, height, rgb_bytes)`.
 fn decode_png_rgb(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     let decoder = png::Decoder::new(Cursor::new(bytes));
@@ -414,7 +388,7 @@ fn bloomery_gpu_ui_verification_pins_drives_inspects_and_captures_deterministic_
     // Catches broken shared-GPU `Screens` wiring inside a child Engine, missing `Screens` draw-root registration,
     // broken `InspectBoardScreen` / `DriveBoardScreen` from a compiled WASM scenario, blank offscreen PNGs, or
     // non-deterministic `rgba_digest` across repeated isolated child Engine runs.
-    let Some((device, queue)) = open_bloomery_test_gpu("bloomery environments UI verification test") else {
+    let Some((device, queue, _)) = gpu::primary("bloomery environments UI verification test") else {
         return;
     };
     let (parent, _) = seed_parent_vault();
@@ -490,7 +464,7 @@ impl Bootstrap<BloomeryToolsDesk> for Environments {
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, BloomeryToolsDesk, Self>) -> Result<(), Unbuilt> {
-        let Some((device, queue)) = open_bloomery_test_gpu("bloomery interactive screens session via tools") else {
+        let Some((device, queue, _)) = gpu::primary("bloomery interactive screens session via tools") else {
             return Err(Unbuilt::Failed(Box::new(std::io::Error::other("no GPU adapter"))));
         };
         let parent = Arc::clone(&cx.host().parent) as Arc<dyn Vault>;
@@ -524,7 +498,7 @@ fn interactive_bloomery_screens_session_drives_click_captures_delta_resets_and_r
     // Catches broken Bloomery `EnvironmentTools` wiring, broken interactive `Screens` + `TreeOverlay` +
     // `JournalOverlay` child session booting, missed pointer click on `CounterTestScreen`, leaked state across
     // `reset_environment`, missing overlay diff on `close_environment`, or writes leaking to the parent `Vault`.
-    if open_bloomery_test_gpu("bloomery interactive screens session via tools preflight").is_none() {
+    if gpu::primary("bloomery interactive screens session via tools preflight").is_none() {
         return Ok(());
     }
 
@@ -722,8 +696,7 @@ fn interactive_bloomery_screens_session_drives_click_captures_delta_resets_and_r
 fn zero_copy_shared_gpu_texture_adopted_by_parent_renderer_matches_child_pixels() {
     // Catches broken zero-copy adoption from child `Environments` into parent `Renderer` via `Given<SharedTexture>`,
     // broken `ViewportTexture`-style sampling of an adopted `TextureId`, or leaked texture after `CloseSession`.
-    let Some((device, queue)) = open_bloomery_test_gpu("zero-copy shared GPU texture adoption into parent Renderer")
-    else {
+    let Some((device, queue, _)) = gpu::primary("zero-copy shared GPU texture adoption into parent Renderer") else {
         return;
     };
     let (parent, _) = seed_parent_vault();

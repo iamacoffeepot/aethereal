@@ -2,12 +2,13 @@
 //! draws nothing; marks gathered into layers by their document; and, where the machine has a GPU adapter, a field's edge
 //! drawn a pixel wide where it falls, to a fraction of a pixel, turned about its pivot, and cut at its `viewBox`.
 
-use super::{adapter_device, buffer, buffer_layout, rect, rendered, texture};
+use super::{buffer, buffer_layout, rect, rendered, texture};
 use crate::draw::{Binding, Content, FRAME_BYTES, MARK_BYTES, MSDF_PROGRAM, PLACE, SHADE, frame_bytes, layered, mark};
 use crate::draw::{corner_layout, mark_layout};
 use crate::svg::{SvgId, SvgSource};
 use crate::widget::{MarkDraw, Piece};
 use aethereal_math::{Rect2, Vec2};
+use aethereal_render::harness::gpu;
 use aethereal_render::text::Colour;
 use core::f32::consts::PI;
 use std::borrow::Cow;
@@ -203,7 +204,7 @@ fn drawn_alpha(device: &wgpu::Device, queue: &wgpu::Queue, marks: &[MarkDraw]) -
 // other way; and a field drawn past its `viewBox`. A machine with no adapter, as CI's, skips it and says so.
 #[test]
 fn on_a_gpu_a_mark_s_edge_is_a_pixel_wide_where_it_falls_and_it_turns_about_its_pivot() {
-    let Some((device, queue, adapter)) = adapter_device("to draw the mark program on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to draw the mark program on") else {
         return;
     };
     let document = svg("<svg>half</svg>");

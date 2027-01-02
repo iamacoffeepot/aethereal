@@ -1,11 +1,11 @@
 //! Real-GPU and atomic-rollback verification for [`CreateBundle`], [`BundleBuilder`], [`BundleHandles::release_all`],
 //! [`FullscreenQuad`], [`GpuWriter`], `pass!`, and `prelude` (ADR-0021, ADR-0025).
 
+use crate::harness::gpu;
 use crate::host::Gpu;
 use crate::host::mapping::Mapping;
 use crate::host::renderer::RendererConfig;
 use crate::host::surface::Front;
-use crate::host::test_gpu;
 use crate::prelude::*;
 use crate::state::Mapped;
 use aethereal_actor::{Answered, Beginning, Fault, Render, Requests, Turn, actor, path};
@@ -110,13 +110,12 @@ impl Bootstrap<BundleGpuDesk> for Renderer {
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, BundleGpuDesk, Self>) -> Result<(), Unbuilt> {
-        let (device, queue, skipped) =
-            if let Some((device, queue, _)) = test_gpu::primary("atomic CreateBundle pipelines") {
-                (device, queue, false)
-            } else {
-                let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-                (device, queue, true)
-            };
+        let (device, queue, skipped) = if let Some((device, queue, _)) = gpu::primary("atomic CreateBundle pipelines") {
+            (device, queue, false)
+        } else {
+            let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+            (device, queue, true)
+        };
         cx.host().skipped = skipped;
         let gpu = cx.hand(Gpu::new(device.clone(), queue));
         let (front, fronting) = Front::new(FrameBudget::UNTOLD);

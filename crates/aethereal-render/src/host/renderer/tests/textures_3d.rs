@@ -10,11 +10,11 @@ use crate::draw_list::{DrawList, Entry};
 use crate::effect::{CreateEffect, Effected};
 use crate::frame::builder::FrameBuilder;
 use crate::frame::{CreateFrame, Does, Ends, Frame, FrameId, Framed, PassSpec, Size, Target};
+use crate::harness::gpu;
 use crate::host::mapping::Mapping;
 use crate::host::renderer::resources::uploaded_3d;
 use crate::host::renderer::{Renderer, RendererConfig};
 use crate::host::surface::Front;
-use crate::host::test_gpu;
 use crate::pass::{Compute, Pass};
 use crate::placement::{Bind, Filter, Resource, Sampling, Wrap};
 use crate::program::{Binding, BindingKind, Blend, StorageTexture3dFormat};
@@ -134,13 +134,13 @@ impl Bootstrap<VolumeGpuDesk> for Renderer {
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, VolumeGpuDesk, Self>) -> Result<(), Unbuilt> {
-        let (device, queue, skipped) =
-            if let Some((device, queue, _)) = test_gpu::primary("3D sampled and storage textures") {
-                (device, queue, false)
-            } else {
-                let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-                (device, queue, true)
-            };
+        let (device, queue, skipped) = if let Some((device, queue, _)) = gpu::primary("3D sampled and storage textures")
+        {
+            (device, queue, false)
+        } else {
+            let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+            (device, queue, true)
+        };
         cx.host().skipped = skipped;
         let gpu = cx.hand(Gpu::new(device.clone(), queue));
         let (front, fronting) = Front::new(FrameBudget::UNTOLD);

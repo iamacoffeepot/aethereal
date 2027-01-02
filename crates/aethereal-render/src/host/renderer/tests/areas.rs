@@ -5,10 +5,11 @@
 // The GPU tests say which adapter drew, or that there was none and the run was skipped.
 #![allow(clippy::print_stderr)]
 
-use super::lists::{CHILD, FRAME_SIDE, adapter_device, called, drawn, frame_pixels, placed, tinted};
+use super::lists::{CHILD, FRAME_SIDE, called, drawn, frame_pixels, placed, tinted};
 use super::picked::{hit, probed, reach, reaches, read_back_at, window_frame, written};
 use super::*;
 use crate::draw_list::Clip;
+use crate::harness::gpu;
 use aethereal_window::Reach;
 
 /// The rect from `min` to `max`, in the window's pixels.
@@ -41,7 +42,7 @@ fn red(gpu: &Gpu, kept: &mut Kept) -> Vec<Vec<bool>> {
 
 /// A GPU to draw on, beside its adapter's name, or none when a local machine has no adapter.
 fn gpu() -> Option<(Gpu, String)> {
-    adapter_device("to place children on").map(|(device, queue, adapter)| (Gpu::new(device, queue), adapter))
+    gpu::primary("to place children on").map(|(device, queue, adapter)| (Gpu::new(device, queue), adapter))
 }
 
 // A child's drawing lands at the origin its caller gives, in the window's pixels, down as well as across. Catches a

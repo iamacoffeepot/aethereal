@@ -107,6 +107,7 @@ wasmtime = { version = "=48.0.12", default-features = false, features = ["cranel
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
 # `Boot`'s tests run the journal over a vault in memory, which a second launch is handed what the first kept (ADR-0063).
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
+aethereal-render = { path = "../aethereal-render", features = ["harness"] }
 aethereal-secrets = { path = "../aethereal-secrets", features = ["memory"] }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 aethereal-tls = { path = "../aethereal-tls", features = ["scripted"] }

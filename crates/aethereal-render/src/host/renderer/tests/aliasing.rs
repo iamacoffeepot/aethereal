@@ -1,18 +1,18 @@
 //! Real-GPU tests for transient render-target aliasing, `StoreOp::Discard` (with `TRANSIENT_ATTACHMENT` on 4x MSAA),
 //! `targets_bytes` reduction, and ADR-0048 `ReadFrameTarget` preservation on aliased and discarded targets.
 
-use super::lists::{FRAME_SIDE, adapter_device, frame_pixels, main_list};
+use super::lists::{FRAME_SIDE, frame_pixels, main_list};
 use super::*;
 use crate::draw_list::{DrawList, Entry, Pointer};
 use crate::effect::{CreateEffect, EffectId, Effected, MadeEffect, Read, Reads};
 use crate::frame::builder::{Effect, Float, FrameBuilder, Onto, depth, samples, scale};
 use crate::frame::{Ends, Frame, FrameId, Framed, Size, TargetKind};
+use crate::harness::gpu;
 use crate::host::Gpu;
 use crate::host::check::mesh;
 use crate::host::mapping::Mapping;
 use crate::host::renderer::{Renderer, RendererConfig};
 use crate::host::surface::Front;
-use crate::host::test_gpu;
 use crate::mapping::Mapped;
 use crate::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat, VertexLayout};
 use crate::pass::Pass;
@@ -179,7 +179,7 @@ fn fullscreen_quad(gpu: &Gpu, kept: &mut Kept) -> MeshId {
 fn on_a_gpu_aliased_ping_pong_and_transient_msaa_frame_produces_exact_pixels_with_fewer_target_bytes() {
     // Catches physical slot aliasing corrupting live pass data, `StoreOp::Discard` or `TRANSIENT_ATTACHMENT` breaking
     // 4x MSAA resolve or failing validation on a real GPU, or `targets_bytes` double-counting aliased slots.
-    let Some((device, queue, _)) = adapter_device("aliased ping-pong and transient MSAA") else {
+    let Some((device, queue, _)) = gpu::primary("aliased ping-pong and transient MSAA") else {
         return;
     };
     let gpu = Gpu::new(device.clone(), queue);
@@ -293,13 +293,12 @@ impl Bootstrap<ReadbackDesk> for Renderer {
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, ReadbackDesk, Self>) -> Result<(), Unbuilt> {
-        let (device, queue, skipped) =
-            if let Some((device, queue, _)) = test_gpu::primary("aliased ReadFrameTarget test") {
-                (device, queue, false)
-            } else {
-                let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-                (device, queue, true)
-            };
+        let (device, queue, skipped) = if let Some((device, queue, _)) = gpu::primary("aliased ReadFrameTarget test") {
+            (device, queue, false)
+        } else {
+            let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+            (device, queue, true)
+        };
         cx.host().skipped = skipped;
         let gpu = cx.hand(Gpu::new(device.clone(), queue));
         let (front, fronting) = Front::new(FrameBudget::UNTOLD);
@@ -767,7 +766,7 @@ fn on_a_gpu_read_frame_target_overrides_discarded_depth_store_to_return_exact_de
 fn on_a_gpu_bloom_frame_reduces_targets_bytes_at_1080p_and_4k() {
     // Catches regressions in physical target aliasing or `targets_bytes` accounting on a 14-target / 13-pass MSAA +
     // bloom frame matching the production stage pipeline.
-    let Some((device, queue, _adapter)) = adapter_device("bloom frame target bytes measurement") else {
+    let Some((device, queue, _adapter)) = gpu::primary("bloom frame target bytes measurement") else {
         return;
     };
     let mut kept = kept(&device);

@@ -49,7 +49,7 @@ wgpu = { version = "30.0.1", default-features = false, features = ["fragile-send
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
 aethereal-environments = { path = ".", features = ["test-guest"] }
 aethereal-guest-environments-sample = { path = "guests/sample" }
-aethereal-render = { path = "../aethereal-render", default-features = false, features = ["host"] }
+aethereal-render = { path = "../aethereal-render", default-features = false, features = ["harness"] }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 png = { version = "=0.18.1" }
 wgpu = { version = "30.0.1", default-features = false, features = ["noop", "dx12", "metal", "vulkan"] }

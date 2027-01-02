@@ -1,11 +1,12 @@
 //! Real-GPU tests for multiple render targets (MRT), per-target blend/write masks (including WBOIT revealage),
 //! depth pre-pass (`ColourWriteMask::None`) with `Depth::EQUAL`, and picking on MRT passes (ADR-0021, ADR-0025).
 
-use super::lists::{FRAME_SIDE, adapter_device, drawn, frame_pixels, main_list};
+use super::lists::{FRAME_SIDE, drawn, frame_pixels, main_list};
 use super::picked::{probed, reaches, window_frame};
 use super::*;
 use crate::effect::{EffectId, MadeEffect, Reads};
 use crate::frame::builder::{Effect, Float, FrameBuilder, Rgba8, Zero, depth, samples, scale};
+use crate::harness::gpu;
 use crate::host::check::mesh;
 use crate::program::{TargetState, TargetStates};
 use crate::shape::{Colours, DepthFormat};
@@ -281,7 +282,7 @@ fn assert_pixel_near(actual: [u8; 4], expected: [u8; 4], label: &str) {
 fn on_a_gpu_three_target_mrt_gbuffer_writes_distinct_formats_reads_all_three_and_picks() {
     // Catches broken MRT colour attachment wiring, wrong format ordering between Shape and RenderPassDescriptor,
     // broken Rgba8 TargetKind allocation/sampling, or picking shader injection failing on struct MRT fragment outputs.
-    let Some((device, queue, _)) = adapter_device("3-target MRT G-buffer test") else {
+    let Some((device, queue, _)) = gpu::primary("3-target MRT G-buffer test") else {
         return;
     };
     let gpu = Gpu::new(device.clone(), queue);
@@ -330,7 +331,7 @@ fn on_a_gpu_three_target_mrt_gbuffer_writes_distinct_formats_reads_all_three_and
 fn on_a_gpu_depth_prepass_masks_colour_writes_and_depth_equal_shades_only_matching_depth() {
     // Catches ColourWriteMask::None leaking colour writes, Depth::EQUAL mapping to the wrong wgpu CompareFunction,
     // or a depth-only fragment shader (`fn shade() {}`) failing pipeline creation on a real GPU.
-    let Some((device, queue, _)) = adapter_device("depth pre-pass and Depth::EQUAL test") else {
+    let Some((device, queue, _)) = gpu::primary("depth pre-pass and Depth::EQUAL test") else {
         return;
     };
     let gpu = Gpu::new(device.clone(), queue);
@@ -416,7 +417,7 @@ fn on_a_gpu_depth_prepass_masks_colour_writes_and_depth_equal_shades_only_matchi
 fn on_a_gpu_per_target_wboit_blend_computes_exact_additive_and_revealage_math() {
     // Catches per-target blend states being collapsed to a single blend state, Load::ClearZero failing to clear alpha
     // to 0, or Blend::Reveal using wrong colour/alpha blend factors.
-    let Some((device, queue, _)) = adapter_device("per-target WBOIT blend test") else {
+    let Some((device, queue, _)) = gpu::primary("per-target WBOIT blend test") else {
         return;
     };
     let gpu = Gpu::new(device.clone(), queue);

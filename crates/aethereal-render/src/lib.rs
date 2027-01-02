@@ -11,6 +11,8 @@ pub mod draw_list;
 pub mod effect;
 pub mod font;
 pub mod frame;
+#[cfg(all(any(test, feature = "harness"), not(target_arch = "wasm32")))]
+pub mod harness;
 #[cfg(feature = "host")]
 mod host;
 pub mod inspect;
