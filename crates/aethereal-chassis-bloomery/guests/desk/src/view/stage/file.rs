@@ -12,6 +12,7 @@ use crate::styles::{
     file_viewer_check_slot, hairline_text_btn, hairline_text_btn_label, horizontal_rim, md_bubble_body,
     review_diff_pin_btn, review_diff_pin_text, segment_btn, segment_btn_text, tone_pill, tone_pill_text, tool_chevron,
 };
+use aethereal_bloomery_desk_ui::DiffLineKind;
 use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_data::Str;
 use aethereal_lattice::controls::{AlertTone, InlineAlert};
@@ -173,7 +174,7 @@ aethereal_ui::subview! { FileStage for Desk, ui,
             style: file_stage_lines_scroll(self.theme),
             selects: Selects::Texts,
             items: self.file_hex_line_items() as hline key hline.number,
-            Row { style: file_code_line(self.theme, false, false),
+            Row { style: file_code_line(self.theme, DiffLineKind::Context, false, false),
                 Text { style: file_hex_offset(self.theme), text: hline.offset }
                 Text { style: file_hex_bytes(self.theme), text: hline.hex }
                 Text { style: file_hex_ascii(self.theme), text: hline.ascii }
@@ -185,8 +186,9 @@ aethereal_ui::subview! { FileStage for Desk, ui,
             style: file_stage_lines_scroll(self.theme),
             selects: Selects::Texts,
             items: self.file_line_items() as fline key fline.number,
-            Row { style: file_code_line(self.theme, fline.matched, fline.active_match),
+            Row { style: file_code_line(self.theme, fline.diff, fline.matched, fline.active_match),
                 Button {
+                    show: fline.source_line.is_some(),
                     style: review_diff_pin_btn {
                         hover_background: self.sidebar_hover_bg(),
                         press_background: self.sidebar_press_bg(),
@@ -194,6 +196,7 @@ aethereal_ui::subview! { FileStage for Desk, ui,
                     click => self.pin_file_line(fline.number),
                     Text { style: review_diff_pin_text(self.theme), "+" }
                 }
+                Column { show: fline.source_line.is_none(), style: review_diff_pin_btn }
                 Text { style: file_code_gutter(self.theme, fline.matched, fline.active_match), text: fline.gutter }
                 Rich { .., style: file_code_text(self.theme), runs: fline.runs, flow: RichFlow::Wraps }
             }

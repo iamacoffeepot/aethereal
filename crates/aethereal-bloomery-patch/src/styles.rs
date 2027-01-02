@@ -5,7 +5,7 @@
 //! Bloomery Desk's restrained hairline aesthetic without duplicating color palettes.
 
 use aethereal_bloomery_desk_ui::DiffLineKind;
-use aethereal_bloomery_desk_ui::styles::{SabiTone, WorkbenchTheme, chrome};
+use aethereal_bloomery_desk_ui::styles::{SabiTone, WorkbenchTheme, chrome, diff_background, diff_ink};
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
@@ -354,12 +354,7 @@ aethereal_ui::style! {
         min_width: Length::Pixels(0.0),
         padding: pad(12.0, 12.0, 3.0, 3.0),
         gap: gap(10.0, 0.0),
-        background: match kind {
-            DiffLineKind::Added => chrome(theme).diff_add_bg,
-            DiffLineKind::Removed => chrome(theme).diff_del_bg,
-            DiffLineKind::Hunk => chrome(theme).diff_hunk_bg,
-            DiffLineKind::Context => Colour::CLEAR,
-        },
+        background: diff_background(theme, kind),
         align_items: Alignment::Start,
         shrink: 0.0,
     }
@@ -378,12 +373,7 @@ aethereal_ui::style! {
     pub diff_chunk_text(theme: WorkbenchTheme, kind: DiffLineKind) {
         font: Font::Mono,
         font_size: 11.5,
-        colour: match kind {
-            DiffLineKind::Added => chrome(theme).diff_add_ink,
-            DiffLineKind::Removed => chrome(theme).diff_del_ink,
-            DiffLineKind::Hunk => chrome(theme).diff_hunk_ink,
-            DiffLineKind::Context => chrome(theme).ink_primary,
-        },
+        colour: diff_ink(theme, kind),
         grow: 1.0,
         shrink: 1.0,
         min_width: Length::Pixels(0.0),

@@ -6,6 +6,28 @@ use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
 
+/// The ground a line of a diff, or a run of them, stands on: a quiet tint for a change, and none for what is the same.
+#[must_use]
+pub fn diff_background(theme: WorkbenchTheme, kind: DiffLineKind) -> Colour {
+    match kind {
+        DiffLineKind::Added => chrome(theme).diff_add_bg,
+        DiffLineKind::Removed => chrome(theme).diff_del_bg,
+        DiffLineKind::Hunk => chrome(theme).diff_hunk_bg,
+        DiffLineKind::Context => Colour::CLEAR,
+    }
+}
+
+/// The ink a line of a diff is written in.
+#[must_use]
+pub fn diff_ink(theme: WorkbenchTheme, kind: DiffLineKind) -> Colour {
+    match kind {
+        DiffLineKind::Added => chrome(theme).diff_add_ink,
+        DiffLineKind::Removed => chrome(theme).diff_del_ink,
+        DiffLineKind::Hunk => chrome(theme).diff_hunk_ink,
+        DiffLineKind::Context => chrome(theme).ink_primary,
+    }
+}
+
 aethereal_ui::style! {
     /// Transparent Stage Well region for blank stages so the live themed GPU Sumi/Washi Void shines directly through.
     pub blank_stage_canvas(left_pixels: f32, top_pixels: f32, width_pixels: f32, height_pixels: f32) {
@@ -197,44 +219,6 @@ aethereal_ui::style! {
         gap: gap(0.0, 1.0),
         align_items: Alignment::Stretch,
         colour: chrome(theme).scroll_thumb,
-    }
-    /// One unified diff line row with restrained muted semantic tinting.
-    pub review_diff_line(theme: WorkbenchTheme, kind: DiffLineKind) {
-        width: Length::Share(1.0),
-        padding: pad(12.0, 12.0, 2.0, 2.0),
-        gap: gap(10.0, 0.0),
-        background: match kind {
-            DiffLineKind::Added => chrome(theme).diff_add_bg,
-            DiffLineKind::Removed => chrome(theme).diff_del_bg,
-            DiffLineKind::Hunk => chrome(theme).diff_hunk_bg,
-            DiffLineKind::Context => Colour::CLEAR,
-        },
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    /// Line number gutter inside `review_diff_line`.
-    pub review_diff_gutter(theme: WorkbenchTheme) {
-        width: Length::Pixels(54.0),
-        font: Font::Mono,
-        font_size: 12.0,
-        colour: chrome(theme).ink_muted,
-        text_flow: Flow::Unbroken,
-        shrink: 0.0,
-    }
-    /// Monospace diff line source text.
-    pub review_diff_text(theme: WorkbenchTheme, kind: DiffLineKind) {
-        font: Font::Mono,
-        font_size: 11.5,
-        colour: match kind {
-            DiffLineKind::Added => chrome(theme).diff_add_ink,
-            DiffLineKind::Removed => chrome(theme).diff_del_ink,
-            DiffLineKind::Hunk => chrome(theme).diff_hunk_ink,
-            DiffLineKind::Context => chrome(theme).ink_primary,
-        },
-        grow: 1.0,
-        shrink: 1.0,
-        min_width: Length::Pixels(0.0),
-        text_flow: Flow::Wraps,
     }
     /// Verification strip (`Cost · Attention`) directly below the Full-Stage Review header.
     pub review_sabi_bar(theme: WorkbenchTheme) {

@@ -251,11 +251,12 @@ impl Desk {
         HeadRef::Branch(Str::copy_str(trimmed.strip_prefix("branch/").unwrap_or(trimmed)))
     }
 
-    /// Returns the host-resolved viewer state matching the currently focused open file tab, if any.
+    /// Returns the host-resolved viewer state matching the currently focused open file tab, if any: a diff tab has none,
+    /// as a viewer shows the file and not the change to it.
     #[must_use]
     pub fn active_resolved_file_viewer(&self) -> Option<&ResolvedFileViewer> {
         let active_target = self.stage_hub.viewer.active_target.as_ref()?;
-        let active_tab = self.active_open_file_tab()?;
+        let active_tab = self.active_open_file_tab().filter(|tab| !tab.diff_mode.is_diff())?;
         if active_target.stage == self.active_stage_id() && active_target.path.as_str() == active_tab.path.as_str() {
             Some(active_target)
         } else {

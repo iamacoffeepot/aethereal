@@ -1,6 +1,7 @@
 //! View-model item types, attachment chip previews, and pure formatting helpers for [`Desk`](crate::Desk).
 
 use crate::pins::HeldPin;
+use aethereal_bloomery_desk_ui::DiffLineKind;
 use aethereal_bloomery_desk_ui::code::CodeLineItem;
 use aethereal_bloomery_desk_ui::tool_group::{ActivityPill, PillTone, ToolGroup, ToolStatus};
 use aethereal_bloomery_journal::{Blob, Ref};
@@ -219,7 +220,11 @@ pub struct FileLinkRow {
 /// View projection for one numbered line of an open file in the Main-Stage File Viewer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileLineItem {
+    /// Its place among the lines the tab shows, from one.
     pub number: u64,
+    /// The line of the file it is, which a pin on it names: none for a row of a diff that is no line of the file.
+    pub source_line: Option<u32>,
+    pub diff: DiffLineKind,
     pub gutter: Str,
     pub text: Str,
     pub runs: Vec<Run>,

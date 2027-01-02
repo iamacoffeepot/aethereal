@@ -8,8 +8,8 @@
 //! 5. Strict 4-theme (`Sumi`, `Obsidian`, `Kuro`, `Washi`) `Screen::inspect` layout/contrast verification.
 
 use super::driving::{
-    THEMES, assert_clean_audit, click_button_containing, click_desk_node, inspect, press_escape, send_sandbox,
-    type_into_node, wear,
+    THEMES, assert_clean_audit, click_button_containing, click_desk_node, click_path, inspect, press_escape,
+    send_sandbox, type_into_node, wear,
 };
 use super::{report_demo_stages, run};
 use crate::Desk;
@@ -19,8 +19,8 @@ use aethereal_acp::Acp;
 use aethereal_actor::{ActorRef, Answered, Prepare, Render, Services, Tick};
 use aethereal_bloomery_acp::AcpSessions;
 use aethereal_bloomery_desk::{
-    DeskNode, DrawerTab, FileStageNode, FilesPaneNode, FilesPanelMode, LensStripNode, ProjectsSidebarNode,
-    RightPanelNode, SettingsModalNode, StageLens,
+    DeskNode, DiffLineKind, DrawerTab, FileStageNode, FilesPaneNode, FilesPanelMode, LensStripNode,
+    ProjectsSidebarNode, RightPanelNode, SettingsModalNode, StageLens,
 };
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
@@ -29,8 +29,8 @@ use aethereal_bloomery_journal::{
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{QueryView, Reactors, View as _, ViewQueried};
 use aethereal_bloomery_stage::{
-    BinaryKindBadge, BuiltinViewer, PaneId, ProjectId, ResolvedFileViewer, StageBus, StageId, StageViewerSnapshot,
-    StageViewerSync, ViewerCandidate, ViewerKind, ViewerMatcher,
+    BinaryKindBadge, BuiltinViewer, PaneId, ProjectId, ResolvedFileViewer, StageBus, StageBusCommand, StageId,
+    StageViewerSnapshot, StageViewerSync, ViewerCandidate, ViewerKind, ViewerMatcher,
 };
 use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput};
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
@@ -44,7 +44,7 @@ use aethereal_render::Renderer;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Host, Inline, InlineBlocking};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Toolbox, Tools};
-use aethereal_ui::{LayoutFindingKind, SandboxAction};
+use aethereal_ui::{ItemKey, LayoutFindingKind, SandboxAction, Segment};
 use aethereal_window::{ControlsPlacement, Windows};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -479,6 +479,65 @@ fn multi_file_tabs_tree_search_changed_and_line_pinning_end_to_end() -> Result<(
 
     audit_all_four_themes(&mut harness, desk, "multi-file tabs + Tree/Search/Changed + FileStage")?;
     Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn a_diff_tab_numbers_its_rows_by_the_file_tints_them_and_pins_the_line_it_shows() -> Result<(), Unheard> {
+    // Catches a changed row numbered and pinned by its place in the diff, so the agent is pointed at another line of the
+    // file; a change shown in the ink of what stayed; and the file's own viewer standing in its diff's tab.
+    const DECK: &str = "src/deck.rs";
+
+    let mut harness = program_with_source_tools(true)?;
+    mount_branch_view(&mut harness)?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let before: String = (1..=40).map(|line| format!("// line {line}\n")).collect();
+    let after = before.replace("// line 30\n", "// line thirty\n// and a half\n");
+    let _ = commit_branch_files(&mut harness, "engine/main", &[(DECK, &before)])?;
+    let _ = commit_branch_files(&mut harness, "project/1", &[(DECK, &after)])?;
+    wait_for_branch_heads(&mut harness, &["engine/main", "project/1"])?;
+
+    let sidebar_prefix = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList).path().format_str();
+    let bus = harness.root::<StageBus>();
+    harness.tell(bus, &StageBusCommand::SelectStage(StageId::Void))?;
+    run(&mut harness, 3);
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
+    harness.settle_blocking();
+    run(&mut harness, 6);
+    click_button_containing(&mut harness, desk, sidebar_prefix.as_str(), "Pong")?;
+    run(&mut harness, 6);
+    let mode_prefix = DeskNode::files(FilesPaneNode::FilesModeSegment).path().format_str();
+    click_button_containing(&mut harness, desk, mode_prefix.as_str(), "Changed")?;
+    run(&mut harness, 6);
+    let diff_prefix = DeskNode::files(FilesPaneNode::FilesDiffList).path().format_str();
+    click_button_containing(&mut harness, desk, diff_prefix.as_str(), "deck.rs")?;
+    run(&mut harness, 3);
+
+    let row = |state: &Desk, text: &str| {
+        let rows = state.file_line_items();
+        rows.into_iter().find(|row| row.text.as_str() == text).unwrap_or_else(|| panic!("the diff has a row `{text}`"))
+    };
+    let (added, removed) = (row(harness.state(desk)?, "+// and a half"), row(harness.state(desk)?, "-// line 30"));
+    let pin = DeskNode::FileStage(FileStageNode::FileStageScroll)
+        .path()
+        .child(Segment::Item(ItemKey::new(added.number)))
+        .child(Segment::Place(0));
+    click_path(&mut harness, desk, &pin)?;
+    run(&mut harness, 3);
+    let pinned = harness.state(desk)?;
+    assert_eq!(pinned.pins[0].source.as_ref().map(|source| source.line), Some(31));
+    assert!(pinned.state.draft().contains(":file/src/deck.rs:L31:"), "{:?}", pinned.state.draft());
+
+    assert_eq!((added.diff, added.gutter.as_str()), (DiffLineKind::Added, " 31"));
+    assert_eq!((removed.diff, removed.gutter.as_str()), (DiffLineKind::Removed, " 30"));
+    assert_ne!(added.runs[0].colour, removed.runs[0].colour);
+
+    harness.tell(bus, &StageViewerSync { snapshot: resolved_character(DECK) })?;
+    run(&mut harness, 3);
+    assert!(!harness.state(desk)?.is_actor_file_viewer_active(), "a viewer shows the file, not the change to it");
+
+    audit_all_four_themes(&mut harness, desk, "diff tab")
 }
 
 #[cfg(feature = "bundled")]
