@@ -34,14 +34,15 @@ use aethereal_bloomery_agent::agent::{
 };
 use aethereal_bloomery_agent::manifest::section as agent_section;
 use aethereal_bloomery_agent::{
-    ACTIVE_AGENTS, AGENT_SECTION_NAME, AgentBus, AgentBusConfig, AgentControl, AgentLifetime, AgentMail, AgentSet,
-    AgentStatus, AutoTriagePolicy, CodeSource, DefaultAgent, InboxEntryId, InboxEntryKind, SpawnAgentSpec, TimerToken,
-    ToolsEndpoint, agent, colony_agent_path, colony_human_path, logical_actor_path,
+    ACTIVE_AGENTS, AGENT_SECTION_NAME, AgentBus, AgentBusConfig, AgentBusEvent, AgentControl, AgentLifetime, AgentMail,
+    AgentSet, AgentStatus, AutoTriagePolicy, CodeSource, DefaultAgent, InboxEntryId, InboxEntryKind, SpawnAgentSpec,
+    TimerToken, ToolsEndpoint, agent, colony_agent_path, colony_human_path, logical_actor_path,
 };
 use aethereal_bloomery_journal::{
     AgentId, Append, Appended, Batch, Blob, Cause, HeadMoved, HeadRef, Journal, JournalSettings, Seq,
 };
 use aethereal_bloomery_llm::{AcpDriver, AgentProfileName, ModelId, SessionDriver, SessionId, SessionOpened};
+use aethereal_bloomery_stage::StageColonyAction;
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
@@ -1668,7 +1669,13 @@ fn build_wasm_colony_harness_with_settings(
 /// Helper building a full guest-enabled Headless harness with `StageBus`, `AgentBus`, and `AgentBridge`.
 fn build_wasm_colony_harness(label: &str) -> Result<(Harness<Headless>, Scratch), Unheard> {
     let dir = Scratch::new(label);
-    let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
+    let harness = build_wasm_colony_harness_over(dir.named("journal"))?;
+    Ok((harness, dir))
+}
+
+/// The same harness over the journal at `journal_root`, so a second one over the same root is a restart.
+fn build_wasm_colony_harness_over(journal_root: String) -> Result<Harness<Headless>, Unheard> {
+    let journal = JournalSettings { root: journal_root, ..JournalSettings::default() };
     let acp_sessions = AcpSessionsSettings { prewarm: true, ..AcpSessionsSettings::default() };
     let mut harness = Harness::of(
         Headless::program()
@@ -1691,7 +1698,7 @@ fn build_wasm_colony_harness(label: &str) -> Result<(Harness<Headless>, Scratch)
     harness.add_root::<AgentBridge>(&(), AgentBridgeConfig::default())?;
     harness.add_root::<DirectWorkerCaller>(&(), DirectCallerCfg)?;
     harness.settle();
-    Ok((harness, dir))
+    Ok(harness)
 }
 
 #[test]
@@ -4980,6 +4987,317 @@ fn an_agent_paused_before_its_actor_is_bound_is_told_when_it_is_bound() -> Resul
     harness.tell(bridge, &BindAgentActorPath { agent_id, actor })?;
     harness.settle();
     assert_eq!(harness.state(probe)?.controls, vec![AgentControl::Pause]);
+
+    Ok(())
+}
+
+/// Whether an agent is paused, as the colony shows it and as its live actor holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PauseSeen {
+    colony: bool,
+    actor: bool,
+}
+
+const PAUSED_ON_BOTH_SIDES: PauseSeen = PauseSeen { colony: true, actor: true };
+const RUNNING_ON_BOTH_SIDES: PauseSeen = PauseSeen { colony: false, actor: false };
+
+/// Waits until `agent_id`'s live actor holds the saved `note`, then reads its pause from both sides.
+fn pause_seen_once_noted(harness: &mut Harness<Headless>, agent_id: AgentId, note: &Str) -> Result<PauseSeen, Unheard> {
+    use aethereal_bloomery_agents::{ReadSelfStateIn, ReadSelfStateOut};
+
+    let bridge = harness.root::<AgentBridge>();
+    let mut read = Err(Unheard::Program("the agent's actor did not boot".into()));
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let called =
+            call_agent_worker_directly(harness, agent_id, "read_self_state", &ReadSelfStateIn {}, Caller::Owner);
+        let Ok(called @ Called::Output(_)) = called else {
+            return false;
+        };
+        let state: ReadSelfStateOut = output_of(harness, &called);
+        let is_noted = state.last_note == *note;
+        read = Ok(state);
+        is_noted
+    });
+
+    let read = read?;
+    assert_eq!(read.last_note, *note, "the actor must hold its saved state");
+    let colony = query_colony_state(harness, bridge)?;
+    let record = colony.agents.iter().find(|record| record.agent_id == agent_id).expect("agent record");
+    Ok(PauseSeen { colony: record.is_paused(), actor: read.paused })
+}
+
+/// Creates a root agent over the published starter agents and saves `note` in its state.
+fn spawn_noted_agent(harness: &mut Harness<Headless>, note: &Str) -> Result<AgentId, Unheard> {
+    use aethereal_bloomery_agents::{AutoReplyUpdate, SetSelfNoteIn};
+
+    publish_starter_agents_active(harness, Seq::ZERO)?;
+    let bridge = harness.root::<AgentBridge>();
+    let spec = RootAgentSpec::persistent_default(Str::from_static("Worker"), profile("claude"));
+    let created = harness.ask(bridge, &CreateRootAgent { spec })?;
+    harness.settle();
+    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
+        panic!("root agent was not created");
+    };
+
+    pause_seen_once_noted(harness, agent_id, &Str::empty())?;
+    let input = SetSelfNoteIn { note: note.clone(), auto_reply: AutoReplyUpdate::Keep };
+    let noted = call_agent_worker_directly(harness, agent_id, "set_self_note", &input, Caller::Owner)?;
+    assert!(matches!(noted, Called::Output(_)), "set_self_note failed: {noted:?}");
+    Ok(agent_id)
+}
+
+/// Applies `control` to `agent_id` as the operator does, and lets everything it causes finish.
+fn control_agent(harness: &mut Harness<Headless>, agent_id: AgentId, control: AgentControl) -> Result<(), Unheard> {
+    let bridge = harness.root::<AgentBridge>();
+    let asked = harness.ask(bridge, &ControlAgent { agent_id, control, reason: Str::from_static("operator") })?;
+    harness.settle();
+    let answered = harness.answer(asked)?;
+    assert!(matches!(answered, Answered::Yes(ControlAgentResult::Applied { .. })), "{control:?}: {answered:?}");
+    Ok(())
+}
+
+/// Waits until every state the agents have saved is in the journal.
+fn wait_until_states_are_journaled(harness: &mut Harness<Headless>) {
+    let bridge = harness.root::<AgentBridge>();
+    let mut journaled = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        journaled = harness.state(bridge).is_ok_and(|bridge| !bridge.has_pending_state_saves());
+        journaled
+    });
+    assert!(journaled, "the saved agent states did not reach the journal");
+}
+
+/// Journals a finished build of the starter agents at the head of `branch`.
+fn publish_starter_build_on(harness: &mut Harness<Headless>, branch: &HeadRef) -> Result<(), Unheard> {
+    use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildGraph, BuildRequested, SabiToolchain, TestHarness};
+    use aethereal_bloomery_tree::{Commit, Tree};
+
+    let target = Str::from_static("aethereal-bloomery-agents");
+    let mut batch = Batch::new();
+    let tree = batch.stage(&Tree { entries: BTreeMap::new() }).expect("stage tree");
+    let commit = Commit { tree, parents: Vec::new(), message: Str::from_static("v1"), author: None };
+    let commit = batch.stage(&commit).expect("stage commit");
+    let wasm = batch.stage(&Blob(aethereal_bloomery_agents::wasm().to_vec())).expect("stage wasm");
+    let stage = batch.stage(&Blob(b"stage".to_vec())).expect("stage toolchain stage");
+    let toolchain = batch.stage(&SabiToolchain { analyse: stage, emit: stage, link: stage }).expect("stage toolchain");
+    let base = BaseLayer {
+        triple: Str::from_static("wasm32-unknown-unknown"),
+        sysroot_libraries: Vec::new(),
+        libraries: Vec::new(),
+        test_harness: TestHarness::Absent,
+        artifacts: Vec::new(),
+    };
+    let base = batch.stage(&base).expect("stage base");
+    let graph = batch.stage(&BuildGraph { target: target.clone(), crates: Vec::new() }).expect("stage graph");
+
+    // The build is named by the sequence number its request will take, the second event after the head.
+    wait_until_states_are_journaled(harness);
+    let head = current_journal_head(harness)?;
+    let build = Seq::new(head.value() + 2);
+    let moved = HeadMoved { symbol: branch.to_symbol().expect("branch symbol"), to: commit.erase() };
+    batch.event(&moved, Cause::Seed).expect("stage HeadMoved");
+    let requested = BuildRequested { target: target.clone(), tree, toolchain, base, graph };
+    batch.event(&requested, Cause::Seed).expect("stage BuildRequested");
+    let completed = BuildCompleted { build, target, wasm, diagnostics: Str::empty(), cached_steps: 0, ran_steps: 1 };
+    batch.event(&completed, Cause::Seed).expect("stage BuildCompleted");
+    append_events(harness, head, &batch)?;
+    Ok(())
+}
+
+/// Puts `agent_id` on a build of its own branch, so that giving the branch up swaps its actor back in one turn.
+fn swap_onto_branch_build(harness: &mut Harness<Headless>, agent_id: AgentId) -> Result<(), Unheard> {
+    let bridge = harness.root::<AgentBridge>();
+    let branch = HeadRef::DeskAgent(agent_id);
+    publish_starter_build_on(harness, &branch)?;
+    let opened = harness.ask(bridge, &OpenCodeBranch { agent_id, branch })?;
+    harness.settle();
+    assert!(matches!(harness.answer(opened)?, Answered::Yes(OpenCodeBranchResult::Opened)));
+
+    let mut is_on_branch = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        is_on_branch = harness
+            .state(bridge)
+            .is_ok_and(|bridge| matches!(bridge.live_actor_target(agent_id), Some(ActiveActorTarget::Locked { .. })));
+        is_on_branch
+    });
+    assert!(is_on_branch, "the agent did not swap onto its branch's build");
+    Ok(())
+}
+
+#[test]
+fn an_agent_resumed_between_two_generations_is_running_in_the_next() -> Result<(), Unheard> {
+    // Catches a resume sent while the slot stands empty being lost: the next generation takes up the pause its
+    // predecessor saved, and drops all its mail while the colony shows it resting.
+    let (mut harness, _dir) = build_wasm_colony_harness("resumed_between_generations")?;
+    let note = Str::from_static("kept across the swap");
+    let agent_id = spawn_noted_agent(&mut harness, &note)?;
+    let bridge = harness.root::<AgentBridge>();
+
+    swap_onto_branch_build(&mut harness, agent_id)?;
+    control_agent(&mut harness, agent_id, AgentControl::Pause)?;
+    assert_eq!(pause_seen_once_noted(&mut harness, agent_id, &note)?, PAUSED_ON_BOTH_SIDES);
+
+    // Both are in the bridge's mailbox before it takes either, so the resume is handled after the turn that ends the
+    // old generation and before the one that hears it ended and spawns the next.
+    harness.tell(bridge, &StageColonyAction::ResetCodeBranch { agent_id })?;
+    control_agent(&mut harness, agent_id, AgentControl::Resume)?;
+    assert_eq!(pause_seen_once_noted(&mut harness, agent_id, &note)?, RUNNING_ON_BOTH_SIDES);
+    assert_eq!(harness.state(bridge)?.live_actor_target(agent_id), Some(&ActiveActorTarget::Head));
+
+    Ok(())
+}
+
+#[test]
+fn an_agent_archived_while_paused_is_running_when_it_is_restored() -> Result<(), Unheard> {
+    // Catches a pause that archiving ended coming back with the agent's saved state when it is restored.
+    let (mut harness, _dir) = build_wasm_colony_harness("archived_while_paused")?;
+    let note = Str::from_static("kept across the archive");
+    let agent_id = spawn_noted_agent(&mut harness, &note)?;
+    let bridge = harness.root::<AgentBridge>();
+
+    control_agent(&mut harness, agent_id, AgentControl::Pause)?;
+    assert_eq!(pause_seen_once_noted(&mut harness, agent_id, &note)?, PAUSED_ON_BOTH_SIDES);
+    control_agent(&mut harness, agent_id, AgentControl::Archive)?;
+    assert!(harness.state(bridge)?.live_actor_target(agent_id).is_none());
+
+    let restored = harness.ask(bridge, &RestoreAgent { agent_id, restore_subtree: false })?;
+    harness.settle();
+    assert!(matches!(harness.answer(restored)?, Answered::Yes(RestoreAgentResult::Restored { .. })));
+    assert_eq!(pause_seen_once_noted(&mut harness, agent_id, &note)?, RUNNING_ON_BOTH_SIDES);
+
+    Ok(())
+}
+
+#[test]
+fn a_new_generation_keeps_the_error_its_agent_shows() -> Result<(), Unheard> {
+    // Catches the word that an agent is not paused, which each new generation is given, making it report itself ready
+    // and so wiping an error the operator has not seen.
+    let (mut harness, _dir) = build_wasm_colony_harness("error_across_generations")?;
+    let note = Str::from_static("kept across the swap");
+    let agent_id = spawn_noted_agent(&mut harness, &note)?;
+    let bridge = harness.root::<AgentBridge>();
+    swap_onto_branch_build(&mut harness, agent_id)?;
+    assert_eq!(pause_seen_once_noted(&mut harness, agent_id, &note)?, RUNNING_ON_BOTH_SIDES);
+
+    let colony = query_colony_state(&mut harness, bridge)?;
+    let record = colony.agents.iter().find(|record| record.agent_id == agent_id).expect("agent record");
+    let failed = AgentBusEvent::StatusReported {
+        actor: record.actor_path.clone(),
+        status: AgentStatus::Error,
+        detail: Str::from_static("turn failed"),
+    };
+    harness.tell(bridge, &failed)?;
+    harness.tell(bridge, &StageColonyAction::ResetCodeBranch { agent_id })?;
+    assert_eq!(pause_seen_once_noted(&mut harness, agent_id, &note)?, RUNNING_ON_BOTH_SIDES);
+    assert_eq!(harness.state(bridge)?.live_actor_target(agent_id), Some(&ActiveActorTarget::Head));
+
+    let colony = query_colony_state(&mut harness, bridge)?;
+    let record = colony.agents.iter().find(|record| record.agent_id == agent_id).expect("agent record");
+    assert_eq!((record.status, record.status_detail.as_str()), (AgentStatus::Error, "turn failed"));
+
+    Ok(())
+}
+
+/// What becomes of an agent's pause before the colony restarts.
+#[derive(Debug, Clone, Copy)]
+enum PauseFate {
+    Stands,
+    EndedBy(AgentControl),
+    /// The Desk archives the agent and takes it back, both through the journal.
+    EndedByDeskArchive,
+}
+
+#[test]
+fn a_restart_keeps_the_pauses_that_stand_and_none_that_ended() -> Result<(), Unheard> {
+    // Catches a pause the restarted colony has forgotten while the actor still holds it, and any way of ending a pause
+    // that the journal is not told of, which would bring the pause back with the restart.
+    use aethereal_bloomery_agents::{AutoReplyUpdate, SetSelfNoteIn};
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentModelChoice, AgentRole, AgentRosterChanged, AgentRosterState, AgentScope,
+        AgentThoughtLevel, agent_wire_session_id,
+    };
+
+    let dir = Scratch::new("pauses_across_restart");
+    let note = Str::from_static("kept across the restart");
+    let agents = [
+        (AgentId::new(32), PauseFate::Stands),
+        (AgentId::new(33), PauseFate::EndedBy(AgentControl::Resume)),
+        (AgentId::new(34), PauseFate::EndedBy(AgentControl::Wake)),
+        (AgentId::new(35), PauseFate::EndedBy(AgentControl::Archive)),
+        (AgentId::new(36), PauseFate::EndedByDeskArchive),
+    ];
+    {
+        let mut harness = build_wasm_colony_harness_over(dir.named("journal"))?;
+        let head = publish_starter_agents_active(&mut harness, Seq::ZERO)?;
+
+        // Agents the Desk creates are journaled, so the restarted colony has them too.
+        let mut batch = Batch::new();
+        for (agent_id, _) in agents {
+            let created = AgentCreated {
+                agent_id,
+                session: agent_wire_session_id(agent_id.session(1)).expect("agent session"),
+                generation: 1,
+                branch: HeadRef::DeskAgent(agent_id),
+                role: AgentRole::Main,
+                scope: AgentScope::General,
+                title: Str::from_static("Worker"),
+                config: AgentConfig {
+                    profile: profile("claude"),
+                    model: AgentModelChoice::ProviderDefault,
+                    thought_level: AgentThoughtLevel::ProviderDefault,
+                },
+                initial_prompt: None,
+                initial_media: Vec::new(),
+                system_prompt: Str::empty(),
+            };
+            batch.event(&created, Cause::Seed).expect("stage AgentCreated");
+        }
+        append_events(&mut harness, head, &batch)?;
+
+        for (agent_id, fate) in agents {
+            pause_seen_once_noted(&mut harness, agent_id, &Str::empty())?;
+            let input = SetSelfNoteIn { note: note.clone(), auto_reply: AutoReplyUpdate::Keep };
+            let noted = call_agent_worker_directly(&mut harness, agent_id, "set_self_note", &input, Caller::Owner)?;
+            assert!(matches!(noted, Called::Output(_)), "set_self_note failed: {noted:?}");
+
+            // The pause is in the journal before it ends, so that its end has to be written too.
+            control_agent(&mut harness, agent_id, AgentControl::Pause)?;
+            assert_eq!(pause_seen_once_noted(&mut harness, agent_id, &note)?, PAUSED_ON_BOTH_SIDES);
+            wait_until_states_are_journaled(&mut harness);
+
+            match fate {
+                PauseFate::Stands => {}
+                PauseFate::EndedBy(control) => control_agent(&mut harness, agent_id, control)?,
+                PauseFate::EndedByDeskArchive => {
+                    for state in [AgentRosterState::Archived, AgentRosterState::Active] {
+                        let mut batch = Batch::new();
+                        batch.event(&AgentRosterChanged { agent_id, state }, Cause::Seed).expect("stage roster");
+                        let head = current_journal_head(&mut harness)?;
+                        append_events(&mut harness, head, &batch)?;
+                    }
+                    assert_eq!(pause_seen_once_noted(&mut harness, agent_id, &note)?, RUNNING_ON_BOTH_SIDES);
+                }
+            }
+            wait_until_states_are_journaled(&mut harness);
+        }
+    }
+
+    let mut restarted = build_wasm_colony_harness_over(dir.named("journal"))?;
+    for (agent_id, fate) in agents {
+        let expected = match fate {
+            PauseFate::Stands => PAUSED_ON_BOTH_SIDES,
+            PauseFate::EndedBy(_) | PauseFate::EndedByDeskArchive => RUNNING_ON_BOTH_SIDES,
+        };
+        assert_eq!(pause_seen_once_noted(&mut restarted, agent_id, &note)?, expected, "{fate:?}");
+    }
+
+    // What the restarted colony took up from the journal it can end like any other pause.
+    let (held, _) = agents[0];
+    control_agent(&mut restarted, held, AgentControl::Resume)?;
+    assert_eq!(pause_seen_once_noted(&mut restarted, held, &note)?, RUNNING_ON_BOTH_SIDES);
 
     Ok(())
 }

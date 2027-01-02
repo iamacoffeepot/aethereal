@@ -756,6 +756,17 @@
           "sample_payload_base64": "NQAAAGJsb29tZXJ5LmFnZW50X2JyaWRnZS9ibG9vbWVyeS5hZ2VudHMuZGVmYXVsdF9hZ2VudDoxBAAAAAECAwQ="
         }
       ]
+    },
+    {
+      "kind_name": "bloomery.agent.pause_changed",
+      "layouts": [
+        {
+          "kind_id_hex": "3957f61578d1a316",
+          "note": "current",
+          "schema_base64": "BAAAAAEAAAACAAAACQAAAAcAAABBZ2VudElkAQAAAAEAAAAwAAAAAAAAAAAJAAAAEQAAAEFnZW50UGF1c2VDaGFuZ2VkAgAAAAgAAABhZ2VudF9pZAEAAAAGAAAAcGF1c2VkAgAAAA==",
+          "sample_payload_base64": "AQAAAAE="
+        }
+      ]
     }
   ]
 }

@@ -361,6 +361,8 @@ pub struct TerminateChildOut {
 }
 
 /// Durable state checkpoint of [`DefaultAgent`] persisted as an ADR-0063 envelope across Bloomery restarts.
+///
+/// Whether it is paused is not among it: the colony holds that, and tells each actor that comes to stand for the agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.agents.default_agent_state")]
 pub struct DefaultAgentState {
@@ -385,9 +387,6 @@ pub struct DefaultAgentState {
     /// Whether the built-in `0`-token `"ping"` -> `"pong"` reflex is active.
     #[migrate(default = false)]
     pub auto_reply_enabled: bool,
-    /// Whether this agent is currently paused.
-    #[migrate(default = false)]
-    pub paused: bool,
     /// Last live code source requested through `set_code_source`.
     #[migrate(default = CodeSource::Inherit)]
     pub code_source: CodeSource,
@@ -564,7 +563,6 @@ impl DefaultAgent {
             mail_count: self.mail_count,
             last_note: self.last_note.clone(),
             auto_reply_enabled: self.auto_reply_enabled,
-            paused: self.paused,
             code_source: self.code_source.clone(),
             policy: self.policy,
             policy_source: self.policy_source,
@@ -955,14 +953,14 @@ impl DefaultAgent {
         match control {
             AgentControl::Pause => {
                 self.paused = true;
-                self.persist_state(turn)?;
                 agent::interrupt(turn)?;
                 agent::report_status(turn, AgentStatus::Paused, Str::from_static("agent paused"))
             }
+            // The colony says so of an agent it does not hold paused, and its status stands.
+            AgentControl::Resume if !self.paused => Ok(()),
             AgentControl::Resume | AgentControl::Wake => {
                 self.paused = false;
                 self.disarm_idle_timer();
-                self.persist_state(turn)?;
                 agent::report_status(turn, AgentStatus::Resting, Str::from_static("ready"))
             }
             AgentControl::StopTurn => agent::interrupt(turn),
@@ -1004,7 +1002,6 @@ impl DefaultAgent {
         self.mail_count = restored.mail_count;
         self.last_note = restored.last_note;
         self.auto_reply_enabled = restored.auto_reply_enabled;
-        self.paused = restored.paused;
         self.code_source = restored.code_source;
         self.policy_source = restored.policy_source;
         self.policy = match restored.policy_source {

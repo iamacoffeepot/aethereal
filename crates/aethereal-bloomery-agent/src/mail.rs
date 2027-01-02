@@ -6,7 +6,7 @@
 
 use crate::{Patch, PatchProposal};
 use aethereal_actor::Bytes;
-use aethereal_bloomery_journal::{AgentSessionId, Batch, Blob, Entry, ErasedRef, Ref, Seq};
+use aethereal_bloomery_journal::{AgentId, AgentSessionId, Batch, Blob, Entry, ErasedRef, Ref, Seq};
 use aethereal_data::{ActorPath, Bound, Key, Kind, KindKey, KindName, Migrate, Plain, Str};
 use aethereal_tools::{Caller, ToolScope};
 use alloc::boxed::Box;
@@ -409,7 +409,8 @@ pub struct AgentTimer {
 pub enum AgentControl {
     /// Pause autonomous reflexes and active LLM turns (cascades to children).
     Pause,
-    /// Resume a paused agent.
+    /// Resume a paused agent. Also said to an actor given back a saved state, when the colony does not hold it paused:
+    /// one that is not paused has nothing to do.
     Resume,
     /// Cancel any active LLM turn without pausing reflexes.
     StopTurn,
@@ -588,6 +589,17 @@ pub struct AgentStateSaved {
     pub state_envelope: Vec<u8>,
 }
 
+/// Journal event recording that the colony paused an agent or lifted its pause, by which `AgentBridge` holds the same
+/// agents paused after a full Bloomery restart (Bloomery ADR-0005 §2.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "bloomery.agent.pause_changed")]
+pub struct AgentPauseChanged {
+    /// The agent paused or released.
+    pub agent_id: AgentId,
+    /// Whether the colony holds it paused from here on.
+    pub paused: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,7 +607,7 @@ mod tests {
         AgentKeyed, Patch, PatchId, PatchPreviewWasm, PatchReviewCard, RelativePathError, colony_human_path,
         format_relative_path, parse_relative_path, strip_generation_segment,
     };
-    use aethereal_bloomery_journal::{AgentId, Batch, HeadMoved, HeadRef, Seq};
+    use aethereal_bloomery_journal::{Batch, HeadMoved, HeadRef, Seq};
     use aethereal_data::{Budget, KeyName, PathSegment, from_bytes, to_bytes};
     use std::vec;
 

@@ -10,7 +10,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_bloomery_acp::{AcpTurnTelemetry, ConfiguredThoughtLevel};
-use aethereal_bloomery_agent::AgentStateSaved;
+use aethereal_bloomery_agent::{AgentPauseChanged, AgentStateSaved};
 use aethereal_bloomery_build::{
     BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, BuildStage, SabiToolchain, StepCompleted,
     StepFailed,
@@ -535,6 +535,7 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
         },
         &[],
     );
+    verify_and_migrate_kind(ledger, &AgentPauseChanged { agent_id: AgentId(1), paused: true }, &[]);
 }
 
 #[test]
