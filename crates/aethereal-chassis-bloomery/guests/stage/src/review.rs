@@ -51,18 +51,6 @@ pub struct VisualComparison {
     pub height_pixels: u32,
 }
 
-impl VisualComparison {
-    /// Compact resolution caption (`"1024x512"`), or empty when dimensions were not recorded.
-    #[must_use]
-    pub fn dimensions_label(&self) -> Str {
-        if self.width_pixels > 0 && self.height_pixels > 0 {
-            text!("{}x{}", self.width_pixels, self.height_pixels)
-        } else {
-            Str::empty()
-        }
-    }
-}
-
 /// Deterministic pass/warn/regression status computed for one [`ReviewMetric`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Plain, Migrate)]
 #[kind(name = "bloomery.review.metric_status")]
@@ -85,17 +73,6 @@ impl MetricStatus {
             Self::Regressed => "Regressed",
         }
     }
-
-    /// Returns the more severe of two metric statuses (`Regressed > Warn > Neutral > Pass`).
-    #[must_use]
-    pub const fn worst(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Regressed, _) | (_, Self::Regressed) => Self::Regressed,
-            (Self::Warn, _) | (_, Self::Warn) => Self::Warn,
-            (Self::Neutral, _) | (_, Self::Neutral) => Self::Neutral,
-            (Self::Pass, Self::Pass) => Self::Pass,
-        }
-    }
 }
 
 /// One quantitative before/after or standalone metric checked against an optional budget bound.
@@ -111,12 +88,6 @@ pub struct ReviewMetric {
 }
 
 impl ReviewMetric {
-    /// Raw signed delta (`after - before`) when a baseline value is present.
-    #[must_use]
-    pub fn delta(&self) -> Option<f64> {
-        self.before.map(|before| self.after - before)
-    }
-
     /// Relative percentage delta (`((after - before) / |before|) * 100`) when baseline is non-zero.
     #[must_use]
     pub fn delta_percent(&self) -> Option<f64> {
@@ -238,17 +209,6 @@ impl CritiqueVerdict {
             Self::Analysis => "Analysis",
         }
     }
-
-    /// Returns the stricter of two critique verdicts (`Block > NeedsWork > Analysis > Approve`).
-    #[must_use]
-    pub const fn worst(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Block, _) | (_, Self::Block) => Self::Block,
-            (Self::NeedsWork, _) | (_, Self::NeedsWork) => Self::NeedsWork,
-            (Self::Analysis, _) | (_, Self::Analysis) => Self::Analysis,
-            (Self::Approve, Self::Approve) => Self::Approve,
-        }
-    }
 }
 
 /// Structured critic entry rendered inside a [`DomainReviewCard`], constructible directly from [`CritiqueCard`].
@@ -274,21 +234,6 @@ pub struct AudioComparison {
     pub format: Str,
 }
 
-impl AudioComparison {
-    /// Formatted duration label (for example `"4.2s"` or `"850ms"`).
-    #[must_use]
-    pub fn duration_label(&self) -> Str {
-        if self.duration_millis == 0 {
-            Str::empty()
-        } else if self.duration_millis < 1000 {
-            text!("{}ms", self.duration_millis)
-        } else {
-            let tenths = self.duration_millis / 100;
-            text!("{}.{}s", tenths / 10, tenths % 10)
-        }
-    }
-}
-
 /// Structured visual, metric, critique, and audio review card attachable to any queued patch.
 #[derive(Debug, Clone, PartialEq, Plain, Migrate)]
 #[kind(name = "bloomery.review.domain_card")]
@@ -303,46 +248,6 @@ pub struct DomainReviewCard {
 }
 
 impl DomainReviewCard {
-    /// Whether this card carries one or more visual comparison sheets.
-    #[must_use]
-    pub fn has_visuals(&self) -> bool {
-        !self.comparisons.is_empty()
-    }
-
-    /// Whether this card carries quantitative before/after or budgeted metrics.
-    #[must_use]
-    pub fn has_metrics(&self) -> bool {
-        !self.metrics.is_empty()
-    }
-
-    /// Whether this card carries critic verdicts.
-    #[must_use]
-    pub fn has_critiques(&self) -> bool {
-        !self.critiques.is_empty()
-    }
-
-    /// Whether this card carries an A/B audio comparison strip.
-    #[must_use]
-    pub const fn has_audio(&self) -> bool {
-        self.audio_ab.is_some()
-    }
-
-    /// Most severe [`MetricStatus`] across all metrics on this card (`Neutral` when empty).
-    #[must_use]
-    pub fn worst_metric_status(&self) -> MetricStatus {
-        let mut iter = self.metrics.iter().map(ReviewMetric::status);
-        let Some(first) = iter.next() else {
-            return MetricStatus::Neutral;
-        };
-        iter.fold(first, MetricStatus::worst)
-    }
-
-    /// Most severe [`CritiqueVerdict`] across all critiques on this card.
-    #[must_use]
-    pub fn worst_critique_verdict(&self) -> Option<CritiqueVerdict> {
-        self.critiques.iter().map(|critique| critique.verdict).reduce(CritiqueVerdict::worst)
-    }
-
     /// Concise summary caption for Queue cards and card headers.
     #[must_use]
     pub fn badge_text(&self) -> Str {
@@ -397,14 +302,6 @@ pub struct DomainReviewAttached {
     pub branch: Str,
     pub commit: Option<Digest>,
     pub card: DomainReviewCard,
-}
-
-/// Audio A/B preview command routed from Desk through [`crate::StageBus`] to `QueueBridge`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.review.audio_command")]
-pub enum ReviewAudioCommand {
-    Play { patch_id: u64, blob: Ref<Blob> },
-    Stop,
 }
 
 /// Input payload for one visual comparison supplied to `attach_review_card`.
@@ -620,7 +517,5 @@ mod tests {
             }),
         };
         assert_eq!(card.badge_text().as_str(), "Visual · 1 view · 1 metric · 1 critique · A/B audio");
-        assert_eq!(card.worst_metric_status(), MetricStatus::Pass);
-        assert_eq!(card.worst_critique_verdict(), Some(CritiqueVerdict::NeedsWork));
     }
 }

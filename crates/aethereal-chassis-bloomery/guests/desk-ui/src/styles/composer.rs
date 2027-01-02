@@ -80,20 +80,6 @@ aethereal_ui::style! {
         colour: if active { chrome(theme).accent_ink } else { chrome(theme).ink_primary },
         text_flow: Flow::Unbroken,
     }
-    /// Interactive Start / Stop `Rec` button inside Stage Deck.
-    pub rec_btn(theme: WorkbenchTheme, recording: bool) {
-        height: Length::Pixels(23.0),
-        radius: 5.0,
-        padding: pad(7.0, 7.0, 0.0, 0.0),
-        background: if recording { chrome(theme).stop_bg } else { chrome(theme).btn_bg },
-        border: Border {
-            width: 1.0,
-            colour: if recording { chrome(theme).stop_border } else { chrome(theme).btn_border },
-        },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
     /// Wrapped row of per-item dismissible markup & recording chips (`:pin_7: [x]`, `Pen 1 [x]`, `Rec 4f [x]`).
     pub markup_chips_row {
         width: Length::Share(1.0),

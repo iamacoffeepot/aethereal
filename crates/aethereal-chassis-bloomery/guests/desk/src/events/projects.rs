@@ -1,6 +1,6 @@
-//! Project sidebar archive/restore/delete, undo toast, starter ideas, and in-place rename handlers for [`Desk`].
+//! Project sidebar archive/restore/delete, starter ideas, and in-place rename handlers for [`Desk`].
 
-use crate::desk_state::{ArchiveUndoToast, OpenAgentTab, ProjectRenameState};
+use crate::desk_state::ProjectRenameState;
 use crate::items::{DrawerTab, StageLens};
 use crate::{Desk, DeskNode, ProjectsSidebarNode};
 use aethereal_actor::{Fault, Turn};
@@ -8,7 +8,7 @@ use aethereal_bloomery_stage::{
     AgentId, ProjectId, ProjectRosterChanged, ProjectRosterState, StageAgentAction, StageAgentRoster, StageAgentScope,
     StageBusCommand, StageId,
 };
-use aethereal_data::{Str, text};
+use aethereal_data::Str;
 use aethereal_ui::ItemKey;
 use core::mem;
 
@@ -33,24 +33,6 @@ impl Desk {
         }
 
         self.select_stage_by_index(turn, index)
-    }
-
-    /// Restores the most recently archived project from the 1-click Undo toast and selects it.
-    pub fn undo_archive_project(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(project) = self.drawer_cache.archive_undo.project() else {
-            return Ok(());
-        };
-        self.drawer_cache.archive_undo.clear();
-        self.set_project_roster(project, ProjectRosterState::Active, turn)?;
-        if !self.has_archived_projects() {
-            self.archived_section_open = false;
-        }
-        self.select_stage(StageId::Project(project), turn)
-    }
-
-    /// Dismisses the transient archive Undo toast without restoring the project.
-    pub fn dismiss_archive_undo(&mut self) {
-        self.drawer_cache.archive_undo.clear();
     }
 }
 
@@ -109,31 +91,6 @@ impl Desk {
         self.drawer_cache.stage_upgrades.clear_porting(project);
     }
 
-    pub fn archive_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        let entries = self.all_project_entries();
-        let Some((stage_id, title, _)) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)).cloned() else {
-            return Ok(());
-        };
-        let Some(project) = stage_id.project() else {
-            return Ok(());
-        };
-        self.set_project_roster(project, ProjectRosterState::Archived, turn)?;
-        if self.drawer_cache.project_rename.is_editing_project(project) {
-            self.drawer_cache.project_rename = ProjectRenameState::Idle;
-        }
-        self.drawer_cache.archive_undo = ArchiveUndoToast::Visible { project, title };
-        self.archive_project_scoped_agents(project, turn)?;
-        if self.active_stage_id() == stage_id {
-            let next_active = entries
-                .into_iter()
-                .map(|(id, _, _)| id)
-                .find(|&id| !self.is_stage_archived(id) && !self.is_stage_deleted(id))
-                .unwrap_or(StageId::Void);
-            self.select_stage(next_active, turn)?;
-        }
-        Ok(())
-    }
-
     pub fn archive_project_scoped_agents(
         &mut self,
         project: ProjectId,
@@ -151,7 +108,6 @@ impl Desk {
             .map(|agent| agent.id)
             .collect();
         for agent_id in to_archive {
-            self.open_agent_tabs.retain(|tab| *tab != OpenAgentTab::Agent(agent_id));
             if let Some(summary) = self.stage_hub.agents.iter_mut().find(|item| item.id == agent_id) {
                 summary.roster = StageAgentRoster::Archived;
             }
@@ -169,9 +125,6 @@ impl Desk {
         };
         if let Some(project) = stage_id.project() {
             self.set_project_roster(project, ProjectRosterState::Active, turn)?;
-            if self.drawer_cache.archive_undo.project() == Some(project) {
-                self.drawer_cache.archive_undo.clear();
-            }
         }
         self.ensure_project_expanded(stage_id);
         if !self.has_archived_projects() {
@@ -189,9 +142,6 @@ impl Desk {
         };
         self.drawer_cache.colony.confirm_delete_archived_project = None;
         self.set_project_roster(project, ProjectRosterState::Deleted, turn)?;
-        if self.drawer_cache.archive_undo.project() == Some(project) {
-            self.drawer_cache.archive_undo.clear();
-        }
         self.archive_project_scoped_agents(project, turn)?;
         if !self.has_archived_projects() {
             self.archived_section_open = false;
@@ -290,15 +240,5 @@ impl Desk {
     #[must_use]
     pub fn project_rename_placeholder(&self) -> Str {
         self.drawer_cache.project_rename.placeholder()
-    }
-
-    #[must_use]
-    pub fn has_archive_undo_toast(&self) -> bool {
-        self.drawer_cache.archive_undo.is_visible()
-    }
-
-    #[must_use]
-    pub fn archive_undo_label(&self) -> Str {
-        text!("Archived {}", self.drawer_cache.archive_undo.title())
     }
 }

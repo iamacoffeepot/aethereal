@@ -17,7 +17,7 @@ use aethereal_bloomery_desk::styles::{
     FILE_STAGE_HEADER_HEIGHT_PIXELS, STAGE_LENS_STRIP_HEIGHT_PIXELS, TITLEBAR_HEIGHT_PIXELS,
 };
 use aethereal_bloomery_desk::viewer::{
-    format_hex_dump, format_viewer_kind, format_viewer_matcher, format_viewer_scope,
+    format_hex_dump, format_viewer_kind, format_viewer_matcher_with_kinds, format_viewer_scope,
 };
 use aethereal_bloomery_desk::{
     ComposerNode, DeskNode, FileStageNode, FilesPaneNode, LensStripNode, ProjectsSidebarNode, RightPanelNode,
@@ -165,11 +165,16 @@ impl ViewerProbe {
 fn viewer_format_and_hex_dump_invariants() {
     // Catches broken hex-row formatting, empty-file crash, or mismatched matcher/scope labels.
     assert_eq!(
-        format_viewer_matcher(&ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("valid ext"))).as_str(),
+        format_viewer_matcher_with_kinds(
+            &ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("valid ext")),
+            &[],
+            &[]
+        )
+        .as_str(),
         "*.sculpt"
     );
     assert_eq!(
-        aethereal_bloomery_desk::viewer::format_viewer_matcher_with_kinds(
+        format_viewer_matcher_with_kinds(
             &ViewerMatcher::Kind(aethereal_ichor_asset::CharacterManifest::KEY),
             &[],
             aethereal_ichor_asset::KNOWN_KIND_NAMES,
@@ -177,7 +182,8 @@ fn viewer_format_and_hex_dump_invariants() {
         .as_str(),
         "ichor.asset.character_manifest"
     );
-    let kind_label = format_viewer_matcher(&ViewerMatcher::Kind(KindKey::name(&KindName::new("ichor.mesh.sculpt"))));
+    let unnamed = ViewerMatcher::Kind(KindKey::name(&KindName::new("ichor.mesh.sculpt")));
+    let kind_label = format_viewer_matcher_with_kinds(&unnamed, &[], &[]);
     assert!(kind_label.as_str().starts_with("Kind ("));
 
     assert_eq!(format_viewer_scope(ViewerDefaultScope::Studio).as_str(), "Studio");

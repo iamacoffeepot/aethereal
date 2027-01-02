@@ -86,7 +86,6 @@ pub enum ViewCheck {
 pub enum ArtifactContext {
     AnalyseResult { call: u64, result: Ref<Blob> },
     OutputBlob { call: u64, slot: SabiOutputSlot, digest: Digest },
-    ReviewAudio { blob: Ref<Blob> },
     PatchDiffBaseCommit { request_id: u64, commit: Ref<Commit> },
     PatchDiffTree { request_id: u64, is_target: bool, tree: Ref<Tree> },
     PatchDiffBlob { request_id: u64, is_target: bool, blob: Ref<Blob> },

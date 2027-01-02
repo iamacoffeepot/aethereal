@@ -1,4 +1,4 @@
-//! Stage well overlays, lens strip tabs, diff review overlay, and ephemeral lens panels.
+//! Lens strip tabs, diff tints, diff pins, and the stage-upgrade notice card.
 
 use super::theme::{STAGE_LENS_STRIP_HEIGHT_PIXELS, WorkbenchTheme, chrome};
 use crate::review::DiffLineKind;
@@ -29,23 +29,6 @@ pub fn diff_ink(theme: WorkbenchTheme, kind: DiffLineKind) -> Colour {
 }
 
 aethereal_ui::style! {
-    /// Transparent Stage Well region for blank stages so the live themed GPU Sumi/Washi Void shines directly through.
-    pub blank_stage_canvas(left_pixels: f32, top_pixels: f32, width_pixels: f32, height_pixels: f32) {
-        width: Length::Pixels(width_pixels),
-        height: Length::Pixels(height_pixels),
-        margin: Edges {
-            left: Length::Pixels(left_pixels),
-            right: Length::Pixels(0.0),
-            top: Length::Pixels(top_pixels),
-            bottom: Length::Pixels(0.0),
-        },
-        padding: pad(16.0, 16.0, 16.0, 16.0),
-        justify_content: Distribute::End,
-        align_items: Alignment::Start,
-        align_self: SelfAlign::Own(Alignment::Start),
-        justify_self: SelfAlign::Own(Alignment::Start),
-        background: Colour::CLEAR,
-    }
     /// Contextual 32px Stage Well Lens Strip shown ONLY when a project has an open Code Review or Ephemeral Demo Lens.
     pub stage_lens_strip(theme: WorkbenchTheme, left_pixels: f32, width_pixels: f32) {
         width: Length::Pixels(width_pixels),
@@ -132,171 +115,12 @@ aethereal_ui::style! {
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
-    /// Full-width Stage Well surface hosting either the Code Review Diff Viewer or an Ephemeral Project Demo Lens.
-    pub stage_well_overlay(theme: WorkbenchTheme, left_pixels: f32, width_pixels: f32, height_pixels: f32) {
-        width: Length::Pixels(width_pixels),
-        height: Length::Pixels(height_pixels),
-        margin: Edges {
-            left: Length::Pixels(left_pixels),
-            right: Length::Pixels(0.0),
-            top: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS),
-            bottom: Length::Pixels(0.0),
-        },
-        align_self: SelfAlign::Own(Alignment::Start),
-        justify_self: SelfAlign::Own(Alignment::Start),
-        background: chrome(theme).sidebar_bg,
-        align_items: Alignment::Stretch,
-        shrink: 0.0,
-    }
-    /// Header bar inside the Full-Width Stage Well Code Review surface.
-    pub review_header(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        padding: pad(16.0, 16.0, 11.0, 11.0),
-        gap: gap(10.0, 8.0),
-        background: chrome(theme).header_bg,
-        align_items: Alignment::Center,
-        wrap: true,
-        shrink: 0.0,
-    }
-    /// Two-line title and branch stack on the left of `review_header`.
-    pub review_header_stack {
-        grow: 1.0,
-        shrink: 1.0,
-        basis: Length::Pixels(240.0),
-        min_width: Length::Pixels(220.0),
-        gap: gap(0.0, 3.0),
-        align_items: Alignment::Start,
-    }
-    /// Top row inside `review_header_stack` holding status dot, title, and merge badge.
-    pub review_header_title_row {
-        width: Length::Share(1.0),
-        gap: gap(8.0, 4.0),
-        align_items: Alignment::Center,
-        wrap: true,
-    }
     /// Patch title inside `review_header`.
     pub review_title(theme: WorkbenchTheme) {
         font: Font::Sans,
         font_size: 14.0,
         colour: chrome(theme).ink_primary,
         text_flow: Flow::Unbroken,
-    }
-    /// Micro-caption inside the patch review summary card.
-    pub review_section_label(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 11.5,
-        colour: chrome(theme).ink_muted,
-        text_flow: Flow::Unbroken,
-    }
-    /// Framed diff panel containing file metadata header and scrollable unified Rust diff lines.
-    pub review_diff_card(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        height: Length::Auto,
-        shrink: 0.0,
-        radius: 9.0,
-        background: chrome(theme).code_bg,
-        border: Border { width: 1.0, colour: chrome(theme).code_border },
-        align_items: Alignment::Stretch,
-    }
-    /// File path and branch header bar atop `review_diff_card`.
-    pub review_diff_header(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        padding: pad(12.0, 12.0, 7.0, 7.0),
-        gap: gap(8.0, 4.0),
-        background: chrome(theme).drawer_bg,
-        align_items: Alignment::Center,
-        wrap: true,
-        shrink: 0.0,
-    }
-    /// Scrollable vertical list of monospace unified diff lines.
-    pub review_diff_scroll(theme: WorkbenchTheme, width_pixels: f32) {
-        width: Length::Pixels((width_pixels - 34.0).max(200.0)),
-        grow: 1.0,
-        shrink: 1.0,
-        basis: Length::Pixels(0.0),
-        min_height: Length::Pixels(0.0),
-        padding: pad(0.0, 0.0, 6.0, 8.0),
-        gap: gap(0.0, 1.0),
-        align_items: Alignment::Stretch,
-        colour: chrome(theme).scroll_thumb,
-    }
-    /// Verification strip (`Cost · Attention`) directly below the Full-Stage Review header.
-    pub review_sabi_bar(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        padding: pad(16.0, 16.0, 7.0, 7.0),
-        gap: gap(8.0, 6.0),
-        background: chrome(theme).drawer_bg,
-        align_items: Alignment::Center,
-        wrap: true,
-        shrink: 0.0,
-    }
-    /// Muted status caption (`pending integration`) inside the disabled verification strip.
-    pub review_sabi_note(theme: WorkbenchTheme) {
-        font: Font::Sans,
-        font_size: 11.0,
-        colour: chrome(theme).ink_muted,
-        text_flow: Flow::Unbroken,
-    }
-    /// Secondary Review header action (`<- Swarm`, `Discard`, `Request Changes`) with a quiet neutral hairline outline.
-    pub review_discard_btn(theme: WorkbenchTheme) {
-        let palette = chrome(theme);
-        height: Length::Pixels(26.0),
-        radius: 6.0,
-        padding: pad(10.0, 10.0, 0.0, 0.0),
-        background: Colour::CLEAR,
-        border: Border { width: 1.0, colour: palette.btn_border },
-        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
-    /// Text inside `review_discard_btn`.
-    pub review_discard_text(theme: WorkbenchTheme) {
-        font: Font::Sans,
-        font_size: 12.0,
-        colour: chrome(theme).ink_secondary,
-        text_flow: Flow::Unbroken,
-    }
-    /// Primary `Merge` (clean) or `Resolve Overlaps` (conflict) CTA inside the Full-Stage Review header.
-    pub review_merge_btn(theme: WorkbenchTheme, clean: bool) {
-        height: Length::Pixels(26.0),
-        radius: 6.0,
-        padding: pad(12.0, 12.0, 0.0, 0.0),
-        background: if clean {
-            chrome(theme).accent_bg
-        } else {
-            Colour { alpha: 0.22, ..chrome(theme).dot_working }
-        },
-        border: Border {
-            width: 1.0,
-            colour: if clean {
-                chrome(theme).accent_border
-            } else {
-                Colour { alpha: 0.65, ..chrome(theme).dot_working }
-            },
-        },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
-    /// Text inside `review_merge_btn`.
-    pub review_merge_text(theme: WorkbenchTheme, clean: bool) {
-        font: Font::Sans,
-        font_size: 12.0,
-        colour: if clean { chrome(theme).accent_ink } else { chrome(theme).dot_working },
-        text_flow: Flow::Unbroken,
-    }
-    /// Spacious vertical scroll body holding Summary + collapsible multi-file diffs inside `review_surface`.
-    pub review_scroll_body(theme: WorkbenchTheme, width_pixels: f32) {
-        width: Length::Pixels(width_pixels.max(200.0)),
-        grow: 1.0,
-        shrink: 1.0,
-        basis: Length::Pixels(0.0),
-        min_height: Length::Pixels(0.0),
-        padding: pad(16.0, 16.0, 12.0, 16.0),
-        gap: gap(0.0, 12.0),
-        align_items: Alignment::Stretch,
-        colour: chrome(theme).scroll_thumb,
     }
     /// Quiet `+` button beside each non-hunk diff line that pins `:review/<file>:L<num>:` into the composer.
     pub review_diff_pin_btn {
@@ -314,12 +138,6 @@ aethereal_ui::style! {
         font_size: 11.5,
         colour: chrome(theme).ink_muted,
         text_flow: Flow::Unbroken,
-    }
-    /// Non-interactive 18px spacer keeping hunk lines aligned with pinned diff lines.
-    pub review_diff_pin_spacer {
-        width: Length::Pixels(18.0),
-        height: Length::Pixels(18.0),
-        shrink: 0.0,
     }
     /// Outer padding wrapper for the calm inline stage-upgrade notice card inside the Desk Chat pane.
     pub stage_upgrade_card_wrap {

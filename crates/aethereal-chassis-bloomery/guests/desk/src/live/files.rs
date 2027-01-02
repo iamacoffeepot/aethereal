@@ -855,25 +855,6 @@ impl Desk {
         names
     }
 
-    /// Returns the preferred default branch name for the active workspace, preferring a matching `project/<id>` head
-    /// when present and otherwise falling back to `engine/deployed`, `engine/main`, or the first known branch.
-    #[must_use]
-    pub fn active_project_default_branch(&self) -> Option<Str> {
-        if let Some(project) = self.active_stage_id().project() {
-            let canonical = HeadRef::Project(project).to_ref_name();
-            if self.file_branches.iter().any(|(name, _)| *name == canonical) {
-                return Some(canonical);
-            }
-        }
-        self.file_branches
-            .iter()
-            .find(|(name, _)| name.as_str() == "engine/deployed")
-            .or_else(|| self.file_branches.iter().find(|(name, _)| name.as_str() == "engine/main"))
-            .or_else(|| self.file_branches.first())
-            .map(|(name, _)| name.clone())
-            .or_else(|| Some(Str::from_static("engine/main")))
-    }
-
     /// Applies a `BranchView` snapshot, exposing all branches in `Files` from every project.
     pub fn on_branches_loaded(&mut self, snapshot: &BranchSnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.file_branches = snapshot.heads.iter().map(|head| (Str::copy_str(head.head.as_str()), head.tree)).collect();
@@ -931,7 +912,6 @@ impl Desk {
         self.drawer_cache.file_tree.clear();
         self.file_index_root = FileIndexRoot::Idle;
         self.drawer_cache.file_branch_links.clear();
-        self.drawer_cache.file_diff.file_diff_vs_main = false;
         self.drawer_cache.file_diff.file_branch_diff = None;
         self.drawer_cache.file_diff.file_diff_status = Str::empty();
 

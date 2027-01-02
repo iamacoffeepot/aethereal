@@ -47,25 +47,23 @@ pub use colony::{
 pub use composer::BUILTIN_SLASH_COMMANDS;
 pub use daemons::DaemonRowItem;
 pub use desk_state::{
-    ActiveAgent, AgentConnectionNotice, ArchiveUndoToast, ComposerDraft, ComposerDraftKey, DraftAgentTab,
-    FilesPanelMode, HistoryFilter, LastUsedAgentConfig, MarkupBufferKey, MarkupHistoryEntry, MarkupSurfaceKey,
-    MarkupUndoEntry, OpenAgentStage, OpenAgentTab, OpenFileDiffMode, OpenFileTab, OpenFileTabId, PendingAgentConfig,
-    PlayModeSavedRails, ProjectOpenFiles, ProjectRenameState, SessionCapabilities, SessionModelChoice, SettingsTab,
-    StageMarkup, StorageRefreshState,
+    ActiveAgent, AgentConnectionNotice, ComposerDraft, ComposerDraftKey, DraftAgentTab, FilesPanelMode, HistoryFilter,
+    LastUsedAgentConfig, MarkupBufferKey, MarkupHistoryEntry, MarkupSurfaceKey, MarkupUndoEntry, OpenAgentStage,
+    OpenFileDiffMode, OpenFileTab, OpenFileTabId, PendingAgentConfig, PlayModeSavedRails, ProjectOpenFiles,
+    ProjectRenameState, SessionCapabilities, SessionModelChoice, SettingsTab, StageMarkup, StorageRefreshState,
 };
 use desk_state::{
-    DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, OpenFile, PenPreview,
-    PendingDraftBind, ProjectClickTracker, StageRectSync, StepPending, VoidDrawerDrag, VoidDrawerPos,
+    DeskWindow, DockDrag, FileIndexRoot, FollowedAgentSession, InlineAgentRename, OpenFile, PenPreview,
+    PendingDraftBind, ProjectClickTracker, StageRectSync, StepPending,
 };
 pub use environment::DeskStageSnapshot;
 pub use git::{GitEditorMode, GitHeadOptionItem, GitRemoteCardItem, GitTargetSelection};
 pub use inbox::{InboxAlertItem, InboxEntry, InboxEntryKind, InboxReturnBar};
 pub use items::{
-    AgentStageTimelineItem, AgentTabItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ChatSegmentItem,
-    DrawerTab, EffortLevel, FileEntry, FileLineItem, FileTreeRow, HistoryAgentItem, HistoryPopoverItem,
-    ModelSubmenuItem, OpenFileTabItem, PatchItem, ProjectSearchResultRow, ProjectSidebarItem, QueueFilter,
-    QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame, RecordedSequence, RecordingSession, StageLens,
-    ThinkingDot, ToolCallItem,
+    AgentStageTimelineItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ChatSegmentItem, DrawerTab, EffortLevel,
+    FileEntry, FileLineItem, FileTreeRow, HistoryAgentItem, HistoryPopoverItem, ModelSubmenuItem, OpenFileTabItem,
+    PatchItem, ProjectSearchResultRow, ProjectSidebarItem, QueueFilter, QueuedMessage, QueuedMessageItem, RailSide,
+    RecordedFrame, RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem,
 };
 pub use live::{DeskAppend, DeskArtifactRead, DeskLink, DeskModelQuery, DeskQuery, DeskStageMedia, DeskToolCall};
 pub use pins::HeldPin;
@@ -164,7 +162,6 @@ struct DrawerViewCache {
     pending_open_file: Option<(Str, Str)>,
     project_rename: ProjectRenameState,
     project_clicks: ProjectClickTracker,
-    archive_undo: ArchiveUndoToast,
     project_open_files: ProjectOpenFiles,
     git_editor: git::GitRemoteEditor,
     git_state: git::GitWorkbenchState,
@@ -224,17 +221,12 @@ pub struct Desk {
     pub drawer_tab: DrawerTab,
     pub queue_filter: QueueFilter,
     #[upgrade(default = true)]
-    workers_section_open: bool,
-    #[upgrade(default = true)]
     patches_section_open: bool,
-    pub drawer_expanded: bool,
     #[upgrade(
         default = styles::PROJECTS_SIDEBAR_WIDTH_PIXELS,
         map = |w| w.clamp(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS, styles::PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS),
     )]
     projects_sidebar_width: f32,
-    #[upgrade(default = styles::QUEUE_PANE_WIDTH_PIXELS, map = |w| w.max(260.0))]
-    drawer_width: f32,
     #[upgrade(default = styles::SIDEBAR_WIDTH_PIXELS, map = |w| w.max(styles::SIDEBAR_WIDTH_PIXELS))]
     sidebar_width: f32,
     #[upgrade(default = 100)]
@@ -268,7 +260,6 @@ pub struct Desk {
     pub anchor: DockAnchor,
     #[upgrade(reset = StageLens::Empty)]
     pub active_lens: StageLens,
-    expanded_worker: ExpandedWorker,
     #[upgrade(reset = StageRectSync::Unsynced)]
     stage_rect_sync: StageRectSync,
     #[upgrade(reset = true)]
@@ -305,9 +296,6 @@ pub struct Desk {
     runtime_sync: Ephemeral<RuntimeSync>,
     #[upgrade(reset)]
     xray: Ephemeral<XrayRuntime>,
-    void_drawer_pos: VoidDrawerPos,
-    #[upgrade(reset = VoidDrawerDrag::Idle)]
-    void_drawer_drag: VoidDrawerDrag,
     window: DeskWindow,
     #[upgrade(default = Mode::Windowed)]
     window_mode: Mode,
@@ -332,7 +320,6 @@ pub struct Desk {
     pub agent_rename: InlineAgentRename,
     #[upgrade(reset = FollowedAgentSession::None)]
     pub followed_agent_session: FollowedAgentSession,
-    pub agent_history_open: bool,
     pub stage_agent_timeline: Vec<AgentStageTimelineItem>,
     pub selected_profile: Str,
     pub selected_model: SessionModelChoice,
@@ -344,7 +331,6 @@ pub struct Desk {
     pub history_filter: HistoryFilter,
     pub history_search: Str,
     pub draft_agent_tabs: Vec<DraftAgentTab>,
-    pub open_agent_tabs: Vec<OpenAgentTab>,
     #[upgrade(reset)]
     project_active_agent: Vec<(StageId, ActiveAgent)>,
     #[upgrade(default = 1)]
@@ -563,12 +549,6 @@ impl Desk {
     #[must_use]
     pub const fn active_agent(&self) -> ActiveAgent {
         self.active_agent
-    }
-
-    /// Whether a real agent or draft agent is currently selected in the Right Panel Chat.
-    #[must_use]
-    pub const fn has_active_agent(&self) -> bool {
-        self.active_agent.has_selection()
     }
 
     /// Whether full-bleed Play Mode (`Play` / `F1`) is explicitly active (distinct from collapsing rails independently).
@@ -860,11 +840,8 @@ impl Desk {
             queue_open: false,
             drawer_tab: DrawerTab::Chat,
             queue_filter: QueueFilter::CurrentProject,
-            workers_section_open: true,
             patches_section_open: true,
-            drawer_expanded: false,
             projects_sidebar_width: styles::PROJECTS_SIDEBAR_WIDTH_PIXELS,
-            drawer_width: styles::QUEUE_PANE_WIDTH_PIXELS,
             sidebar_width: styles::SIDEBAR_WIDTH_PIXELS,
             ui_scale_percent: 100,
             step_pending: StepPending::Idle,
@@ -887,7 +864,6 @@ impl Desk {
             effort: EffortLevel::default(),
             anchor: DockAnchor::default(),
             active_lens: StageLens::Empty,
-            expanded_worker: ExpandedWorker::None,
             stage_rect_sync: StageRectSync::Unsynced,
             backdrop_visible: true,
             state: DeskState::default(),
@@ -912,8 +888,6 @@ impl Desk {
             drawer_cache: Ephemeral::default(),
             runtime_sync: Ephemeral::default(),
             xray: Ephemeral::default(),
-            void_drawer_pos: VoidDrawerPos::Auto,
-            void_drawer_drag: VoidDrawerDrag::Idle,
             window,
             window_mode: Mode::Windowed,
             window_focused: true,
@@ -928,7 +902,6 @@ impl Desk {
             agent_notice: AgentConnectionNotice::Healthy,
             agent_rename: InlineAgentRename::Idle,
             followed_agent_session: FollowedAgentSession::None,
-            agent_history_open: false,
             stage_agent_timeline: Vec::new(),
             selected_profile: Str::empty(),
             selected_model: SessionModelChoice::ProviderDefault,
@@ -938,7 +911,6 @@ impl Desk {
             history_filter: HistoryFilter::All,
             history_search: Str::empty(),
             draft_agent_tabs: Vec::new(),
-            open_agent_tabs: Vec::new(),
             project_active_agent: Vec::new(),
             next_draft_agent_id: 1,
             last_used_agent_config: LastUsedAgentConfig::default(),
@@ -1035,12 +1007,6 @@ impl Desk {
 
     #[tell]
     fn stage_hub_snapshot(&mut self, snapshot: StageHubSnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(worker_id) = self.expanded_worker.id() {
-            if !snapshot.workers.iter().any(|job| job.id == worker_id) {
-                self.expanded_worker.clear();
-            }
-        }
-
         let prev_storage_loaded = self.stage_hub.storage.loaded;
         let prev_stage = self.stage_hub.active_stage;
         let next_stage = snapshot.active_stage;

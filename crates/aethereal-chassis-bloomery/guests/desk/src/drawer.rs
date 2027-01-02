@@ -229,7 +229,6 @@ pub struct ProjectSearchCache {
     pub truncated: bool,
     pub match_count: usize,
     pub matched_files: usize,
-    selected_key: Option<u64>,
     rows: Vec<ProjectSearchTarget>,
 }
 
@@ -249,7 +248,6 @@ impl ProjectSearchCache {
         self.truncated = false;
         self.match_count = 0;
         self.matched_files = 0;
-        self.selected_key = None;
         self.rows.clear();
     }
 }
@@ -378,7 +376,6 @@ impl Desk {
         let Some((file_path, line_number)) = found else {
             return Ok(());
         };
-        self.drawer_cache.project_search.selected_key = Some(key);
         for entry in &mut self.drawer_cache.project_search.rows {
             entry.row.active = entry.row.key == key;
         }
@@ -668,11 +665,6 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn queue_filter_meta_text(&self) -> Str {
-        text!("{} ready", self.filtered_patches().len() + self.filtered_colony_patches().len())
-    }
-
-    #[must_use]
     pub fn has_filtered_patches(&self) -> bool {
         !self.filtered_patches().is_empty() || !self.filtered_colony_patches().is_empty()
     }
@@ -902,11 +894,9 @@ impl Desk {
         self.files_panel_mode = mode;
         match mode {
             FilesPanelMode::Tree => {
-                self.drawer_cache.file_diff.file_diff_vs_main = false;
                 self.refresh_file_tree_cache();
             }
             FilesPanelMode::Search => {
-                self.drawer_cache.file_diff.file_diff_vs_main = false;
                 if !self.project_search_query.as_str().trim().is_empty()
                     && !self.drawer_cache.project_search.in_flight
                     && self.drawer_cache.project_search.rows.is_empty()
@@ -915,7 +905,6 @@ impl Desk {
                 }
             }
             FilesPanelMode::Changed => {
-                self.drawer_cache.file_diff.file_diff_vs_main = self.file_can_diff_vs_main();
                 if self.file_can_diff_vs_main() && self.drawer_cache.file_diff.file_branch_diff.is_none() {
                     self.request_branch_diff(turn)?;
                 }
@@ -1260,7 +1249,6 @@ impl Desk {
         cache.truncated = output.truncated;
         cache.match_count = total_matches;
         cache.matched_files = matched_files;
-        cache.selected_key = None;
         cache.rows = rows;
     }
 
@@ -1346,7 +1334,6 @@ impl Desk {
         cache.truncated = false;
         cache.match_count = total_matches;
         cache.matched_files = matched_files;
-        cache.selected_key = None;
         cache.rows = rows;
     }
 
@@ -1504,11 +1491,6 @@ impl Desk {
     #[must_use]
     pub fn show_queue_dot(&self) -> bool {
         self.inbox_unread_count() > 0
-    }
-
-    #[must_use]
-    pub fn has_ready_patches(&self) -> bool {
-        !self.stage_hub.patches.is_empty()
     }
 
     #[must_use]

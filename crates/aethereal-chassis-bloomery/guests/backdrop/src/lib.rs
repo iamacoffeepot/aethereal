@@ -310,12 +310,6 @@ impl VoidBackdrop {
         matches!(self.pipeline, Pipeline::Ready { .. })
     }
 
-    /// Where its GPU pipeline stands.
-    #[must_use]
-    pub const fn pipeline(&self) -> Pipeline {
-        self.pipeline
-    }
-
     /// Current style configuration.
     #[must_use]
     pub const fn style(&self) -> BackdropStyle {

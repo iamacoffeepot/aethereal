@@ -15,7 +15,6 @@ use aethereal_chassis_headless::wasm::{
 use aethereal_data::{Str, text};
 use std::num::NonZeroUsize;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::PathBuf;
 use std::sync::Arc;
 use wasmtime::{Caller, Engine, Extern, ExternType, InstancePre, Linker, Memory, Store, ValType};
 
@@ -91,15 +90,6 @@ impl WasmTestExecutor {
     /// Returns [`Unstarted`] when Wasmtime cannot construct the pooled engine or link the panic hook.
     pub fn new(settings: &TestRunnerSettings) -> Result<Self, Unstarted> {
         Self::with_disk_cache(settings, None)
-    }
-
-    /// Creates a pooled [`WasmTestExecutor`] sized from `settings`, persisting compiled modules in `dir`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Unstarted`] when Wasmtime cannot construct the pooled engine or link the panic hook.
-    pub fn with_cache_dir(settings: &TestRunnerSettings, dir: PathBuf) -> Result<Self, Unstarted> {
-        Self::with_disk_cache(settings, Some(DiskCache::new(dir)))
     }
 
     /// Creates a pooled [`WasmTestExecutor`] with an optional [`DiskCache`].

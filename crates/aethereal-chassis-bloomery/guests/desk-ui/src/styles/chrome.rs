@@ -1,10 +1,9 @@
 //! Window chrome, titlebar, perimeter resize handles, rail/void shells, dropdowns, popovers, and tooltips.
 
 use super::theme::{
-    EDGE_HANDLE_HEIGHT_PIXELS, EDGE_HANDLE_WIDTH_PIXELS, HANKO_VERMILION, HERO_STAMP, PREFS_POPOVER_WIDTH_PIXELS,
-    STAGE_LENS_STRIP_HEIGHT_PIXELS, TITLEBAR_HEIGHT_PIXELS, VOID_CARD_WIDTH_PIXELS, VOID_HERO_STAMP,
-    WINDOW_RESIZE_CORNER_PIXELS, WINDOW_RESIZE_EDGE_PIXELS, WorkbenchTheme, chrome, desk_popover_surface,
-    void_row_alignment,
+    EDGE_HANDLE_HEIGHT_PIXELS, EDGE_HANDLE_WIDTH_PIXELS, HANKO_VERMILION, HERO_STAMP, STAGE_LENS_STRIP_HEIGHT_PIXELS,
+    TITLEBAR_HEIGHT_PIXELS, VOID_CARD_WIDTH_PIXELS, VOID_HERO_STAMP, WINDOW_RESIZE_CORNER_PIXELS,
+    WINDOW_RESIZE_EDGE_PIXELS, WorkbenchTheme, chrome, desk_popover_surface, void_row_alignment,
 };
 use crate::canvas::DockAnchor;
 use crate::state::Placement;
@@ -305,14 +304,7 @@ aethereal_ui::style! {
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
-    /// Tight auto-sized Workspace Preferences popover holding Theme (`Sumi Dark`/`Washi Light`) and Dock Side.
-    pub prefs_popover_panel(theme: WorkbenchTheme): desk_popover_surface(theme) {
-        width: Length::Pixels(PREFS_POPOVER_WIDTH_PIXELS),
-        height: Length::Auto,
-        padding: pad(8.0, 8.0, 8.0, 8.0),
-        gap: gap(0.0, 8.0),
-    }
-    /// Recessed segmented control track inside `prefs_popover_panel` (also frames single-toggle rows with a quiet 1px hairline).
+    /// Recessed segmented control track inside Settings (also frames single-toggle rows with a quiet 1px hairline).
     pub prefs_option_row {
         width: Length::Share(1.0),
         padding: pad(2.0, 2.0, 2.0, 2.0),
@@ -399,27 +391,6 @@ aethereal_ui::style! {
         background: chrome(theme).header_bg,
         align_items: Alignment::Center,
         shrink: 0.0,
-    }
-    /// Full-width left-aligned `+ New Project` hairline button inside `projects_sidebar_header`.
-    pub projects_new_btn(theme: WorkbenchTheme, width_pixels: f32) {
-        let palette = chrome(theme);
-        width: Length::Pixels((width_pixels - 18.0).max(0.0)),
-        height: Length::Pixels(24.0),
-        radius: 6.0,
-        padding: pad(8.0, 8.0, 0.0, 0.0),
-        background: palette.btn_bg,
-        border: Border { width: 1.0, colour: palette.btn_border },
-        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Start,
-        shrink: 0.0,
-    }
-    /// Label inside `projects_new_btn`.
-    pub projects_new_text(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 11.0,
-        colour: if is_light_theme(theme) { chrome(theme).ink_secondary } else { chrome(theme).ink_primary },
-        text_flow: Flow::Unbroken,
     }
     /// Scrollable list region holding active projects and their nested workspaces.
     pub projects_sidebar_scroll(theme: WorkbenchTheme) {
@@ -629,44 +600,6 @@ aethereal_ui::style! {
         height: Length::Pixels(11.0),
         colour: colour,
         shrink: 0.0,
-    }
-    /// Subtle banner displayed at the top of the rail while a queued patch is being previewed.
-    pub preview_banner(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        padding: pad(10.0, 8.0, 6.0, 6.0),
-        gap: gap(8.0, 0.0),
-        background: chrome(theme).banner_bg,
-        align_items: Alignment::Center,
-        justify_content: Distribute::SpaceBetween,
-        shrink: 0.0,
-    }
-    /// Text inside `preview_banner`.
-    pub preview_banner_text(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 12.0,
-        colour: chrome(theme).banner_ink,
-        grow: 1.0,
-        shrink: 1.0,
-        min_width: Length::Pixels(0.0),
-        text_flow: Flow::Wraps,
-    }
-    /// Stop-preview button inside `preview_banner`.
-    pub preview_stop_btn(theme: WorkbenchTheme) {
-        height: Length::Pixels(22.0),
-        radius: 5.0,
-        padding: pad(7.0, 7.0, 0.0, 0.0),
-        background: chrome(theme).btn_bg,
-        border: Border { width: 1.0, colour: chrome(theme).banner_border },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
-    /// Label inside `preview_stop_btn`.
-    pub preview_stop_text(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 12.0,
-        colour: chrome(theme).banner_ink,
-        text_flow: Flow::Unbroken,
     }
     /// Icon glyph slot inside toolbar and submit buttons.
     pub glyph_slot(colour: Colour) {

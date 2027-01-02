@@ -15,8 +15,8 @@ use aethereal_bloomery_program::decode;
 use aethereal_bloomery_reactor::ReactorSettings;
 use aethereal_bloomery_stage::{
     AttachReviewCard, AudioComparisonInput, CritiqueVerdict, DomainReviewCard, MetricStatus, ProjectRosterChanged,
-    ProjectRosterState, ReviewAudioCommand, ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, StageBus,
-    StageBusCommand, StageHubSnapshot, StageRuntimeFault, SubscribeObserver, VisualComparisonInput,
+    ProjectRosterState, ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, StageBus, StageBusCommand,
+    StageHubSnapshot, StageRuntimeFault, SubscribeObserver, VisualComparisonInput,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_chassis_headless::Headless;
@@ -375,7 +375,7 @@ fn attach_review_card_stages_blobs_persists_across_restart_and_loads_audio() -> 
     let mut harness = boot_harness_on_journal(dir.named("journal"))?;
     let observer = harness.root::<ReviewObserver>();
     let journal = harness.root::<Journal>();
-    let bus = harness.root::<StageBus>();
+    let _bus = harness.root::<StageBus>();
 
     let (_head, commit, tree) = seed_patch_artifacts(&mut harness, Seq::ZERO)?;
     let patch_id = enqueue_sample_patch(&mut harness, "branch/desk-turntable", commit, tree)?;
@@ -406,7 +406,7 @@ fn attach_review_card_stages_blobs_persists_across_restart_and_loads_audio() -> 
     assert_eq!(projected_card.title.as_str(), "5-View Character Turntable");
     let after_ref = projected_card.comparisons[0].after_blob;
     let before_ref = projected_card.comparisons[0].before_blob.expect("before_blob staged");
-    let audio_after_ref = projected_card.audio_ab.as_ref().expect("audio_ab present").after_audio;
+    assert!(projected_card.audio_ab.is_some(), "audio_ab present");
 
     // Verify PNG blobs are stored content-addressed in Journal and readable verbatim.
     let read_after = harness.ask(journal, &ReadArtifact { digest: after_ref.digest() })?;
@@ -426,15 +426,6 @@ fn attach_review_card_stages_blobs_persists_across_restart_and_loads_audio() -> 
         .map_err(|why| Unheard::Program(format!("{why}")))?;
     assert_eq!(decoded_after.0, after_png);
     assert_eq!(decoded_before.0, before_png);
-
-    // Verify audio A/B preview command flows cleanly through StageBus -> QueueBridge -> Journal without faulting.
-    harness.tell(
-        bus,
-        &StageBusCommand::ReviewAudioPreview(ReviewAudioCommand::Play { patch_id, blob: audio_after_ref }),
-    )?;
-    harness.settle();
-    harness.tell(bus, &StageBusCommand::ReviewAudioPreview(ReviewAudioCommand::Stop))?;
-    harness.settle();
 
     // Restart on the same Journal directory and verify DomainReviewCard restores across fold/restart.
     drop(harness);

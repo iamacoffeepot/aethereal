@@ -1,13 +1,11 @@
-//! Domain Review Card storage, `attach_review_card` tool handling, and audio A/B
-//! preview loading for [`QueueBridge`].
+//! Domain Review Card storage and `attach_review_card` tool handling for [`QueueBridge`].
 
-use super::{ArtifactContext, PendingJournalEvent, QueueBridge};
-use crate::runtime::asked::Asked;
-use aethereal_actor::{Answered, Fault, Level, Reply, Turn, path};
-use aethereal_bloomery_journal::{ArtifactRead, Batch, Blob, HeadRef, Journal, ReadArtifact, Ref, Symbol};
+use super::{PendingJournalEvent, QueueBridge};
+use aethereal_actor::{Fault, Reply, Turn};
+use aethereal_bloomery_journal::{Batch, Blob, HeadRef, Symbol};
 use aethereal_bloomery_stage::{
     AttachReviewCard, AudioComparison, AudioComparisonInput, DomainReviewAttached, DomainReviewCard,
-    ReviewAudioCommand, ReviewCardAttached, VisualComparison, VisualComparisonInput,
+    ReviewCardAttached, VisualComparison, VisualComparisonInput,
 };
 use aethereal_data::{Str, text};
 use aethereal_tools::Called;
@@ -27,8 +25,6 @@ const JPEG_MAGIC: &[u8] = &[0xff, 0xd8, 0xff];
 pub struct ReviewCardStore {
     branch_cards: BTreeMap<Symbol, Vec<DomainReviewCard>>,
     patch_cards: BTreeMap<u64, Vec<DomainReviewCard>>,
-    active_audio_preview: Option<(u64, Ref<Blob>)>,
-    loaded_audio_preview: Option<(Ref<Blob>, usize)>,
 }
 
 impl ReviewCardStore {
@@ -57,18 +53,6 @@ impl ReviewCardStore {
             }
         }
         combined
-    }
-
-    /// Currently active audio preview request, if any.
-    #[must_use]
-    pub const fn active_audio_preview(&self) -> Option<(u64, Ref<Blob>)> {
-        self.active_audio_preview
-    }
-
-    /// Last loaded audio preview blob and decoded payload byte length, if any.
-    #[must_use]
-    pub const fn loaded_audio_preview(&self) -> Option<(Ref<Blob>, usize)> {
-        self.loaded_audio_preview
     }
 }
 
@@ -170,39 +154,6 @@ pub fn apply_domain_review_attached(bridge: &mut QueueBridge, attached: &DomainR
         }
     }
     applied_to_patch
-}
-
-/// Handles Desk's Audio A/B preview command without requiring audio hardware in headless environments.
-pub fn handle_audio_preview_command(
-    bridge: &mut QueueBridge,
-    command: ReviewAudioCommand,
-    turn: &mut Turn<'_, QueueBridge>,
-) -> Result<(), Fault> {
-    match command {
-        ReviewAudioCommand::Stop => {
-            bridge.review_store.active_audio_preview = None;
-            Ok(())
-        }
-        ReviewAudioCommand::Play { patch_id, blob } => {
-            bridge.review_store.active_audio_preview = Some((patch_id, blob));
-            turn.to(path::<Journal>(()))
-                .ask(&ReadArtifact { digest: blob.digest() }, &ArtifactContext::ReviewAudio { blob })?;
-            Ok(())
-        }
-    }
-}
-
-/// Receives the audio `Blob` read from `Journal` for an active review audio A/B preview request.
-pub fn on_review_audio_blob_read(
-    bridge: &mut QueueBridge,
-    answered: Answered<ArtifactRead>,
-    blob: Ref<Blob>,
-    turn: &mut Turn<'_, QueueBridge>,
-) {
-    match turn.artifact::<Blob>(blob.digest(), answered) {
-        Ok(audio) => bridge.review_store.loaded_audio_preview = Some((blob, audio.0.len())),
-        Err(why) => turn.log(Level::Warn, format_args!("a review's audio does not read: {why}")),
-    }
 }
 
 fn stage_visual_comparison(
