@@ -94,7 +94,7 @@ pub enum ImeAllowed { Allowed, Refused(Unset) }
 
 - **A console or text field reads typed text directly,** with spaces, dead keys, every layout and, once allowed, every input method, and keeps no keymap of its own. ichor drops its own key-to-text table.
 - **Game keys stay keys.** A person with an input method on still moves with W A S D in a program that allows it only in its text fields.
-- **Each program that edits text owes the window an `AllowIme` when its field gains focus and again when it loses it.** One that forgets to stop it leaves the input method able to take game keys until it does. The dev overlay (ichor's console's successor) does this for itself.
+- **Each program that edits text owes the window an `AllowIme` when its field gains focus and again when it loses it.** One that forgets to stop it leaves the input method able to take game keys until it does. A screen of the widget library does this for itself.
 - **An agent tests a text field by performing `KeyDown` and `Text` together.** It cannot test an input method, which only a person's keyboard drives.
 - **Follow-on work this leaves open:**
   - placing the input method's candidate window at the text field (`set_ime_cursor_area`), which shows at the window's corner until then;

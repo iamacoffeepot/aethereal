@@ -397,8 +397,7 @@ const fn gapped(pixels: f32) -> Gap {
 }
 
 impl Default for Inks {
-    /// Light text on a dark panel, in the renderer's own fonts, each colour in linear light: what the overlay's chat
-    /// reads on.
+    /// Light text on a dark panel, in the renderer's own fonts, each colour in linear light.
     fn default() -> Self {
         let text = Colour::opaque(0.82, 0.80, 0.74);
         let paragraph = Style { colour: text, font_size: 15.0, ..Style::default() };

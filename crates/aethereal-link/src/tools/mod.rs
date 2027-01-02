@@ -19,9 +19,7 @@ use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path}
 use aethereal_data::{Bound, Budget, Json, JsonError, Plain, SchemaNodes, Str, json_schema, text, to_bytes};
 use aethereal_process::ExitStatus;
 use aethereal_store::{Binary, Placed};
-use aethereal_tools::{
-    Call, Called, Caller, Done, ForwardedCall, Output, ToolAnswer, ToolSheet, first_sentence, tools,
-};
+use aethereal_tools::{Call, Called, Caller, Done, ForwardedCall, Output, ToolAnswer, ToolSheet, tools};
 use std::collections::BTreeMap;
 
 /// The most bytes one decode of an input, or one walk between JSON and bytes or a schema and JSON Schema, may take.
@@ -397,6 +395,15 @@ fn summary(sheet: ToolSheet) -> ToolSummary {
     let description = sheet.description.slice(0..first_sentence(&sheet.description).len());
 
     ToolSummary { name: sheet.name, description }
+}
+
+/// The first sentence of `text`: up to and including its first `.` that whitespace or the end of the text follows,
+/// so the point of `0.5` ends nothing. Without one, the whole text.
+fn first_sentence(text: &str) -> &str {
+    text.match_indices('.')
+        .map(|(at, _)| text.split_at(at + 1))
+        .find(|(_, rest)| rest.chars().next().is_none_or(char::is_whitespace))
+        .map_or(text, |(sentence, _)| sentence)
 }
 
 /// The sheets of `tools` that `names` asks for, in the order `tools` lists them, each written for the agent; or the

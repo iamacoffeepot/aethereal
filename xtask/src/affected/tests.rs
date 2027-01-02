@@ -78,7 +78,7 @@ fn a_crate_s_change_selects_it_and_what_builds_on_it_and_not_what_it_builds_on()
     // scan every package, comes with any package.
     let ui = packages(selected(&loaded(), &["crates/aethereal-ui/src/lib.rs"]));
 
-    assert!(ui.is_superset(&names(&["aethereal-ui", "aethereal-overlay", "aethereal-ui-macros", "xtask"])), "{ui:?}");
+    assert!(ui.is_superset(&names(&["aethereal-ui", "aethereal-lattice", "aethereal-ui-macros", "xtask"])), "{ui:?}");
     assert!(ui.is_disjoint(&names(&["aethereal-render", "aethereal-math", "aethereal-data"])), "{ui:?}");
 }
 
@@ -91,7 +91,7 @@ fn a_change_to_a_package_s_own_tests_selects_that_package_alone() {
     let library = packages(selected(&workspace, &["crates/aethereal-chassis-headless/src/lib.rs"]));
 
     assert_eq!(tests_only, names(&["aethereal-chassis-headless", "xtask"]));
-    assert!(library.is_superset(&names(&["aethereal-chassis-desktop", "aethereal-overlay"])), "{library:?}");
+    assert!(library.is_superset(&names(&["aethereal-chassis-desktop", "aethereal-lattice"])), "{library:?}");
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn a_file_read_from_another_package_selects_its_reader() {
     let page = packages(selected(&workspace, &["crates/aethereal-chassis-browser/examples/shared/index.html"]));
 
     assert!(font.contains("aethereal-ui"), "{font:?}");
-    let builders = names(&["aethereal-chassis-headless", "aethereal-chassis-desktop", "aethereal-overlay"]);
+    let builders = names(&["aethereal-chassis-headless", "aethereal-chassis-desktop", "aethereal-lattice"]);
     assert!(guest.is_superset(&builders), "{guest:?}");
     let guide = packages(selected(&workspace, &["docs/guide/first-actor-and-program.md"]));
 

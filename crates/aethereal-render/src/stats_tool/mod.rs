@@ -1,5 +1,5 @@
 //! The renderer's tool `render_stats` (ADR-0053): the next frame's statistics, the GPU's time over its passes, and the
-//! adapter, so an agent reads the overlay's meters without a screenshot.
+//! adapter, so an agent reads how a program draws without a screenshot.
 //!
 //! It subscribes only while a call waits, and lets go once every call is answered, so a program that lists it spends
 //! nothing on frame statistics until it is called.

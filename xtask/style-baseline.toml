@@ -1525,54 +1525,6 @@ visibility = 0
 guards = 1
 actor_options = 0
 
-["crates/aethereal-overlay/examples/drag.rs"]
-glued = 0
-visibility = 0
-guards = 1
-actor_options = 0
-
-["crates/aethereal-overlay/src/lines/figures.rs"]
-glued = 0
-visibility = 1
-guards = 0
-actor_options = 0
-
-["crates/aethereal-overlay/src/meters/bars.rs"]
-glued = 0
-visibility = 3
-guards = 0
-actor_options = 0
-
-["crates/aethereal-overlay/src/overlay/console.rs"]
-glued = 0
-visibility = 5
-guards = 0
-actor_options = 0
-
-["crates/aethereal-overlay/src/overlay/controls.rs"]
-glued = 0
-visibility = 4
-guards = 0
-actor_options = 0
-
-["crates/aethereal-overlay/src/overlay/stats.rs"]
-glued = 0
-visibility = 3
-guards = 0
-actor_options = 0
-
-["crates/aethereal-overlay/src/overlay/tools.rs"]
-glued = 0
-visibility = 4
-guards = 0
-actor_options = 0
-
-["crates/aethereal-overlay/src/overlay/view.rs"]
-glued = 0
-visibility = 26
-guards = 0
-actor_options = 0
-
 ["crates/aethereal-pace/src/host/clockwork.rs"]
 glued = 0
 visibility = 1

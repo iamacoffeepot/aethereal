@@ -1,6 +1,5 @@
-//! Why a sheet's flags do not fit its input, and why a typed line is not a call of its tool (ADR-0053).
+//! Why a sheet's flags do not fit its input (ADR-0053).
 
-use aethereal_data::JsonError;
 use core::{error::Error, fmt};
 
 /// Why a sheet's flags do not fit its input: the holder refuses the offer, [`Offered::BadFlags`](crate::Offered).
@@ -45,44 +44,3 @@ impl fmt::Display for FlagsFault {
 }
 
 impl Error for FlagsFault {}
-
-/// Why a typed line is not a call of its tool, as a person reads it (ADR-0053).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommandError {
-    /// A quote is opened and not closed.
-    Unclosed { quote: char },
-    /// The line ends in a backslash, which escapes nothing.
-    TrailingEscape,
-    /// A word names no flag of the tool.
-    NoFlag { word: String },
-    /// A flag's text is not of its field's form; `expects` says what is.
-    Unread { flag: String, expects: String },
-    /// A bare word that no field takes.
-    Unwanted { word: String },
-    /// A field that must be given is not.
-    Missing { flag: String },
-    /// A tool with no flags is given more than one word.
-    NotOneWord,
-    /// The one word of a tool with no flags is not JSON.
-    NotJson { error: JsonError },
-    /// The input read is not of the tool's input schema.
-    NotOfSchema { error: JsonError },
-}
-
-impl fmt::Display for CommandError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unclosed { quote } => write!(f, "a `{quote}` is not closed"),
-            Self::TrailingEscape => f.write_str("the line ends in a `\\`"),
-            Self::NoFlag { word } => write!(f, "there is no flag `{word}`"),
-            Self::Unread { flag, expects } => write!(f, "`{flag}` takes {expects}"),
-            Self::Unwanted { word } => write!(f, "nothing takes `{word}`"),
-            Self::Missing { flag } => write!(f, "missing `{flag}`"),
-            Self::NotOneWord => f.write_str("this tool takes its input as one JSON word"),
-            Self::NotJson { error } => write!(f, "the input is not JSON: {error}"),
-            Self::NotOfSchema { error } => write!(f, "the input is not of the tool's input: {error}"),
-        }
-    }
-}
-
-impl Error for CommandError {}

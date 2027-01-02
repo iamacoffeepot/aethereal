@@ -3,8 +3,8 @@
 use super::Declared;
 use crate::Schema;
 
-/// A struct whose named fields a command line fills, by the flags `#[flag]` marks on them: a tool's input, typed at
-/// the dev overlay's console as settings are typed on a program's command line (ADR-0053).
+/// A struct whose named fields a command line fills, by the flags `#[flag]` marks on them: a tool's input,
+/// whose flags its sheet carries (ADR-0053).
 ///
 /// `#[flag]` on a field of a struct that is not `#[settings]` writes this. A field is marked `#[flag]`, for
 /// `--<name>` with `_` written `-`; `#[flag(long = "…", short = '…')]`, for names of its own; or

@@ -8,8 +8,8 @@
 //! An engine holds its tools whether or not it links to a hub: any actor may [`ListTools`] or [`CallTool`] of
 //! [`Tools`], or [`Subscribe`] to hear each change to what it holds, as `Link` does to hand the set to its hub.
 //!
-//! A tool's sheet carries the flags its input's fields mark, so a line typed at the dev overlay's console is read into
-//! its input, and its answer printed, by [`CommandLine`] and [`print_value`] (ADR-0053).
+//! A tool's sheet carries the flags its input's fields mark, and a holder refuses a sheet whose flags do not fit its
+//! input ([`ToolSheet::check_flags`], ADR-0053).
 //!
 //! The crate has no HTTP and no TCP, so a capability's `tools` feature brings in neither.
 //!
@@ -17,7 +17,7 @@
 //! the types it takes and answers. Without its default `host` feature the crate is that alone, `no_std` over
 //! `aethereal-data`, with the engine's own tools' inputs and outputs, so a program that only calls tools, such as a
 //! Bloomery module, names them from the crate that owns them. Its `mail` feature adds what runs over the actor runtime
-//! alone: [`Tooling`] and its kinds, the [`Holder`]s' [`Table`], the [`CommandLine`], and [`Tools`] itself, its one
+//! alone: [`Tooling`] and its kinds, the [`Holder`]s' [`Table`], and [`Tools`] itself, its one
 //! state in every build, so its kind is the same to a guest that names it as to the host that runs it (ADR-0006).
 //! `host` adds what stands on the substrate: each [`Tool`]'s worker, the [`Toolbox`] that offers them, and the root's
 //! bootstrap.

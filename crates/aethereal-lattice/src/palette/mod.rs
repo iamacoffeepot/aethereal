@@ -1,9 +1,9 @@
-//! The palette (ADR-0053: Colours), shared by every screen through the design system (ADR-0060): one ladder of greys at
+//! The palette (ADR-0060: Colours), shared by every screen through the design system: one ladder of greys at
 //! one hue, its surfaces and its inks, tinted by the theme and laid on its ground, dark or light, and accents that keep
 //! their hue and meaning whatever the theme, stepped in lightness so they read on its ground. Healthy is one cool
-//! colour, and only warm colours mean trouble; the frame chart's three bars are told apart by colour alone, the same whatever the budget, as their height
-//! against the budget's line says over or under, and the GPU graph's passes by colours of their own. A widget asks for
-//! a colour by its role, a [`Surface`] or an [`Ink`], and the screen's [`Palette`] answers it.
+//! colour, and only warm colours mean trouble; a chart's bars and its stacked passes have inks of their own, told apart
+//! by colour alone. A widget asks for a colour by its role, a [`Surface`] or an [`Ink`], and the screen's [`Palette`]
+//! answers it.
 //!
 //! ```text
 //! Theme ──> hue, surface chroma, ink chroma ──> each role's lightness, chroma, hue (OKLCH) ──> sRGB, eight bits a
@@ -235,9 +235,6 @@ pub enum Ink {
     /// An error, a refusal, and a meter past 90%.
     Error,
 }
-
-/// The GPU graph's passes, by their labels in the order they were first heard, cycling.
-pub const PASSES: [Ink; 3] = [Ink::Pass1, Ink::Pass2, Ink::Pass3];
 
 impl Ink {
     /// Every ink, in the order the palette holds them.

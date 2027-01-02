@@ -1,6 +1,6 @@
 //! Static UI hygiene invariants for shared screens across the workspace (ADR-0060).
 //!
-//! Ensures shared screens (`aethereal-overlay`, Bloomery `desk`) resolve colours through their design-system palette
+//! Ensures shared screens (Bloomery's `desk`) resolve colours through their design-system palette
 //! (`aethereal-lattice::Palette` or `desk-ui::styles::theme::chrome`) instead of scattering hardcoded RGB literals.
 
 use crate::source::modules::read_items;
@@ -11,10 +11,7 @@ use syn::visit::{self, Visit};
 #[test]
 fn no_raw_colour_literals_in_shared_screens() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let roots = [
-        workspace.join("crates/aethereal-overlay/src/lib.rs"),
-        workspace.join("crates/aethereal-chassis-bloomery/guests/desk/src/lib.rs"),
-    ];
+    let roots = [workspace.join("crates/aethereal-chassis-bloomery/guests/desk/src/lib.rs")];
 
     let mut violations = Vec::new();
     for root in &roots {

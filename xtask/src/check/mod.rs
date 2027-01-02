@@ -624,7 +624,7 @@ mod tests {
     #[test]
     fn browser_affected_matches_browser_echo_and_guest_named_crates() {
         assert!(!browser_affected(&names(&["aethereal-bloomery-desk", "aethereal-chassis-bloomery", "xtask"])));
-        assert!(!browser_affected(&names(&["aethereal-ui", "aethereal-overlay", "xtask"])));
+        assert!(!browser_affected(&names(&["aethereal-ui", "aethereal-lattice", "xtask"])));
         assert!(browser_affected(&names(&["aethereal-chassis-browser", "xtask"])));
         assert!(browser_affected(&names(&["aethereal-chassis-headless", "xtask"])));
         assert!(browser_affected(&names(&["aethereal-ichor-mesh", "xtask"])));

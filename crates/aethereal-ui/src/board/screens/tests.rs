@@ -24,9 +24,7 @@ use aethereal_render::pass::Interface;
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Askable, Harness, Steps, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Inline, InlineBlocking, Jobs, Unbuilt};
-use aethereal_tools::{
-    CallTool, Called, Caller, CommandLine, Done, ListTools, ToolSheet, Toolbox, Tools, unfit_sheets,
-};
+use aethereal_tools::{CallTool, Called, Caller, Done, ListTools, ToolSheet, Toolbox, Tools, unfit_sheets};
 use aethereal_window::{Surface, Windows};
 use core::time::Duration;
 use std::collections::BTreeMap;
@@ -636,46 +634,12 @@ fn pin_name_round_trips_as_a_bare_json_string_and_rejects_invalid_keys() {
 }
 
 #[test]
-fn every_sheet_is_fit_to_offer_and_reads_cli_words() {
-    // Catches a flag that fits no field of its input, a list no limit bounds (ADR-0037), or a CLI form that fails to
-    // read `PinName`, `KindName`, `--layer`, or `--at` on `ScreensTools`.
+fn every_sheet_is_fit_to_offer() {
+    // Catches a flag that fits no field of its input, or a list no limit bounds (ADR-0037).
     let sheets: Vec<ToolSheet> = ScreensTools::tool_sheets();
     // `list_screens` is bounded by the screens pinned to the board; `inspect_screen` is bounded by the widgets
     // laid out on the single inspected screen (and optionally scoped by `focus_path`).
     assert_eq!(unfit_sheets(&sheets, &["list_screens", "inspect_screen"]), []);
-
-    let pin_sheet = sheets.iter().find(|sheet| sheet.name == "pin_screen").expect("pin_screen sheet");
-    let cli = CommandLine::of(pin_sheet).expect("pin_screen CLI");
-    let bytes = cli.input("notes aether.guest.notes --layer back --at 0", &mut Budget::new(1024)).expect("parses CLI");
-    let parsed = from_bytes::<PinScreen>(&bytes, &mut Budget::new(1024)).expect("decodes PinScreen");
-    assert_eq!(
-        parsed,
-        PinScreen {
-            name: PinName::new("notes"),
-            kind: KindName::new("aether.guest.notes"),
-            layer: Some(PinLayer::Back),
-            at: Some(0),
-        }
-    );
-
-    let reorder_sheet = sheets.iter().find(|sheet| sheet.name == "reorder_screen").expect("reorder_screen sheet");
-    let reorder_cli = CommandLine::of(reorder_sheet).expect("reorder_screen CLI");
-    let bytes = reorder_cli.input("notes 0 --layer top", &mut Budget::new(1024)).expect("parses reorder CLI");
-    let parsed = from_bytes::<ReorderScreen>(&bytes, &mut Budget::new(1024)).expect("decodes ReorderScreen");
-    assert_eq!(parsed, ReorderScreen { name: PinName::new("notes"), index: 0, layer: Some(PinLayer::Top) });
-
-    let inspect_sheet = sheets.iter().find(|sheet| sheet.name == "inspect_screen").expect("inspect_screen sheet");
-    let inspect_cli = CommandLine::of(inspect_sheet).expect("inspect_screen CLI");
-    let bytes = inspect_cli.input("desk -f 0/1", &mut Budget::new(1024)).expect("parses inspect_screen CLI");
-    let parsed = from_bytes::<InspectBoardScreen>(&bytes, &mut Budget::new(1024)).expect("decodes InspectBoardScreen");
-    assert_eq!(
-        parsed,
-        InspectBoardScreen {
-            name: PinName::new("desk"),
-            focus_path: Some(Str::from_static("0/1")),
-            include_non_interactive: None,
-        }
-    );
 }
 
 fn pin_stub(

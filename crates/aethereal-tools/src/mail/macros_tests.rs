@@ -1,6 +1,6 @@
 //! End-to-end tests for `#[derive(ToolSpec)]` and `#[tools]` / `#[tool]`.
 
-use crate::{Call, Called, Caller, CommandLine, Done, Output, Tool, ToolError, ToolImage, ToolOutput, ToolSpec, tools};
+use crate::{Call, Called, Caller, Done, Output, Tool, ToolError, ToolImage, ToolOutput, ToolSpec, tools};
 use aethereal_actor::{Answered, Anywhere, Fault, ProtocolRef, Reply, Turn, actor};
 use aethereal_data::{Plain, Str, text, to_bytes};
 use aethereal_substrate::Engine;
@@ -201,10 +201,10 @@ fn tools_macro_generates_sheets_flags_and_dispatches_all_shapes() -> Result<(), 
     assert_eq!(insert_sheet.description.as_str(), "Inserts a note into the demo score.");
     assert_eq!(insert_sheet.flags.len(), 2);
     assert_eq!(insert_sheet.flags[0].doc.as_str(), "MIDI pitch (0-127)");
-    assert!(CommandLine::of(insert_sheet).is_ok());
+    assert_eq!(insert_sheet.check_flags(), Ok(()));
 
     assert_eq!(sheets[3].flags.len(), 2);
-    assert!(CommandLine::of(&sheets[3]).is_ok());
+    assert_eq!(sheets[3].check_flags(), Ok(()));
     assert_eq!(sheets[6].output, Output::Image);
 
     let engine = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0)

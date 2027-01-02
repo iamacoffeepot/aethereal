@@ -4,7 +4,7 @@
 mod tests;
 
 use super::input::describes_an_object;
-use crate::{CommandLine, Offered, Output, ToolFlag, ToolInput, ToolSheet, Tooling};
+use crate::{Offered, Output, ToolFlag, ToolInput, ToolSheet, Tooling};
 use aethereal_actor::{ErasedActorRef, ProtocolRef};
 use aethereal_data::{Bound, Budget, SchemaNodes, Str, is_object, json_schema};
 use std::collections::{BTreeMap, BTreeSet};
@@ -156,7 +156,7 @@ impl Table {
                 return Err(Offered::BadName);
             }
             takes_an_object(&sheet.input)?;
-            let fits = CommandLine::of(sheet).is_ok();
+            let fits = sheet.check_flags().is_ok();
             if !fits {
                 return Err(Offered::BadFlags);
             }

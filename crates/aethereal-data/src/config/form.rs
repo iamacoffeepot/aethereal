@@ -1,16 +1,14 @@
 //! How a flag's value is read, picked by its field's schema type, each written once (ADR-0028).
 //!
-//! A form reads the text a person typed into the JSON value the field holds, so the command line, a page's query, and
-//! a tool's command line at the dev overlay's console read values the same way (ADR-0053); and it writes a value back
-//! as the text it reads, so an answer prints as it would be typed. A form exists only where text is typed: what it
-//! sets is the typed value, in the document.
+//! A form reads the text a person typed into the JSON value the field holds, so the command line and a page's query
+//! read values the same way. A form exists only where text is typed: what it sets is the typed value, in the document.
 
 use super::ConfigFault;
 use super::document::{Json, Leaf};
 use super::place::Place;
 use crate::json::layout::{At, Layout};
 use crate::json::reader;
-use crate::json::tree::{Tree, Value};
+use crate::json::tree::Value;
 use crate::{Budget, Float, Integer, SchemaNode, SchemaNodes, Str, VariantNode};
 use alloc::boxed::Box;
 use alloc::format;
@@ -129,20 +127,6 @@ impl VariantForm {
         }
     }
 
-    /// The text this variant reads as `held`, the value under its name in `tree`, or nothing when no word writes it.
-    fn write(&self, tree: &Tree<'_>, held: &Value<'_>) -> Option<String> {
-        let name = kebab(&self.name);
-        let text = match (&self.value, held) {
-            (VariantValue::Positional(form), value) => form.write(tree, value)?,
-            (VariantValue::Named { field, form }, Value::Object(span)) => {
-                form.write(tree, tree.member(*span, field)?)?
-            }
-            (VariantValue::Bare | VariantValue::Named { .. }, _) => return None,
-        };
-
-        Some(format!("{name}:{text}"))
-    }
-
     /// This variant holding `value` in its one field, as the document writes it.
     fn holding(&self, value: Json) -> Json {
         let held = match &self.value {
@@ -207,22 +191,10 @@ impl NumberForm {
     }
 }
 
-impl NumberForm {
-    /// The text this form reads as `value`: a number's own text, or the string a wide integer or a float's name is
-    /// written as.
-    fn write(value: &Value<'_>) -> Option<String> {
-        match value {
-            Value::Number(text) => Some(String::from(*text)),
-            Value::String(text) => Some(text.clone()),
-            Value::Null | Value::Boolean(_) | Value::Array(_) | Value::Object(_) => None,
-        }
-    }
-}
-
 impl Form {
     /// The form a value of the node at `node` of `schema` is read in, followed through a struct of one positional
-    /// field and an option never written `null`, as a field of that type is: what the dev overlay's console reads a
-    /// tool's field in, and prints an answer's value in (ADR-0053).
+    /// field and an option never written `null`, as a field of that type is: what a tool's flag is checked against
+    /// (ADR-0053).
     #[must_use]
     pub fn of_node(schema: &SchemaNodes, node: u32) -> Self {
         match Place::node(schema, node) {
@@ -239,50 +211,6 @@ impl Form {
     /// variant, or text that is not JSON where JSON is read.
     pub fn json_of(&self, text: &str) -> Result<String, ConfigFault> {
         self.read(text).map(|json| json.text())
-    }
-
-    /// The text this form reads as `value`, a value in `tree`: what an answer prints for it (ADR-0053). Nothing when
-    /// no word of this form writes it, as for JSON, an element whose word would hold a comma, or a variant of several
-    /// fields, which the caller writes otherwise.
-    #[must_use]
-    pub fn write(&self, tree: &Tree<'_>, value: &Value<'_>) -> Option<String> {
-        match (self, value) {
-            (Self::Size { .. }, Value::Array(span)) => {
-                let [width, height] = tree.elements(*span) else {
-                    return None;
-                };
-                Some(format!("{}x{}", NumberForm::write(width)?, NumberForm::write(height)?))
-            }
-            (Self::Variant { variants, .. }, Value::String(name)) => {
-                let variant = variants.iter().find(|variant| variant.name == *name)?;
-                let bare = variant.value == VariantValue::Bare;
-                bare.then(|| kebab(name))
-            }
-            (Self::Variant { variants, .. }, Value::Object(span)) => {
-                let [member] = tree.members(*span) else {
-                    return None;
-                };
-                let variant = variants.iter().find(|variant| variant.name == member.name)?;
-                variant.write(tree, &member.value)
-            }
-            (Self::Switch, Value::Boolean(true)) => Some(String::from("true")),
-            (Self::Switch, Value::Boolean(false)) => Some(String::from("false")),
-            (Self::Number(_), value) => NumberForm::write(value),
-            (Self::Text, Value::String(text)) => Some(text.clone()),
-            (Self::List { element }, Value::Array(span)) => {
-                let mut words = Vec::new();
-                for value in tree.elements(*span) {
-                    let word = element.write(tree, value)?;
-                    let typable = !word.is_empty() && !word.contains(',') && !word.starts_with('[');
-                    if !typable {
-                        return None;
-                    }
-                    words.push(word);
-                }
-                Some(words.join(","))
-            }
-            _ => None,
-        }
     }
 
     /// What text this form reads, for a person: `` `names` or `sheets:<a,b,…>` ``, or `a number`.
