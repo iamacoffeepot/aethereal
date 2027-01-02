@@ -6,10 +6,11 @@
 //!
 //! A reference names a kind with no parameters by its name alone, so the name must stand for that kind in every build.
 //! Nothing gathers a program's kinds as it starts, so this test reads what declares them: every `#[kind(name = "…")]`
-//! on a struct or enum with no parameters, in the libraries and binaries of the workspace's members, the code every
-//! program is built from. Test code (`#[cfg(test)]` modules and items) is left out, as are examples and test fixtures,
-//! which are programs of their own. A kind declared by a macro's expansion, or by a hand-written `impl Kind`, is not
-//! seen: the latter is keyed by its id.
+//! on a struct or enum with no parameters, in the libraries and binaries of every crate under `crates/`, the
+//! workspace's members and the guests built apart from it alike, the code every program is built from. Test code
+//! (`#[cfg(test)]` modules and items) is left out, as are examples and integration tests, which are programs of their
+//! own. A kind declared by a macro's expansion, or by a hand-written `impl Kind`, is not seen: the latter is keyed by
+//! its id.
 //!
 //! The walk reads every module whatever `#[cfg]` it is behind, but tests', so two structs that declare one name in
 //! modules a feature picks between, such as a `host` root and a guest's stand-in for it, are two kinds that share it.
@@ -24,12 +25,29 @@
 //! both from the one field list read here, laid out alike as only what a `Handle`, `Given`, `Held`, or `ActorRef`
 //! wraps differs between them. Its fields are held to the same rule, so no field of it hangs on a feature by hand.
 
-use std::collections::BTreeMap;
+use crate::guest_graphs::guests;
+use crate::source::modules::{crate_roots, read_items};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use syn::parse::ParseStream;
 use syn::visit::{self, Visit};
-use syn::{Attribute, Expr, ExprLit, Fields, Generics, Item, ItemEnum, ItemStruct, Lit, LitStr, Meta};
+use syn::{Attribute, Fields, FnArg, Generics, ImplItem, Item, ItemEnum, ItemImpl, ItemStruct, LitStr, Meta};
+
+/// The test guests built twice from one source, each build declaring its own of two kinds that share a name, to test one
+/// taking over from the other: a name such a guest repeats counts once.
+const TWINS: [&str; 2] = ["crates/aethereal-chassis-headless/guests/echo", "crates/aethereal-daemons/guests/sample"];
+
+#[test]
+fn every_guest_s_kinds_are_read() {
+    // Catches a guest the walk does not reach, as every one a list of `crates/*/src` misses: no check here would hold
+    // of the kinds it declares.
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let read: BTreeSet<PathBuf> = crate_roots(&workspace).into_iter().map(|root| root.directory).collect();
+    let missed: Vec<PathBuf> = guests(&workspace).into_iter().filter(|guest| !read.contains(guest)).collect();
+
+    assert!(missed.is_empty(), "guests whose sources are not read: {missed:?}");
+}
 
 #[test]
 fn no_two_kinds_without_parameters_share_a_name() {
@@ -38,7 +56,13 @@ fn no_two_kinds_without_parameters_share_a_name() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut declared: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for root in crate_roots(&workspace) {
-        for (name, at) in kinds_under(&root, &workspace) {
+        let mut kinds = kinds_under(&root.file, &workspace);
+        let builds_twins = TWINS.iter().any(|guest| root.directory == workspace.join(guest));
+        if builds_twins {
+            kinds.sort();
+            kinds.dedup_by(|second, first| second.0 == first.0);
+        }
+        for (name, at) in kinds {
             declared.entry(name).or_default().push(at);
         }
     }
@@ -60,7 +84,7 @@ fn no_field_or_variant_of_a_kind_hangs_on_a_feature() {
     let mut gated = Vec::new();
     let mut seen = 0_usize;
     for root in crate_roots(&workspace) {
-        for (declared, place) in declared_under(&root, &workspace) {
+        for (declared, place) in declared_under(&root.file, &workspace) {
             if !declared.is_data() {
                 continue;
             }
@@ -71,42 +95,6 @@ fn no_field_or_variant_of_a_kind_hangs_on_a_feature() {
 
     assert!(seen > 0, "the workspace declares kinds");
     assert!(gated.is_empty(), "fields or variants of kinds behind a `cfg`:\n{}", gated.join("\n"));
-}
-
-/// The root file of every library and binary of the workspace's members.
-fn crate_roots(workspace: &Path) -> Vec<PathBuf> {
-    let Ok(crates) = fs::read_dir(workspace.join("crates")) else {
-        panic!("the workspace has a `crates` directory");
-    };
-    let mut roots = Vec::new();
-    for entry in crates.flatten() {
-        let source = entry.path().join("src");
-        let entries = ["lib.rs", "main.rs"].map(|file| source.join(file));
-        roots.extend(entries.into_iter().filter(|path| path.is_file()));
-        let Ok(binaries) = fs::read_dir(source.join("bin")) else {
-            continue;
-        };
-        for binary in binaries.flatten() {
-            let path = binary.path();
-            let nested = path.join("main.rs");
-            let root = if path.is_dir() {
-                nested
-            } else {
-                path
-            };
-            roots.push(root);
-        }
-    }
-    roots.sort();
-
-    roots
-}
-
-/// A module's items still to read, and the directory its out-of-line child modules are found in.
-struct Pending {
-    items: Vec<Item>,
-    children: PathBuf,
-    file: PathBuf,
 }
 
 /// A struct or enum declared outside test code.
@@ -218,94 +206,13 @@ fn kinds_under(root: &Path, workspace: &Path) -> Vec<(String, String)> {
 /// declared in, in `workspace`, outside test code: in every module, whatever `#[cfg]` it is behind, but tests'.
 fn declared_under(root: &Path, workspace: &Path) -> Vec<(Declared, String)> {
     let mut found = Vec::new();
-    let mut stack = vec![pending(root, own_directory(root))];
-    while let Some(Pending { items, children, file }) = stack.pop() {
-        let place = file.strip_prefix(workspace).unwrap_or(&file).display().to_string();
-        for item in items {
-            match item {
-                Item::Mod(module) if is_test_only(&module.attrs) => {}
-                Item::Mod(module) => {
-                    let name = module.ident.to_string();
-                    let below = children.join(&name);
-                    let next = if let Some((_, items)) = module.content {
-                        Pending { items, children: below, file: file.clone() }
-                    } else {
-                        let path = module_file(&children, &name, &module.attrs);
-                        pending(&path, own_directory(&path))
-                    };
-                    stack.push(next);
-                }
-                Item::Struct(declared) if !is_test_only(&declared.attrs) => {
-                    found.push((Declared::Struct(declared), place.clone()));
-                }
-                Item::Enum(declared) if !is_test_only(&declared.attrs) => {
-                    found.push((Declared::Enum(declared), place.clone()));
-                }
-                _ => {}
-            }
-        }
-    }
+    read_items(root, workspace, &["kind", "Plain", "Bound"], |item, place| match item {
+        Item::Struct(declared) => found.push((Declared::Struct(declared.clone()), place.to_owned())),
+        Item::Enum(declared) => found.push((Declared::Enum(declared.clone()), place.to_owned())),
+        _ => {}
+    });
 
     found
-}
-
-/// The items of the file at `path`, its child modules found in `children`.
-fn pending(path: &Path, children: PathBuf) -> Pending {
-    let Ok(text) = fs::read_to_string(path) else {
-        panic!("{} is read", path.display());
-    };
-    let relevant = text.contains("mod ")
-        || text.contains("mod\n")
-        || text.contains("mod\t")
-        || text.contains("kind")
-        || text.contains("Plain")
-        || text.contains("Bound");
-    if !relevant {
-        return Pending { items: Vec::new(), children, file: path.to_path_buf() };
-    }
-    let parsed = syn::parse_file(&text);
-    let Ok(file) = parsed else {
-        panic!("{} parses", path.display());
-    };
-
-    Pending { items: file.items, children, file: path.to_path_buf() }
-}
-
-/// Where the out-of-line children of the module in the file at `path` are: its own directory for a `lib.rs`, `main.rs`,
-/// or `mod.rs`, and a directory named for it beside it otherwise.
-fn own_directory(path: &Path) -> PathBuf {
-    let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
-    let owns_its_directory = matches!(stem, "lib" | "main" | "mod");
-    if owns_its_directory {
-        return parent;
-    }
-
-    parent.join(stem)
-}
-
-/// The file of the out-of-line module `name`, in `children`: its `#[path]` when it states one, else `name.rs` or
-/// `name/mod.rs`.
-fn module_file(children: &Path, name: &str, attrs: &[Attribute]) -> PathBuf {
-    let stated = attrs.iter().find(|attr| attr.path().is_ident("path"));
-    if let Some(attr) = stated {
-        let Meta::NameValue(value) = &attr.meta else {
-            panic!("a `path` attribute is `path = \"…\"`");
-        };
-        let Expr::Lit(ExprLit { lit: Lit::Str(path), .. }) = &value.value else {
-            panic!("a `path` attribute holds a string");
-        };
-        let parent = children.parent().map(Path::to_path_buf).unwrap_or_default();
-
-        return parent.join(path.value());
-    }
-
-    let file = children.join(format!("{name}.rs"));
-    if file.is_file() {
-        return file;
-    }
-
-    children.join(name).join("mod.rs")
 }
 
 /// The name a type declares with `#[kind(name = "…")]`, with where, when it has no parameters and is not test code.
@@ -361,18 +268,6 @@ fn parse_kind_name(input: ParseStream<'_>) -> syn::Result<Option<LitStr>> {
     Ok(name)
 }
 
-/// Whether `attrs` hold `#[cfg(test)]` or `#[cfg(all(test, …))]`: the item is built for tests alone.
-fn is_test_only(attrs: &[Attribute]) -> bool {
-    attrs.iter().filter(|attr| attr.path().is_ident("cfg")).any(|attr| {
-        let Meta::List(list) = &attr.meta else {
-            return false;
-        };
-        let condition = list.tokens.to_string();
-
-        condition == "test" || condition.starts_with("all (test ,") || condition.starts_with("all(test,")
-    })
-}
-
 #[test]
 fn an_erased_kind_is_read_by_its_name() {
     // Catches an erased kind the walk does not read, whose name a second kind could then take unseen.
@@ -425,35 +320,43 @@ fn every_subscribed_journal_event_is_enrolled_in_schema_ledger() {
     let ledger_text = fs::read_to_string(&ledger_path)
         .expect("crates/aethereal-chassis-bloomery/schemas/journal-kinds.json must exist");
 
-    // Map Rust type identifier -> kind name(s) across all non-test workspace kinds.
+    // Each kind's names by its type's identifier, and each event handled, read in one walk.
     let mut ident_to_kinds: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut subscribed = Vec::new();
     for root in crate_roots(&workspace) {
-        for (name, place) in kinds_under(&root, &workspace) {
-            if let Some(ident) = place.rsplit_once('(').and_then(|(_, rest)| rest.strip_suffix(')')) {
-                ident_to_kinds.entry(ident.to_owned()).or_default().push(name);
+        read_items(&root.file, &workspace, &["kind", "view", "reactor"], |item, place| {
+            let (attrs, generics, ident) = match item {
+                Item::Struct(declared) => (&declared.attrs, &declared.generics, &declared.ident),
+                Item::Enum(declared) => (&declared.attrs, &declared.generics, &declared.ident),
+                Item::Impl(block) => {
+                    subscribed.extend(subscribed_on_events(block, place));
+                    return;
+                }
+                _ => return,
+            };
+            if let Some((name, _)) = kind_of(attrs, generics, ident, place) {
+                ident_to_kinds.entry(ident.to_string()).or_default().push(name);
             }
-        }
+        });
     }
 
     let mut missing = Vec::new();
     let mut checked = 0_usize;
-    for root in crate_roots(&workspace) {
-        for (event_ident, where_at) in subscribed_on_events_under(&root, &workspace) {
-            let Some(kind_names) = ident_to_kinds.get(&event_ident) else {
-                missing.push(format!("{where_at}: subscribed event `{event_ident}` has no `#[kind]` declaration"));
-                continue;
-            };
-            checked += 1;
-            let enrolled = kind_names.iter().any(|name| {
-                ledger_text.contains(&format!("\"kind_name\":\"{name}\""))
-                    || ledger_text.contains(&format!("\"kind_name\": \"{name}\""))
-            });
-            if !enrolled {
-                missing.push(format!(
-                    "{where_at}: subscribed event `{event_ident}` ({}) is missing from schemas/journal-kinds.json",
-                    kind_names.join(", ")
-                ));
-            }
+    for (event_ident, where_at) in subscribed {
+        let Some(kind_names) = ident_to_kinds.get(&event_ident) else {
+            missing.push(format!("{where_at}: subscribed event `{event_ident}` has no `#[kind]` declaration"));
+            continue;
+        };
+        checked += 1;
+        let enrolled = kind_names.iter().any(|name| {
+            ledger_text.contains(&format!("\"kind_name\":\"{name}\""))
+                || ledger_text.contains(&format!("\"kind_name\": \"{name}\""))
+        });
+        if !enrolled {
+            missing.push(format!(
+                "{where_at}: subscribed event `{event_ident}` ({}) is missing from schemas/journal-kinds.json",
+                kind_names.join(", ")
+            ));
         }
     }
 
@@ -472,73 +375,49 @@ fn no_raw_entry_kind_key_dispatch_in_bloomery_consumers() {
         workspace.join("crates/aethereal-chassis-bloomery/guests/reactors/src/lib.rs"),
     ];
 
-    let mut violations = Vec::new();
+    let mut violations = BTreeSet::new();
     for root in &roots {
-        collect_raw_kind_key_violations_under(root, &workspace, &mut violations);
+        read_items(root, &workspace, &["kind_key"], |item, place| {
+            // The SQLite journal vault itself persists and hydrates `Entry::kind_key` columns directly.
+            if place.starts_with("crates/aethereal-chassis-bloomery/src/host/journal/") {
+                return;
+            }
+            let mut visitor = RawKindKeyVisitor { found: false };
+            visit::visit_item(&mut visitor, item);
+            if visitor.found {
+                violations.insert(place.to_owned());
+            }
+        });
     }
 
     assert!(
         violations.is_empty(),
         "raw `entry.kind_key` field access found in Bloomery consumers (use `#[view]`/`#[reactor]` `#[on]` or `entry.dispatch(&schemas)` instead):\n{}",
-        violations.join("\n")
+        violations.into_iter().collect::<Vec<_>>().join("\n")
     );
 }
 
-fn subscribed_on_events_under(root: &Path, workspace: &Path) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    let mut stack = vec![(root.to_path_buf(), own_directory(root))];
-    while let Some((file, children)) = stack.pop() {
-        let Ok(source) = fs::read_to_string(&file) else {
-            continue;
-        };
-        let Ok(parsed) = syn::parse_file(&source) else {
-            continue;
-        };
-        let relative = file.strip_prefix(workspace).unwrap_or(&file).display().to_string();
-        collect_on_events_in_items(&parsed.items, &children, &relative, &mut stack, &mut found);
+/// Each event `block` takes with `#[on]`, by its type's name, with the handler that takes it, in the file at `place`:
+/// none when it is no `#[view]` or `#[reactor]`.
+fn subscribed_on_events(block: &ItemImpl, place: &str) -> Vec<(String, String)> {
+    if !has_view_or_reactor_attr(&block.attrs) {
+        return Vec::new();
     }
-    found
-}
+    let handlers = block.items.iter().filter_map(|member| match member {
+        ImplItem::Fn(function) if has_event_on_attr(&function.attrs) => Some(&function.sig),
+        _ => None,
+    });
 
-fn collect_on_events_in_items(
-    items: &[Item],
-    children: &Path,
-    relative: &str,
-    stack: &mut Vec<(PathBuf, PathBuf)>,
-    found: &mut Vec<(String, String)>,
-) {
-    for item in items {
-        match item {
-            Item::Mod(module) if !is_test_only(&module.attrs) => {
-                if let Some((_, inner)) = &module.content {
-                    let sub = children.join(module.ident.to_string());
-                    collect_on_events_in_items(inner, &sub, relative, stack, found);
-                } else {
-                    let child = module_file(children, &module.ident.to_string(), &module.attrs);
-                    let grand = own_directory(&child);
-                    stack.push((child, grand));
-                }
-            }
-            Item::Impl(imp) if !is_test_only(&imp.attrs) && has_view_or_reactor_attr(&imp.attrs) => {
-                for impl_item in &imp.items {
-                    let syn::ImplItem::Fn(func) = impl_item else {
-                        continue;
-                    };
-                    if !has_event_on_attr(&func.attrs) {
-                        continue;
-                    }
-                    let first_ty = func.sig.inputs.iter().find_map(|arg| match arg {
-                        syn::FnArg::Typed(pat_ty) => Some(&*pat_ty.ty),
-                        syn::FnArg::Receiver(_) => None,
-                    });
-                    if let Some(ident) = first_ty.and_then(last_type_ident) {
-                        found.push((ident, format!("{relative}::{}", func.sig.ident)));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
+    handlers
+        .filter_map(|signature| {
+            let event = signature.inputs.iter().find_map(|argument| match argument {
+                FnArg::Typed(typed) => last_type_ident(&typed.ty),
+                FnArg::Receiver(_) => None,
+            });
+
+            Some((event?, format!("{place}::{}", signature.ident)))
+        })
+        .collect()
 }
 
 fn has_view_or_reactor_attr(attrs: &[Attribute]) -> bool {
@@ -560,52 +439,11 @@ fn last_type_ident(ty: &syn::Type) -> Option<String> {
     }
 }
 
-fn collect_raw_kind_key_violations_under(root: &Path, workspace: &Path, violations: &mut Vec<String>) {
-    let mut stack = vec![(root.to_path_buf(), own_directory(root))];
-    while let Some((file, children)) = stack.pop() {
-        let Ok(source) = fs::read_to_string(&file) else {
-            continue;
-        };
-        let Ok(parsed) = syn::parse_file(&source) else {
-            continue;
-        };
-        let relative = file.strip_prefix(workspace).unwrap_or(&file).display().to_string();
-        // The SQLite journal vault itself persists and hydrates `Entry::kind_key` columns directly.
-        if relative.starts_with("crates/aethereal-chassis-bloomery/src/host/journal/") {
-            continue;
-        }
-        let mut visitor = RawKindKeyVisitor { found: false };
-        for item in &parsed.items {
-            if is_test_only_item(item) {
-                continue;
-            }
-            if let Item::Mod(module) = item {
-                if module.content.is_none() {
-                    let child = module_file(&children, &module.ident.to_string(), &module.attrs);
-                    let grand = own_directory(&child);
-                    stack.push((child, grand));
-                    continue;
-                }
-            }
-            visit::visit_item(&mut visitor, item);
-        }
-        if visitor.found {
-            violations.push(relative);
-        }
-    }
-}
-
 struct RawKindKeyVisitor {
     found: bool,
 }
 
 impl<'ast> Visit<'ast> for RawKindKeyVisitor {
-    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
-        if !is_test_only(&node.attrs) {
-            visit::visit_item_mod(self, node);
-        }
-    }
-
     fn visit_expr_field(&mut self, node: &'ast syn::ExprField) {
         if let syn::Member::Named(ident) = &node.member {
             if ident == "kind_key" {
@@ -613,16 +451,5 @@ impl<'ast> Visit<'ast> for RawKindKeyVisitor {
             }
         }
         visit::visit_expr_field(self, node);
-    }
-}
-
-fn is_test_only_item(item: &Item) -> bool {
-    match item {
-        Item::Mod(m) => is_test_only(&m.attrs),
-        Item::Fn(f) => is_test_only(&f.attrs) || f.attrs.iter().any(|attr| attr.path().is_ident("test")),
-        Item::Impl(i) => is_test_only(&i.attrs),
-        Item::Struct(s) => is_test_only(&s.attrs),
-        Item::Enum(e) => is_test_only(&e.attrs),
-        _ => false,
     }
 }

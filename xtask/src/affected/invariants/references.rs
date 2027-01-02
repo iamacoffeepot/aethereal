@@ -21,10 +21,11 @@
 //! A compile-time read must name its file in a form this check can follow; [`include_arguments`] fails on the rest. A
 //! run-time read built from pieces (`format!("{root}/x")`) is beyond it: a path is named whole, as one literal.
 
-use crate::affected::invariants::source::{self, RustSource, string_literals};
 use crate::affected::invariants::workspace::{Members, Selections, package_root};
 use crate::affected::rules;
 use crate::affected::select::{Selection, WORKSPACE_SCANNERS};
+use crate::source::text::{RustSource, string_literals};
+use crate::source::walk;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -50,7 +51,7 @@ fn a_change_to_a_file_read_by_path_selects_what_a_change_to_its_reader_does() {
     for package in members.iter() {
         let root = package_root(package);
         let scans = WORKSPACE_SCANNERS.contains(&package.name());
-        for path in source::walk(root).rust_files {
+        for path in walk::rust_files(root) {
             let reader = members.relative(&path);
             let machinery = rules::screen(slice::from_ref(&reader)).is_some();
             if machinery {
@@ -85,8 +86,7 @@ fn a_change_to_a_file_read_by_path_selects_what_a_change_to_its_reader_does() {
                     continue;
                 }
                 // A directory's `.gitignore` says what git leaves out of it, not what its reader reads.
-                let contents =
-                    source::walk(&reference.target).files.into_iter().filter(|file| !file.ends_with(".gitignore"));
+                let contents = walk::files(&reference.target).into_iter().filter(|file| !file.ends_with(".gitignore"));
                 for inside in contents {
                     let got = selections.of(&members, &inside);
                     if !got.covers(&needed) {
@@ -118,7 +118,7 @@ fn every_compile_time_read_names_its_file_in_a_form_the_check_follows() {
         // A member nested inside this one is its own package, read against its own build script.
         let nested: Vec<&Path> =
             members.iter().map(package_root).filter(|inner| *inner != root && inner.starts_with(root)).collect();
-        for path in source::walk(root).rust_files {
+        for path in walk::rust_files(root) {
             if nested.iter().any(|inner| path.starts_with(inner)) {
                 continue;
             }
