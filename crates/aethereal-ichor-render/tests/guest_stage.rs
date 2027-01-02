@@ -131,7 +131,7 @@ fn pictures(studio: &mut Studio, stage: ActorRef<Stage>) -> Result<(Picture, Pic
     let shown = texture(studio, stage)?;
     let bare = studio.picture_in(shown)?;
     let character = studio.character(&egg(), &still(), &[STONE])?;
-    let asked = studio.harness.ask(stage, &Enter { entity: EntityId(1), at: RigidPose::IDENTITY, character })?;
+    let asked = studio.harness.ask(stage, &Enter::character(EntityId(1), RigidPose::IDENTITY, character))?;
     for _ in 0..BAKING_FRAMES {
         if studio.harness.is_answered(&asked) {
             break;
@@ -181,12 +181,12 @@ fn living(studio: &mut Studio, turns: &[Turned]) -> BTreeSet<String> {
 fn baked_twice() -> Result<(Studio, ActorRef<Stage>, Vec<Turned>), Unheard> {
     let (mut studio, stage) = shown()?;
     let first = studio.character(&egg(), &still(), &[STONE])?;
-    let entered = Enter { entity: EntityId(1), at: RigidPose::IDENTITY, character: first };
+    let entered = Enter::character(EntityId(1), RigidPose::IDENTITY, first);
     let asked = studio.harness.ask(stage, &entered)?;
     (0..BAKING_FRAMES).for_each(|_| studio.pass(FRAME));
     assert_eq!(studio.harness.answer(asked)?, Answered::Yes(Entered::Entered(EntityId(1))));
     let second = studio.character(&egg_wide(0.35), &still(), &[STONE])?;
-    let asked = studio.harness.ask(stage, &Replace { entity: EntityId(1), character: second })?;
+    let asked = studio.harness.ask(stage, &Replace::character(EntityId(1), second))?;
     (0..BAKING_FRAMES).for_each(|_| studio.pass(FRAME));
     assert_eq!(studio.harness.answer(asked)?, Answered::Yes(Replaced::Replaced(EntityId(1))));
 

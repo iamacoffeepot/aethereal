@@ -79,6 +79,53 @@ enum Viewpoint {
     Free,
 }
 
+/// Which toolbar controls are relevant for the asset opened in a [`Viewport`](crate::Viewport).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[kind(name = "ichor.viewer.controls")]
+pub enum ViewerControls {
+    /// Rigged character or animated scene: camera, ground toggle, mood, playback, locomotion, and wind.
+    #[default]
+    Character,
+    /// Static prop or sculpt: camera, ground toggle, mood, and wind (no playback or locomotion).
+    Static,
+    /// Authored terrain heightfield: camera, mood, and wind (no ground toggle, playback, or locomotion).
+    Terrain,
+    /// Material lookdev showcase: camera, ground toggle, and mood (no playback, locomotion, or wind).
+    Material,
+}
+
+impl ViewerControls {
+    /// Whether the top bar shows the studio floor toggle.
+    #[must_use]
+    pub const fn shows_ground_toggle(self) -> bool {
+        matches!(self, Self::Character | Self::Static | Self::Material)
+    }
+
+    /// Whether the bottom bar shows play/pause, step, and time-scale controls.
+    #[must_use]
+    pub const fn shows_playback(self) -> bool {
+        matches!(self, Self::Character)
+    }
+
+    /// Whether the bottom bar shows locomotion gait and speed controls.
+    #[must_use]
+    pub const fn shows_locomotion(self) -> bool {
+        matches!(self, Self::Character)
+    }
+
+    /// Whether the bottom bar shows wind controls.
+    #[must_use]
+    pub const fn shows_wind(self) -> bool {
+        matches!(self, Self::Character | Self::Static | Self::Terrain)
+    }
+
+    /// Whether any bottom-bar control is visible.
+    #[must_use]
+    pub const fn shows_bottom_bar(self) -> bool {
+        self.shows_playback() || self.shows_locomotion() || self.shows_wind()
+    }
+}
+
 /// What became of the asset that was last opened.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Plain)]
 #[kind(name = "ichor.viewer.asset_status")]
@@ -172,6 +219,7 @@ pub struct ViewerState {
     mood_preset: StorybookMood,
     detail: Detail,
     show_ground: bool,
+    controls: ViewerControls,
     picture: StagePicture,
     canvas: CanvasBox,
     asset: AssetStatus,
@@ -198,6 +246,7 @@ impl ViewerState {
             mood_preset: StorybookMood::default(),
             detail: Detail { cell_meters: 0.01, halvings: 2 },
             show_ground: true,
+            controls: ViewerControls::default(),
             picture: StagePicture::default(),
             canvas: CanvasBox::default(),
             asset: AssetStatus::default(),
@@ -273,6 +322,17 @@ impl ViewerState {
         self.show_ground
     }
 
+    /// Which toolbar controls are active for this viewer.
+    #[must_use]
+    pub const fn controls(&self) -> ViewerControls {
+        self.controls
+    }
+
+    /// Selects which toolbar controls are relevant for the opened asset kind.
+    pub const fn set_controls(&mut self, controls: ViewerControls) {
+        self.controls = controls;
+    }
+
     /// The picture the stage draws.
     #[must_use]
     pub const fn picture(&self) -> StagePicture {
@@ -305,9 +365,13 @@ impl ViewerState {
             StageCommand::SetSuspended(self.is_suspended),
             StageCommand::Mood(SetMood { mood: self.mood_preset, over_nanos: 0 }),
             self.wind(),
-            StageCommand::Ground { is_shown: self.show_ground },
-            self.direct(),
         ];
+        if self.controls.shows_ground_toggle() {
+            commands.push(StageCommand::Ground { is_shown: self.show_ground });
+        }
+        if self.controls.shows_locomotion() {
+            commands.push(self.direct());
+        }
         if let CanvasBox::Laid { size, .. } = self.canvas {
             if size.width > 0 && size.height > 0 {
                 commands.push(StageCommand::Resize(Resize { size }));
@@ -906,5 +970,31 @@ mod tests {
             assert!(matches!(named(error), AssetStatus::MissingFile { .. }));
         }
         assert!(matches!(named(AssetError::Nested), AssetStatus::Error { .. }));
+    }
+
+    #[test]
+    fn viewer_controls_modes_filter_opening_commands_and_chrome_visibility() {
+        // Catches Terrain viewers overwriting authored terrain with synthetic studio floor or Static/Material viewers
+        // sending character locomotion intents.
+        use super::ViewerControls;
+
+        let mut state = ViewerState::new(ENTITY);
+        assert_eq!(state.controls(), ViewerControls::Character);
+        assert!(ViewerControls::Character.shows_bottom_bar());
+        assert!(ViewerControls::Static.shows_ground_toggle());
+        assert!(!ViewerControls::Static.shows_locomotion());
+        assert!(!ViewerControls::Terrain.shows_ground_toggle());
+        assert!(ViewerControls::Terrain.shows_wind());
+        assert!(!ViewerControls::Material.shows_bottom_bar());
+
+        state.set_controls(ViewerControls::Terrain);
+        let terrain_opening = state.opening();
+        assert!(!terrain_opening.iter().any(|cmd| matches!(cmd, StageCommand::Ground { .. })));
+        assert!(!terrain_opening.iter().any(|cmd| matches!(cmd, StageCommand::Direct(_))));
+
+        state.set_controls(ViewerControls::Static);
+        let static_opening = state.opening();
+        assert!(static_opening.iter().any(|cmd| matches!(cmd, StageCommand::Ground { .. })));
+        assert!(!static_opening.iter().any(|cmd| matches!(cmd, StageCommand::Direct(_))));
     }
 }

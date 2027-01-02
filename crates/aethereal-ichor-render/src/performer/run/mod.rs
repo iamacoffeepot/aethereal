@@ -145,7 +145,8 @@ impl Performer {
             }
             next => {
                 self.next = next;
-                if advance.delta_nanos == 0 {
+                let is_dynamic = matches!(&self.act, Act::On { part, .. } if part.is_dynamic());
+                if advance.delta_nanos == 0 || !is_dynamic {
                     return Ok(());
                 }
                 self.step(advance);
@@ -225,8 +226,15 @@ impl Performer {
     /// handled yet.
     pub fn handle_floor(&mut self, floor: &Floor, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.underfoot = floor.read(|terrain| read(turn.read(terrain)));
-        if let Act::On { part, .. } = &mut self.act {
-            part.replant(&self.underfoot);
+        let is_dynamic = match &mut self.act {
+            Act::On { part, .. } if part.is_dynamic() => {
+                part.replant(&self.underfoot);
+                true
+            }
+            Act::On { .. } | Act::Offstage => false,
+        };
+        if !is_dynamic {
+            return Ok(());
         }
 
         self.show(turn)
@@ -307,13 +315,13 @@ impl Performer {
             Part::Ground(terrain) => {
                 Picked::Ground(enrich_ground_hit(terrain, enrich.world_position_meters, enrich.distance_meters))
             }
-            Part::Character(acting) => {
+            Part::Character(_) | Part::Prop(_) => {
                 let Role::Entity { entity, .. } = self.role else {
                     return Picked::Miss;
                 };
                 let posed = part.pose(self.spare_nanos);
-                let bone =
-                    nearest_posed_bone(&acting.form.skeleton.bones, &posed.palette, enrich.world_position_meters);
+                let bones = part.skeleton_bones().unwrap_or(&[]);
+                let bone = nearest_posed_bone(bones, &posed.palette, enrich.world_position_meters);
                 let label = best_cut_label(&wardrobe.cuts, &posed, enrich.material, enrich.world_position_meters);
                 Picked::Entity(EntityHit {
                     entity,

@@ -27,6 +27,44 @@ pub struct Character {
     pub detail: Detail,
 }
 
+/// All that is authored of a static prop or landmark entity, requiring no rig.
+#[derive(Debug, Clone, PartialEq, Bound)]
+#[kind(name = "ichor.render.prop")]
+pub struct Prop {
+    /// A `Form`, as plain data.
+    pub form: Bytes,
+    /// Files of `Sculpt`s, each worn with the form's bones, expressions, and materials (ICDR-0004).
+    pub sculpts: Vec<Bytes>,
+    /// As many as the form says.
+    pub materials: Vec<Material>,
+    /// What its surfaces are painted by.
+    pub likeness: Likeness,
+    /// How finely its form is cut.
+    pub detail: Detail,
+}
+
+/// What an entity enters or is replaced as on a [`Stage`](crate::Stage).
+#[derive(Debug, Clone, PartialEq, Bound)]
+#[kind(name = "ichor.render.subject")]
+pub enum Subject {
+    /// A rigged, animated character.
+    Character(Box<Character>),
+    /// A static prop or landmark with no rig.
+    Prop(Box<Prop>),
+}
+
+impl From<Character> for Subject {
+    fn from(character: Character) -> Self {
+        Self::Character(Box::new(character))
+    }
+}
+
+impl From<Prop> for Subject {
+    fn from(prop: Prop) -> Self {
+        Self::Prop(Box::new(prop))
+    }
+}
+
 /// Why a character is not drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
 pub enum CharacterRefused {
@@ -74,7 +112,21 @@ pub struct Enter {
     /// Where it stands, and which way it faces.
     pub at: RigidPose,
     /// What it is.
-    pub character: Character,
+    pub subject: Subject,
+}
+
+impl Enter {
+    /// Enters a rigged [`Character`] at `at`.
+    #[must_use]
+    pub fn character(entity: EntityId, at: RigidPose, character: Character) -> Self {
+        Self { entity, at, subject: Subject::Character(Box::new(character)) }
+    }
+
+    /// Enters a static [`Prop`] at `at`.
+    #[must_use]
+    pub fn prop(entity: EntityId, at: RigidPose, prop: Prop) -> Self {
+        Self { entity, at, subject: Subject::Prop(Box::new(prop)) }
+    }
 }
 
 /// What [`Enter`] is answered with.
@@ -97,7 +149,21 @@ pub struct Replace {
     /// Which.
     pub entity: EntityId,
     /// What it is to be.
-    pub character: Character,
+    pub subject: Subject,
+}
+
+impl Replace {
+    /// Replaces `entity` with a rigged [`Character`].
+    #[must_use]
+    pub fn character(entity: EntityId, character: Character) -> Self {
+        Self { entity, subject: Subject::Character(Box::new(character)) }
+    }
+
+    /// Replaces `entity` with a static [`Prop`].
+    #[must_use]
+    pub fn prop(entity: EntityId, prop: Prop) -> Self {
+        Self { entity, subject: Subject::Prop(Box::new(prop)) }
+    }
 }
 
 /// What [`Replace`] is answered with.

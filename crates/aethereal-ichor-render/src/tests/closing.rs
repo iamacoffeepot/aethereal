@@ -62,7 +62,7 @@ fn nothing_outlives_a_stage_however_it_ends() -> Result<(), Unheard> {
         assert_eq!(studio.hear(laid)?, Answered::Yes(Grounded::Set));
 
         let character = studio.character(&figure::woman(), &figure::walker(), &figure::materials())?;
-        let entering = Enter { entity: EntityId(2), at: RigidPose::IDENTITY, character };
+        let entering = Enter::character(EntityId(2), RigidPose::IDENTITY, character);
         let entering = studio.harness.ask(stage, &entering)?;
         studio.harness.settle();
         // The worker takes its first turn at the next `Tick`.
@@ -161,12 +161,11 @@ fn a_stage_with_at_baker_swaps_to_a_fresh_baker_via_set_baker() -> Result<(), Un
     // Both replacing the existing performer (EntityId(1)) and entering a new entity (EntityId(2)) succeed via the
     // swapped baker without recreating the stage.
     let replacement_character = studio.character(&figure::woman(), &figure::walker(), &figure::materials())?;
-    let replaced = studio.harness.ask(stage, &Replace { entity: EntityId(1), character: replacement_character })?;
+    let replaced = studio.harness.ask(stage, &Replace::character(EntityId(1), replacement_character))?;
     assert_eq!(studio.hear(replaced)?, Answered::Yes(Replaced::Replaced(EntityId(1))));
 
     let newcomer = studio.character(&figure::woman(), &figure::walker(), &figure::materials())?;
-    let entered =
-        studio.harness.ask(stage, &Enter { entity: EntityId(2), at: RigidPose::IDENTITY, character: newcomer })?;
+    let entered = studio.harness.ask(stage, &Enter::character(EntityId(2), RigidPose::IDENTITY, newcomer))?;
     assert_eq!(studio.hear(entered)?, Answered::Yes(Entered::Entered(EntityId(2))));
 
     Ok(())

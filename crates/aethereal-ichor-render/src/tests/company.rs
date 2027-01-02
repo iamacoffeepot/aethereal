@@ -125,8 +125,8 @@ fn a_number_is_one_entitys_until_it_leaves() -> Result<(), Unheard> {
     assert_eq!(studio.enter(0, Vec3::Y, ball.clone())?, Answered::Yes(Entered::Taken(EntityId(0))));
     assert_eq!(studio.replace(2, ball.clone())?, Answered::Yes(Replaced::Absent(EntityId(2))));
 
-    let first = studio.harness.ask(stage, &Replace { entity: one, character: ball.clone() })?;
-    let second = studio.harness.ask(stage, &Replace { entity: one, character: ball.clone() })?;
+    let first = studio.harness.ask(stage, &Replace::character(one, ball.clone()))?;
+    let second = studio.harness.ask(stage, &Replace::character(one, ball.clone()))?;
     assert_eq!(studio.hear(first)?, Answered::Yes(Replaced::Refused(CharacterRefused::Superseded)));
     assert_eq!(studio.hear(second)?, Answered::Yes(Replaced::Replaced(one)));
 

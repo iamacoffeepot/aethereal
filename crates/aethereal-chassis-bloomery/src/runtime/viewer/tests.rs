@@ -1708,12 +1708,15 @@ fn who_awaits_the_stage_set_is_answered_once_its_stages_have_code() -> Result<()
 }
 
 #[test]
-fn bundled_ichor_wasm_embeds_character_and_sculpt_stages_without_internal_helpers() {
-    // Catches multi-stage `stages!(CharacterViewer, SculptViewer; helpers: ...)` failing to emit both file-backed
-    // stages in `bloomery.stages`, drifting from `SculptContents::NAME` / `CharacterManifest::NAME`, or leaking
-    // internal helper actors (`Stage`, `Performer`, `Baker`, `BakeWorker`) into the stage manifest (ADR-0009 Phase 3).
-    use aethereal_bloomery_ichor::{CharacterViewer, SculptViewer};
+fn bundled_ichor_wasm_embeds_all_six_asset_stages_without_internal_helpers() {
+    // Catches multi-stage `stages!(...; helpers: ...)` failing to emit all 6 file-backed Ichor asset stages in
+    // `bloomery.stages`, drifting from their manifest/sculpt `KindName`s, or leaking internal helper actors
+    // (`Stage`, `Performer`, `Baker`, `BakerDaemon`, `BakeWorker`) into the stage manifest (ADR-0009 Phase 3).
+    use aethereal_bloomery_ichor::{
+        CharacterViewer, MaterialViewer, PropViewer, SceneViewer, SculptViewer, TerrainViewer,
+    };
     use aethereal_bloomery_stage::{StageInputKind, read_stage_manifest};
+    use aethereal_ichor_asset::{CharacterManifest, MaterialManifest, PropManifest, SceneManifest, TerrainManifest};
     use aethereal_ichor_mesh::SculptContents;
 
     let wasm = aethereal_bloomery_ichor::wasm();
@@ -1737,19 +1740,23 @@ fn bundled_ichor_wasm_embeds_character_and_sculpt_stages_without_internal_helper
 
     let manifest = read_stage_manifest(wasm)
         .expect("compiled Ichor wasm embeds valid bloomery.stages matching aethereal.declared");
-    assert_eq!(manifest.stages.len(), 2, "only CharacterViewer and SculptViewer belong in bloomery.stages");
+    let expected = [
+        (CharacterViewer::NAME, "Character", CharacterManifest::NAME),
+        (SculptViewer::NAME, "Sculpt", <SculptContents as Kind>::NAME),
+        (PropViewer::NAME, "Prop", PropManifest::NAME),
+        (TerrainViewer::NAME, "Terrain", TerrainManifest::NAME),
+        (MaterialViewer::NAME, "Material", MaterialManifest::NAME),
+        (SceneViewer::NAME, "Scene", SceneManifest::NAME),
+    ];
+    assert_eq!(manifest.stages.len(), expected.len(), "all 6 Ichor asset viewers belong in bloomery.stages");
 
-    assert_eq!(manifest.stages[0].actor_kind, CharacterViewer::NAME);
-    assert_eq!(manifest.stages[0].label.as_str(), "Character");
-    assert_eq!(manifest.stages[0].input, StageInputKind::BlobKind(aethereal_ichor_asset::CharacterManifest::NAME));
-    assert!(manifest.stages[0].supports_probe_pin);
-    assert!(!manifest.stages[0].supports_playback, "CharacterViewer omits StagePlayback in aethereal.declared");
-
-    assert_eq!(manifest.stages[1].actor_kind, SculptViewer::NAME);
-    assert_eq!(manifest.stages[1].label.as_str(), "Sculpt");
-    assert_eq!(manifest.stages[1].input, StageInputKind::BlobKind(<SculptContents as Kind>::NAME));
-    assert!(manifest.stages[1].supports_probe_pin);
-    assert!(!manifest.stages[1].supports_playback, "SculptViewer omits StagePlayback in aethereal.declared");
+    for (entry, (actor_kind, label, input_kind)) in manifest.stages.iter().zip(expected) {
+        assert_eq!(entry.actor_kind, actor_kind);
+        assert_eq!(entry.label.as_str(), label);
+        assert_eq!(entry.input, StageInputKind::BlobKind(input_kind));
+        assert!(entry.supports_probe_pin, "{label} must support probe_pin");
+        assert!(!entry.supports_playback, "{label} omits StagePlayback in aethereal.declared");
+    }
 }
 
 #[test]

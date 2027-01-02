@@ -8,7 +8,7 @@ use aethereal_actor::{Bytes, Held};
 use aethereal_data::{Bound, Plain};
 use aethereal_ichor_mesh::{BakedLevel, Layer, PartLabel, Span};
 use aethereal_ichor_rig::{Rig, RigSpec};
-use aethereal_ichor_sdf::{BoneId, Form, Heights, Terrain};
+use aethereal_ichor_sdf::{BoneId, Form, Heights, RigidPose, Terrain};
 use aethereal_math::Aabb;
 use aethereal_render::mesh::MeshId;
 use aethereal_render::placement::PlacementId;
@@ -73,6 +73,7 @@ pub enum Underfoot {
 #[derive(Debug, Clone, PartialEq, Plain)]
 pub enum Part {
     Character(Box<Acting>),
+    Prop(Box<StaticProp>),
     Ground(Box<Terrain>),
 }
 
@@ -81,6 +82,14 @@ pub struct Acting {
     pub form: Form,
     pub spec: RigSpec,
     pub rig: Rig,
+}
+
+/// A static prop's form, world placement, and rest bounds, posed directly without a rig.
+#[derive(Debug, Clone, PartialEq, Plain)]
+pub struct StaticProp {
+    pub form: Form,
+    pub at: RigidPose,
+    pub bounds: Aabb,
 }
 
 /// One piece the renderer made.

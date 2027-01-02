@@ -30,7 +30,7 @@ use crate::pick::{CensusPixel, Pick, Picked, decode_census_word, unproject_depth
 use crate::{
     CharacterRefused, Direct, Enter, Entered, EntityId, EntityLights, Grounded, Leave, Left, Look, Mount, Performer,
     Replace, Replaced, SceneBindings, SetGround, SetMood, SetSuspended, SetTimeScale, SetWind, Shared, StepStage,
-    shaders,
+    Subject, shaders,
 };
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Fault, Held, Level, Prepare, ProtocolRef, Reply, Spawn, Tick, Turn, child, path,
@@ -148,7 +148,7 @@ impl Company {
         vantage: Vantage,
         turn: &mut Turn<'_, Stage>,
     ) -> Result<(), Fault> {
-        let Enter { entity, at, character } = enter;
+        let Enter { entity, at, subject } = enter;
         if entity == EntityId(0) || self.standing(entity).is_some() {
             turn.answer(held, &Entered::Taken(entity))?;
             return Ok(());
@@ -165,16 +165,18 @@ impl Company {
         self.entities.push(Standing { entity, key, performer, is_drawn: false });
         self.restage((key, performer), turn)?;
         self.list(turn)?;
-        self.ask((key, performer), Costume::Character(Box::new(character)), Asker::Enter(entity, held), turn)
+        let costume = subject_costume(subject);
+        self.ask((key, performer), costume, Asker::Enter(entity, held), turn)
     }
 
     fn replace(&mut self, replace: Replace, held: Held<Replaced>, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
-        let Replace { entity, character } = replace;
+        let Replace { entity, subject } = replace;
         let Some(&Standing { key, performer, .. }) = self.standing(entity) else {
             turn.answer(held, &Replaced::Absent(entity))?;
             return Ok(());
         };
-        self.ask((key, performer), Costume::Character(Box::new(character)), Asker::Replace(entity, held), turn)
+        let costume = subject_costume(subject);
+        self.ask((key, performer), costume, Asker::Replace(entity, held), turn)
     }
 
     fn set_ground(
@@ -332,6 +334,14 @@ impl Company {
     const fn bindings(&self) -> SceneBindings {
         let Studio { screen, scene, lights, air, .. } = self.studio;
         SceneBindings { frame: screen.frame(), scene, lights, air }
+    }
+}
+
+/// Converts an entity [`Subject`] into the performer [`Costume`] it wears.
+fn subject_costume(subject: Subject) -> Costume {
+    match subject {
+        Subject::Character(character) => Costume::Character(character),
+        Subject::Prop(prop) => Costume::Prop(prop),
     }
 }
 

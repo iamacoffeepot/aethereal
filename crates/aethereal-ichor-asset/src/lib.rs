@@ -33,7 +33,11 @@ mod slot;
 #[cfg(feature = "bloomery")]
 mod tree;
 
-pub use bundle::{AssetSource, load_character, load_manifest, read_manifest};
+pub use bundle::{
+    AssetSource, LoadedMaterials, LoadedProp, LoadedScene, LoadedTerrain, SceneSubject, SceneTerrain, form_for_sculpts,
+    load_character, load_manifest, load_materials, load_prop, load_scene, load_terrain, prop_from_sculpt,
+    read_manifest, sculpt_bounds, terrain_bounds,
+};
 pub use error::{AssetError, CharacterSlot};
 pub use manifest::{
     AssetId, AssetKind, AssetManifest, AssetSlots, BakedSlot, CharacterManifest, KNOWN_KIND_NAMES, MANIFEST_FILE,

@@ -29,7 +29,7 @@ const MOODS: [(StorybookMood, &str); 4] = [
 const NO_SEGMENT: u32 = u32::MAX;
 
 /// Widest a status notice over the canvas grows before wrapping, in logical pixels.
-pub(crate) const MOST_NOTICE_WIDTH_PIXELS: f32 = 360.0;
+pub const MOST_NOTICE_WIDTH_PIXELS: f32 = 360.0;
 
 /// Severity of a viewport status notice, which picks its quiet hairline outline and title ink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,7 +138,7 @@ aethereal_ui::part! { Viewport, (palette: Palette) -> StageCommand,
             ChromeButton { palette: palette, tone: Tone::Neutral, click => self.reset_camera(), "Reset" }
             ChromeButton { palette: palette, tone: Tone::selected_if(self.state.turntable_enabled()), click => self.toggle_turntable(), "Turntable" }
             RuleV { palette: palette }
-            ChromeButton { palette: palette, tone: Tone::selected_if(self.state.show_ground()), click => self.toggle_ground(), "Ground" }
+            ChromeButton { show: self.shows_ground_toggle(), palette: palette, tone: Tone::selected_if(self.state.show_ground()), click => self.toggle_ground(), "Ground" }
             Dropdown { palette: palette, options: Viewport::mood_options(), chosen: self.mood_option(), choose => self.choose_mood() }
         }
         Stack { style: picture,
@@ -148,15 +148,15 @@ aethereal_ui::part! { Viewport, (palette: Palette) -> StageCommand,
                 Text { show: self.has_notice_detail(), style: notice_detail(&palette), text: self.notice_detail() }
             }
         }
-        Row { style: bar(&palette),
-            Row { style: play_slot,
+        Row { show: self.shows_bottom_bar(), style: bar(&palette),
+            Row { show: self.shows_playback(), style: play_slot,
                 ChromeButton { palette: palette, tone: Tone::selected_if(self.state.is_paused()), click => self.toggle_pause(), if self.state.is_paused() { "Play" } else { "Pause" } }
             }
-            ChromeButton { palette: palette, tone: self.step_tone(), click => self.step(), "Step" }
-            SegmentedControl { .., palette: palette, options: Viewport::speed_segments(), selected: self.speed_segment(), choose => self.choose_speed() }
-            RuleV { palette: palette }
-            SegmentedControl { .., palette: palette, options: Viewport::mode_segments(), selected: self.mode_segment(), choose => self.choose_mode() }
-            Row { style: number_slot,
+            ChromeButton { show: self.shows_playback(), palette: palette, tone: self.step_tone(), click => self.step(), "Step" }
+            SegmentedControl { .., show: self.shows_playback(), palette: palette, options: Viewport::speed_segments(), selected: self.speed_segment(), choose => self.choose_speed() }
+            RuleV { show: self.shows_playback(), palette: palette }
+            SegmentedControl { .., show: self.shows_locomotion(), palette: palette, options: Viewport::mode_segments(), selected: self.mode_segment(), choose => self.choose_mode() }
+            Row { show: self.shows_locomotion(), style: number_slot,
                 NumberField {
                     ..,
                     palette: palette,
@@ -170,7 +170,7 @@ aethereal_ui::part! { Viewport, (palette: Palette) -> StageCommand,
                     change => self.set_speed(),
                 }
             }
-            Row { style: number_slot,
+            Row { show: self.shows_wind(), style: number_slot,
                 NumberField {
                     ..,
                     palette: palette,
@@ -312,6 +312,26 @@ impl Viewport {
 
     fn mood_option(&self) -> u32 {
         place(&MOODS.map(|(mood, _)| mood), self.state.mood_preset())
+    }
+
+    const fn shows_ground_toggle(&self) -> bool {
+        self.state.controls().shows_ground_toggle()
+    }
+
+    const fn shows_bottom_bar(&self) -> bool {
+        self.state.controls().shows_bottom_bar()
+    }
+
+    const fn shows_playback(&self) -> bool {
+        self.state.controls().shows_playback()
+    }
+
+    const fn shows_locomotion(&self) -> bool {
+        self.state.controls().shows_locomotion()
+    }
+
+    const fn shows_wind(&self) -> bool {
+        self.state.controls().shows_wind()
     }
 
     /// A step is of a paused stage alone, and its button stays where it is.

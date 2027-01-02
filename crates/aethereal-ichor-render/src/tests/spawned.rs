@@ -135,7 +135,7 @@ pub fn exhibit(look: Look, baker: BakerSource) -> StageConfig {
 /// Enters the walker of the tests at the origin of `stage`.
 pub fn enter(studio: &mut Studio, stage: ActorRef<Stage>) -> Result<(), Unheard> {
     let character = studio.character(&figure::woman(), &figure::walker(), &figure::materials())?;
-    let asked = studio.harness.ask(stage, &Enter { entity: EntityId(1), at: RigidPose::IDENTITY, character })?;
+    let asked = studio.harness.ask(stage, &Enter::character(EntityId(1), RigidPose::IDENTITY, character))?;
     assert_eq!(studio.hear(asked)?, Answered::Yes(Entered::Entered(EntityId(1))));
 
     Ok(())

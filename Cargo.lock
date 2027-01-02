@@ -256,7 +256,6 @@ dependencies = [
  "aethereal-ichor-asset",
  "aethereal-ichor-mesh",
  "aethereal-ichor-render",
- "aethereal-ichor-rig",
  "aethereal-ichor-sdf",
  "aethereal-ichor-viewer",
  "aethereal-lattice",
