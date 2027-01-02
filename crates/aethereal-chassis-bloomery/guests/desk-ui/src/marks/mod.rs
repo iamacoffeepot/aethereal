@@ -44,7 +44,6 @@ pub enum Document {
     AgentDone,
     AgentPaused,
     AgentError,
-    CodeFile,
     Inbox,
     Fullscreen,
 }
@@ -79,12 +78,11 @@ static AGENT_THINKING: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Doc
 static AGENT_DONE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::AgentDone.text()));
 static AGENT_PAUSED: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::AgentPaused.text()));
 static AGENT_ERROR: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::AgentError.text()));
-static CODE_FILE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::CodeFile.text()));
 static INBOX: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::Inbox.text()));
 static FULLSCREEN: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::Fullscreen.text()));
 
 impl Document {
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 31] = [
         Self::SealHero,
         Self::Seal,
         Self::Blossom,
@@ -114,7 +112,6 @@ impl Document {
         Self::AgentDone,
         Self::AgentPaused,
         Self::AgentError,
-        Self::CodeFile,
         Self::Inbox,
         Self::Fullscreen,
     ];
@@ -151,7 +148,6 @@ impl Document {
             Self::AgentDone => "agent_done",
             Self::AgentPaused => "agent_paused",
             Self::AgentError => "agent_error",
-            Self::CodeFile => "code_file",
             Self::Inbox => "inbox",
             Self::Fullscreen => "fullscreen",
         }
@@ -189,7 +185,6 @@ impl Document {
             Self::AgentDone => include_str!("agent_done.svg"),
             Self::AgentPaused => include_str!("agent_paused.svg"),
             Self::AgentError => include_str!("agent_error.svg"),
-            Self::CodeFile => include_str!("code_file.svg"),
             Self::Inbox => include_str!("inbox.svg"),
             Self::Fullscreen => include_str!("fullscreen.svg"),
         }
@@ -226,7 +221,6 @@ impl Document {
             Self::AgentDone => &AGENT_DONE,
             Self::AgentPaused => &AGENT_PAUSED,
             Self::AgentError => &AGENT_ERROR,
-            Self::CodeFile => &CODE_FILE,
             Self::Inbox => &INBOX,
             Self::Fullscreen => &FULLSCREEN,
         };
@@ -426,12 +420,6 @@ pub fn agent_paused() -> SvgSource {
 #[must_use]
 pub fn agent_error() -> SvgSource {
     AGENT_ERROR.clone()
-}
-
-/// Code brackets glyph representing an agent Code Stage tab or source button.
-#[must_use]
-pub fn code_file() -> SvgSource {
-    CODE_FILE.clone()
 }
 
 /// Mailbox tray glyph representing the Human Inbox Stage tab.

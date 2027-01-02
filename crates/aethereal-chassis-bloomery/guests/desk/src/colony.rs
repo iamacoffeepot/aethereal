@@ -16,7 +16,8 @@ use aethereal_bloomery_desk_ui::thread::ChatPatchRef;
 use aethereal_bloomery_stage::{
     AgentControl, AgentId, AgentLifetime, AgentStatus, ColonyDeskDirective, HeadRef, PaneId, ProjectId,
     ProjectRosterState, StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageAgentSummary,
-    StageBusCommand, StageColonyAction, StageId, StageTabId, StageThoughtLevel, StageViewerAction,
+    StageBusCommand, StageColonyAction, StageColonyAgent, StageColonyTool, StageId, StageTabId, StageThoughtLevel,
+    StageViewerAction,
 };
 use aethereal_data::{Plain, Str, text};
 use aethereal_render::text::Colour;
@@ -108,7 +109,7 @@ impl AgentLifecycleState {
 
     /// Concise human-friendly tooltip copy explaining this lifecycle state and persistence mode.
     #[must_use]
-    pub const fn tooltip_label(self, persistence: AgentPersistence) -> &'static str {
+    pub const fn tooltip_label(self, persistence: AgentLifetime) -> &'static str {
         match self {
             Self::Thinking => "Thinking — working on a turn",
             Self::Reflex => "Reflex — running 0-token Rust actor hooks",
@@ -117,8 +118,8 @@ impl AgentLifecycleState {
             Self::Error => "Error — last turn or actor faulted",
             Self::Done { .. } => "Done — completed",
             Self::Resting => match persistence {
-                AgentPersistence::Persistent => "Persistent — stays alive across turns",
-                AgentPersistence::Ephemeral => "Ephemeral — auto-archives after idle",
+                AgentLifetime::Persistent => "Persistent — stays alive across turns",
+                AgentLifetime::Ephemeral => "Ephemeral — auto-archives after idle",
             },
         }
     }
@@ -137,15 +138,15 @@ impl AgentLifecycleState {
 
     /// Monochrome glyph paired with persistence (`⊙` persistent vs `○` ephemeral, plus dedicated Done/Paused/Error marks).
     #[must_use]
-    pub fn icon(self, persistence: AgentPersistence) -> SvgSource {
+    pub fn icon(self, persistence: AgentLifetime) -> SvgSource {
         match self {
             Self::Thinking => marks::agent_thinking(),
             Self::Done { .. } => marks::agent_done(),
             Self::Paused => marks::agent_paused(),
             Self::Error => marks::agent_error(),
             Self::Resting | Self::Reflex | Self::NeedsYou => match persistence {
-                AgentPersistence::Persistent => marks::agent_persistent(),
-                AgentPersistence::Ephemeral => marks::agent_ephemeral(),
+                AgentLifetime::Persistent => marks::agent_persistent(),
+                AgentLifetime::Ephemeral => marks::agent_ephemeral(),
             },
         }
     }
@@ -189,86 +190,49 @@ impl AgentLifecycleState {
     }
 }
 
-/// Whether a colony agent is persistent (`⊙`) or ephemeral (`○`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
-#[kind(name = "bloomery.desk.agent_persistence")]
-pub enum AgentPersistence {
-    #[default]
-    Persistent,
-    Ephemeral,
-}
-
-/// Code inheritance state rendered in Chat's always-visible Code Source strip and the Code Stage header.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Plain)]
-#[kind(name = "bloomery.desk.code_source_state")]
+/// Whose code an agent runs, as Chat's Code Source strip says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodeSourceState {
-    /// Inheriting the deployed archetype directly from `engine/main`.
-    #[default]
+    /// The deployed archetype's, straight from `engine/main`.
     FollowingMain,
-    /// Inheriting a customized parent/ancestor agent's `codeBranch`.
-    FollowingAncestor { ancestor_id: AgentId, ancestor_title: Str },
-    /// Editing a local per-agent `codeBranch` override that can be promoted upstream.
-    LocalOverride { target_label: Str, branch: HeadRef },
+    /// An ancestor's own `codeBranch`.
+    FollowingAncestor { ancestor: Str },
+    /// Its own `codeBranch`.
+    LocalOverride,
 }
 
 impl CodeSourceState {
     #[must_use]
     pub const fn is_local_override(&self) -> bool {
-        matches!(self, Self::LocalOverride { .. })
+        matches!(self, Self::LocalOverride)
     }
 
     #[must_use]
     pub fn strip_label(&self) -> Str {
         match self {
-            Self::FollowingMain => Str::from_static("Following main"),
-            Self::FollowingAncestor { ancestor_title, .. } => text!("Following {}", ancestor_title.as_str()),
-            Self::LocalOverride { .. } => Str::from_static("Local override"),
+            Self::FollowingMain => text!("Following main"),
+            Self::FollowingAncestor { ancestor } => text!("Following {ancestor}"),
+            Self::LocalOverride => text!("Local override"),
         }
     }
 }
 
-/// Typed tool offered by an agent for `/` direct 0-token invocation from the Chat composer.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.agent_tool_spec")]
-pub struct AgentToolSpec {
-    pub name: Str,
-    pub description: Str,
-    pub args_hint: Str,
+/// Where an agent's code is written: `file` as `branch` has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCode {
+    pub branch: Str,
+    pub file: Str,
 }
 
-/// Typed colony metadata associated with one agent, ready for Wave 3's live `AgentBus` projection.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.agent_colony_meta")]
-pub struct AgentColonyMeta {
-    pub agent_id: AgentId,
-    pub parent_id: Option<AgentId>,
-    pub persistence: AgentPersistence,
-    pub lifecycle_override: Option<AgentLifecycleState>,
-    pub archetype: Str,
-    pub source_file: Str,
-    pub source_body: Str,
-    pub code_source: CodeSourceState,
-    pub offered_tools: Vec<AgentToolSpec>,
-}
-
-impl AgentColonyMeta {
-    /// Builds default colony metadata for an existing or newly created agent.
+impl AgentCode {
+    /// The file's name, without its folder.
     #[must_use]
-    pub fn default_for(agent_id: AgentId, archetype: Str, persistence: AgentPersistence) -> Self {
-        let slug = sanitize_slug(archetype.as_str());
-        let source_file = text!("guests/agents/src/{slug}.rs");
-        let source_body = default_agent_source_stub(archetype.as_str());
-        Self {
-            agent_id,
-            parent_id: None,
-            persistence,
-            lifecycle_override: None,
-            archetype,
-            source_file,
-            source_body,
-            code_source: CodeSourceState::FollowingMain,
-            offered_tools: Vec::new(),
-        }
+    pub fn file_name(&self) -> Str {
+        let file = &self.file;
+
+        file.as_str()
+            .rsplit_once('/')
+            .map_or_else(|| file.clone(), |(folder, _)| file.slice(folder.len() + 1..file.len()))
     }
 }
 
@@ -307,7 +271,6 @@ pub struct ProjectCreatePopoverState {
     pub archetype_filter: Str,
     pub stage_filter: Str,
     pub provider: Str,
-    pub persistence: AgentPersistence,
 }
 
 /// Auto-archive timer for completed ephemeral agents (Settings -> Agents, Bloomery ADR-0007 §2.5).
@@ -509,6 +472,8 @@ pub struct ColonyTreeChildItem {
     pub meta: Str,
     pub has_meta: bool,
     pub can_keep: bool,
+    /// Whether its code can be opened.
+    pub has_code: bool,
     pub is_running: bool,
     pub is_paused: bool,
     pub can_move: bool,
@@ -572,8 +537,6 @@ pub struct SlashToolSuggestionItem {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.colony_command")]
 pub enum ColonyCommand {
-    /// Registers or updates typed colony metadata (parent, persistence, lifecycle, code source, tools) for one agent.
-    UpsertAgentMeta(AgentColonyMeta),
     /// Delivers a `Needs You` message alert into `Human`'s `Inbox`.
     PushInboxMessage { sender_id: Option<AgentId>, sender_name: Str, project: StageId, title: Str, summary: Str },
     /// Delivers a `CompileError` diagnostic into `Human`'s `Inbox`.
@@ -615,9 +578,7 @@ pub struct SavedAgentConfig {
 pub struct PendingCreatedAgent {
     pub prev_max_id: u32,
     pub title: Str,
-    pub archetype: Str,
     pub scope: StageAgentScope,
-    pub persistence: AgentPersistence,
 }
 
 /// Two-choice confirmation dialog state for deleting a project folder.
@@ -634,7 +595,6 @@ pub enum DeleteProjectPrompt {
 /// Ephemeral colony workbench state owned inside `Desk::drawer_cache`.
 #[derive(Debug, Default)]
 pub struct ColonyWorkbenchState {
-    pub agent_meta: Vec<AgentColonyMeta>,
     pub collapsed_agents: Vec<AgentId>,
     pub create_popover: ProjectCreatePopoverState,
     pub archive_search: Str,
@@ -644,7 +604,6 @@ pub struct ColonyWorkbenchState {
     pub delete_project_prompt: DeleteProjectPrompt,
     pub new_agent_archetype: Str,
     pub saved_agent_configs: Vec<(AgentId, SavedAgentConfig)>,
-    pub open_code_agent: Option<AgentId>,
     pub settings: ColonySettings,
     pub move_feedback: Str,
     pub last_move_outcome: Option<MoveOutcome>,
@@ -653,32 +612,6 @@ pub struct ColonyWorkbenchState {
 }
 
 impl ColonyWorkbenchState {
-    #[must_use]
-    pub fn meta_for(&self, agent_id: AgentId) -> Option<&AgentColonyMeta> {
-        self.agent_meta.iter().find(|entry| entry.agent_id == agent_id)
-    }
-
-    pub fn meta_for_mut(&mut self, agent_id: AgentId) -> &mut AgentColonyMeta {
-        if let Some(pos) = self.agent_meta.iter().position(|entry| entry.agent_id == agent_id) {
-            return &mut self.agent_meta[pos];
-        }
-        self.agent_meta.push(AgentColonyMeta::default_for(
-            agent_id,
-            Str::from_static("DefaultAgent"),
-            AgentPersistence::Persistent,
-        ));
-        let last = self.agent_meta.len().saturating_sub(1);
-        &mut self.agent_meta[last]
-    }
-
-    pub fn set_meta(&mut self, meta: AgentColonyMeta) {
-        if let Some(slot) = self.agent_meta.iter_mut().find(|entry| entry.agent_id == meta.agent_id) {
-            *slot = meta;
-        } else {
-            self.agent_meta.push(meta);
-        }
-    }
-
     #[must_use]
     pub fn is_agent_collapsed(&self, agent_id: AgentId) -> bool {
         self.collapsed_agents.contains(&agent_id)
@@ -752,7 +685,6 @@ impl Desk {
     /// Applies one typed [`ColonyCommand`] delivered to [`Desk`].
     pub fn apply_colony_command(&mut self, command: ColonyCommand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match command {
-            ColonyCommand::UpsertAgentMeta(meta) => self.register_colony_agent_meta(meta),
             ColonyCommand::PushInboxMessage { sender_id, sender_name, project, title, summary } => {
                 let _ = self.push_inbox_message(sender_id, sender_name, project, title, summary);
             }
@@ -784,9 +716,9 @@ impl Desk {
     }
 
     /// Projects live [`StageColonySnapshot`](aethereal_bloomery_stage::StageColonySnapshot) from host `AgentBridge`
-    /// into Desk's colony tree metadata, offered `/` tools, settings, and `HumanInbox`.
+    /// into Desk's settings and `HumanInbox`; the agents themselves are read from the snapshot as it stands.
     pub fn sync_colony_snapshot(&mut self) {
-        let colony = self.stage_hub.colony.clone();
+        let colony = &self.stage_hub.colony;
         if colony.revision == 0 {
             return;
         }
@@ -802,56 +734,6 @@ impl Desk {
             Some(secs) if secs <= 900 => EphemeralAutoArchive::Minutes15,
             Some(_) => EphemeralAutoArchive::Hour1,
         };
-
-        for agent in &colony.agents {
-            let meta = self.drawer_cache.colony.meta_for_mut(agent.agent_id);
-            meta.parent_id = agent.parent;
-            meta.persistence = match agent.lifetime {
-                AgentLifetime::Persistent => AgentPersistence::Persistent,
-                AgentLifetime::Ephemeral => AgentPersistence::Ephemeral,
-            };
-            meta.lifecycle_override = Some(match agent.status {
-                AgentStatus::Resting => AgentLifecycleState::Resting,
-                AgentStatus::Reflex => AgentLifecycleState::Reflex,
-                AgentStatus::Thinking => AgentLifecycleState::Thinking,
-                AgentStatus::NeedsYou => AgentLifecycleState::NeedsYou,
-                AgentStatus::Done => {
-                    let remaining_seconds = agent.done_deadline_millis.map_or(300, |deadline| {
-                        let now_millis = self.wall_now_secs.saturating_mul(1000);
-                        u32::try_from(deadline.saturating_sub(now_millis) / 1000).unwrap_or(u32::MAX)
-                    });
-                    AgentLifecycleState::Done { remaining_seconds }
-                }
-                AgentStatus::Paused => AgentLifecycleState::Paused,
-                AgentStatus::Error => AgentLifecycleState::Error,
-            });
-            if let Some(branch) = &agent.code_branch {
-                let target_label = agent
-                    .inherited_from
-                    .and_then(|aid| colony.agents.iter().find(|a| a.agent_id == aid).map(|a| a.label.clone()))
-                    .unwrap_or_else(|| Str::from_static("main"));
-                meta.code_source = CodeSourceState::LocalOverride { target_label, branch: branch.clone() };
-                meta.source_file = agent.source_file.clone();
-            } else if let Some(ancestor_id) = agent.inherited_from {
-                let ancestor_title = colony
-                    .agents
-                    .iter()
-                    .find(|a| a.agent_id == ancestor_id)
-                    .map_or_else(|| text!("{ancestor_id}"), |a| a.label.clone());
-                meta.code_source = CodeSourceState::FollowingAncestor { ancestor_id, ancestor_title };
-            } else {
-                meta.code_source = CodeSourceState::FollowingMain;
-            }
-            meta.offered_tools = agent
-                .tools
-                .iter()
-                .map(|tool| AgentToolSpec {
-                    name: tool.name.clone(),
-                    description: tool.description.clone(),
-                    args_hint: Str::empty(),
-                })
-                .collect();
-        }
         self.sync_colony_inbox_entries();
     }
 
@@ -875,7 +757,7 @@ impl Desk {
                 }
             }
             ColonyDeskDirective::FocusAgentCode { agent_id } => {
-                self.open_agent_code_stage(turn, u64::from(agent_id.raw()))?;
+                self.open_agent_code(turn, u64::from(agent_id.raw()))?;
             }
             ColonyDeskDirective::FocusActorChat { path, from_label } => {
                 if let Some(agent_id) =
@@ -896,7 +778,7 @@ impl Desk {
                 if let Some(agent_id) =
                     self.stage_hub.colony.agents.iter().find(|agent| agent.path == path).map(|agent| agent.agent_id)
                 {
-                    self.open_agent_code_stage(turn, u64::from(agent_id.raw()))?;
+                    self.open_agent_code(turn, u64::from(agent_id.raw()))?;
                 }
             }
             ColonyDeskDirective::OpenHumanCode => {
@@ -950,26 +832,30 @@ impl Desk {
         )
     }
 
-    /// Registers or updates colony metadata for `agent_id` (used by live sync and tests).
-    pub fn register_colony_agent_meta(&mut self, meta: AgentColonyMeta) {
-        self.drawer_cache.colony.set_meta(meta);
+    /// The colony's live record of `agent_id`, as the host's last snapshot has it.
+    #[must_use]
+    pub fn colony_agent(&self, agent_id: AgentId) -> Option<&StageColonyAgent> {
+        self.stage_hub.colony.agents.iter().find(|agent| agent.agent_id == agent_id)
+    }
+
+    /// The same record, for what the desk shows at once of a command it sends, until the host's next snapshot.
+    fn colony_agent_mut(&mut self, agent_id: AgentId) -> Option<&mut StageColonyAgent> {
+        self.stage_hub.colony.agents.iter_mut().find(|agent| agent.agent_id == agent_id)
     }
 
     /// Resolves the effective [`AgentLifecycleState`] for `summary`.
     #[must_use]
     pub fn agent_lifecycle_state(&self, summary: &StageAgentSummary) -> AgentLifecycleState {
-        if let Some(meta) = self.drawer_cache.colony.meta_for(summary.id) {
-            if let Some(explicit) = meta.lifecycle_override {
-                if let AgentLifecycleState::Done { .. } = explicit {
-                    if self.active_agent.is_agent(summary.id) {
-                        if let Some(full) = self.drawer_cache.colony.settings.ephemeral_auto_archive.duration_seconds()
-                        {
-                            return AgentLifecycleState::Done { remaining_seconds: full };
-                        }
-                    }
-                }
-                return explicit;
-            }
+        if let Some(agent) = self.colony_agent(summary.id) {
+            return match agent.status {
+                AgentStatus::Resting => AgentLifecycleState::Resting,
+                AgentStatus::Reflex => AgentLifecycleState::Reflex,
+                AgentStatus::Thinking => AgentLifecycleState::Thinking,
+                AgentStatus::NeedsYou => AgentLifecycleState::NeedsYou,
+                AgentStatus::Done => AgentLifecycleState::Done { remaining_seconds: self.done_seconds_left(agent) },
+                AgentStatus::Paused => AgentLifecycleState::Paused,
+                AgentStatus::Error => AgentLifecycleState::Error,
+            };
         }
         match summary.phase {
             StageAgentPhase::Running => AgentLifecycleState::Thinking,
@@ -979,16 +865,44 @@ impl Desk {
         }
     }
 
-    /// Resolves the [`AgentPersistence`] (`Persistent` vs `Ephemeral`) for `agent_id`.
+    /// How long `agent`, done, stays before it is archived: the whole time while it is the one selected, which holds
+    /// its countdown.
+    fn done_seconds_left(&self, agent: &StageColonyAgent) -> u32 {
+        let whole = self.drawer_cache.colony.settings.ephemeral_auto_archive.duration_seconds();
+        if let Some(whole) = whole.filter(|_| self.active_agent.is_agent(agent.agent_id)) {
+            return whole;
+        }
+
+        agent.done_deadline_millis.map_or(300, |deadline| {
+            let now_millis = self.wall_now_secs.saturating_mul(1000);
+            u32::try_from(deadline.saturating_sub(now_millis) / 1000).unwrap_or(u32::MAX)
+        })
+    }
+
+    /// Whether `agent_id` stays (`Persistent`) or is archived once it is done (`Ephemeral`).
     #[must_use]
-    pub fn agent_persistence(&self, agent_id: AgentId) -> AgentPersistence {
-        self.drawer_cache.colony.meta_for(agent_id).map_or(AgentPersistence::Persistent, |meta| meta.persistence)
+    pub fn agent_lifetime(&self, agent_id: AgentId) -> AgentLifetime {
+        self.colony_agent(agent_id).map_or(AgentLifetime::Persistent, |agent| agent.lifetime)
     }
 
     /// Returns the supervising parent agent id for `agent_id`, if this agent is a spawned child.
     #[must_use]
     pub fn agent_parent_id(&self, agent_id: AgentId) -> Option<AgentId> {
-        self.drawer_cache.colony.meta_for(agent_id).and_then(|meta| meta.parent_id)
+        self.colony_agent(agent_id).and_then(|agent| agent.parent)
+    }
+
+    /// Where `agent_id`'s code is written, on its own `codeBranch`, or on the ancestor's it follows, or on
+    /// `engine/main`: none while the host has not named its file.
+    #[must_use]
+    pub fn agent_code(&self, agent_id: AgentId) -> Option<AgentCode> {
+        let agent = self.colony_agent(agent_id).filter(|agent| !agent.source_file.is_empty())?;
+        let followed = agent.inherited_from.and_then(|ancestor| self.colony_agent(ancestor));
+        let branch = agent.code_branch.as_ref().or_else(|| followed?.code_branch.as_ref());
+
+        Some(AgentCode {
+            branch: branch.unwrap_or(&HeadRef::EngineMain).to_ref_name(),
+            file: agent.source_file.clone(),
+        })
     }
 
     /// Direct active child agents supervised by `parent_id`.
@@ -1336,6 +1250,7 @@ impl Desk {
                         meta: Str::empty(),
                         has_meta: false,
                         can_keep: false,
+                        has_code: false,
                         is_running: false,
                         is_paused: false,
                         can_move: false,
@@ -1373,6 +1288,7 @@ impl Desk {
                 meta: Str::empty(),
                 has_meta: false,
                 can_keep: false,
+                has_code: false,
                 is_running: false,
                 is_paused: false,
                 can_move: has_move_targets,
@@ -1432,7 +1348,7 @@ impl Desk {
         let has_children = !children.is_empty();
         let expanded = !self.drawer_cache.colony.is_agent_collapsed(agent.id);
         let lifecycle = self.agent_lifecycle_state(agent);
-        let persistence = self.agent_persistence(agent.id);
+        let persistence = self.agent_lifetime(agent.id);
         let attention = self.collapsed_agent_attention(agent.id);
         let countdown = lifecycle.countdown_label();
         let selected = self.active_agent.is_agent(agent.id);
@@ -1460,7 +1376,8 @@ impl Desk {
             attention_dot_colour: attention.map_or(Colour::CLEAR, |lvl| lvl.colour(self.theme)),
             has_meta: !countdown.is_empty(),
             meta: countdown,
-            can_keep: persistence == AgentPersistence::Ephemeral,
+            can_keep: persistence == AgentLifetime::Ephemeral,
+            has_code: self.agent_code(agent.id).is_some(),
             is_running: matches!(lifecycle, AgentLifecycleState::Thinking),
             is_paused: matches!(lifecycle, AgentLifecycleState::Paused),
             can_move: is_root && has_move_targets,
@@ -1544,7 +1461,7 @@ impl Desk {
     #[must_use]
     pub fn active_agent_switcher_icon(&self) -> SvgSource {
         if let Some(agent) = self.active_agent_summary() {
-            return self.agent_lifecycle_state(agent).icon(self.agent_persistence(agent.id));
+            return self.agent_lifecycle_state(agent).icon(self.agent_lifetime(agent.id));
         }
         if self.is_waiting() {
             marks::agent_thinking()
@@ -1584,7 +1501,7 @@ impl Desk {
     pub fn active_agent_switcher_tooltip(&self) -> Str {
         if let Some(agent) = self.active_agent_summary() {
             let lifecycle = self.agent_lifecycle_state(agent);
-            let persistence = self.agent_persistence(agent.id);
+            let persistence = self.agent_lifetime(agent.id);
             return Str::from_static(lifecycle.tooltip_label(persistence));
         }
         let lifecycle = if self.is_waiting() {
@@ -1592,7 +1509,7 @@ impl Desk {
         } else {
             AgentLifecycleState::Resting
         };
-        Str::from_static(lifecycle.tooltip_label(AgentPersistence::Persistent))
+        Str::from_static(lifecycle.tooltip_label(AgentLifetime::Persistent))
     }
 
     /// Whether `scope` belongs to `General` or a currently live (non-archived, non-deleted) project.
@@ -1647,8 +1564,7 @@ impl Desk {
     #[must_use]
     pub fn show_chat_keep_btn(&self) -> bool {
         self.active_agent_summary().is_some_and(|agent| {
-            agent.roster != StageAgentRoster::Archived
-                && self.agent_persistence(agent.id) == AgentPersistence::Ephemeral
+            agent.roster != StageAgentRoster::Archived && self.agent_lifetime(agent.id) == AgentLifetime::Ephemeral
         })
     }
 
@@ -1743,7 +1659,7 @@ impl Desk {
         }
         let matches = query.is_empty() || agent.title.as_str().to_ascii_lowercase().contains(query);
         let lifecycle = self.agent_lifecycle_state(agent);
-        let persistence = self.agent_persistence(agent.id);
+        let persistence = self.agent_lifetime(agent.id);
         if matches {
             *key_seq += 1;
             let meta = Str::from_static(lifecycle.status_label());
@@ -1894,7 +1810,7 @@ impl Desk {
     fn hierarchy_option_for(&self, id: AgentId) -> HierarchyAgentOption {
         let summary = self.stage_hub.agents.iter().find(|a| a.id == id);
         let lifecycle = summary.map_or(AgentLifecycleState::Resting, |s| self.agent_lifecycle_state(s));
-        let persistence = self.agent_persistence(id);
+        let persistence = self.agent_lifetime(id);
         HierarchyAgentOption {
             id: u64::from(id.raw()),
             title: self.agent_title_by_id(id),
@@ -1914,32 +1830,37 @@ impl Desk {
             .map_or_else(|| text!("Agent {}", id.raw()), |a| a.title.clone())
     }
 
-    /// Always-visible Code Source filename for the active agent (`default_agent.rs`, `watchdog.rs`, etc.).
+    /// Where the active agent's code is written, if the host has named it.
     #[must_use]
-    pub fn active_code_source_file_short(&self) -> Str {
-        let full = self.active_code_source_file();
-        let short = full.as_str().rsplit('/').next().unwrap_or(full.as_str());
-        Str::copy_str(short)
+    pub fn active_agent_code(&self) -> Option<AgentCode> {
+        self.active_agent.agent_id().and_then(|agent_id| self.agent_code(agent_id))
     }
 
+    /// Whether the active agent's code can be opened.
     #[must_use]
-    pub fn active_code_source_file(&self) -> Str {
-        if let Some(agent_id) = self.active_agent.agent_id() {
-            if let Some(meta) = self.drawer_cache.colony.meta_for(agent_id) {
-                return meta.source_file.clone();
-            }
-        }
-        Str::from_static("guests/agents/src/default_agent.rs")
+    pub fn has_active_agent_code(&self) -> bool {
+        self.active_agent_code().is_some()
+    }
+
+    /// The active agent's source file name for the Code Source strip (`default_agent.rs`, `watchdog.rs`, etc.).
+    #[must_use]
+    pub fn active_code_source_file_short(&self) -> Str {
+        self.active_agent_code().map_or_else(Str::empty, |code| code.file_name())
     }
 
     #[must_use]
     pub fn active_code_source_state(&self) -> CodeSourceState {
-        if let Some(agent_id) = self.active_agent.agent_id() {
-            if let Some(meta) = self.drawer_cache.colony.meta_for(agent_id) {
-                return meta.code_source.clone();
-            }
+        let Some(agent) = self.active_agent.agent_id().and_then(|agent_id| self.colony_agent(agent_id)) else {
+            return CodeSourceState::FollowingMain;
+        };
+        if agent.code_branch.is_some() {
+            return CodeSourceState::LocalOverride;
         }
-        CodeSourceState::FollowingMain
+
+        agent.inherited_from.map_or(CodeSourceState::FollowingMain, |ancestor_id| {
+            let label = self.colony_agent(ancestor_id).map(|ancestor| ancestor.label.clone());
+            CodeSourceState::FollowingAncestor { ancestor: label.unwrap_or_else(|| text!("{ancestor_id}")) }
+        })
     }
 
     #[must_use]
@@ -1952,95 +1873,12 @@ impl Desk {
         self.active_code_source_state().is_local_override()
     }
 
-    /// Whether the Code Stage tab is currently open in the Center `LensStrip`.
-    #[must_use]
-    pub fn has_open_code_stage(&self) -> bool {
-        self.drawer_cache.colony.open_code_agent.is_some()
-    }
-
-    #[must_use]
-    pub fn is_code_lens_active(&self) -> bool {
-        matches!(self.active_lens, StageLens::Code { .. }) && self.has_open_code_stage()
-    }
-
-    #[must_use]
-    pub fn show_code_stage_surface(&self) -> bool {
-        self.is_code_lens_active()
-    }
-
-    #[must_use]
-    pub fn code_stage_tab_label(&self) -> Str {
-        let Some(agent_id) = self.drawer_cache.colony.open_code_agent else {
-            return Str::from_static("Code");
-        };
-        if let Some(meta) = self.drawer_cache.colony.meta_for(agent_id) {
-            let short = meta.source_file.as_str().rsplit('/').next().unwrap_or(meta.source_file.as_str());
-            return Str::copy_str(short);
-        }
-        text!("{}.rs", sanitize_slug(self.agent_title_by_id(agent_id).as_str()))
-    }
-
-    #[must_use]
-    pub fn code_stage_header_title(&self) -> Str {
-        let Some(agent_id) = self.drawer_cache.colony.open_code_agent else {
-            return Str::from_static("default_agent.rs");
-        };
-        self.drawer_cache
-            .colony
-            .meta_for(agent_id)
-            .map_or_else(|| Str::from_static("guests/agents/src/default_agent.rs"), |m| m.source_file.clone())
-    }
-
-    #[must_use]
-    pub fn code_stage_inheritance_label(&self) -> Str {
-        let Some(agent_id) = self.drawer_cache.colony.open_code_agent else {
-            return Str::from_static("Following main");
-        };
-        self.drawer_cache
-            .colony
-            .meta_for(agent_id)
-            .map_or_else(|| Str::from_static("Following main"), |m| m.code_source.strip_label())
-    }
-
-    #[must_use]
-    pub fn code_stage_is_override(&self) -> bool {
-        self.drawer_cache
-            .colony
-            .open_code_agent
-            .and_then(|id| self.drawer_cache.colony.meta_for(id))
-            .is_some_and(|m| m.code_source.is_local_override())
-    }
-
-    /// Plain-language read-only guidance shown above the `CodeStage` source card.
-    #[must_use]
-    pub fn code_stage_guidance_label(&self) -> &'static str {
-        if self.code_stage_is_override() {
-            "Read-only inspector · This agent owns self-edits, hot-swaps, and promotions on its local codeBranch."
-        } else {
-            "Read-only inspector · Inheriting canonical source until this agent edits its own codeBranch."
-        }
-    }
-
-    #[must_use]
-    pub fn code_stage_body_text(&self) -> Str {
-        let Some(agent_id) = self.drawer_cache.colony.open_code_agent else {
-            return default_agent_source_stub("DefaultAgent");
-        };
-        self.drawer_cache
-            .colony
-            .meta_for(agent_id)
-            .map_or_else(|| default_agent_source_stub("DefaultAgent"), |m| m.source_body.clone())
-    }
-
     /// Real offered tools for the active agent (empty unless the agent actually exposes live tools).
     #[must_use]
-    pub fn active_agent_offered_tools(&self) -> Vec<AgentToolSpec> {
-        if let Some(agent_id) = self.active_agent.agent_id() {
-            if let Some(meta) = self.drawer_cache.colony.meta_for(agent_id) {
-                return meta.offered_tools.clone();
-            }
-        }
-        Vec::new()
+    pub fn active_agent_offered_tools(&self) -> Vec<StageColonyTool> {
+        let agent = self.active_agent.agent_id().and_then(|agent_id| self.colony_agent(agent_id));
+
+        agent.map_or_else(Vec::new, |agent| agent.tools.clone())
     }
 
     /// Matching `/` tool autocomplete suggestions when the composer draft starts with `/`.
@@ -2054,17 +1892,15 @@ impl Desk {
         let needle =
             trimmed.strip_prefix('/').unwrap_or("").split_whitespace().next().unwrap_or("").to_ascii_lowercase();
         let mut all = self.active_agent_offered_tools();
-        all.push(AgentToolSpec {
+        all.push(StageColonyTool {
             name: Str::from_static("compact"),
             description: Str::from_static("Summarize conversation history"),
-            args_hint: Str::empty(),
         });
-        all.push(AgentToolSpec {
+        all.push(StageColonyTool {
             name: Str::from_static("hibernate"),
             description: Str::from_static("Pause idle agent subprocess"),
-            args_hint: Str::empty(),
         });
-        let filtered: Vec<AgentToolSpec> = all
+        let filtered: Vec<StageColonyTool> = all
             .into_iter()
             .filter(|spec| needle.is_empty() || spec.name.as_str().to_ascii_lowercase().starts_with(needle.as_str()))
             .take(6)
@@ -2081,11 +1917,7 @@ impl Desk {
                 id: idx as u64,
                 slash_name: text!("/{}", spec.name.as_str()),
                 description: spec.description,
-                insert_text: if spec.args_hint.is_empty() {
-                    text!("/{}", spec.name.as_str())
-                } else {
-                    text!("/{} ", spec.name.as_str())
-                },
+                insert_text: text!("/{}", spec.name.as_str()),
                 selected: idx == selected_idx,
             })
             .collect()
@@ -2344,7 +2176,7 @@ impl Desk {
             .take(3)
             .map(|agent| {
                 let lifecycle = self.agent_lifecycle_state(agent);
-                let persistence = self.agent_persistence(agent.id);
+                let persistence = self.agent_lifetime(agent.id);
                 NewAgentContinueItem {
                     id: u64::from(agent.id.raw()),
                     title: agent.title.clone(),
@@ -2436,10 +2268,6 @@ impl Desk {
             return Ok(());
         };
         self.drawer_cache.colony.pending_select_created_agent = None;
-        if self.drawer_cache.colony.meta_for(agent_id).is_none() {
-            let meta = AgentColonyMeta::default_for(agent_id, pending.archetype, pending.persistence);
-            self.drawer_cache.colony.set_meta(meta);
-        }
         self.drawer_tab = DrawerTab::Chat;
         self.queue_open = false;
         if !self.right_panel_open() {
@@ -2720,14 +2548,8 @@ impl Desk {
             self.drawer_cache.colony.create_popover.provider.clone()
         };
         let prev_max_id = self.stage_hub.agents.iter().map(|a| a.id.raw()).max().unwrap_or(0);
-        let persistence = self.drawer_cache.colony.create_popover.persistence;
-        self.drawer_cache.colony.pending_select_created_agent = Some(PendingCreatedAgent {
-            prev_max_id,
-            title: archetype.clone(),
-            archetype: archetype.clone(),
-            scope,
-            persistence,
-        });
+        self.drawer_cache.colony.pending_select_created_agent =
+            Some(PendingCreatedAgent { prev_max_id, title: archetype.clone(), scope });
         self.ensure_project_expanded(stage_id);
         self.close_popovers();
         self.drawer_tab = DrawerTab::Chat;
@@ -2769,10 +2591,11 @@ impl Desk {
 
     pub fn keep_agent_persistent(&mut self, turn: &mut Turn<'_, Self>, raw_agent_id: u64) -> Result<(), Fault> {
         let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
-        let meta = self.drawer_cache.colony.meta_for_mut(agent_id);
-        meta.persistence = AgentPersistence::Persistent;
-        if matches!(meta.lifecycle_override, Some(AgentLifecycleState::Done { .. })) {
-            meta.lifecycle_override = Some(AgentLifecycleState::Resting);
+        if let Some(agent) = self.colony_agent_mut(agent_id) {
+            agent.lifetime = AgentLifetime::Persistent;
+            if agent.status == AgentStatus::Done {
+                agent.status = AgentStatus::Resting;
+            }
         }
         self.send_stage_command(&StageBusCommand::Colony(StageColonyAction::KeepAgent { agent_id }), turn)
     }
@@ -2804,9 +2627,14 @@ impl Desk {
             .iter()
             .find(|a| a.id == agent_id)
             .is_some_and(|s| matches!(self.agent_lifecycle_state(s), AgentLifecycleState::Paused));
-        let meta = self.drawer_cache.colony.meta_for_mut(agent_id);
+        if let Some(agent) = self.colony_agent_mut(agent_id) {
+            agent.status = if is_paused {
+                AgentStatus::Resting
+            } else {
+                AgentStatus::Paused
+            };
+        }
         if is_paused {
-            meta.lifecycle_override = Some(AgentLifecycleState::Resting);
             self.send_stage_command(
                 &StageBusCommand::Colony(StageColonyAction::ControlAgent {
                     agent_id,
@@ -2816,7 +2644,6 @@ impl Desk {
                 turn,
             )?;
         } else {
-            meta.lifecycle_override = Some(AgentLifecycleState::Paused);
             self.send_stage_command(
                 &StageBusCommand::Colony(StageColonyAction::ControlAgent {
                     agent_id,
@@ -2845,9 +2672,9 @@ impl Desk {
 
     pub fn stop_colony_agent_turn(&mut self, turn: &mut Turn<'_, Self>, raw_agent_id: u64) -> Result<(), Fault> {
         let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
-        if let Some(meta) = self.drawer_cache.colony.agent_meta.iter_mut().find(|m| m.agent_id == agent_id) {
-            if matches!(meta.lifecycle_override, Some(AgentLifecycleState::Thinking)) {
-                meta.lifecycle_override = Some(AgentLifecycleState::Resting);
+        if let Some(agent) = self.colony_agent_mut(agent_id) {
+            if agent.status == AgentStatus::Thinking {
+                agent.status = AgentStatus::Resting;
             }
         }
         self.send_stage_command(
@@ -3047,34 +2874,22 @@ impl Desk {
         self.colony_tree_agent_clicked(turn, raw_agent_id)
     }
 
-    pub fn open_agent_code_stage(&mut self, turn: &mut Turn<'_, Self>, raw_agent_id: u64) -> Result<(), Fault> {
+    /// Opens the file an agent's code is written in, as the branch it runs from has it, in a file tab.
+    pub fn open_agent_code(&mut self, turn: &mut Turn<'_, Self>, raw_agent_id: u64) -> Result<(), Fault> {
         let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
-        let _ = self.drawer_cache.colony.meta_for_mut(agent_id);
-        self.drawer_cache.colony.open_code_agent = Some(agent_id);
-        self.set_active_lens(StageLens::Code { agent_id }, turn)?;
-        self.sync_stage_rect(turn)
-    }
-
-    pub fn open_active_agent_code_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let agent_id = self.active_agent.agent_id().unwrap_or_else(|| AgentId::new(1));
-        self.open_agent_code_stage(turn, u64::from(agent_id.raw()))
-    }
-
-    pub fn select_code_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(agent_id) = self.drawer_cache.colony.open_code_agent else {
+        let Some(code) = self.agent_code(agent_id) else {
             return Ok(());
         };
-        self.set_active_lens(StageLens::Code { agent_id }, turn)?;
-        self.sync_stage_rect(turn)
+
+        self.open_branch_file(code.branch, code.file, turn)
     }
 
-    pub fn close_code_stage_tab(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.drawer_cache.colony.open_code_agent = None;
-        if matches!(self.active_lens, StageLens::Code { .. }) {
-            let next = self.fallback_lens_after_close();
-            self.set_active_lens(next, turn)?;
-        }
-        self.sync_stage_rect(turn)
+    pub fn open_active_agent_code(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(agent_id) = self.active_agent.agent_id() else {
+            return Ok(());
+        };
+
+        self.open_agent_code(turn, u64::from(agent_id.raw()))
     }
 
     pub fn select_slash_tool_suggestion(&mut self, index: u64) {
@@ -3188,108 +3003,6 @@ fn format_compact_duration_seconds(seconds: u32) -> Str {
     }
 }
 
-fn sanitize_slug(raw: &str) -> String {
-    let mut out = String::new();
-    let mut prev_lower_or_digit = false;
-    for ch in raw.chars() {
-        if ch.is_ascii_uppercase() {
-            if prev_lower_or_digit && !out.ends_with('_') {
-                out.push('_');
-            }
-            out.push(ch.to_ascii_lowercase());
-            prev_lower_or_digit = false;
-        } else if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_lower_or_digit = true;
-        } else if (ch == ' ' || ch == '-' || ch == '_') && !out.ends_with('_') {
-            out.push('_');
-            prev_lower_or_digit = false;
-        }
-    }
-    let trimmed = out.trim_matches('_');
-    if trimmed.is_empty() {
-        String::from("default_agent")
-    } else {
-        String::from(trimmed)
-    }
-}
-
-fn default_agent_source_stub(name: &str) -> Str {
-    let ident: String = name.chars().filter(|ch| ch.is_ascii_alphanumeric()).collect();
-    let struct_name = if ident.is_empty() || ident.as_bytes()[0].is_ascii_digit() {
-        String::from("CustomAgent")
-    } else {
-        ident
-    };
-    let mut snake = String::new();
-    for (idx, ch) in struct_name.chars().enumerate() {
-        if ch.is_ascii_uppercase() {
-            if idx > 0 {
-                snake.push('_');
-            }
-            snake.push(ch.to_ascii_lowercase());
-        } else {
-            snake.push(ch.to_ascii_lowercase());
-        }
-    }
-    let kind_slug = if snake.is_empty() {
-        String::from("custom_agent")
-    } else {
-        snake
-    };
-    text!(
-        "use aethereal_actor::{{Anywhere, Beginning, Fault, Portability, Turn, Upgrades, actor}};\n\
-use aethereal_bloomery_agent::{{AgentControl, AgentMail, AgentStatus, PromptRequest, TurnDone, agent}};\n\
-use aethereal_data::{{Plain, Str}};\n\
-use aethereal_tools::{{ToolSpec, tools}};\n\n\
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]\n\
-#[kind(name = \"bloomery.agents.{kind_slug}.config\")]\n\
-pub struct {struct_name}Config {{}}\n\n\
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Portability, Upgrades)]\n\
-#[kind(name = \"bloomery.agents.{kind_slug}\")]\n\
-pub struct {struct_name} {{\n\
-    paused: bool,\n\
-}}\n\n\
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, ToolSpec)]\n\
-#[kind(name = \"bloomery.agents.{kind_slug}.status_in\")]\n\
-#[tool(name = \"status\", output = Str, doc = \"Returns this agent's live status summary.\")]\n\
-pub struct {struct_name}StatusIn {{}}\n\n\
-#[aethereal_bloomery_agent::agent(label = \"{name}\", bundle = false)]\n\
-#[tools]\n\
-#[actor(parent = Anywhere, key = u64)]\n\
-impl {struct_name} {{\n\
-    fn begin(_config: {struct_name}Config, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {{\n\
-        agent::begin(turn)?;\n\
-        agent::offer_tools(turn, Self::tool_sheets(), turn.me().protocol())?;\n\
-        Ok(Self {{ paused: false }})\n\
-    }}\n\n\
-    #[tool(spec)]\n\
-    fn status(&self, _: {struct_name}StatusIn) -> Str {{\n\
-        if self.paused {{ Str::from_static(\"Paused\") }} else {{ Str::from_static(\"Resting\") }}\n\
-    }}\n\n\
-    #[agent]\n\
-    fn on_mail(&mut self, mail: AgentMail, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {{\n\
-        if self.paused {{ return Ok(()); }}\n\
-        agent::prompt_with(turn, PromptRequest {{ text: mail.body, attachments: mail.attachments }})\n\
-    }}\n\n\
-    #[agent]\n\
-    fn on_turn_done(&mut self, done: TurnDone, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {{\n\
-        let status = if done.succeeded {{ AgentStatus::Resting }} else {{ AgentStatus::Error }};\n\
-        agent::report_status(turn, status, done.summary)\n\
-    }}\n\n\
-    #[agent]\n\
-    fn on_control(&mut self, control: AgentControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {{\n\
-        match control {{\n\
-            AgentControl::Pause => {{ self.paused = true; agent::interrupt(turn)?; agent::report_status(turn, AgentStatus::Paused, Str::from_static(\"paused\")) }}\n\
-            AgentControl::Resume | AgentControl::Wake => {{ self.paused = false; agent::report_status(turn, AgentStatus::Resting, Str::from_static(\"ready\")) }}\n\
-            AgentControl::StopTurn => agent::interrupt(turn),\n\
-            AgentControl::Archive => {{ self.paused = true; agent::interrupt(turn)?; agent::withdraw_tools(turn)?; turn.close(); Ok(()) }}\n\
-        }}\n\
-    }}\n\
-}}\n"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::{AgentLifecycleState, AttentionLevel, CodeSourceState, EphemeralAutoArchive};
@@ -3311,15 +3024,11 @@ mod tests {
     fn code_source_state_and_ephemeral_archive_format_cleanly() {
         assert_eq!(EphemeralAutoArchive::Minutes5.duration_seconds(), Some(300));
         assert_eq!(EphemeralAutoArchive::Manual.duration_seconds(), None);
-        let override_state = CodeSourceState::LocalOverride {
-            target_label: aethereal_data::Str::from_static("main"),
-            branch: aethereal_bloomery_stage::HeadRef::EngineMain,
-        };
-        assert_eq!(override_state.strip_label().as_str(), "Local override");
+        assert_eq!(CodeSourceState::LocalOverride.strip_label().as_str(), "Local override");
     }
 
     #[test]
-    fn lifecycle_motion_and_snake_case_agent_filename_are_consistent() {
+    fn lifecycle_motion_is_consistent() {
         use aethereal_bloomery_desk_ui::marks::MarkMotion;
 
         assert_eq!(AgentLifecycleState::Thinking.motion(), MarkMotion::Spin);
@@ -3329,7 +3038,5 @@ mod tests {
         assert_eq!(AgentLifecycleState::Done { remaining_seconds: 60 }.motion(), MarkMotion::Static);
         assert_eq!(AgentLifecycleState::Paused.motion(), MarkMotion::Static);
         assert_eq!(AgentLifecycleState::Error.motion(), MarkMotion::Static);
-        assert_eq!(super::sanitize_slug("DefaultAgent"), "default_agent");
-        assert_eq!(super::sanitize_slug("PhysicsWorker"), "physics_worker");
     }
 }

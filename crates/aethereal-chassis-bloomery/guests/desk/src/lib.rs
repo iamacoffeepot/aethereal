@@ -39,9 +39,8 @@ use aethereal_bloomery_views::ListedLink;
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
 pub use canvas::{DockAnchor, ToolMode};
 pub use colony::{
-    AgentColonyMeta, AgentLifecycleState, AgentPersistence, AgentToolSpec, AttentionLevel, CodeSourceState,
-    ColonyCommand, ColonyMoveTargetItem, ColonyNodeId, ColonySettings, ColonyTreeChildItem, CompactionThreshold,
-    EphemeralAutoArchive, IdleCacheTtl, MoveOutcome,
+    AgentCode, AgentLifecycleState, AttentionLevel, CodeSourceState, ColonyCommand, ColonyMoveTargetItem, ColonyNodeId,
+    ColonySettings, ColonyTreeChildItem, CompactionThreshold, EphemeralAutoArchive, IdleCacheTtl, MoveOutcome,
 };
 pub use composer::BUILTIN_SLASH_COMMANDS;
 pub use daemons::DaemonRowItem;
@@ -77,9 +76,9 @@ pub use upgrade::{
     build_stage_port_prompt,
 };
 pub use view::{
-    AgentStageNode, AppStageNode, ChatPaneNode, CodeStageNode, ComposerNode, DeskNode, FileStageNode, FilesPaneNode,
-    HistoryStageNode, InboxPaneNode, InboxStageNode, LensStripNode, ProjectsSidebarNode, RightPanelNode,
-    SettingsDaemonsPaneNode, SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
+    AgentStageNode, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, FileStageNode, FilesPaneNode, HistoryStageNode,
+    InboxPaneNode, InboxStageNode, LensStripNode, ProjectsSidebarNode, RightPanelNode, SettingsDaemonsPaneNode,
+    SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
 };
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
@@ -157,7 +156,7 @@ struct DrawerViewCache {
     markup_buffers: Vec<(MarkupBufferKey, StageMarkup)>,
     markup_history: Vec<MarkupHistoryEntry>,
     markup_undone: Vec<MarkupUndoEntry>,
-    pending_open_file: Option<(Str, Option<u32>)>,
+    pending_open_file: Option<(Str, Str)>,
     project_rename: ProjectRenameState,
     project_clicks: ProjectClickTracker,
     archive_undo: ArchiveUndoToast,

@@ -7,6 +7,7 @@
 //! 4. Code-to-Chat `+` line pinning in `FileStage` attaching `path:line` + code snippet to the Chat composer.
 //! 5. Strict 4-theme (`Sumi`, `Obsidian`, `Kuro`, `Washi`) `Screen::inspect` layout/contrast verification.
 
+use super::colony::colony_agent;
 use super::driving::{
     THEMES, assert_clean_audit, click_button_containing, click_desk_node, click_path, inspect, press_escape,
     send_sandbox, type_into_node, wear,
@@ -29,7 +30,8 @@ use aethereal_bloomery_journal::{
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{QueryView, Reactors, View as _, ViewQueried};
 use aethereal_bloomery_stage::{
-    BinaryKindBadge, BuiltinViewer, PaneId, ProjectId, ResolvedFileViewer, StageBus, StageBusCommand, StageId,
+    AgentId, AgentLifetime, AgentStatus, BinaryKindBadge, BuiltinViewer, ColonyDeskDirective, PaneId, ProjectId,
+    ResolvedFileViewer, StageBus, StageBusCommand, StageColonyAgent, StageColonySnapshot, StageColonySync, StageId,
     StageViewerSnapshot, StageViewerSync, ViewerCandidate, ViewerKind, ViewerMatcher,
 };
 use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput};
@@ -575,6 +577,53 @@ fn the_hex_view_shows_the_bytes_of_the_file_and_not_of_the_text_made_of_it() -> 
         let shown: Vec<(&str, &str)> = rows.iter().map(|row| (row.hex.as_str(), row.ascii.as_str())).collect();
         assert_eq!(shown, [(hex, ascii)], "{file}");
     }
+
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn an_agent_s_code_opens_as_the_file_on_the_branch_it_runs_from() -> Result<(), Unheard> {
+    // Catches a path or a body made up from the agent's name, an agent's own edits shown as `engine/main` has them, and
+    // the code of an agent that follows its parent's branch opened from `engine/main`.
+    const MEDIC: &str = "crates/agents/src/medic.rs";
+
+    let mut harness = program_with_source_tools(true)?;
+    mount_branch_view(&mut harness)?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let own = HeadRef::DeskAgent(AgentId::new(2));
+    let _ = commit_branch_files(&mut harness, "engine/main", &[(MEDIC, "pub struct Medic;\n")])?;
+    let _ = commit_branch_files(&mut harness, own.to_ref_name().as_str(), &[(MEDIC, "pub struct FastMedic;\n")])?;
+    wait_for_branch_heads(&mut harness, &["engine/main", own.to_ref_name().as_str()])?;
+
+    let (lifetime, status) = (AgentLifetime::Persistent, AgentStatus::Resting);
+    let agents = vec![
+        colony_agent((1, None), lifetime, status, MEDIC),
+        StageColonyAgent { code_branch: Some(own), ..colony_agent((2, None), lifetime, status, MEDIC) },
+        StageColonyAgent {
+            inherited_from: Some(AgentId::new(2)),
+            ..colony_agent((3, Some(2)), lifetime, status, MEDIC)
+        },
+    ];
+    let bus = harness.root::<StageBus>();
+    let snapshot = StageColonySnapshot { revision: 1, agents, ..Default::default() };
+    harness.tell(bus, &StageColonySync { snapshot })?;
+    run(&mut harness, 3);
+
+    for (agent, line) in [(1, "pub struct Medic;"), (2, "pub struct FastMedic;"), (3, "pub struct FastMedic;")] {
+        let directive = ColonyDeskDirective::FocusAgentCode { agent_id: AgentId::new(agent) };
+        harness.tell(bus, &StageBusCommand::ColonyDirective(directive))?;
+        harness.settle_blocking();
+        run(&mut harness, 6);
+
+        let state = harness.state(desk)?;
+        assert_eq!(state.active_lens(), StageLens::File);
+        assert_eq!(state.file_open_path(), Some(MEDIC));
+        let lines = state.file_line_items();
+        assert_eq!(lines.first().map(|shown| shown.text.as_str()), Some(line), "agent {agent}");
+    }
+    assert_eq!(harness.state(desk)?.open_file_tab_count(), 2, "one tab for each branch's file");
 
     Ok(())
 }

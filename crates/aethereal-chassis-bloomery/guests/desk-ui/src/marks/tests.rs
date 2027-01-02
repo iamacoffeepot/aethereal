@@ -2,9 +2,9 @@
 
 use super::{
     Document, PETAL_TURN, agent_done, agent_ephemeral, agent_error, agent_paused, agent_persistent, agent_thinking,
-    archive, bloom_turn, blossom, code_file, drawer_panel, file, folder, fullscreen, git_branch, history, inbox,
-    more_horizontal, panel_collapse, pause, play, pop_out, provider_antigravity, provider_claude, provider_codex,
-    provider_gemini, provider_generic, reload, seal, stage_square, stamens,
+    archive, bloom_turn, blossom, drawer_panel, file, folder, fullscreen, git_branch, history, inbox, more_horizontal,
+    panel_collapse, pause, play, pop_out, provider_antigravity, provider_claude, provider_codex, provider_gemini,
+    provider_generic, reload, seal, stage_square, stamens,
 };
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::prelude::SvgSource;
@@ -43,7 +43,6 @@ fn each_mark_hands_out_its_own_document_and_no_two_share_one() {
         (Document::AgentDone, agent_done()),
         (Document::AgentPaused, agent_paused()),
         (Document::AgentError, agent_error()),
-        (Document::CodeFile, code_file()),
         (Document::Inbox, inbox()),
         (Document::Fullscreen, fullscreen()),
     ];
