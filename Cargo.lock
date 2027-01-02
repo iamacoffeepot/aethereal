@@ -137,6 +137,7 @@ dependencies = [
  "aethereal-math",
  "aethereal-render",
  "aethereal-ui",
+ "aethereal-window",
 ]
 
 [[package]]

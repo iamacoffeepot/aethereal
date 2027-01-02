@@ -8,7 +8,7 @@ use super::*;
 use crate::runtime::tests::booting::BenchFilesSettings;
 use crate::runtime::vfs::JournalMount;
 use crate::runtime::vfs::bench::deploy_branch_view;
-use crate::tests::{Bench, run};
+use crate::tests::{Bench, run, ticks_of, window_of};
 use aethereal_actor::{
     Answered, Beginning, Fault, Held, Prepare, Render, Reply, Services, Tick, Turn, actor, path, path_as,
 };
@@ -578,6 +578,55 @@ fn preferences_that_do_not_read_are_set_aside_before_a_choice_is_saved() -> Resu
     assert_eq!(aside.ok().as_deref(), Some("{ cut short"));
     let kept = ViewerPrefsStore::load(&prefs_path).expect("the choice is saved where the file was");
     assert_eq!(kept.default_for(scope, &matcher), Some(&chosen));
+
+    Ok(())
+}
+
+#[test]
+fn an_ichor_viewer_ticks_only_while_its_tab_is_shown() -> Result<(), Unheard> {
+    // Catches a character or sculpt viewer ticking for as long as its tab is open, behind whatever tab is shown, which
+    // builds its whole view every frame; and one that stays still once its tab is shown again.
+    use aethereal_bloomery_ichor::{CharacterViewer, SculptViewer};
+    use aethereal_library::{BytesPublished, Defaulted, Defaults, PublishBytes};
+    use aethereal_render::frame::Frame;
+    use aethereal_ui::{PinConfig, PinMode, Viewport as UiViewport};
+
+    let mut harness = bridged()?;
+    let library = harness.root::<Library>();
+    let frame = Frame::Main(window_of(&mut harness)?);
+
+    // Publishing the viewers' module starts the baker each of them watches.
+    let open = harness.ask(library, &Defaults { modules: Vec::new() })?;
+    run(&mut harness, 2);
+    assert!(matches!(harness.answer(open)?, Answered::Yes(Defaulted::Taken { .. })));
+    let module = harness.put(aethereal_bloomery_ichor::wasm().to_vec())?;
+    let publish = harness.ask(library, &PublishBytes { modules: vec![module] })?;
+    assert!(matches!(harness.answer(publish)?, Answered::Yes(BytesPublished::Published { .. })));
+
+    let pinned = |tab: u64| PinConfig {
+        frame,
+        viewport: UiViewport::window(960, 640, 1.0),
+        name: StageTabId(tab).pin_name(),
+        mode: PinMode::Live,
+    };
+    harness.add_root::<CharacterViewer>(&1, pinned(1))?;
+    harness.add_root::<SculptViewer>(&2, pinned(2))?;
+    let character = harness.keyed::<CharacterViewer>(&1);
+    let sculpt = harness.keyed::<SculptViewer>(&2);
+
+    for (is_shown, when) in [(false, "hidden"), (true, "shown"), (false, "hidden again")] {
+        harness.tell(character, &SetViewerActive { active: is_shown })?;
+        harness.tell(sculpt, &SetViewerActive { active: is_shown })?;
+        run(&mut harness, 2);
+
+        let expected = if is_shown {
+            5
+        } else {
+            0
+        };
+        assert_eq!(ticks_of(&mut harness, character.id(), 5), expected, "the character viewer, {when}");
+        assert_eq!(ticks_of(&mut harness, sculpt.id(), 5), expected, "the sculpt viewer, {when}");
+    }
 
     Ok(())
 }

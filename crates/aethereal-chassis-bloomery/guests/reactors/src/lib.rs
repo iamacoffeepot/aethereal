@@ -95,7 +95,9 @@ const CORE_SYSTEM_PROMPT_BODY: &str = concat!(
     "`src/lib.rs`: `#![forbid(unsafe_code)]`, `#[cfg(aethereal_guest)] aethereal_actor::guest!(MyScreen);`, ",
     "`#[derive(Bound, Portability)] #[kind(name = \"bloomery.<name>\")]`, `style!`, `view!`, `impl Controls`, ",
     "`#[aethereal_ui::events]`, `begin(PinConfig)` + `#[tell] fn unpin`, `impl Upgrades`. Markup: `show: <bool>`, ",
-    "`Grid` `Track::Fraction`/`Placed::Span`, `turn.subscribe::<Tick>()` + `#[on] fn tick`, `Controls::HOTKEYS`.",
+    "`Grid` `Track::Fraction`/`Placed::Span`, `turn.subscribe::<Tick>()` + `#[on] fn tick`, `Controls::HOTKEYS`. ",
+    "Tick only while something moves, as each `Tick` rebuilds the view: a stage subscribes as it is shown or resumed and ",
+    "`turn.unsubscribe::<Tick>()`s as it is hidden (`on_viewer_active`) or paused.",
 );
 
 /// Concise orchestrator addendum appended only to `Main` sessions (~0.45 KB).

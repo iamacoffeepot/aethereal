@@ -249,6 +249,9 @@ impl SculptViewer {
     #[stage]
     fn on_viewer_active(&mut self, active: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.active = active;
+        if active {
+            turn.subscribe::<Tick>();
+        }
         let command = self.viewport.state_mut().set_suspended(!active);
         self.dispatch_stage_command(&command, turn)
     }
@@ -323,6 +326,10 @@ impl SculptViewer {
             self.try_reconnect_baker(turn)?;
         }
         if !self.active {
+            // Hidden, it waits for nothing but a baker to come back.
+            if !self.baker.is_reconnecting() {
+                turn.unsubscribe::<Tick>();
+            }
             return Ok(());
         }
         let laid = self.viewport.laid_out(&self.ui, &viewport_key_path());
@@ -486,6 +493,7 @@ impl SculptViewer {
     fn on_ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.baker.handle_ended(&ended) {
             self.try_reconnect_baker(turn)?;
+            turn.subscribe::<Tick>();
         }
         Ok(())
     }

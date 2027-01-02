@@ -198,7 +198,24 @@ impl Sandbox {
         }
     }
 
+    /// Whether the orbs move by themselves: shown, and not held by the studio's playback.
+    const fn is_running(&self) -> bool {
+        self.stage_active && !self.stage_paused
+    }
+
+    /// Ticks while it runs, and not otherwise: each `Tick` it handles has its whole view built again.
+    fn follow_ticks(&self, turn: &mut Turn<'_, Self>) {
+        if self.is_running() {
+            turn.subscribe::<Tick>();
+        } else {
+            turn.unsubscribe::<Tick>();
+        }
+    }
+
+    /// Publishes what the stage shows of itself, as whatever changes it does last, and ticks as it now needs.
     fn publish_state(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.follow_ticks(turn);
+
         stage::publish(self, turn)
     }
 }
@@ -327,7 +344,6 @@ impl aethereal_ui::DefaultPin for Sandbox {
 #[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen))]
 impl Sandbox {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        turn.subscribe::<Tick>();
         let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;
         let mut sandbox = Self {
             ui,
@@ -346,7 +362,8 @@ impl Sandbox {
 
     #[on]
     fn on_tick(&mut self, tick: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.stage_active || self.stage_paused {
+        if !self.is_running() {
+            turn.unsubscribe::<Tick>();
             return Ok(());
         }
         #[allow(clippy::cast_precision_loss)]
@@ -400,8 +417,11 @@ impl Sandbox {
     }
 
     #[stage]
-    fn on_active(&mut self, active: bool) {
+    fn on_viewer_active(&mut self, active: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.stage_active = active;
+        self.follow_ticks(turn);
+
+        Ok(())
     }
 
     #[tell]
