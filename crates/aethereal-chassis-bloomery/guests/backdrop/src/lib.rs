@@ -6,6 +6,9 @@
 //! `Interface` pass, mapping that field texture onto `IBM Plex Mono` MSDF typography packed via the renderer's
 //! generalized [`CreateGlyphAtlas`] with variable optical stroke weight and perceptually uniform sRGB ink blending.
 //!
+//! It asks the renderer for three things, one after another: the shape of the pass it draws in, the glyph atlas, and
+//! then all the rest as one bundle, made whole or not at all (ADR-0021).
+//!
 //! It is a guest module of its own, apart from the desk's, so an edit to it rebuilds and reloads it alone (ADR-0054,
 //! ADR-0071). A backdrop moved onto new code made from another [`RECIPE`] releases the pipeline its old code made and
 //! makes it again, so an edited shader is drawn as soon as the backdrop moves.
@@ -19,30 +22,31 @@ mod shaders;
 mod tests;
 
 use aethereal_actor::{
-    Answered, Beginning, Fault, Level, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor, path,
+    Answered, Beginning, Fault, Level, Portability, Portable, Refused, TakeOverError, Tick, Turn, Upgrade, Upgrades,
+    actor, path,
 };
 use aethereal_bloomery_stage::{BackdropControl, StageBus, SubscribeBackdrop};
 use aethereal_data::{Bound, Fnv, Plain, Str};
 use aethereal_lattice::palette::{Opacity, Palette, Surface, Theme};
+use aethereal_render::bundle::{
+    BundleBind, BundleBuilder, BundleDoes, BundleDrawn, BundleFrame, BundleHandles, BundleJoin, BundlePassSpec,
+    BundlePlace, Bundled, CreateBundle, Slot,
+};
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
-use aethereal_render::effect::{CreateEffect, Effected};
-use aethereal_render::frame::{
-    CreateFrame, Does, Ends, Frame, FrameId, Framed, PassSpec, Scale, ShapeOf, Shaped, Size, Target,
-};
-use aethereal_render::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat, VertexLayout};
+use aethereal_render::effect::{CreateEffect, MadeEffect};
+use aethereal_render::frame::{Ends, Frame, FrameId, Scale, ShapeOf, Shaped, Size, Target};
+use aethereal_render::mesh::{CreateMesh, FullscreenQuad, MeshId};
+use aethereal_render::pack::pack_gpu_slice;
 use aethereal_render::pass::{Interface, Pass};
-use aethereal_render::placement::{Bind, Drawn, Filter, Join, Place, Placed, PlacementId, Resource, Sampling, Wrap};
-use aethereal_render::program::{
-    Access, Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance, ProgramId,
-    Programmed,
-};
+use aethereal_render::placement::{Filter, PlacementId, Sampling, Wrap};
+use aethereal_render::program::{Access, BindingKind, CreateProgram, ProgramId};
 use aethereal_render::shape::{ColourFormat, Shape};
-use aethereal_render::storage::{CreateStorage, StorageId, Stored};
+use aethereal_render::storage::{CreateStorage, StorageId};
 use aethereal_render::text::{
     Colour, CreateGlyphAtlas, Face, Font, GlyphAtlasMade, GlyphEntry, Slant, Weight, decode_glyph_entries,
 };
-use aethereal_render::texture::{CreateTexture, TextureFormat, TextureId, Textured};
-use aethereal_render::uniforms::{CreateUniforms, Uniformed, UniformsId, WriteUniforms};
+use aethereal_render::texture::{CreateTexture, TextureFormat, TextureId};
+use aethereal_render::uniforms::{CreateUniforms, UniformsId, WriteUniforms};
 use aethereal_render::{Release, Renderer};
 use aethereal_ui::{PinConfig, Resize, Unpin, Viewport};
 use aethereal_window::{Event, Subscribe, Window, Windows};
@@ -158,19 +162,48 @@ pub struct SetBackdropStyle {
 #[kind(name = "bloomery.void_nothing")]
 pub struct Nothing;
 
-/// Sequential GPU resource creation steps for [`VoidBackdrop`].
+/// The glyph atlas was asked for, for a mapper made against the shape of the pass it draws in.
 #[derive(Plain)]
-#[kind(name = "bloomery.void_make_stage")]
-pub enum MakeStage {
-    FieldEffect { interface_shape: Shape },
-    Uniforms { interface_shape: Shape, field_program: ProgramId },
-    FieldFrame { interface_shape: Shape, field_program: ProgramId, uniforms: UniformsId },
-    QuadMesh { interface_shape: Shape, field: Field },
-    MapperProgram { field: Field, mesh: MeshId },
-    GlyphAtlas { field: Field, mesh: MeshId, mapper_program: ProgramId },
-    GlyphSlots { field: Field, mesh: MeshId, mapper_program: ProgramId, glyph_atlas: TextureId },
-    WordBank { field: Field, mesh: MeshId, mapper_program: ProgramId, glyph_atlas: TextureId, glyph_slots: StorageId },
-    Placement { field: Field, mapper: Mapper },
+#[kind(name = "bloomery.void_lettering")]
+pub struct Lettering {
+    interface_shape: Shape,
+}
+
+/// The rest of the pipeline was asked for as one bundle: where each part of it is made there, beside the glyph atlas,
+/// which was made before it.
+#[derive(Plain)]
+#[kind(name = "bloomery.void_bundling")]
+pub struct Bundling {
+    glyph_atlas: TextureId,
+    field_effect: Slot<MadeEffect>,
+    uniforms: Slot<UniformsId>,
+    field_frame: Slot<FrameId>,
+    quad: Slot<MeshId>,
+    mapper_program: Slot<ProgramId>,
+    glyph_slots: Slot<StorageId>,
+    word_bank: Slot<TextureId>,
+    placement: Slot<PlacementId>,
+}
+
+impl Bundling {
+    /// The pipeline, each part read from `handles` where it was made.
+    fn made(&self, handles: &BundleHandles) -> Option<Made> {
+        let field = Field {
+            program: handles.effect(self.field_effect)?.program(),
+            uniforms: handles.uniforms(self.uniforms)?,
+            frame: handles.frame(self.field_frame)?,
+            texture: handles.frame_texture(self.field_frame)?,
+        };
+        let mapper = Mapper {
+            mesh: handles.mesh(self.quad)?,
+            program: handles.program(self.mapper_program)?,
+            glyph_atlas: self.glyph_atlas,
+            glyph_slots: handles.storage(self.glyph_slots)?,
+            word_bank: handles.texture(self.word_bank)?,
+        };
+
+        Some(Made { field, mapper, placement: handles.placement(self.placement)? })
+    }
 }
 
 /// What Stage 1 is made of: its effect, the uniform block both stages read, and the quarter-resolution frame it draws
@@ -427,10 +460,121 @@ impl VoidBackdrop {
         self.make(turn)
     }
 
-    /// Marks the pipeline unmade and logs why.
+    /// Marks the pipeline unmade and logs why. It stays of the recipe it was begun from, so code that changed the
+    /// recipe while it was being made tries again.
     fn fail(&mut self, step: &str, detail: &impl Debug, turn: &mut Turn<'_, Self>) {
-        self.pipeline = Pipeline::Unmade { recipe: RECIPE };
+        if let Pipeline::Making { recipe } = self.pipeline {
+            self.pipeline = Pipeline::Unmade { recipe };
+        }
         turn.log(Level::Error, format_args!("void backdrop {step} refused: {detail:?}"));
+    }
+
+    /// Fails as [`Self::fail`] does once the glyph atlas is made, letting go of it: it is made apart from the bundle,
+    /// so no refusal of the bundle rolls it back.
+    fn fail_lettered(
+        &mut self,
+        glyph_atlas: TextureId,
+        (step, detail): (&str, &impl Debug),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.to(path::<Renderer>(())).send(&Release::Texture(glyph_atlas))?;
+        self.fail(step, detail, turn);
+
+        Ok(())
+    }
+
+    /// Everything of the pipeline but `glyph_atlas` as one bundle, its glyph slots holding `slot_bytes`, with where each
+    /// part of it is made.
+    fn bundle(
+        &self,
+        interface_shape: Shape,
+        (glyph_atlas, slot_bytes): (TextureId, Vec<u8>),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(CreateBundle, Bundling), Refused> {
+        let mut bundle = BundleBuilder::new();
+        let uniforms = bundle.uniforms(CreateUniforms { bytes: turn.put(self.uniform_bytes())? });
+        let params = BindingKind::Uniform { bytes: PARAMS_BYTES };
+
+        let field_wgsl = turn.put(Vec::from(FIELD_WGSL))?;
+        let field_shape = Shape::flat(ColourFormat::Rgba16Float);
+        let field_effect = bundle.effect(
+            CreateEffect::new(field_wgsl, Str::from_static("field_main"), field_shape).with_binding(1, 0, params),
+        );
+        let field_pass = BundleDoes::Effect {
+            program: field_effect.into(),
+            reads: Vec::new(),
+            into: Target::End,
+            bindings: vec![BundleBind::new(1, 0, uniforms)],
+        };
+        let field_passes = vec![BundlePassSpec::of::<VoidFieldPass>(field_pass)];
+        let field_frame = bundle.frame(BundleFrame::new(self.field_ends(), Vec::new(), field_passes));
+
+        let quad = bundle.mesh(unit_quad(turn)?);
+        let mapper_wgsl = turn.put(Vec::from(MAPPER_WGSL))?;
+        let (vertex, fragment) = (Str::from_static("place"), Str::from_static("shade"));
+        let slots = BindingKind::Storage { bytes: GLYPH_SLOT_BYTES, access: Access::Read };
+        let mapper_program = bundle.program(
+            CreateProgram::new(mapper_wgsl, vertex, fragment, FullscreenQuad::layout(), interface_shape)
+                .with_binding(0, 0, params)
+                .with_binding(0, 1, BindingKind::Texture)
+                .with_binding(0, 2, BindingKind::Texture)
+                .with_binding(0, 3, BindingKind::Texture)
+                .with_binding(0, 4, BindingKind::Sampler)
+                .with_binding(0, 5, slots),
+        );
+
+        let glyph_slots = bundle.storage(CreateStorage { bytes: turn.put(slot_bytes)? });
+        let word_bank = bundle.texture(CreateTexture {
+            width: WORD_BANK_WIDTH,
+            height: WORD_BANK_HEIGHT,
+            format: TextureFormat::R8,
+            pixels: turn.put(word_bank_pixels())?,
+        });
+
+        let bindings = vec![
+            BundleBind::new(0, 0, uniforms),
+            BundleBind::new(0, 1, field_frame),
+            BundleBind::new(0, 2, glyph_atlas),
+            BundleBind::new(0, 3, word_bank),
+            BundleBind::new(0, 4, Sampling { filter: Filter::Linear, wrap: Wrap::Clamp }),
+            BundleBind::new(0, 5, glyph_slots),
+        ];
+        let join = BundleJoin::to::<Interface>(self.frame, mapper_program, bindings);
+        let placement = bundle.place(BundlePlace::new(quad, BundleDrawn::Count(1), vec![join]));
+
+        let bundling = Bundling {
+            glyph_atlas,
+            field_effect,
+            uniforms,
+            field_frame,
+            quad,
+            mapper_program,
+            glyph_slots,
+            word_bank,
+            placement,
+        };
+
+        Ok((bundle.build(), bundling))
+    }
+
+    /// What the field's frame ends on: a texture a quarter of the window's size that follows it, or one a quarter of
+    /// the viewport's where the backdrop fills an offscreen frame.
+    fn field_ends(&self) -> Ends {
+        match self.frame {
+            Frame::Main(window) => Ends::Follows {
+                window,
+                width: Scale::Quarter,
+                height: Scale::Quarter,
+                format: TextureFormat::Rgba16Float,
+            },
+            Frame::Texture(_) | Frame::Compute(_) => Ends::Texture {
+                size: Size {
+                    width: (self.viewport.frame_width / 4).max(1),
+                    height: (self.viewport.frame_height / 4).max(1),
+                },
+                format: TextureFormat::Rgba16Float,
+            },
+        }
     }
 }
 
@@ -562,179 +706,13 @@ impl VoidBackdrop {
             self.fail("interface shape", &answered, turn);
             return Ok(());
         };
-        let Ok(wgsl) = turn.put(Vec::from(FIELD_WGSL)) else {
-            self.fail("field wgsl blob", &"unstored", turn);
-            return Ok(());
-        };
-        let field_effect = CreateEffect {
-            wgsl,
-            fragment: Str::from_static("field_main"),
-            reads: Vec::new(),
-            bindings: vec![Binding { group: 1, binding: 0, kind: BindingKind::Uniform { bytes: PARAMS_BYTES } }],
-            blend: Blend::Opaque,
-            shape: Shape::flat(ColourFormat::Rgba16Float),
-        };
-        turn.to(path::<Renderer>(())).ask(&field_effect, &MakeStage::FieldEffect { interface_shape })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn effected(
-        &mut self,
-        (answered, stage): (Answered<Effected>, MakeStage),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Effected::Made(effect)) = answered else {
-            self.fail("field effect", &answered, turn);
-            return Ok(());
-        };
-        let MakeStage::FieldEffect { interface_shape } = stage else {
-            return Ok(());
-        };
-        let Ok(bytes) = turn.put(self.uniform_bytes()) else {
-            self.fail("uniform bytes", &"unstored", turn);
-            return Ok(());
-        };
-        let next = MakeStage::Uniforms { interface_shape, field_program: effect.program() };
-        turn.to(path::<Renderer>(())).ask(&CreateUniforms { bytes }, &next)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn uniformed(
-        &mut self,
-        (answered, stage): (Answered<Uniformed>, MakeStage),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Uniformed::Made(uniforms)) = answered else {
-            self.fail("uniforms", &answered, turn);
-            return Ok(());
-        };
-        let MakeStage::Uniforms { interface_shape, field_program } = stage else {
-            return Ok(());
-        };
-        let ends = match self.frame {
-            Frame::Main(window) => Ends::Follows {
-                window,
-                width: Scale::Quarter,
-                height: Scale::Quarter,
-                format: TextureFormat::Rgba16Float,
-            },
-            Frame::Texture(_) | Frame::Compute(_) => Ends::Texture {
-                size: Size {
-                    width: (self.viewport.frame_width / 4).max(1),
-                    height: (self.viewport.frame_height / 4).max(1),
-                },
-                format: TextureFormat::Rgba16Float,
-            },
-        };
-        let field_pass = Does::Effect {
-            program: field_program,
-            reads: Vec::new(),
-            into: Target::End,
-            bindings: vec![Bind { group: 1, binding: 0, to: Resource::Uniforms(uniforms) }],
-        };
-        let field_frame =
-            CreateFrame { ends, targets: Vec::new(), passes: vec![PassSpec::of::<VoidFieldPass>(field_pass)] };
-        let next = MakeStage::FieldFrame { interface_shape, field_program, uniforms };
-        turn.to(path::<Renderer>(())).ask(&field_frame, &next)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn framed(
-        &mut self,
-        (answered, stage): (Answered<Framed>, MakeStage),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Framed::Texture { frame, texture }) = answered else {
-            self.fail("field frame", &answered, turn);
-            return Ok(());
-        };
-        let MakeStage::FieldFrame { interface_shape, field_program, uniforms } = stage else {
-            return Ok(());
-        };
-        let field = Field { program: field_program, uniforms, frame, texture };
-        let Some(quad) = fullscreen_quad(turn) else {
-            self.fail("quad mesh", &"unstored", turn);
-            return Ok(());
-        };
-        let next = MakeStage::QuadMesh { interface_shape, field };
-        turn.to(path::<Renderer>(())).ask(&quad, &next)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn meshed(
-        &mut self,
-        (answered, stage): (Answered<Meshed>, MakeStage),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Meshed::Made(mesh)) = answered else {
-            self.fail("quad mesh", &answered, turn);
-            return Ok(());
-        };
-        let MakeStage::QuadMesh { interface_shape, field } = stage else {
-            return Ok(());
-        };
-        let Ok(wgsl) = turn.put(Vec::from(MAPPER_WGSL)) else {
-            self.fail("mapper wgsl blob", &"unstored", turn);
-            return Ok(());
-        };
-        let corner = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
-        let bindings = vec![
-            Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: PARAMS_BYTES } },
-            Binding { group: 0, binding: 1, kind: BindingKind::Texture },
-            Binding { group: 0, binding: 2, kind: BindingKind::Texture },
-            Binding { group: 0, binding: 3, kind: BindingKind::Texture },
-            Binding { group: 0, binding: 4, kind: BindingKind::Sampler },
-            Binding {
-                group: 0,
-                binding: 5,
-                kind: BindingKind::Storage { bytes: GLYPH_SLOT_BYTES, access: Access::Read },
-            },
-        ];
-        let mapper = CreateProgram {
-            wgsl,
-            vertex: Str::from_static("place"),
-            fragment: Str::from_static("shade"),
-            layout: VertexLayout { stride: 8, attributes: vec![corner] },
-            instances: PerInstance::None,
-            bindings,
-            reads: Vec::new(),
-            state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
-            shape: interface_shape,
-        };
-        let next = MakeStage::MapperProgram { field, mesh };
-        turn.to(path::<Renderer>(())).ask(&mapper, &next)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn programmed(
-        &mut self,
-        (answered, stage): (Answered<Programmed>, MakeStage),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Programmed::Made(mapper_program)) = answered else {
-            self.fail("mapper program", &answered, turn);
-            return Ok(());
-        };
-        let MakeStage::MapperProgram { field, mesh } = stage else {
-            return Ok(());
-        };
         let Ok(chars) = turn.put_utf8_owned(printable_ascii()) else {
             self.fail("glyph atlas chars", &"unstored", turn);
             return Ok(());
         };
         let mono_face = Face { font: Font::Mono, weight: Weight::Regular, slant: Slant::Upright };
-        let next = MakeStage::GlyphAtlas { field, mesh, mapper_program };
-        turn.to(path::<Renderer>(())).ask(&CreateGlyphAtlas { face: mono_face, chars }, &next)?;
+        let atlas = CreateGlyphAtlas { face: mono_face, chars };
+        turn.to(path::<Renderer>(())).ask(&atlas, &Lettering { interface_shape })?;
 
         Ok(())
     }
@@ -742,22 +720,16 @@ impl VoidBackdrop {
     #[answer]
     fn glyph_atlas_made(
         &mut self,
-        (answered, stage): (Answered<GlyphAtlasMade>, MakeStage),
+        (answered, Lettering { interface_shape }): (Answered<GlyphAtlasMade>, Lettering),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Answered::Yes(GlyphAtlasMade::Made(atlas)) = answered else {
             self.fail("glyph atlas", &answered, turn);
             return Ok(());
         };
-        let MakeStage::GlyphAtlas { field, mesh, mapper_program } = stage else {
-            return Ok(());
-        };
         let entries = match decode_glyph_entries(turn.read(&atlas.entries)) {
             Ok(entries) => entries,
-            Err(why) => {
-                self.fail("glyph atlas entries", &why, turn);
-                return Ok(());
-            }
+            Err(why) => return self.fail_lettered(atlas.texture, ("glyph atlas entries", &why), turn),
         };
         let (slot_bytes, range_per_cell) = pack_glyph_slots(
             (atlas.width, atlas.height),
@@ -767,89 +739,33 @@ impl VoidBackdrop {
             &entries,
         );
         self.range_per_cell = range_per_cell;
-        let Ok(bytes) = turn.put(slot_bytes) else {
-            self.fail("glyph slots bytes", &"unstored", turn);
-            return Ok(());
+        let (bundle, bundling) = match self.bundle(interface_shape, (atlas.texture, slot_bytes), turn) {
+            Ok(bundled) => bundled,
+            Err(why) => return self.fail_lettered(atlas.texture, ("pipeline's bytes", &why), turn),
         };
-        let next = MakeStage::GlyphSlots { field, mesh, mapper_program, glyph_atlas: atlas.texture };
-        turn.to(path::<Renderer>(())).ask(&CreateStorage { bytes }, &next)?;
+        turn.to(path::<Renderer>(())).ask(&bundle, &bundling)?;
 
         Ok(())
     }
 
+    /// Keeps the pipeline as made from the recipe it was begun from: code that changed the recipe on the way makes it
+    /// again at its next `Tick`.
     #[answer]
-    fn stored(
+    fn bundled(
         &mut self,
-        (answered, stage): (Answered<Stored>, MakeStage),
+        (answered, bundling): (Answered<Bundled>, Bundling),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Answered::Yes(Stored::Made(glyph_slots)) = answered else {
-            self.fail("glyph slots storage", &answered, turn);
-            return Ok(());
+        let Answered::Yes(Bundled::Made(handles)) = &answered else {
+            return self.fail_lettered(bundling.glyph_atlas, ("pipeline", &answered), turn);
         };
-        let MakeStage::GlyphSlots { field, mesh, mapper_program, glyph_atlas } = stage else {
-            return Ok(());
+        let (Some(made), Pipeline::Making { recipe }) = (bundling.made(handles), self.pipeline) else {
+            handles.release_all(turn, path::<Renderer>(()))?;
+            return self.fail_lettered(bundling.glyph_atlas, ("unwanted pipeline", &answered), turn);
         };
-        let Ok(pixels) = turn.put(word_bank_pixels()) else {
-            self.fail("word bank bytes", &"unstored", turn);
-            return Ok(());
-        };
-        let bank =
-            CreateTexture { width: WORD_BANK_WIDTH, height: WORD_BANK_HEIGHT, format: TextureFormat::R8, pixels };
-        let next = MakeStage::WordBank { field, mesh, mapper_program, glyph_atlas, glyph_slots };
-        turn.to(path::<Renderer>(())).ask(&bank, &next)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn textured(
-        &mut self,
-        (answered, stage): (Answered<Textured>, MakeStage),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Textured::Made(word_bank)) = answered else {
-            self.fail("word bank texture", &answered, turn);
-            return Ok(());
-        };
-        let MakeStage::WordBank { field, mesh, mapper_program, glyph_atlas, glyph_slots } = stage else {
-            return Ok(());
-        };
-        let mapper = Mapper { mesh, program: mapper_program, glyph_atlas, glyph_slots, word_bank };
-        let linear = Sampling { filter: Filter::Linear, wrap: Wrap::Clamp };
-        let bindings = vec![
-            Bind { group: 0, binding: 0, to: Resource::Uniforms(field.uniforms) },
-            Bind { group: 0, binding: 1, to: Resource::Texture(field.texture) },
-            Bind { group: 0, binding: 2, to: Resource::Texture(glyph_atlas) },
-            Bind { group: 0, binding: 3, to: Resource::Texture(word_bank) },
-            Bind { group: 0, binding: 4, to: Resource::Sampler(linear) },
-            Bind { group: 0, binding: 5, to: Resource::Storage(glyph_slots) },
-        ];
-        let place = Place {
-            mesh,
-            instances: Drawn::Count(1),
-            joins: vec![Join::to::<Interface>(self.frame, mapper_program, bindings)],
-        };
-        turn.to(path::<Renderer>(())).ask(&place, &MakeStage::Placement { field, mapper })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn placed(
-        &mut self,
-        (answered, stage): (Answered<Placed>, MakeStage),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Placed::Made(placement)) = answered else {
-            self.fail("quad placement", &answered, turn);
-            return Ok(());
-        };
-        let MakeStage::Placement { field, mapper } = stage else {
-            return Ok(());
-        };
-        self.pipeline = Pipeline::Ready { recipe: RECIPE, made: Made { field, mapper, placement } };
+        self.pipeline = Pipeline::Ready { recipe, made };
         self.sync_draw_list(turn)?;
+
         self.write_uniforms(turn)
     }
 }
@@ -994,21 +910,12 @@ fn pack_glyph_slots(
     (bytes, range_pixels / cell_height_atlas)
 }
 
-/// Builds a two-triangle fullscreen unit quad mesh (`[0, 1]` × `[0, 1]`).
-fn fullscreen_quad(turn: &mut Turn<'_, VoidBackdrop>) -> Option<CreateMesh> {
-    let corners: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0];
-    let mut vertex_bytes = Vec::with_capacity(corners.len() * 4);
-    for coord in corners {
-        vertex_bytes.extend_from_slice(&coord.to_le_bytes());
-    }
-    let indices: [u32; 6] = [0, 1, 2, 0, 2, 3];
-    let mut index_bytes = Vec::with_capacity(indices.len() * 4);
-    for index in indices {
-        index_bytes.extend_from_slice(&index.to_le_bytes());
-    }
-    let vertices = turn.put(vertex_bytes).ok()?;
-    let indices = turn.put(index_bytes).ok()?;
-    let corner = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
+/// Builds a two-triangle fullscreen unit quad mesh, its corners from 0 to 1, as `MAPPER_WGSL` reads them: the renderer's
+/// own [`FullscreenQuad`] is from -1 to 1, and alike in all else.
+fn unit_quad(turn: &mut Turn<'_, VoidBackdrop>) -> Result<CreateMesh, Refused> {
+    let corners: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let vertices = turn.put(pack_gpu_slice(&corners))?;
+    let indices = turn.put(FullscreenQuad::index_bytes())?;
 
-    Some(CreateMesh { layout: VertexLayout { stride: 8, attributes: vec![corner] }, vertices, indices })
+    Ok(CreateMesh { layout: FullscreenQuad::layout(), vertices, indices })
 }

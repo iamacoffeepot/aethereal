@@ -3,19 +3,19 @@
 
 use crate::said::{Program, say};
 use aethereal_actor::{
-    Answered, Beginning, Fault, Job, JobId, Render, Runner, Running, Sleep, Slept, Start, Tick, Time, Turn, actor, path,
+    Answered, Beginning, Fault, Job, JobId, Refused, Render, Runner, Running, Sleep, Slept, Start, Tick, Time, Turn,
+    actor, path,
 };
 use aethereal_chassis_browser::Browser;
 use aethereal_data::{Bound, Plain, text};
 use aethereal_render::Renderer;
+use aethereal_render::bundle::{BundleBuilder, Bundled, CreateBundle, Slot};
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::frame::{Frame, ShapeOf, Shaped};
-use aethereal_render::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat, VertexLayout};
+use aethereal_render::mesh::{FullscreenQuad, MeshId};
 use aethereal_render::pass::Main;
 use aethereal_render::placement::{Drawn, Join, Place, Placed, PlacementId};
-use aethereal_render::program::{
-    Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance, ProgramId, Programmed,
-};
+use aethereal_render::program::{CreateProgram, ProgramId};
 use aethereal_render::shape::Shape;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_window::{InitialWindows, WindowId, Windows};
@@ -96,8 +96,8 @@ struct Shows {
     window: WindowId,
 }
 
-/// The prober: it makes a square and a program for each of its jobs, one ask after another, then runs its jobs, and
-/// places a square as each is answered, and lists it.
+/// The prober: it makes a square and a program for each of its jobs in one bundle, then runs its jobs, and places a
+/// square as each is answered, which is asked for on its own, and lists it.
 #[derive(Bound)]
 #[kind(name = "aether.example.prober")]
 struct Prober {
@@ -138,16 +138,14 @@ struct Programs {
     checked: ProgramId,
 }
 
-/// Which program was asked for, with what was made before it.
+/// Where the square and each job's program are in the bundle the prober asked for.
 #[derive(Plain)]
-#[kind(name = "aether.example.making")]
-enum Making {
-    /// The sum's, once the square was made.
-    Summed { shape: Shape, square: MeshId },
-    /// The sleep's, once the sum's was.
-    Slept { shape: Shape, square: MeshId, summed: ProgramId },
-    /// The check's, once the sleep's was.
-    Checked { square: MeshId, summed: ProgramId, slept: ProgramId },
+#[kind(name = "aether.example.asked")]
+struct Asked {
+    square: Slot<MeshId>,
+    summed: Slot<ProgramId>,
+    slept: Slot<ProgramId>,
+    checked: Slot<ProgramId>,
 }
 
 /// What the prober keeps of its sum: the frame it ran in, and the sleep it gives up on once it is answered.
@@ -199,70 +197,37 @@ impl Prober {
             say(format!("the window's main pass has no shape: {answered:?}"));
             return Ok(());
         };
-        let square = bytes([-1.0_f32, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0].map(f32::to_bits));
-        let (vertices, indices) = match (turn.put(square), turn.put(bytes([0, 1, 2, 0, 2, 3]))) {
-            (Ok(vertices), Ok(indices)) => (vertices, indices),
-            (Err(why), _) | (_, Err(why)) => {
+        let (bundle, asked) = match squares(shape, turn) {
+            Ok(squares) => squares,
+            Err(why) => {
                 say(format!("nothing asked: {why}"));
                 return Ok(());
             }
         };
-        turn.to(path::<Renderer>(())).ask(&CreateMesh { layout: corners(), vertices, indices }, &shape)?;
+        turn.to(path::<Renderer>(())).ask(&bundle, &asked)?;
 
         Ok(())
     }
 
     #[answer]
-    fn meshed(&mut self, (answered, shape): (Answered<Meshed>, Shape), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Answered::Yes(Meshed::Made(square)) = answered else {
-            say(format!("the square was not made: {answered:?}"));
-            return Ok(());
-        };
-        let summed = match program(turn, square_at("-0.5", "0.2, 0.8, 0.3"), shape) {
-            Ok(summed) => summed,
-            Err(why) => {
-                say(why);
-                return Ok(());
-            }
-        };
-        turn.to(path::<Renderer>(())).ask(&summed, &Making::Summed { shape, square })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn programmed(
+    fn bundled(
         &mut self,
-        (answered, making): (Answered<Programmed>, Making),
+        (answered, asked): (Answered<Bundled>, Asked),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Answered::Yes(Programmed::Made(made)) = answered else {
-            say(format!("a program was not made: {answered:?}"));
+        let Answered::Yes(Bundled::Made(made)) = answered else {
+            say(format!("the squares were not made: {answered:?}"));
             return Ok(());
         };
-        let (next, shape, asked) = match making {
-            Making::Summed { shape, square } => {
-                (square_at("0.0", "0.3, 0.5, 1.0"), shape, Making::Slept { shape, square, summed: made })
-            }
-            Making::Slept { shape, square, summed } => {
-                (square_at("0.5", "1.0, 1.0, 1.0"), shape, Making::Checked { square, summed, slept: made })
-            }
-            Making::Checked { square, summed, slept } => {
-                let programs = Programs { summed, slept, checked: made };
-                self.stage = Stage::Running { square, programs, given_up: GivenUp::Unanswered, placed: Vec::new() };
-                return self.run_jobs(turn);
-            }
+        let programs = [asked.summed, asked.slept, asked.checked].map(|program| made.program(program));
+        let (Some(square), [Some(summed), Some(slept), Some(checked)]) = (made.mesh(asked.square), programs) else {
+            say(format!("the squares are not where they were asked for: {made:?}"));
+            return Ok(());
         };
-        let program = match program(turn, next, shape) {
-            Ok(program) => program,
-            Err(why) => {
-                say(why);
-                return Ok(());
-            }
-        };
-        turn.to(path::<Renderer>(())).ask(&program, &asked)?;
+        let programs = Programs { summed, slept, checked };
+        self.stage = Stage::Running { square, programs, given_up: GivenUp::Unanswered, placed: Vec::new() };
 
-        Ok(())
+        self.run_jobs(turn)
     }
 
     #[answer]
@@ -342,16 +307,15 @@ impl Prober {
     }
 }
 
-/// The bytes of `values`, as a blob is put.
-fn bytes(values: impl IntoIterator<Item = u32>) -> Vec<u8> {
-    values.into_iter().flat_map(u32::to_ne_bytes).collect()
-}
+/// The square and the program of each job over it, drawn into `shape`, as one bundle.
+fn squares(shape: Shape, turn: &mut Turn<'_, Prober>) -> Result<(CreateBundle, Asked), Refused> {
+    let mut bundle = BundleBuilder::new();
+    let square = bundle.fullscreen_quad(turn)?;
+    let summed = bundle.program(program(turn, square_at("-0.5", "0.2, 0.8, 0.3"), shape)?);
+    let slept = bundle.program(program(turn, square_at("0.0", "0.3, 0.5, 1.0"), shape)?);
+    let checked = bundle.program(program(turn, square_at("0.5", "1.0, 1.0, 1.0"), shape)?);
 
-/// How the square's corners are laid out: a place of two floats.
-fn corners() -> VertexLayout {
-    let corner = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
-
-    VertexLayout { stride: 8, attributes: vec![corner] }
+    Ok((bundle.build(), Asked { square, summed, slept, checked }))
 }
 
 /// The WGSL of a program that draws the square a fifth of the canvas wide about `across` on it, from -1 at its left
@@ -373,21 +337,10 @@ fn shade() -> @location(0) vec4<f32> {{
 }
 
 /// The program of the WGSL `wgsl` over the square, drawn into `shape`.
-fn program(turn: &mut Turn<'_, Prober>, wgsl: String, shape: Shape) -> Result<CreateProgram, String> {
-    let wgsl = turn.put(Vec::from(wgsl)).map_err(|why| format!("no program asked: {why}"))?;
-    let program = CreateProgram {
-        wgsl,
-        vertex: text!("place"),
-        fragment: text!("shade"),
-        layout: corners(),
-        instances: PerInstance::None,
-        bindings: Vec::new(),
-        reads: Vec::new(),
-        state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
-        shape,
-    };
+fn program(turn: &mut Turn<'_, Prober>, wgsl: String, shape: Shape) -> Result<CreateProgram, Refused> {
+    let wgsl = turn.put(Vec::from(wgsl))?;
 
-    Ok(program)
+    Ok(CreateProgram::new(wgsl, text!("place"), text!("shade"), FullscreenQuad::layout(), shape))
 }
 
 /// How long the shown sleep sleeps, and when the check is run, after the jobs are.

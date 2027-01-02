@@ -2,23 +2,23 @@
 //! one root, then reads back what was drawn and the storage it drew from.
 
 use crate::said::{Program, say};
-use aethereal_actor::{Answered, Beginning, Bytes, Fault, Render, Start, Tick, Turn, actor, path};
+use aethereal_actor::{Answered, Beginning, Fault, Refused, Render, Start, Tick, Turn, actor, path};
 use aethereal_chassis_browser::Browser;
-use aethereal_data::{Bound, Plain, Str};
+use aethereal_data::{Bound, Plain, text};
 use aethereal_render::Renderer;
+use aethereal_render::bundle::{
+    BundleBind, BundleBuilder, BundleDrawn, BundleFrameRef, BundleJoin, BundlePlace, Bundled, CreateBundle, Slot,
+};
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::frame::{Frame, ShapeOf, Shaped};
-use aethereal_render::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat, VertexLayout};
+use aethereal_render::mesh::FullscreenQuad;
 use aethereal_render::pass::Main;
-use aethereal_render::placement::{Bind, Drawn, Join, Place, Placed, PlacementId, Resource};
-use aethereal_render::program::{
-    Access, Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance, ProgramId,
-    Programmed,
-};
+use aethereal_render::placement::PlacementId;
+use aethereal_render::program::{Access, BindingKind, Blend, CreateProgram};
 use aethereal_render::readback::{Pixels, ReadBack, ReadStorage, Readable, StorageContents};
 use aethereal_render::shape::Shape;
-use aethereal_render::storage::{CreateStorage, StorageId, Stored};
-use aethereal_render::texture::{CreateTexture, TextureFormat, TextureId, Textured};
+use aethereal_render::storage::{CreateStorage, StorageId};
+use aethereal_render::texture::{CreateTexture, TextureFormat, TextureId};
 use aethereal_render::timing::{TimeFrame, Timed};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
 use aethereal_window::{InitialWindows, WindowId, Windows};
@@ -77,13 +77,6 @@ struct Shows {
     window: WindowId,
 }
 
-/// What was learned before the quad was asked for: the shape the programs draw into.
-#[derive(Plain)]
-#[kind(name = "aether.example.learned")]
-struct Learned {
-    shape: Shape,
-}
-
 /// A program that draws the quad at each splat it reads from storage, by its instance: its place, its size, and its
 /// colour.
 const SPLATS: &str = "
@@ -131,8 +124,8 @@ const TEXELS: [u8; 16] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130
 /// The frames drawn before the reader reads one back, so both placements are drawn.
 const SETTLED: u32 = 3;
 
-/// The reader: it makes what it draws one ask after another, each answer carrying what was made so far, places it and
-/// lists it, and once a few frames are drawn reads back a frame, its texture, its storage, and a frame's time.
+/// The reader: it asks for all it draws and reads back in one bundle, placed there, lists it, and once a few frames are
+/// drawn reads back a frame, its texture, its storage, and a frame's time.
 #[derive(Bound)]
 #[kind(name = "aether.example.reader")]
 enum Reader {
@@ -144,41 +137,14 @@ enum Reader {
     Asked,
 }
 
-/// Which program was asked for, with what was made before it: an actor handles one kind of answer with one kind of
-/// context.
+/// Where what the reader lists and reads back is in the bundle it asked for.
 #[derive(Plain)]
-#[kind(name = "aether.example.making")]
-enum Making {
-    /// The splats, once the quad was made, drawing into `shape`.
-    Splats { shape: Shape, mesh: MeshId },
-    /// The tint, once the splats were.
-    Tint { mesh: MeshId, splats: ProgramId },
-}
-
-/// What was made before the storage was asked for.
-#[derive(Plain)]
-#[kind(name = "aether.example.made_programs")]
-struct MadePrograms {
-    mesh: MeshId,
-    splats: ProgramId,
-    tint: ProgramId,
-}
-
-/// Which placement was asked for, with the storage the splats are drawn from.
-#[derive(Plain)]
-#[kind(name = "aether.example.placing")]
-enum Placing {
-    /// The splats, with what the tint is then placed with.
-    Splats { mesh: MeshId, tint: ProgramId, storage: StorageId },
-    /// The tint, once the splats were placed.
-    Tint { storage: StorageId, splats: PlacementId },
-}
-
-/// What the texture was asked for with: the storage the splats are drawn from, read back with it.
-#[derive(Plain)]
-#[kind(name = "aether.example.splatted")]
-struct Splatted {
-    storage: StorageId,
+#[kind(name = "aether.example.asked")]
+struct Asked {
+    storage: Slot<StorageId>,
+    texture: Slot<TextureId>,
+    splats: Slot<PlacementId>,
+    tint: Slot<PlacementId>,
 }
 
 /// What was asked to be read back.
@@ -233,157 +199,45 @@ impl Reader {
             say(format!("the window's main pass has no shape: {answered:?}"));
             return Ok(());
         };
-        let quad = floats([-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0]);
-        let (vertices, indices) = match (turn.put(quad), turn.put(bytes([0, 1, 2, 0, 2, 3]))) {
-            (Ok(vertices), Ok(indices)) => (vertices, indices),
-            (Err(why), _) | (_, Err(why)) => {
+        let Self::Making { window } = *self else {
+            return Ok(());
+        };
+        let (bundle, asked) = match drawn(window, shape, turn) {
+            Ok(drawn) => drawn,
+            Err(why) => {
                 say(format!("nothing asked: {why}"));
                 return Ok(());
             }
         };
-        turn.to(path::<Renderer>(())).ask(&CreateMesh { layout: corners(), vertices, indices }, &Learned { shape })?;
+        turn.to(path::<Renderer>(())).ask(&bundle, &asked)?;
 
         Ok(())
     }
 
     #[answer]
-    fn meshed(
+    fn bundled(
         &mut self,
-        (answered, learned): (Answered<Meshed>, Learned),
+        (answered, asked): (Answered<Bundled>, Asked),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Answered::Yes(Meshed::Made(mesh)) = answered else {
-            say(format!("the quad was not made: {answered:?}"));
-            return Ok(());
-        };
-        let storage = Binding { group: 0, binding: 0, kind: BindingKind::Storage { bytes: 32, access: Access::Read } };
-        let shape = learned.shape;
-        let wgsl = match turn.put(Vec::from(SPLATS)) {
-            Ok(wgsl) => wgsl,
-            Err(why) => {
-                say(format!("no splats asked: {why}"));
-                return Ok(());
-            }
-        };
-        let splats = program(wgsl, ("place", "shade"), shape, vec![storage], Blend::Opaque);
-        turn.to(path::<Renderer>(())).ask(&splats, &Making::Splats { shape, mesh })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn programmed(
-        &mut self,
-        (answered, making): (Answered<Programmed>, Making),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Programmed::Made(made)) = answered else {
-            say(format!("a program was not made: {answered:?}"));
-            return Ok(());
-        };
-        let (mesh, splats) = match making {
-            Making::Splats { shape, mesh } => {
-                let wgsl = match turn.put(Vec::from(TINT)) {
-                    Ok(wgsl) => wgsl,
-                    Err(why) => {
-                        say(format!("no tint asked: {why}"));
-                        return Ok(());
-                    }
-                };
-                let tint = program(wgsl, ("cover", "tint"), shape, Vec::new(), Blend::Multiply);
-                turn.to(path::<Renderer>(())).ask(&tint, &Making::Tint { mesh, splats: made })?;
-                return Ok(());
-            }
-            Making::Tint { mesh, splats } => (mesh, splats),
-        };
-        let bytes = match turn.put(floats(SPLATS_HELD)) {
-            Ok(bytes) => bytes,
-            Err(why) => {
-                say(format!("no storage asked: {why}"));
-                return Ok(());
-            }
-        };
-        turn.to(path::<Renderer>(())).ask(&CreateStorage { bytes }, &MadePrograms { mesh, splats, tint: made })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn stored(
-        &mut self,
-        (answered, made): (Answered<Stored>, MadePrograms),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Stored::Made(storage)) = answered else {
-            say(format!("the storage was not made: {answered:?}"));
+        let Answered::Yes(Bundled::Made(made)) = answered else {
+            say(format!("nothing was made: {answered:?}"));
             return Ok(());
         };
         let Self::Making { window } = *self else {
             return Ok(());
         };
-        let bindings = vec![Bind { group: 0, binding: 0, to: Resource::Storage(storage) }];
-        let place = Place {
-            mesh: made.mesh,
-            instances: Drawn::Count(2),
-            joins: vec![Join::to::<Main>(Frame::Main(window), made.splats, bindings)],
-        };
-        let placing = Placing::Splats { mesh: made.mesh, tint: made.tint, storage };
-        turn.to(path::<Renderer>(())).ask(&place, &placing)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn placed(
-        &mut self,
-        (answered, placing): (Answered<Placed>, Placing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Placed::Made(placement)) = answered else {
-            say(format!("a placement was not made: {answered:?}"));
+        let placed = (made.placement(asked.splats), made.placement(asked.tint));
+        let held = (made.storage(asked.storage), made.texture(asked.texture));
+        let ((Some(splats), Some(tint)), (Some(storage), Some(texture))) = (placed, held) else {
+            say(format!("what was made is not where it was asked for: {made:?}"));
             return Ok(());
         };
-        let Self::Making { window } = *self else {
-            return Ok(());
-        };
-        let storage = match placing {
-            Placing::Splats { mesh, tint, storage } => {
-                let join = Join::to::<Main>(Frame::Main(window), tint, Vec::new());
-                let place = Place { mesh, instances: Drawn::Count(1), joins: vec![join] };
-                turn.to(path::<Renderer>(())).ask(&place, &Placing::Tint { storage, splats: placement })?;
-                return Ok(());
-            }
-            Placing::Tint { storage, splats } => {
-                // The tint is listed after the splats, so it is drawn over them.
-                let entries = [splats, placement].map(|placement| Entry::Draw { placement, pointer: Pointer::Ignores });
-                turn.to(path::<Renderer>(())).send(&DrawList { entries: entries.to_vec() })?;
-                storage
-            }
-        };
-        let pixels = match turn.put(TEXELS.to_vec()) {
-            Ok(pixels) => pixels,
-            Err(why) => {
-                say(format!("no texture asked: {why}"));
-                return Ok(());
-            }
-        };
-        let texture = CreateTexture { width: 2, height: 2, format: TextureFormat::Rgba8, pixels };
-        turn.to(path::<Renderer>(())).ask(&texture, &Splatted { storage })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn textured(&mut self, (answered, splatted): (Answered<Textured>, Splatted)) -> Result<(), Fault> {
-        let Answered::Yes(Textured::Made(texture)) = answered else {
-            say(format!("the texture was not made: {answered:?}"));
-            return Ok(());
-        };
-        let Self::Making { window } = *self else {
-            return Ok(());
-        };
+        // The tint is listed after the splats, so it is drawn over them.
+        let entries = [splats, tint].map(|placement| Entry::Draw { placement, pointer: Pointer::Ignores });
+        turn.to(path::<Renderer>(())).send(&DrawList { entries: entries.to_vec() })?;
         say(String::from("placed splats tint texture"));
-        *self = Self::Drawing { window, texture, storage: splatted.storage, drawn: 0 };
+        *self = Self::Drawing { window, texture, storage, drawn: 0 };
 
         Ok(())
     }
@@ -447,6 +301,33 @@ impl Reader {
     }
 }
 
+/// What the reader draws and reads back as one bundle, drawn into the main pass of `window`, which is of `shape`: the
+/// splats' storage, the texture, and over one quad the program of each of the two placements, each step naming those
+/// before it.
+fn drawn(window: WindowId, shape: Shape, turn: &mut Turn<'_, Reader>) -> Result<(CreateBundle, Asked), Refused> {
+    let main = BundleFrameRef::Main(window);
+    let mut bundle = BundleBuilder::new();
+    let storage = bundle.storage(CreateStorage { bytes: turn.put(floats(SPLATS_HELD))? });
+    let pixels = turn.put(TEXELS.to_vec())?;
+    let texture = bundle.texture(CreateTexture { width: 2, height: 2, format: TextureFormat::Rgba8, pixels });
+    let quad = bundle.fullscreen_quad(turn)?;
+
+    let wgsl = turn.put(Vec::from(SPLATS))?;
+    let splats = CreateProgram::new(wgsl, text!("place"), text!("shade"), FullscreenQuad::layout(), shape);
+    let held = BindingKind::Storage { bytes: 32, access: Access::Read };
+    let splats = bundle.program(splats.with_binding(0, 0, held));
+    let join = BundleJoin::to::<Main>(main, splats, vec![BundleBind::new(0, 0, storage)]);
+    let splats = bundle.place(BundlePlace::new(quad, BundleDrawn::Count(2), vec![join]));
+
+    let wgsl = turn.put(Vec::from(TINT))?;
+    let tint = CreateProgram::new(wgsl, text!("cover"), text!("tint"), FullscreenQuad::layout(), shape);
+    let tint = bundle.program(tint.with_blend(Blend::Multiply));
+    let join = BundleJoin::to::<Main>(main, tint, Vec::new());
+    let tint = bundle.place(BundlePlace::new(quad, BundleDrawn::Count(1), vec![join]));
+
+    Ok((bundle.build(), Asked { storage, texture, splats, tint }))
+}
+
 /// The bytes of `values`, as a blob is put.
 fn bytes(values: impl IntoIterator<Item = u32>) -> Vec<u8> {
     values.into_iter().flat_map(u32::to_ne_bytes).collect()
@@ -455,35 +336,6 @@ fn bytes(values: impl IntoIterator<Item = u32>) -> Vec<u8> {
 /// The bytes of `values`, floats, as a blob is put.
 fn floats(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
     bytes(values.into_iter().map(f32::to_bits))
-}
-
-/// How the quad's corners are laid out: a place of two floats.
-fn corners() -> VertexLayout {
-    let corner = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
-
-    VertexLayout { stride: 8, attributes: vec![corner] }
-}
-
-/// A program of the WGSL the blob `wgsl` holds, drawn from `vertex` and `fragment` over the quad into `shape`, binding
-/// `bindings`, blending by `blend`.
-fn program(
-    wgsl: Bytes,
-    (vertex, fragment): (&'static str, &'static str),
-    shape: Shape,
-    bindings: Vec<Binding>,
-    blend: Blend,
-) -> CreateProgram {
-    CreateProgram {
-        wgsl,
-        vertex: Str::from_static(vertex),
-        fragment: Str::from_static(fragment),
-        layout: corners(),
-        instances: PerInstance::None,
-        bindings,
-        reads: Vec::new(),
-        state: Fixed::uniform(blend, Depth::Off, Cull::None, Coverage::Off),
-        shape,
-    }
 }
 
 /// The pixel at `x`, `y` of `pixels`, `width` across, four bytes each.

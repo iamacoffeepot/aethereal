@@ -5,26 +5,30 @@
 //! them out (ADR-0049). Its turn and its triangles' sizes are tuned while it runs (ADR-0050).
 
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Fault, Level, ProtocolRef, ReadTuning, Start, Tick, Tunable, Tune, Tuned, Tunes,
-    Tuning, Turn, actor, path, tuning,
+    ActorRef, Answered, Beginning, Fault, Level, ProtocolRef, ReadTuning, Refused, Start, Tick, Tunable, Tune, Tuned,
+    Tunes, Tuning, Turn, actor, path, tuning,
 };
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_render::Renderer;
+use aethereal_render::bundle::{
+    BundleBind, BundleBuilder, BundleDoes, BundleDrawn, BundleFrame, BundleFrameRef, BundleJoin, BundlePassSpec,
+    BundlePlace, Bundled, CreateBundle, Slot,
+};
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
-use aethereal_render::effect::{CreateEffect, Effected};
+use aethereal_render::effect::CreateEffect;
 use aethereal_render::frame::{
-    Attachment, CreateFrame, DepthUse, Does, Ends, Frame, FrameId, Framed, PassSpec, Scale, ShapeOf, Shaped, Target,
+    Attachment, CreateFrame, DepthUse, Does, Ends, Frame, FrameId, PassSpec, Scale, ShapeOf, Shaped, Target,
 };
-use aethereal_render::instances::{CreateInstances, Instanced, InstancesId, WriteInstances};
-use aethereal_render::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat, VertexLayout};
+use aethereal_render::instances::{CreateInstances, InstancesId, WriteInstances};
+use aethereal_render::mesh::{Attribute, CreateMesh, VertexFormat, VertexLayout};
 use aethereal_render::pass::{Main, Pass};
-use aethereal_render::placement::{Bind, Drawn, Filter, Join, Place, Placed, PlacementId, Resource, Sampling, Wrap};
+use aethereal_render::placement::{Filter, PlacementId, Sampling, Wrap};
 use aethereal_render::program::{
-    Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance, ProgramId, Programmed,
+    Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance,
 };
-use aethereal_render::shape::Shape;
-use aethereal_render::texture::{TextureFormat, TextureId};
-use aethereal_render::uniforms::{CreateUniforms, Uniformed, UniformsId, WriteUniforms};
+use aethereal_render::shape::{ColourFormat, Shape};
+use aethereal_render::texture::TextureFormat;
+use aethereal_render::uniforms::{CreateUniforms, UniformsId, WriteUniforms};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_window::{self as window, Event, InitialWindow, InitialWindows, KeyEvent, KeySet, Keyed, WindowId};
 use core::f32::consts::TAU;
@@ -172,10 +176,8 @@ pub struct Shows {
     views: Views,
 }
 
-/// The scene: it asks the shape of its window's main pass, makes what it draws one ask after another, each answer
-/// carrying what was made so far, places it and lists it, and from then writes the ring at each `Tick`, about the
-/// pointer. It
-/// subscribes to its window, declares every key of it in its draw list, as the program's root list names it
+/// The scene: it asks the shape of its window's main pass, then for all it draws in one bundle, placed there, lists it,
+/// and from then writes the ring at each `Tick`, about the pointer. It subscribes to its window, declares every key of it in its draw list, as the program's root list names it
 /// (ADR-0055), prints what it hears, and keeps the time between each `Tick` and the last.
 #[derive(Bound)]
 #[kind(name = "aether.example.scene")]
@@ -183,7 +185,6 @@ pub struct Scene {
     window: WindowId,
     runs: Runs,
     views: Views,
-    onto: Onto,
     ring: Ring,
     /// The window's surface, in its pixels, as it was last heard.
     width: u32,
@@ -206,81 +207,18 @@ pub struct Scene {
 enum Ring {
     /// Its asks are under way, and nothing is placed.
     Making,
-    /// The ring is placed, and listed: these are the placement, and the instances and uniforms it writes.
-    Drawing { placement: PlacementId, instances: InstancesId, looks: Looks },
+    /// The ring is placed, and listed: these are the placement, and the instances and uniforms it writes, a look for
+    /// each view, the left one's first.
+    Drawing { placement: PlacementId, instances: InstancesId, looks: Vec<UniformsId> },
 }
 
-/// What the ring is drawn onto.
-#[derive(Bound, Clone, Copy)]
-enum Onto {
-    /// The window's main frame, the renderer's own.
-    Window,
-    /// Two views, each a frame that follows half the window, which the window's main frame lays out.
-    Views { left: FrameId, right: FrameId },
-}
-
-/// The uniforms the ring is drawn with: one look, or one for each view.
-#[derive(Plain, Clone, Copy)]
-pub enum Looks {
-    One(UniformsId),
-    Two { near: UniformsId, far: UniformsId },
-}
-
-/// What was learned before the mesh was asked for: the shape the program draws into.
+/// Where what the scene writes and lists is in the bundle it asked for.
 #[derive(Plain)]
-#[kind(name = "aether.example.learned")]
-pub struct Learned {
-    shape: Shape,
-}
-
-/// What was made before the program was asked for.
-#[derive(Plain)]
-#[kind(name = "aether.example.made_mesh")]
-pub struct MadeMesh {
-    shape: Shape,
-    mesh: MeshId,
-}
-
-/// What was made before the instances were asked for.
-#[derive(Plain)]
-#[kind(name = "aether.example.made_program")]
-pub struct MadeProgram {
-    mesh: MeshId,
-    program: ProgramId,
-}
-
-/// What was made before each look was asked for: the first, then the far view's, beside the first.
-#[derive(Plain)]
-#[kind(name = "aether.example.looking")]
-pub enum Looking {
-    First { mesh: MeshId, program: ProgramId, instances: InstancesId },
-    Far { mesh: MeshId, program: ProgramId, instances: InstancesId, near: UniformsId },
-}
-
-/// What the placement draws with, kept until it is placed.
-#[derive(Plain)]
-#[kind(name = "aether.example.made_all")]
-pub struct MadeAll {
-    instances: InstancesId,
-    looks: Looks,
-}
-
-/// Which pass's shape was asked for: the window's main pass, or the views' main pass, which both views share.
-#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
-#[kind(name = "aether.example.shaping")]
-pub enum Shaping {
-    Window,
-    Views,
-}
-
-/// Which frame was asked for, with what was made before it: the left view, after the effect that lays the views out;
-/// the right view, after the left; and the window's main frame, which lays both out.
-#[derive(Plain, Debug)]
-#[kind(name = "aether.example.framing")]
-pub enum Framing {
-    Left { lay: ProgramId },
-    Right { lay: ProgramId, left: FrameId, texture: TextureId },
-    Main { left: FrameId, right: FrameId },
+#[kind(name = "aether.example.asked")]
+pub struct Asked {
+    instances: Slot<InstancesId>,
+    looks: Vec<Slot<UniformsId>>,
+    placement: Slot<PlacementId>,
 }
 
 #[actor(depends(Renderer))]
@@ -293,7 +231,6 @@ impl Scene {
             window: shows.window.id(),
             runs: shows.runs,
             views: shows.views,
-            onto: Onto::Window,
             ring: Ring::Making,
             width: 1,
             height: 1,
@@ -311,7 +248,7 @@ impl Scene {
 
     #[on]
     fn start(&mut self, _: Start, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        turn.to(path::<Renderer>(())).ask(&ShapeOf::pass::<Main>(Frame::Main(self.window)), &Shaping::Window)?;
+        turn.to(path::<Renderer>(())).ask(&ShapeOf::pass::<Main>(Frame::Main(self.window)), &Nothing)?;
 
         Ok(())
     }
@@ -332,24 +269,20 @@ impl Scene {
         } else {
             self.turned_millis.wrapping_add(step_millis) % turn_millis
         };
-        let Ring::Drawing { instances, looks, .. } = self.ring else {
+        let Ring::Drawing { instances, looks, .. } = &self.ring else {
             return Ok(());
         };
         let Ok(records) = turn.put(ring(self.turned_millis, turn_millis)) else {
             turn.log(Level::Warn, "a frame was not written: its bytes were not put");
             return Ok(());
         };
-        turn.to(path::<Renderer>(())).send(&WriteInstances { instances, first: 0, records })?;
-        let written = match looks {
-            Looks::One(uniforms) => vec![(uniforms, self.tuning.near)],
-            Looks::Two { near, far } => vec![(near, self.tuning.near), (far, self.tuning.far)],
-        };
-        for (uniforms, scale) in written {
+        turn.to(path::<Renderer>(())).send(&WriteInstances { instances: *instances, first: 0, records })?;
+        for (uniforms, scale) in looks.iter().zip([self.tuning.near, self.tuning.far]) {
             let Ok(bytes) = turn.put(self.look(scale)) else {
                 turn.log(Level::Warn, "a look was not written: its bytes were not put");
                 return Ok(());
             };
-            turn.to(path::<Renderer>(())).send(&WriteUniforms { uniforms, first: 0, bytes })?;
+            turn.to(path::<Renderer>(())).send(&WriteUniforms { uniforms: *uniforms, first: 0, bytes })?;
         }
 
         Ok(())
@@ -430,234 +363,45 @@ impl Scene {
     }
 
     #[answer]
-    fn shaped(
-        &mut self,
-        (answered, shaping): (Answered<Shaped>, Shaping),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
+    fn shaped(&mut self, (answered, _): (Answered<Shaped>, Nothing), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Answered::Yes(Shaped::Shape(shape)) = answered else {
-            turn.log(Level::Error, format_args!("the pass the ring joins has no shape: {answered:?}"));
+            turn.log(Level::Error, format_args!("the window's main pass has no shape: {answered:?}"));
             return Ok(());
         };
-        // The window's shape is what the views are laid out in; the views' is what the ring is drawn in.
-        let lays = shaping == Shaping::Window && self.views == Views::Two;
-        if lays {
-            let Ok(wgsl) = turn.put(Vec::from(LAY)) else {
-                turn.log(Level::Error, "the effect was not asked for: its text was not put");
-                return Ok(());
-            };
-            let bindings = vec![
-                Binding { group: 1, binding: 0, kind: BindingKind::Texture },
-                Binding { group: 1, binding: 1, kind: BindingKind::Texture },
-                Binding { group: 1, binding: 2, kind: BindingKind::Sampler },
-            ];
-            let Some(colour) = shape.colour() else {
-                turn.log(Level::Error, "the window's main pass has no colour target");
-                return Ok(());
-            };
-            let lay = CreateEffect {
-                wgsl,
-                fragment: text!("lay"),
-                reads: Vec::new(),
-                bindings,
-                blend: Blend::Opaque,
-                shape: Shape::flat(colour),
-            };
-            turn.to(path::<Renderer>(())).ask(&lay, &Nothing)?;
-            return Ok(());
-        }
-        let Some(triangle) = triangle(turn) else {
+        let Some(colour) = shape.colour() else {
+            turn.log(Level::Error, "the window's main pass has no colour target");
             return Ok(());
         };
-        turn.to(path::<Renderer>(())).ask(&triangle, &Learned { shape })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn effected(
-        &mut self,
-        (answered, _): (Answered<Effected>, Nothing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Effected::Made(lay)) = answered else {
-            turn.log(Level::Error, format_args!("the effect that lays the views out was not made: {answered:?}"));
-            return Ok(());
-        };
-        turn.to(path::<Renderer>(())).ask(&view(self.window), &Framing::Left { lay: lay.program() })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn framed(
-        &mut self,
-        (answered, framing): (Answered<Framed>, Framing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        match (answered, framing) {
-            (Answered::Yes(Framed::Texture { frame, texture }), Framing::Left { lay }) => {
-                let right = Framing::Right { lay, left: frame, texture };
-                turn.to(path::<Renderer>(())).ask(&view(self.window), &right)?;
-            }
-            (Answered::Yes(Framed::Texture { frame, texture }), Framing::Right { lay, left, texture: shown }) => {
-                let smoothly = Sampling { filter: Filter::Linear, wrap: Wrap::Clamp };
-                let lay = Does::Effect {
-                    program: lay,
-                    reads: Vec::new(),
-                    into: Target::End,
-                    bindings: vec![
-                        Bind { group: 1, binding: 0, to: Resource::Texture(shown) },
-                        Bind { group: 1, binding: 1, to: Resource::Texture(texture) },
-                        Bind { group: 1, binding: 2, to: Resource::Sampler(smoothly) },
-                    ],
-                };
-                let main = CreateFrame {
-                    ends: Ends::Window(self.window),
-                    targets: Vec::new(),
-                    passes: vec![PassSpec::of::<Lay>(lay)],
-                };
-                turn.to(path::<Renderer>(())).ask(&main, &Framing::Main { left, right: frame })?;
-            }
-            (Answered::Yes(Framed::Made(_)), Framing::Main { left, right }) => {
-                self.onto = Onto::Views { left, right };
-                turn.to(path::<Renderer>(())).ask(&ShapeOf::pass::<Main>(Frame::Texture(left)), &Shaping::Views)?;
-            }
-            (answered, framing) => {
-                turn.log(Level::Error, format_args!("a frame was not made: {framing:?}: {answered:?}"));
-            }
-        }
-
-        Ok(())
-    }
-
-    #[answer]
-    fn meshed(
-        &mut self,
-        (answered, learned): (Answered<Meshed>, Learned),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Meshed::Made(mesh)) = answered else {
-            turn.log(Level::Error, format_args!("the triangle was not made: {answered:?}"));
-            return Ok(());
-        };
-        let Ok(wgsl) = turn.put(Vec::from(SHADE)) else {
-            turn.log(Level::Error, "the program was not asked for: its text was not put");
-            return Ok(());
-        };
-        let position = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
-        let shade = CreateProgram {
-            wgsl,
-            vertex: text!("place"),
-            fragment: text!("shade"),
-            layout: VertexLayout { stride: 8, attributes: vec![position] },
-            instances: PerInstance::Records(record()),
-            bindings: vec![Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],
-            reads: Vec::new(),
-            state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
-            shape: learned.shape,
-        };
-        turn.to(path::<Renderer>(())).ask(&shade, &MadeMesh { shape: learned.shape, mesh })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn programmed(
-        &mut self,
-        (answered, made): (Answered<Programmed>, MadeMesh),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Programmed::Made(program)) = answered else {
-            turn.log(Level::Error, format_args!("the program was not made: {answered:?}"));
-            return Ok(());
-        };
-        let Ok(records) = turn.put(ring(0, self.tuning.turn_millis)) else {
-            turn.log(Level::Error, "the instances were not asked for: their records were not put");
-            return Ok(());
-        };
-        let instances = CreateInstances { layout: record(), capacity: u32::from(RING), records };
-        turn.to(path::<Renderer>(())).ask(&instances, &MadeProgram { mesh: made.mesh, program })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn instanced(
-        &mut self,
-        (answered, made): (Answered<Instanced>, MadeProgram),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Instanced::Made(instances)) = answered else {
-            turn.log(Level::Error, format_args!("the instances were not made: {answered:?}"));
-            return Ok(());
-        };
-        let Ok(bytes) = turn.put(self.look(self.tuning.near)) else {
-            turn.log(Level::Error, "the uniforms were not asked for: their bytes were not put");
-            return Ok(());
-        };
-        let first = Looking::First { mesh: made.mesh, program: made.program, instances };
-        turn.to(path::<Renderer>(())).ask(&CreateUniforms { bytes }, &first)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn uniformed(
-        &mut self,
-        (answered, looking): (Answered<Uniformed>, Looking),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Uniformed::Made(uniforms)) = answered else {
-            turn.log(Level::Error, format_args!("a look was not made: {answered:?}"));
-            return Ok(());
-        };
-        let (mesh, instances, joins, looks) = match (looking, self.onto) {
-            (Looking::First { mesh, program, instances }, Onto::Window) => {
-                let joins = vec![join(Frame::Main(self.window), program, uniforms)];
-                (mesh, instances, joins, Looks::One(uniforms))
-            }
-            (Looking::First { mesh, program, instances }, Onto::Views { .. }) => {
-                let Ok(bytes) = turn.put(self.look(self.tuning.far)) else {
-                    turn.log(Level::Error, "the far view's look was not asked for: its bytes were not put");
-                    return Ok(());
-                };
-                let far = Looking::Far { mesh, program, instances, near: uniforms };
-                turn.to(path::<Renderer>(())).ask(&CreateUniforms { bytes }, &far)?;
-                return Ok(());
-            }
-            (Looking::Far { mesh, program, instances, near }, Onto::Views { left, right }) => {
-                let joins =
-                    vec![join(Frame::Texture(left), program, near), join(Frame::Texture(right), program, uniforms)];
-                (mesh, instances, joins, Looks::Two { near, far: uniforms })
-            }
-            (Looking::Far { .. }, Onto::Window) => {
-                turn.log(Level::Error, "the far view's look was made with no views to draw in");
+        let (bundle, asked) = match self.drawn((shape, colour), turn) {
+            Ok(drawn) => drawn,
+            Err(why) => {
+                turn.log(Level::Error, format_args!("the ring was not asked for: {why}"));
                 return Ok(());
             }
         };
-        let place = Place { mesh, instances: Drawn::Records(instances), joins };
-        turn.to(path::<Renderer>(())).ask(&place, &MadeAll { instances, looks })?;
+        turn.to(path::<Renderer>(())).ask(&bundle, &asked)?;
 
         Ok(())
     }
 
     #[answer]
-    fn placed(
+    fn bundled(
         &mut self,
-        (answered, made): (Answered<Placed>, MadeAll),
+        (answered, asked): (Answered<Bundled>, Asked),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        match answered {
-            Answered::Yes(Placed::Made(placement)) => {
-                self.ring = Ring::Drawing { placement, instances: made.instances, looks: made.looks };
-                turn.to(path::<Renderer>(())).send(&self.list())?;
-            }
-            Answered::Yes(Placed::Refused(why)) => {
-                turn.log(Level::Error, format_args!("the ring was not placed: {why:?}"));
-            }
-            Answered::No(why) => turn.log(Level::Error, format_args!("the ring was not placed: {why:?}")),
-        }
+        let Answered::Yes(Bundled::Made(made)) = answered else {
+            turn.log(Level::Error, format_args!("the ring was not made: {answered:?}"));
+            return Ok(());
+        };
+        let looks = asked.looks.iter().filter_map(|look| made.uniforms(*look)).collect();
+        let held = (made.placement(asked.placement), made.instances(asked.instances));
+        let (Some(placement), Some(instances)) = held else {
+            turn.log(Level::Error, format_args!("the ring is not where it was asked for: {made:?}"));
+            return Ok(());
+        };
+        self.ring = Ring::Drawing { placement, instances, looks };
+        turn.to(path::<Renderer>(())).send(&self.list())?;
 
         Ok(())
     }
@@ -717,28 +461,19 @@ impl Scene {
     }
 }
 
+/// The format of a view's texture.
+const VIEWED: TextureFormat = TextureFormat::Rgba8;
+
 /// A view of the ring: a frame that follows half the window, drawing the ring onto its texture in its one pass,
 /// `Main`, from black.
 fn view(window: WindowId) -> CreateFrame {
     let ring = Does::Draw { into: vec![Attachment::clear(Target::End)], depth: DepthUse::Off, reads: Vec::new() };
 
     CreateFrame {
-        ends: Ends::Follows { window, width: Scale::Half, height: Scale::Full, format: TextureFormat::Rgba8 },
+        ends: Ends::Follows { window, width: Scale::Half, height: Scale::Full, format: VIEWED },
         targets: Vec::new(),
         passes: vec![PassSpec::of::<Main>(ring)],
     }
-}
-
-/// The triangle each of the ring's instances draws, its bytes put: none, logged, when they were not.
-fn triangle(turn: &mut Turn<'_, Scene>) -> Option<CreateMesh> {
-    let corners = [0.0_f32, 0.05, -0.04, -0.03, 0.04, -0.03].map(f32::to_bits);
-    let (Ok(vertices), Ok(indices)) = (turn.put(bytes(corners)), turn.put(bytes([0, 1, 2]))) else {
-        turn.log(Level::Error, "the triangle was not asked for: its bytes were not put");
-        return None;
-    };
-    let position = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
-
-    Some(CreateMesh { layout: VertexLayout { stride: 8, attributes: vec![position] }, vertices, indices })
 }
 
 /// How a record of the ring is laid out: a place, then a colour.
@@ -749,14 +484,90 @@ fn record() -> VertexLayout {
     VertexLayout { stride: 12, attributes: vec![offset, colour] }
 }
 
-/// The ring's join of the pass `Main` of `frame`, drawn by `program` with the look `uniforms`.
-fn join(frame: Frame, program: ProgramId, uniforms: UniformsId) -> Join {
-    let bindings = vec![Bind { group: 0, binding: 0, to: Resource::Uniforms(uniforms) }];
-
-    Join::to::<Main>(frame, program, bindings)
-}
-
 impl Scene {
+    /// The ring as one bundle, drawn into its window's main pass, which is of `shape` and ends on `colour`, or into two
+    /// views laid out there: a triangle, the program that draws it, the ring's records, a look for each view, and the
+    /// placement that draws them all, each step naming those before it.
+    fn drawn(
+        &self,
+        (shape, colour): (Shape, ColourFormat),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(CreateBundle, Asked), Refused> {
+        let mut bundle = BundleBuilder::new();
+        let (near, far) = (self.tuning.near, self.tuning.far);
+        let (shape, onto) = match self.views {
+            Views::One => (shape, vec![(BundleFrameRef::Main(self.window), near)]),
+            Views::Two => {
+                let (left, right) = self.laid_out(colour, &mut bundle, turn)?;
+                let onto = vec![(left.as_texture_frame(), near), (right.as_texture_frame(), far)];
+                (Shape::flat(VIEWED.colour()), onto)
+            }
+        };
+
+        let corners = [0.0_f32, 0.05, -0.04, -0.03, 0.04, -0.03].map(f32::to_bits);
+        let position = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
+        let layout = VertexLayout { stride: 8, attributes: vec![position] };
+        let triangle = bundle.mesh(CreateMesh {
+            layout: layout.clone(),
+            vertices: turn.put(bytes(corners))?,
+            indices: turn.put(bytes([0, 1, 2]))?,
+        });
+        let shade = bundle.program(CreateProgram {
+            wgsl: turn.put(Vec::from(SHADE))?,
+            vertex: text!("place"),
+            fragment: text!("shade"),
+            layout,
+            instances: PerInstance::Records(record()),
+            bindings: vec![Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],
+            reads: Vec::new(),
+            state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
+            shape,
+        });
+        let records = turn.put(ring(0, self.tuning.turn_millis))?;
+        let instances = bundle.instances(CreateInstances { layout: record(), capacity: u32::from(RING), records });
+
+        let (mut looks, mut joins) = (Vec::new(), Vec::new());
+        for (frame, scale) in onto {
+            let look = bundle.uniforms(CreateUniforms { bytes: turn.put(self.look(scale))? });
+            joins.push(BundleJoin::to::<Main>(frame, shade, vec![BundleBind::new(0, 0, look)]));
+            looks.push(look);
+        }
+        let placement = bundle.place(BundlePlace::new(triangle, BundleDrawn::Records(instances.into()), joins));
+
+        Ok((bundle.build(), Asked { instances, looks, placement }))
+    }
+
+    /// Adds the left and the right view to `bundle`, and the window's main frame, which lays both out onto `colour`.
+    fn laid_out(
+        &self,
+        colour: ColourFormat,
+        bundle: &mut BundleBuilder,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(Slot<FrameId>, Slot<FrameId>), Refused> {
+        let (left, right) = (bundle.frame(view(self.window)), bundle.frame(view(self.window)));
+        let wgsl = turn.put(Vec::from(LAY))?;
+        let lay = bundle.effect(
+            CreateEffect::new(wgsl, text!("lay"), Shape::flat(colour))
+                .with_binding(1, 0, BindingKind::Texture)
+                .with_binding(1, 1, BindingKind::Texture)
+                .with_binding(1, 2, BindingKind::Sampler),
+        );
+        let lay = BundleDoes::Effect {
+            program: lay.into(),
+            reads: Vec::new(),
+            into: Target::End,
+            bindings: vec![
+                BundleBind::new(1, 0, left),
+                BundleBind::new(1, 1, right),
+                BundleBind::new(1, 2, Sampling { filter: Filter::Linear, wrap: Wrap::Clamp }),
+            ],
+        };
+        let passes = vec![BundlePassSpec::of::<Lay>(lay)];
+        bundle.frame(BundleFrame::new(Ends::Window(self.window), Vec::new(), passes));
+
+        Ok((left, right))
+    }
+
     /// Its draw list: the ring, once it is placed, in every frame it joins, then every key of its window, heard and let
     /// through.
     fn list(&self) -> DrawList {

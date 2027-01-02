@@ -2,21 +2,24 @@
 //! them at each `Tick`.
 
 use crate::said::{Program, say};
-use aethereal_actor::{Answered, Beginning, Fault, Level, Render, Start, Tick, Turn, actor, path};
+use aethereal_actor::{Answered, Beginning, Fault, Level, Refused, Render, Start, Tick, Turn, actor, path};
 use aethereal_chassis_browser::Browser;
 use aethereal_data::{Bound, Plain, text};
 use aethereal_render::Renderer;
+use aethereal_render::bundle::{
+    BundleBind, BundleBuilder, BundleDrawn, BundleFrameRef, BundleJoin, BundlePlace, Bundled, CreateBundle, Slot,
+};
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::frame::{Frame, ShapeOf, Shaped};
-use aethereal_render::instances::{CreateInstances, Instanced, InstancesId, WriteInstances};
-use aethereal_render::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat, VertexLayout};
+use aethereal_render::instances::{CreateInstances, InstancesId, WriteInstances};
+use aethereal_render::mesh::{Attribute, CreateMesh, VertexFormat, VertexLayout};
 use aethereal_render::pass::Main;
-use aethereal_render::placement::{Bind, Drawn, Join, Place, Placed, Resource};
+use aethereal_render::placement::PlacementId;
 use aethereal_render::program::{
-    Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance, ProgramId, Programmed,
+    Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance,
 };
 use aethereal_render::shape::Shape;
-use aethereal_render::uniforms::{CreateUniforms, Uniformed, UniformsId, WriteUniforms};
+use aethereal_render::uniforms::{CreateUniforms, UniformsId, WriteUniforms};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_window::{InitialWindows, WindowId, Windows};
 use core::f32::consts::TAU;
@@ -95,8 +98,8 @@ fn shade(between: Between) -> @location(0) vec4<f32> {
 }
 ";
 
-/// The drawer: it asks the shape of its window's main pass, makes what it draws one ask after another, each answer
-/// carrying what was made so far, places it and lists it, and from then writes the ring at each `Tick`.
+/// The drawer: it asks the shape of its window's main pass, then for all it draws in one bundle, placed there, lists it,
+/// and from then writes the ring at each `Tick`.
 #[derive(Bound)]
 #[kind(name = "aether.example.drawer")]
 enum Drawer {
@@ -106,44 +109,13 @@ enum Drawer {
     Drawing { instances: InstancesId, uniforms: UniformsId },
 }
 
-/// What was learned before the mesh was asked for: the shape the program draws into.
+/// Where what the drawer writes and lists is in the bundle it asked for.
 #[derive(Plain)]
-#[kind(name = "aether.example.learned")]
-struct Learned {
-    shape: Shape,
-}
-
-/// What was made before the program was asked for.
-#[derive(Plain)]
-#[kind(name = "aether.example.made_mesh")]
-struct MadeMesh {
-    shape: Shape,
-    mesh: MeshId,
-}
-
-/// What was made before the instances were asked for.
-#[derive(Plain)]
-#[kind(name = "aether.example.made_program")]
-struct MadeProgram {
-    mesh: MeshId,
-    program: ProgramId,
-}
-
-/// What was made before the uniforms were asked for.
-#[derive(Plain)]
-#[kind(name = "aether.example.made_instances")]
-struct MadeInstances {
-    mesh: MeshId,
-    program: ProgramId,
-    instances: InstancesId,
-}
-
-/// What the placement draws with, kept until it is placed.
-#[derive(Plain)]
-#[kind(name = "aether.example.made_all")]
-struct MadeAll {
-    instances: InstancesId,
-    uniforms: UniformsId,
+#[kind(name = "aether.example.asked")]
+struct Asked {
+    instances: Slot<InstancesId>,
+    uniforms: Slot<UniformsId>,
+    placement: Slot<PlacementId>,
 }
 
 #[actor(depends(Renderer))]
@@ -192,144 +164,76 @@ impl Drawer {
             say(format!("the window's main pass has no shape: {answered:?}"));
             return Ok(());
         };
-        let corners = [0.0_f32, 0.05, -0.04, -0.03, 0.04, -0.03].map(f32::to_bits);
-        let (vertices, indices) = match (turn.put(bytes(corners)), turn.put(bytes([0, 1, 2]))) {
-            (Ok(vertices), Ok(indices)) => (vertices, indices),
-            (Err(why), _) | (_, Err(why)) => {
+        let Self::Making { window } = *self else {
+            return Ok(());
+        };
+        let (bundle, asked) = match drawn(window, shape, turn) {
+            Ok(drawn) => drawn,
+            Err(why) => {
                 say(format!("nothing asked: {why}"));
                 return Ok(());
             }
         };
-        let position = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
-        let triangle = CreateMesh { layout: VertexLayout { stride: 8, attributes: vec![position] }, vertices, indices };
-        turn.to(path::<Renderer>(())).ask(&triangle, &Learned { shape })?;
+        turn.to(path::<Renderer>(())).ask(&bundle, &asked)?;
 
         Ok(())
     }
 
     #[answer]
-    fn meshed(
+    fn bundled(
         &mut self,
-        (answered, learned): (Answered<Meshed>, Learned),
+        (answered, asked): (Answered<Bundled>, Asked),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Answered::Yes(Meshed::Made(mesh)) = answered else {
-            say(format!("the triangle was not made: {answered:?}"));
+        let Answered::Yes(Bundled::Made(made)) = answered else {
+            say(format!("the ring was not made: {answered:?}"));
             return Ok(());
         };
-        let wgsl = match turn.put(Vec::from(SHADE)) {
-            Ok(wgsl) => wgsl,
-            Err(why) => {
-                say(format!("no program asked: {why}"));
-                return Ok(());
-            }
+        let made = (made.placement(asked.placement), made.instances(asked.instances), made.uniforms(asked.uniforms));
+        let (Some(placement), Some(instances), Some(uniforms)) = made else {
+            say(format!("the ring is not where it was asked for: {made:?}"));
+            return Ok(());
         };
-        let position = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
-        let shade = CreateProgram {
-            wgsl,
-            vertex: text!("place"),
-            fragment: text!("shade"),
-            layout: VertexLayout { stride: 8, attributes: vec![position] },
-            instances: PerInstance::Records(record()),
-            bindings: vec![Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],
-            reads: Vec::new(),
-            state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
-            shape: learned.shape,
-        };
-        turn.to(path::<Renderer>(())).ask(&shade, &MadeMesh { shape: learned.shape, mesh })?;
+        say(format!("placed {placement:?}"));
+        let drawn = Entry::Draw { placement, pointer: Pointer::Ignores };
+        turn.to(path::<Renderer>(())).send(&DrawList { entries: vec![drawn] })?;
+        *self = Self::Drawing { instances, uniforms };
 
         Ok(())
     }
+}
 
-    #[answer]
-    fn programmed(
-        &mut self,
-        (answered, made): (Answered<Programmed>, MadeMesh),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Programmed::Made(program)) = answered else {
-            say(format!("the program was not made: {answered:?}"));
-            return Ok(());
-        };
-        let records = match turn.put(ring(0).1) {
-            Ok(records) => records,
-            Err(why) => {
-                say(format!("no instances asked: {why}"));
-                return Ok(());
-            }
-        };
-        let instances = CreateInstances { layout: record(), capacity: u32::from(RING), records };
-        turn.to(path::<Renderer>(())).ask(&instances, &MadeProgram { mesh: made.mesh, program })?;
+/// The ring as one bundle, drawn into the main pass of `window`, which is of `shape`: a triangle, the program that draws
+/// it, the ring's records, its look, and the placement that draws them all, each step naming those before it.
+fn drawn(window: WindowId, shape: Shape, turn: &mut Turn<'_, Drawer>) -> Result<(CreateBundle, Asked), Refused> {
+    let corners = [0.0_f32, 0.05, -0.04, -0.03, 0.04, -0.03].map(f32::to_bits);
+    let position = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
+    let layout = VertexLayout { stride: 8, attributes: vec![position] };
+    let mut bundle = BundleBuilder::new();
+    let triangle = bundle.mesh(CreateMesh {
+        layout: layout.clone(),
+        vertices: turn.put(bytes(corners))?,
+        indices: turn.put(bytes([0, 1, 2]))?,
+    });
+    let shade = bundle.program(CreateProgram {
+        wgsl: turn.put(Vec::from(SHADE))?,
+        vertex: text!("place"),
+        fragment: text!("shade"),
+        layout,
+        instances: PerInstance::Records(record()),
+        bindings: vec![Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],
+        reads: Vec::new(),
+        state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
+        shape,
+    });
+    let records = turn.put(ring(0).1)?;
+    let instances = bundle.instances(CreateInstances { layout: record(), capacity: u32::from(RING), records });
+    let uniforms = bundle.uniforms(CreateUniforms { bytes: turn.put(look(0))? });
+    let bindings = vec![BundleBind::new(0, 0, uniforms)];
+    let join = BundleJoin::to::<Main>(BundleFrameRef::Main(window), shade, bindings);
+    let placement = bundle.place(BundlePlace::new(triangle, BundleDrawn::Records(instances.into()), vec![join]));
 
-        Ok(())
-    }
-
-    #[answer]
-    fn instanced(
-        &mut self,
-        (answered, made): (Answered<Instanced>, MadeProgram),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Instanced::Made(instances)) = answered else {
-            say(format!("the instances were not made: {answered:?}"));
-            return Ok(());
-        };
-        let bytes = match turn.put(look(0)) {
-            Ok(bytes) => bytes,
-            Err(why) => {
-                say(format!("no uniforms asked: {why}"));
-                return Ok(());
-            }
-        };
-        let made = MadeInstances { mesh: made.mesh, program: made.program, instances };
-        turn.to(path::<Renderer>(())).ask(&CreateUniforms { bytes }, &made)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn uniformed(
-        &mut self,
-        (answered, made): (Answered<Uniformed>, MadeInstances),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Uniformed::Made(uniforms)) = answered else {
-            say(format!("the uniforms were not made: {answered:?}"));
-            return Ok(());
-        };
-        let Self::Making { window } = *self else {
-            return Ok(());
-        };
-        let bindings = vec![Bind { group: 0, binding: 0, to: Resource::Uniforms(uniforms) }];
-        let place = Place {
-            mesh: made.mesh,
-            instances: Drawn::Records(made.instances),
-            joins: vec![Join::to::<Main>(Frame::Main(window), made.program, bindings)],
-        };
-        turn.to(path::<Renderer>(())).ask(&place, &MadeAll { instances: made.instances, uniforms })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn placed(
-        &mut self,
-        (answered, made): (Answered<Placed>, MadeAll),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        match answered {
-            Answered::Yes(Placed::Made(placement)) => {
-                say(format!("placed {placement:?}"));
-                let drawn = Entry::Draw { placement, pointer: Pointer::Ignores };
-                turn.to(path::<Renderer>(())).send(&DrawList { entries: vec![drawn] })?;
-                *self = Self::Drawing { instances: made.instances, uniforms: made.uniforms };
-            }
-            Answered::Yes(Placed::Refused(why)) => say(format!("the ring was not placed: {why:?}")),
-            Answered::No(why) => say(format!("the ring was not placed: {why:?}")),
-        }
-
-        Ok(())
-    }
+    Ok((bundle.build(), Asked { instances, uniforms, placement }))
 }
 
 /// The bytes of `values`, as a blob is put.

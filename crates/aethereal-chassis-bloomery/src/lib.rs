@@ -18,6 +18,8 @@
 #![forbid(unsafe_code)]
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod backdrop_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod desk_tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host;
