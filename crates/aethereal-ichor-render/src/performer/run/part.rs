@@ -59,7 +59,7 @@ impl Costume {
                 let read: Terrain = read(turn.read(&terrain)).ok_or(unreadable)?;
                 Material::check(&materials, read.materials)?;
 
-                Ok((Part::Ground, materials, Likeness::PLAIN, Baking::Ground(BakeGround { terrain })))
+                Ok((Part::Ground(Box::new(read)), materials, Likeness::PLAIN, Baking::Ground(BakeGround { terrain })))
             }
         }
     }
@@ -69,7 +69,7 @@ impl Part {
     pub fn bones(&self) -> usize {
         match self {
             Self::Character(acting) => acting.form.skeleton.bones.len().max(1),
-            Self::Ground => 1,
+            Self::Ground(_) => 1,
         }
     }
 
@@ -105,7 +105,7 @@ impl Part {
         let mut posed = Posed::EMPTY;
         match self {
             Self::Character(acting) => acting.rig.pose(spare_nanos as f32 / STEP_NANOS as f32, &mut posed),
-            Self::Ground => {
+            Self::Ground(_) => {
                 let still = RigidPose { rotation: Quat::IDENTITY, translation: Vec3::ZERO };
                 posed.palette.push(DualQuat::from_pose(still));
             }

@@ -3,14 +3,17 @@
 use super::fineness::RECORD_BYTES;
 use crate::performer::state::{Cut, Fitting, Sewn, Stitch, Wardrobe};
 use crate::performer::{Lens, Performer, Piece, Role, Sewing, Vantage};
+use crate::pick::CutMaterial;
 use crate::stage::{Fixture, Studio, picked};
 use crate::{Casts, Census, EntityId, Material, Surfaces, Veils, layout};
 use aethereal_actor::{Bytes, Fault, Level, Refused, Turn, path};
 use aethereal_ichor_mesh::{BakedForm, Layer, Morphs, RestVertex};
 use aethereal_ichor_rig::Posed;
+use aethereal_ichor_sdf::MaterialId;
 use aethereal_math::Aabb;
 use aethereal_render::bundle::{BundleHandles, BundleOutput, BundleStep, CreateBundle};
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
+use aethereal_render::inspect::SceneEntryMap;
 use aethereal_render::mesh::CreateMesh;
 use aethereal_render::placement::{Bind, Drawn, Join, Place, Resource};
 use aethereal_render::storage::{CreateStorage, CreateZeroedStorage, StorageId, WriteStorage};
@@ -80,13 +83,31 @@ impl Wardrobe {
         (0..).zip(&self.cuts)
     }
 
-    /// What draws all of it.
-    pub fn list(&self) -> DrawList {
-        let drawn = |(_, sewn): &(Piece, Sewn)| match sewn {
-            Sewn::Placement(placement) => Some(Entry::Draw { placement: *placement, pointer: Pointer::Ignores }),
-            Sewn::Mesh(_) | Sewn::Storage(_) | Sewn::Uniforms(_) => None,
-        };
-        DrawList { entries: self.pieces.iter().filter_map(drawn).collect() }
+    /// What draws all of it, recording each draw-list entry index against its [`Cut`] index for `EntryDescriber`.
+    pub fn list(&mut self) -> DrawList {
+        self.entries.clear();
+        let mut entries = Vec::new();
+        for &(piece, sewn) in &self.pieces {
+            let Sewn::Placement(placement) = sewn else {
+                continue;
+            };
+            let entry_index = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+            if let Piece::Placement(cut_index) | Piece::Casting(cut_index) = piece {
+                self.entries.push((entry_index, cut_index));
+            }
+            entries.push(Entry::Draw { placement, pointer: Pointer::Ignores });
+        }
+        DrawList { entries }
+    }
+
+    /// Builds an ADR-0055 [`SceneEntryMap`] mapping each draw-list entry index to its [`Cut`] index.
+    #[must_use]
+    pub fn entry_map(&self) -> SceneEntryMap<u32> {
+        let mut map = SceneEntryMap::with_capacity(self.entries.len());
+        for &(entry, cut_index) in &self.entries {
+            map.record(entry, cut_index);
+        }
+        map
     }
 
     /// The placements of every part of it in the frames of `studio`, each a step of a bundle.
@@ -242,6 +263,7 @@ impl Fitting {
                 Morphs::Still => (Vec::new(), still.clone()),
                 Morphs::Moves { spans, deltas } => (spans, deltas),
             };
+            let material = cut_material(turn.read(&part.vertices));
             let shown = CreateZeroedStorage { bytes: layout::shown_bytes(spans.len()) };
             let mesh = CreateMesh { layout: layout::vertices(), vertices: part.vertices, indices: part.indices };
             steps.extend([
@@ -249,8 +271,16 @@ impl Fitting {
                 (Piece::Deltas(place), stored(deltas)),
                 (Piece::Shown(place), BundleStep::ZeroedStorage(shown)),
             ]);
-            let cut =
-                Cut { layer: part.layer, spans, levels: part.levels, drawn: 0, bone: part.bone, bounds: part.bounds };
+            let cut = Cut {
+                layer: part.layer,
+                label: part.label,
+                material,
+                spans,
+                levels: part.levels,
+                drawn: 0,
+                bone: part.bone,
+                bounds: part.bounds,
+            };
             if cut.has_levels() {
                 let bytes = match turn.put(cut.records(0)) {
                     Ok(bytes) => bytes,
@@ -342,5 +372,19 @@ impl Fitting {
         self.number = number;
 
         self.place(studio, turn)
+    }
+}
+
+/// Determines whether all vertices in `vertices` share one material or span multiple materials.
+fn cut_material(vertices: &[u8]) -> CutMaterial {
+    let mut iter = vertices.as_chunks::<{ RestVertex::BYTES }>().0.iter().map(RestVertex::read);
+    let Some(first) = iter.next() else {
+        return CutMaterial::Mixed;
+    };
+    let first_material = first.material;
+    if iter.all(|vertex| vertex.material == first_material) {
+        CutMaterial::Single(MaterialId(first_material))
+    } else {
+        CutMaterial::Mixed
     }
 }

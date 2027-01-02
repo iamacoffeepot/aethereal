@@ -2,7 +2,7 @@
 
 use crate::SculptRefused;
 use aethereal_actor::Bytes;
-use aethereal_data::{Bound, Digest, Plain};
+use aethereal_data::{Bound, Digest, Plain, Str};
 use aethereal_ichor_sdf::{BoneId, ExpressionId, FormRefused, TerrainRefused};
 use aethereal_math::{Aabb, Vec3};
 
@@ -132,6 +132,16 @@ pub enum Layer {
     Veil,
 }
 
+/// Which part of a form, ground, or worn sculpt a baked mesh came from.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.mesh.part_label")]
+pub enum PartLabel {
+    /// One draw layer baked directly from the form or terrain.
+    FormLayer(Layer),
+    /// One named piece baked from a worn sculpt.
+    SculptPiece(Str),
+}
+
 /// What an expression moves of a part.
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 pub enum Morphs {
@@ -162,6 +172,8 @@ pub struct BakedLevel {
 pub struct BakedPart {
     /// How it is drawn.
     pub layer: Layer,
+    /// Which layer of the form or named piece of a sculpt this mesh came from.
+    pub label: PartLabel,
     /// Its [`RestVertex`]es.
     pub vertices: Bytes,
     /// The triangles of every level, three `u32`s each, counter-clockwise from outside.

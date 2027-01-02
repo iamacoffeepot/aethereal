@@ -4,7 +4,9 @@ mod run;
 mod state;
 
 pub use run::{Lens, MOST_ADVANCED_NANOS};
+pub use state::Cut;
 
+use crate::pick::Picked;
 use crate::stage::{Screen, SetBaker, Studio};
 use crate::{CharacterRefused, EntityId, Material, Stage};
 use aethereal_actor::{
@@ -13,10 +15,11 @@ use aethereal_actor::{
 use aethereal_data::{Bound, Plain};
 use aethereal_ichor_mesh::{Baked, Baking};
 use aethereal_ichor_rig::{Contact, Intent};
-use aethereal_ichor_sdf::RigidPose;
+use aethereal_ichor_sdf::{MaterialId, RigidPose};
 use aethereal_math::{Aabb, Vec3};
 use aethereal_render::Renderer;
 use aethereal_render::bundle::Bundled;
+use aethereal_render::inspect::{DescribeEntry, EntryDescribed};
 use state::{Act, Hanging, Next, Underfoot};
 
 /// What a [`Performer`] begins with.
@@ -111,6 +114,15 @@ pub enum Cue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.exit")]
 pub struct Exit;
+
+/// Asks the hit performer to enrich a GPU depth+census pick with semantic part, bone, or ground-cell detail.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "ichor.render.enrich_pick")]
+pub struct EnrichPick {
+    pub world_position_meters: Vec3,
+    pub distance_meters: f32,
+    pub material: MaterialId,
+}
 
 /// Told to every performer at each `Tick`: how much of the stage's time passed, which is none while it is paused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -268,6 +280,16 @@ impl Performer {
     #[answer]
     fn baked(&mut self, mail: (Answered<Baked>, Measuring), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_baked(mail, turn)
+    }
+
+    #[request]
+    fn enrich_pick(&mut self, enrich: EnrichPick) -> Result<Reply<Picked>, Fault> {
+        Ok(Reply::Now(self.handle_enrich_pick(enrich)))
+    }
+
+    #[request]
+    fn describe_entry(&mut self, describe: DescribeEntry) -> Result<Reply<EntryDescribed>, Fault> {
+        Ok(Reply::Now(self.handle_describe_entry(describe)))
     }
 
     #[answer]

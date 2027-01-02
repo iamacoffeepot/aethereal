@@ -1,13 +1,14 @@
 //! What a performer keeps from one turn to the next, which has one layout in every build (ADR-0006).
 
 use super::{Performed, Piece, Restaged};
+use crate::pick::CutMaterial;
 use crate::stage::Screen;
 use crate::{Likeness, Material};
 use aethereal_actor::{Bytes, Held};
 use aethereal_data::{Bound, Plain};
-use aethereal_ichor_mesh::{BakedLevel, Layer, Span};
+use aethereal_ichor_mesh::{BakedLevel, Layer, PartLabel, Span};
 use aethereal_ichor_rig::{Rig, RigSpec};
-use aethereal_ichor_sdf::{BoneId, Form, Heights};
+use aethereal_ichor_sdf::{BoneId, Form, Heights, Terrain};
 use aethereal_math::Aabb;
 use aethereal_render::mesh::MeshId;
 use aethereal_render::placement::PlacementId;
@@ -72,7 +73,7 @@ pub enum Underfoot {
 #[derive(Debug, Clone, PartialEq, Plain)]
 pub enum Part {
     Character(Box<Acting>),
-    Ground,
+    Ground(Box<Terrain>),
 }
 
 #[derive(Debug, Clone, PartialEq, Plain)]
@@ -95,6 +96,8 @@ pub enum Sewn {
 #[derive(Debug, Clone, PartialEq, Plain)]
 pub struct Cut {
     pub layer: Layer,
+    pub label: PartLabel,
+    pub material: CutMaterial,
     pub spans: Vec<Span>,
     /// The finest first.
     pub levels: Vec<BakedLevel>,
@@ -110,6 +113,8 @@ pub struct Cut {
 pub struct Wardrobe {
     pub cuts: Vec<Cut>,
     pub pieces: Vec<(Piece, Sewn)>,
+    /// Mapping from draw-list entry index to [`Cut`] index, recorded whenever `list()` builds a `DrawList`.
+    pub entries: Vec<(u32, u32)>,
 }
 
 /// How far a fitting has come.

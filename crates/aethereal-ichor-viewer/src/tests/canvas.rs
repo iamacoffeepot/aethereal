@@ -126,3 +126,34 @@ fn resizes(showing: &mut Showing) -> usize {
 
     sizes.map(|resize| resize.size).filter(|size: &Size| size.width > 0).count()
 }
+
+#[test]
+fn viewport_canvas_uv_at_subtracts_toolbar_and_drawer_origin_and_rejects_outside_points() {
+    // Catches pin coordinates using raw stage origin instead of the laid-out 3D canvas rect (toolbar/drawer offsets).
+    use crate::{ViewerState, Viewport};
+    use aethereal_ichor_render::EntityId;
+    use aethereal_math::{Rect2, Vec2};
+
+    let mut viewport = Viewport::new(ViewerState::new(EntityId(1)));
+    assert_eq!(viewport.canvas_uv_at(Vec2::new(200.0, 150.0)), None);
+
+    // Simulate a left drawer (240px wide) and top toolbar (44px tall) around an 800x500 canvas.
+    let canvas = Rect2 { min: Vec2::new(240.0, 44.0), max: Vec2::new(1040.0, 544.0) };
+    viewport.state_mut().set_canvas_rect(canvas);
+
+    // Clicks on the top toolbar or left drawer are rejected.
+    assert_eq!(viewport.canvas_uv_at(Vec2::new(500.0, 20.0)), None);
+    assert_eq!(viewport.canvas_uv_at(Vec2::new(120.0, 300.0)), None);
+    assert_eq!(viewport.canvas_uv_at(Vec2::new(1050.0, 300.0)), None);
+    assert_eq!(viewport.canvas_uv_at(Vec2::new(500.0, 560.0)), None);
+
+    // Top-left, center, and bottom-right of the 3D canvas map cleanly to (0, 0), (0.5, 0.5), and (1, 1).
+    let top_left = viewport.canvas_uv_at(Vec2::new(240.0, 44.0)).expect("top-left inside");
+    assert!((top_left - Vec2::ZERO).length() < 1e-6);
+
+    let center = viewport.canvas_uv_at(Vec2::new(640.0, 294.0)).expect("center inside");
+    assert!((center - Vec2::new(0.5, 0.5)).length() < 1e-6);
+
+    let bottom_right = viewport.canvas_uv_at(Vec2::new(1040.0, 544.0)).expect("bottom-right inside");
+    assert!((bottom_right - Vec2::ONE).length() < 1e-6);
+}

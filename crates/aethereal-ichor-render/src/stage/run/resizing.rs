@@ -130,7 +130,8 @@ impl Company {
         }
 
         match self.rigging.main_frame(sized) {
-            Some(Ok(frame)) => {
+            Some(Ok((frame, pick_targets))) => {
+                self.pick_targets = pick_targets;
                 turn.to(path::<Renderer>(())).ask(&frame, &Fixture::ResizedFrame)?;
                 let (step, next) = (Step::Framing, Wanted::Nothing);
                 self.resizing = Resizing::Moving(Box::new(Rebuild { size, askers, step, next }));

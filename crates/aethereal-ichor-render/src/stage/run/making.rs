@@ -1,7 +1,7 @@
 //! The stage's frames, effects, and programs, asked for as it begins (ICDR-0001: What is drawn, in order).
 
 use super::scene::{AIR_BYTES, CASTS_SIDE, LIGHTS_BYTES, SCENE_BYTES};
-use crate::stage::state::{Made, Rigging, Studio};
+use crate::stage::state::{Made, PickTargets, Rigging, Studio};
 use crate::stage::target::Screen;
 use crate::stage::{Fixture, Stage, StageTarget};
 use crate::{
@@ -115,9 +115,9 @@ impl Rigging {
         })
     }
 
-    /// The main frame, or `None` while one of its effects is not made.
-    pub fn main_frame(&self, target: StageTarget) -> Option<Result<CreateFrame, FrameRefused>> {
-        self.effects().map(|effects| main_frame(target.ends(), &effects))
+    /// The main frame and its `census` + `near` target indices, or `None` while one of its effects is not made.
+    pub fn main_frame(&self, target: StageTarget) -> Option<Result<(CreateFrame, PickTargets), FrameRefused>> {
+        self.effects().map(|effects| main_frame_with_targets(target.ends(), &effects))
     }
 }
 
@@ -139,7 +139,14 @@ pub struct Effects {
 
 /// The passes of the picture that `ends` there, as ICDR-0001 lists them: Pass 0 renders the key light's fixed-size
 /// shadow map so every viewer shares one pooled shadow map and releases it when paused.
+#[cfg(test)]
 pub fn main_frame(ends: Ends, effects: &Effects) -> Result<CreateFrame, FrameRefused> {
+    main_frame_with_targets(ends, effects).map(|(frame, _)| frame)
+}
+
+/// Builds the main frame alongside the exact [`PickTargets`] indices of its `Census` (`Uint`) and `near` (`Depth32`)
+/// targets derived directly from [`FrameBuilder`].
+pub fn main_frame_with_targets(ends: Ends, effects: &Effects) -> Result<(CreateFrame, PickTargets), FrameRefused> {
     let bound = |binding, to| Bind { group: 1, binding, to };
     let scene = bound(0, Resource::Uniforms(effects.scene));
     let smoothly = bound(1, Resource::Sampler(SMOOTHLY));
@@ -147,6 +154,7 @@ pub fn main_frame(ends: Ends, effects: &Effects) -> Result<CreateFrame, FrameRef
     let mut frame = FrameBuilder::on(ends);
     let casts = frame.depth(Casts, Depth32, scale::Fixed(casts_size), samples::One, ());
     let (census, near) = frame.draw(Census, Uint, scale::Full, samples::One, depth::Write, (casts,));
+    let pick_targets = PickTargets { census: census.index(), near: near.index() };
     let (surfaces, _) = frame.draw(Surfaces, Float, scale::Full, samples::Four, depth::Write, (casts, census, near));
     let inked = Effect::new(&effects.inked, (surfaces, census, near)).bound(vec![scene]);
     let inked = frame.effect(Inked, inked, Float, scale::Full);
@@ -169,7 +177,8 @@ pub fn main_frame(ends: Ends, effects: &Effects) -> Result<CreateFrame, FrameRef
     let halo = frame.effect(Halo, halo, Float, scale::Quarter);
 
     let composed = Effect::new(&effects.compose, (inked, veils, down, halo)).bound(vec![scene, smoothly]);
-    frame.finish(Compose, composed)
+    let create = frame.finish(Compose, composed)?;
+    Ok((create, pick_targets))
 }
 
 #[expect(clippy::cast_possible_truncation, reason = "a block of a few hundred bytes")]

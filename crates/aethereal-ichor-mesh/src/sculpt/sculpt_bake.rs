@@ -1,6 +1,6 @@
 use super::{Fitted, Moved, Piece, SculptRead, SculptRefused, SculptVertex};
 use crate::part::including;
-use crate::{BakedLevel, Delta, Layer, Progress, RestVertex, Span};
+use crate::{BakedLevel, Delta, Layer, PartLabel, Progress, RestVertex, Span};
 use aethereal_ichor_sdf::{BoneId, Form};
 use aethereal_math::Aabb;
 
@@ -22,6 +22,8 @@ pub struct SculptBake {
 pub struct SculptPart {
     /// How it is drawn.
     pub layer: Layer,
+    /// Which piece of the sculpt this mesh came from.
+    pub label: PartLabel,
     /// Its [`RestVertex`]es.
     pub vertices: Vec<u8>,
     /// The triangles of every level, three `u32`s each, the finest level's first.
@@ -94,6 +96,7 @@ impl SculptPart {
         let indices = piece.levels.iter().map(|level| level.indices.capacity()).sum::<usize>();
         Self {
             layer: piece.layer,
+            label: PartLabel::SculptPiece(piece.name.clone()),
             vertices: Vec::with_capacity(piece.vertices.capacity() * RestVertex::BYTES),
             indices: Vec::with_capacity(indices * 4),
             levels: Vec::with_capacity(piece.levels.len()),

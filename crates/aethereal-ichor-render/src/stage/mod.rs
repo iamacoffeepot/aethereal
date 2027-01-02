@@ -9,10 +9,12 @@ mod target;
 pub use run::{Block, picked};
 #[cfg(test)]
 pub use run::{Effects, air_block, main_frame};
+pub use state::Scene;
 pub use state::Studio;
 pub use target::{Output, OutputTexture, Resize, Screen, StageTarget};
 
 use crate::performer::{Footprint, GroundLaid, Performed, Restaged};
+use crate::pick::{Pick, Picked};
 use crate::{
     Direct, Enter, Entered, EntityLights, Grounded, Leave, Left, Look, Mount, Performer, Replace, Replaced, SetGround,
     SetMood, SetSuspended, SetTimeScale, SetWind, Share, Shared, StepStage, StorybookMood,
@@ -26,11 +28,12 @@ use aethereal_render::Renderer;
 use aethereal_render::effect::Effected;
 use aethereal_render::frame::{Framed, Shaped, Size};
 use aethereal_render::program::Programmed;
+use aethereal_render::readback::TargetPixels;
 use aethereal_render::storage::Stored;
 use aethereal_render::texture::TextureFormat;
 use aethereal_render::uniforms::Uniformed;
 use aethereal_window::{Event, Window};
-use state::{Act, Clock, Gating, Scene, Showing};
+use state::{Act, Clock, Gating, Showing};
 
 /// What [`Stage`] begins with.
 #[derive(Debug, Clone, Copy, PartialEq, Bound)]
@@ -157,6 +160,29 @@ pub struct Rehanging {
     key: u64,
 }
 
+/// Which GPU target of a [`Pick`] readback is being answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.pick_target")]
+pub enum PickTarget {
+    Census,
+    Depth,
+}
+
+/// Ask context for `Renderer::ReadFrameTarget` during a [`Pick`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.picking_target")]
+pub struct PickingTarget {
+    pub id: u64,
+    pub target: PickTarget,
+}
+
+/// Ask context for `Performer::EnrichPick` during a [`Pick`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.picking_enrich")]
+pub struct PickingEnrich {
+    pub id: u64,
+}
+
 /// What a program begins its [`Stage`] by.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.stage_settings")]
@@ -231,6 +257,11 @@ impl Stage {
     #[request]
     fn resize(&mut self, resize: Resize, turn: &mut Turn<'_, Self>) -> Result<Reply<Output>, Fault> {
         self.handle_resize(resize, turn)
+    }
+
+    #[request]
+    fn pick(&mut self, pick: Pick, turn: &mut Turn<'_, Self>) -> Result<Reply<Picked>, Fault> {
+        self.handle_pick(pick, turn)
     }
 
     #[tell]
@@ -365,5 +396,23 @@ impl Stage {
     #[answer]
     fn framed(&mut self, mail: (Answered<Framed>, Fixture), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_framed(mail, turn)
+    }
+
+    #[answer]
+    fn target_pixels(
+        &mut self,
+        mail: (Answered<TargetPixels>, PickingTarget),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_target_pixels(mail, turn)
+    }
+
+    #[answer]
+    fn pick_enriched(
+        &mut self,
+        mail: (Answered<Picked>, PickingEnrich),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_pick_enriched(mail, turn)
     }
 }

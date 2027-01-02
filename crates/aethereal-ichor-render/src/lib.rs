@@ -34,6 +34,7 @@ mod mood;
 mod mount;
 mod passes;
 mod performer;
+mod pick;
 pub mod shaders;
 mod share;
 mod stage;
@@ -55,6 +56,10 @@ pub use passes::{
     Surfaces, Veils,
 };
 pub use performer::Performer;
+pub use pick::{
+    CensusPixel, EntityHit, GroundHit, GroundSurface, Pick, Picked, PickedBone, decode_census_word, unproject_depth,
+    uv_to_pixel,
+};
 pub use share::{SceneBindings, Share, Shared};
 pub use stage::{
     BakerSource, Close, Opens, Output, OutputTexture, Resize, SetBaker, Stage, StageConfig, StageSettings, StageTarget,

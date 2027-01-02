@@ -30,7 +30,8 @@ mod solid;
 mod work;
 
 pub use baked::{
-    BakeRefused, Baked, BakedForm, BakedLevel, BakedPart, Delta, Layer, MOST_DROPPED_WEIGHT, Morphs, RestVertex, Span,
+    BakeRefused, Baked, BakedForm, BakedLevel, BakedPart, Delta, Layer, MOST_DROPPED_WEIGHT, Morphs, PartLabel,
+    RestVertex, Span,
 };
 pub use baker::{
     Bake, BakeCache, BakeGround, BakeKey, BakeWorker, Baker, BakerConfig, BakerDaemon, BakerDaemonConfig, Baking,
