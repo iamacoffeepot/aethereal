@@ -216,3 +216,14 @@ pub struct SessionToolsUpdated {
     /// The complete replacement list of tools offered to the session.
     pub tools: Vec<ToolOffer>,
 }
+
+/// Adds newly introduced slots to an open session (for example when a host or reactor upgrade introduces a new slot
+/// required by upgraded core tools) while preserving any slot already declared on the session unchanged (ADR-0069).
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "bloomery.llm.session_slots_added")]
+pub struct SessionSlotsAdded {
+    /// The session receiving additional slots.
+    pub session: SessionId,
+    /// Additional slots to declare on the session; slots already present are preserved unchanged.
+    pub slots: BTreeMap<SlotName, SlotDecl>,
+}

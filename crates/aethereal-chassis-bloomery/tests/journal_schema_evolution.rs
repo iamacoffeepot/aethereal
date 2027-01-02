@@ -25,8 +25,8 @@ use aethereal_bloomery_llm::{
     AcpDriver, AcpSessionBound, AgentProfileName, ExternalSessionId, LlmTurnDispatched, LlmTurnInput, LlmTurnReceived,
     LlmTurnResult, MediaRef, Message, PauseReason, ProgramBundleUpgraded, Role, SessionAnswer, SessionCancelled,
     SessionCompacted, SessionDriver, SessionFaulted, SessionId, SessionOpened, SessionPaused, SessionQuery,
-    SessionRetryRequested, SessionToolsUpdated, SessionView, SlotName, StopReason, ToolCallInput, ToolCallSettled,
-    ToolName, ToolWaveDispatched, TurnCompleted, TurnStopReason, UserPrompted,
+    SessionRetryRequested, SessionSlotsAdded, SessionToolsUpdated, SessionView, SlotName, StopReason, ToolCallInput,
+    ToolCallSettled, ToolName, ToolWaveDispatched, TurnCompleted, TurnStopReason, UserPrompted,
 };
 use aethereal_bloomery_program::{Fault, FaultReason, Memoized, ProgramName, ProgramRef, Requested, Transition};
 use aethereal_bloomery_proof::{
@@ -457,6 +457,7 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
     );
     verify_and_migrate_kind(ledger, &DeskPrewarm { session: DeskSession::first(DeskId(text!("desk"))) }, &[]);
     verify_and_migrate_kind(ledger, &ProgramBundleUpgraded { from: dummy_ref::<Blob>(), to: dummy_ref::<Blob>() }, &[]);
+    verify_and_migrate_kind(ledger, &SessionSlotsAdded { session: session.clone(), slots: BTreeMap::new() }, &[]);
     verify_and_migrate_kind(ledger, &SessionToolsUpdated { session: session.clone(), tools: Vec::new() }, &[]);
     verify_and_migrate_kind(
         ledger,

@@ -5,11 +5,11 @@
 use super::worker::{AcpSession, WorkerConfig};
 use crate::mail::{
     AgentToolsWorker, ApplyColonySnapshot, ApplySessionColony, ApplySessionConfig, ApplySessionRemote,
-    ApplySessionStage, ApplySessionTools, ApplyStageTools, BindSessionColony, BindSessionRemote, BindSessionStage,
-    ColonySessionScope, ColonySnapshot, ColonyTurnTelemetry, ColonyWorker, McpListening, Prewarm, Register, Registered,
-    RunEnded, RunPrompt, SessionColony, SessionConfig, SessionKey, SessionStage, SetSessionConfig, SetThoughtLevel,
-    StageToolSnapshot, StageToolsWorker, StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked,
-    UpdateColonySnapshot, UpdateStageTools,
+    ApplySessionSlots, ApplySessionStage, ApplySessionTools, ApplyStageTools, BindSessionColony, BindSessionRemote,
+    BindSessionStage, ColonySessionScope, ColonySnapshot, ColonyTurnTelemetry, ColonyWorker, McpListening, Prewarm,
+    Register, Registered, RunEnded, RunPrompt, SessionColony, SessionConfig, SessionKey, SessionStage,
+    SetSessionConfig, SetThoughtLevel, StageToolSnapshot, StageToolsWorker, StopSession, ThoughtLevel, Unscoped,
+    Unspawned, Untracked, UpdateColonySnapshot, UpdateStageTools,
 };
 use crate::root::{
     AcpSessions, Appending, Bearer, Booting, Following, IdleCheck, Page, Paging, Port, Subscriber, Waiting, Worker,
@@ -292,19 +292,16 @@ impl AcpSessions {
         };
         let worker_info =
             self.workers.values().find(|worker| worker.session == bind.session).map(|w| (w.actor, w.scope));
+        let deactivated = previous.filter(|prev_id| colony != SessionColony::Agent(*prev_id));
         if let Some((actor, scope)) = worker_info {
             turn.to(actor).send(&ApplySessionColony { colony, snapshot })?;
-            if let Some(prev_id) = previous
-                && colony != SessionColony::Agent(prev_id)
-            {
+            if let Some(prev_id) = deactivated {
                 self.notify_colony_scope(prev_id, SessionScope::Inactive, turn)?;
             }
             if let SessionColony::Agent(agent_id) = colony {
                 self.notify_colony_scope(agent_id, SessionScope::Active(scope), turn)?;
             }
-        } else if let Some(prev_id) = previous
-            && colony != SessionColony::Agent(prev_id)
-        {
+        } else if let Some(prev_id) = deactivated {
             self.notify_colony_scope(prev_id, SessionScope::Inactive, turn)?;
         }
         Ok(())
@@ -563,6 +560,12 @@ impl AcpSessions {
                         worker.bearer = Bearer::None;
                         turn.to(worker.actor).send(&StopSession)?;
                     }
+                }
+                Ok(())
+            }
+            Folded::SessionSlotsAdded { session, slots } => {
+                if let Some(worker) = self.workers.values().find(|worker| worker.session == session) {
+                    turn.to(worker.actor).send(&ApplySessionSlots { slots })?;
                 }
                 Ok(())
             }

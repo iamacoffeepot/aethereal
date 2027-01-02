@@ -52,7 +52,7 @@ pub use contract::turn::{LlmTurnInput, LlmTurnResult};
 pub use contract::usage::{StopReason, TokenUsage};
 pub use event::control::{
     AcpDriver, AcpSessionBound, ProgramBundleUpgraded, ProgramDriver, SessionCancelled, SessionCompacted,
-    SessionDriver, SessionOpened, SessionRetryRequested, SessionToolsUpdated, UserPrompted,
+    SessionDriver, SessionOpened, SessionRetryRequested, SessionSlotsAdded, SessionToolsUpdated, UserPrompted,
 };
 pub use event::progress::{
     LlmTurnDispatched, LlmTurnReceived, MAX_TOOL_INPUT_BYTES, PauseReason, SessionFaulted, SessionPaused,

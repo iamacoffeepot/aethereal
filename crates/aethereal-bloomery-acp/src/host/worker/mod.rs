@@ -13,9 +13,9 @@ mod tools;
 use crate::host::locks::SlotLocks;
 use crate::mail::{
     AgentToolsWorker, ApplyColonySnapshot, ApplySessionColony, ApplySessionConfig, ApplySessionRemote,
-    ApplySessionStage, ApplySessionTools, ApplyStageTools, ColonySnapshot, Prewarm, Registered, RemoteEndpointTarget,
-    RunEnded, RunOutcome, RunPrompt, SessionColony, SessionConfig, SessionKey, SessionStage, StageToolSnapshot,
-    StopSession, Undriven,
+    ApplySessionSlots, ApplySessionStage, ApplySessionTools, ApplyStageTools, ColonySnapshot, Prewarm, Registered,
+    RemoteEndpointTarget, RunEnded, RunOutcome, RunPrompt, SessionColony, SessionConfig, SessionKey, SessionStage,
+    StageToolSnapshot, StopSession, Undriven,
 };
 use crate::root::Appending;
 use crate::telemetry::TurnTrace;
@@ -436,6 +436,14 @@ impl AcpSession {
     #[tell]
     fn apply_session_config(&mut self, apply: ApplySessionConfig, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.apply_config(&apply.config, turn)
+    }
+
+    /// Merges newly declared slots into this worker after `SessionSlotsAdded`.
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+    fn apply_session_slots_msg(&mut self, apply: ApplySessionSlots) -> Result<(), Fault> {
+        self.apply_session_slots(apply);
+        Ok(())
     }
 
     /// Replaces this worker's static offered tool list after `SessionToolsUpdated`.

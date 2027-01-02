@@ -25,8 +25,8 @@ use aethereal_bloomery_effects::lifecycle::Booted;
 use aethereal_bloomery_journal::{Blob, Head, HeadMoved, Ref, Symbol};
 use aethereal_bloomery_llm::{
     AcpDriver, AgentProfileName, ProgramBundleUpgraded, SessionAnswer, SessionBuilder, SessionCancelled,
-    SessionFaulted, SessionId, SessionOpened, SessionQuery, SessionToolsUpdated, SessionView, Slot, SlotName, ToolName,
-    ToolOffer, TurnCompleted, UserPrompted, field,
+    SessionFaulted, SessionId, SessionOpened, SessionQuery, SessionSlotsAdded, SessionToolsUpdated, SessionView, Slot,
+    SlotDecl, SlotName, ToolName, ToolOffer, TurnCompleted, UserPrompted, field,
 };
 use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
@@ -42,11 +42,12 @@ use aethereal_bloomery_tree::programs::{
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     ActiveAgentsHead, AgentAnswer, AgentCreated, AgentGenerationOpened, AgentId, AgentPrompted, AgentQuery, AgentRole,
-    AgentRosterState, AgentScope, AgentView, BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskPrewarm,
-    DeskRequested, ElementSource, GenesisQuery, GenesisView, HeadRef, OWNED_BRANCH_SLOT, OwnedBranch, PinTarget,
-    ScreenOf, StageId, TREE_PROGRAMS_KEY, WORKSPACE_SLOT, desk_branch, format_desk_prompt_with_snippets,
+    AgentRosterState, AgentScope, AgentView, BASELINE_SLOT, BranchHead, BranchQuery, BranchSnapshot, BranchView,
+    DeskPrewarm, DeskRequested, ElementSource, GenesisQuery, GenesisView, HeadRef, OWNED_BRANCH_SLOT, OwnedBranch,
+    PinTarget, ScreenOf, StageId, TREE_PROGRAMS_KEY, WORKSPACE_SLOT, desk_branch, format_desk_prompt_with_snippets,
 };
 use aethereal_data::{FixedStr, Str, text};
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -600,7 +601,13 @@ async fn enrich_agent_prompt(
     name = "bloomery.desk",
     doc = "Opens and prompts Bloomery's ACP desk and multi-agent sessions and checkpoints workspace edits to branches.",
     reads = (SessionView, GenesisView, BranchView, AgentView),
-    emits = (Event<SessionOpened>, Event<SessionToolsUpdated>, Event<UserPrompted>, Event<HeadMoved>),
+    emits = (
+        Event<SessionOpened>,
+        Event<SessionSlotsAdded>,
+        Event<SessionToolsUpdated>,
+        Event<UserPrompted>,
+        Event<HeadMoved>,
+    ),
 )]
 impl DeskReactor {
     #[on]
@@ -797,7 +804,8 @@ impl DeskReactor {
 type Reads = (SessionView, GenesisView, BranchView, AgentView);
 
 /// What [`DeskReactor`] emits.
-type Emits = (Event<SessionOpened>, Event<SessionToolsUpdated>, Event<UserPrompted>, Event<HeadMoved>);
+type Emits =
+    (Event<SessionOpened>, Event<SessionSlotsAdded>, Event<SessionToolsUpdated>, Event<UserPrompted>, Event<HeadMoved>);
 
 /// Optional replacement bundle from a [`ProgramBundleUpgraded`] event if `GenesisView` still points at `from`.
 enum ProgramBundleOverride {
@@ -805,17 +813,63 @@ enum ProgramBundleOverride {
     Upgrade { from: Ref<Blob>, to: Ref<Blob> },
 }
 
-/// Refreshes the offered tool list of every active (non-archived, non-ended) Desk agent session whose current
-/// `SessionView` tools differ from [`build_session_tools`]. Emits zero events on steady-state boots.
+/// Lazy cache for `BranchView` heads, loaded only when a project-scoped session needs `owned_branch` backfilled.
+enum BranchHeadsCache {
+    Unloaded,
+    Loaded(BranchSnapshot),
+}
+
+impl BranchHeadsCache {
+    /// Resolves the base branch symbol for `scope`, matching [`open_agent_session`].
+    async fn base_symbol_for_scope(
+        &mut self,
+        scope: AgentScope,
+        env: &mut ReactorEnv<Reads, Emits>,
+    ) -> Result<Symbol, FaultError> {
+        let main = aethereal_bloomery_views::MAIN_SOURCE.symbol();
+        let AgentScope::Project(project) = scope else {
+            return Ok(main);
+        };
+        let preferred = HeadRef::Project(project).to_symbol().unwrap_or(main);
+        if let Self::Unloaded = self {
+            let heads = env
+                .query::<BranchView>(&BranchQuery::All)
+                .await
+                .map_err(|error| FaultError::new(text!("branch view query failed: {error:?}")))?;
+            *self = Self::Loaded(heads);
+        }
+        let Self::Loaded(heads) = self else {
+            return Ok(main);
+        };
+        if heads.get(preferred).is_some() {
+            Ok(preferred)
+        } else {
+            Ok(main)
+        }
+    }
+}
+
+/// Whether every slot bound by `offer`'s inputs and outputs exists in `available_slots`.
+fn offer_slots_available(offer: &ToolOffer, available_slots: &BTreeSet<SlotName>) -> bool {
+    offer.input_bindings.values().all(|slot| available_slots.contains(slot))
+        && offer
+            .output_binding
+            .as_ref()
+            .is_none_or(|binding| binding.slots().iter().all(|slot| available_slots.contains(*slot)))
+}
+
+/// Backfills missing `owned_branch` slots and refreshes the compatible offered tool list of every active
+/// (non-archived, non-ended) Desk agent session whose `SessionView` tools differ from [`build_session_tools`]. Emits
+/// zero events on steady-state boots.
 async fn refresh_active_session_tools(
     bundle_override: ProgramBundleOverride,
     env: &mut ReactorEnv<Reads, Emits>,
 ) -> Result<(), FaultError> {
-    let AgentAnswer::Roster(roster) = env
+    let answer = env
         .query::<AgentView>(&AgentQuery::Roster { active_lru_cap: u32::MAX, include_deleted: false })
         .await
-        .map_err(|error| FaultError::new(text!("agent view query failed: {error:?}")))?
-    else {
+        .map_err(|error| FaultError::new(text!("agent view query failed: {error:?}")))?;
+    let AgentAnswer::Roster(roster) = answer else {
         return Ok(());
     };
     let active_agents: Vec<_> = roster
@@ -848,10 +902,13 @@ async fn refresh_active_session_tools(
         ProgramBundleOverride::Upgrade { .. } | ProgramBundleOverride::None => release_programs,
     };
 
+    let owned_slot = SlotName::parse(OWNED_BRANCH_SLOT)
+        .map_err(|error| FaultError::new(text!("invalid owned branch slot name: {error:?}")))?;
+    let mut branch_heads = BranchHeadsCache::Unloaded;
+
     for agent in active_agents {
-        let Ok(SessionAnswer::Session(state)) =
-            env.query::<SessionView>(&SessionQuery::BySession(agent.session.clone())).await
-        else {
+        let answer = env.query::<SessionView>(&SessionQuery::BySession(agent.session.clone())).await;
+        let Ok(SessionAnswer::Session(state)) = answer else {
             continue;
         };
         if state.is_ended() {
@@ -860,24 +917,26 @@ async fn refresh_active_session_tools(
         let Ok(branch_symbol) = agent.branch.to_symbol() else {
             continue;
         };
+
+        let mut available_slots: BTreeSet<SlotName> = state.slots().keys().cloned().collect();
+        if !available_slots.contains(&owned_slot) {
+            let base_symbol = branch_heads.base_symbol_for_scope(agent.scope, env).await?;
+            let owned = OwnedBranch::new(branch_symbol, base_symbol);
+            let owned_ref = env.stage(&owned)?;
+            let added_slots = BTreeMap::from([(owned_slot.clone(), SlotDecl::Filled(owned_ref.erase()))]);
+            env.emit(&SessionSlotsAdded { session: agent.session.clone(), slots: added_slots })?;
+            available_slots.insert(owned_slot.clone());
+        }
+
         let mode = match agent.role {
             AgentRole::Main => SessionTools::Main,
             AgentRole::Agent => SessionTools::Agent,
         };
         let desired = build_session_tools(agent.session.clone(), programs, branch_symbol, mode)?;
-        let slots = &state.config().slots;
-        let slots_compatible = desired.iter().all(|offer| {
-            offer.input_bindings.values().all(|slot| slots.contains_key(slot))
-                && offer
-                    .output_binding
-                    .as_ref()
-                    .is_none_or(|binding| binding.slots().iter().all(|slot| slots.contains_key(*slot)))
-        });
-        if !slots_compatible {
-            continue;
-        }
-        if state.config().tools != desired {
-            env.emit(&SessionToolsUpdated { session: agent.session, tools: desired })?;
+        let compatible_desired: Vec<ToolOffer> =
+            desired.into_iter().filter(|offer| offer_slots_available(offer, &available_slots)).collect();
+        if state.config().tools != compatible_desired {
+            env.emit(&SessionToolsUpdated { session: agent.session, tools: compatible_desired })?;
         }
     }
 

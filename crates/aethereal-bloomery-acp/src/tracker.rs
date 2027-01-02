@@ -8,8 +8,8 @@ use crate::mail::RunOutcome;
 use aethereal_bloomery_journal::{Cause, Entry, ErasedRef, Journaled, Seq};
 use aethereal_bloomery_llm::{
     AcpSessionBound, EarlyCancels, ExternalSessionId, ProgramBundleUpgraded, SessionCancelled, SessionDriver,
-    SessionFaulted, SessionId, SessionOpened, SessionToolsUpdated, SlotDecl, SlotName, ToolCallSettled, ToolOffer,
-    TurnCompleted, UserPrompted,
+    SessionFaulted, SessionId, SessionOpened, SessionSlotsAdded, SessionToolsUpdated, SlotDecl, SlotName,
+    ToolCallSettled, ToolOffer, TurnCompleted, UserPrompted,
 };
 use aethereal_bloomery_program::{Fault, Memoized, Requested, Transition, decode};
 use aethereal_data::{Decode, Kind, Plain};
@@ -95,6 +95,8 @@ pub enum Folded {
     RunEnded { session: SessionId, request: Seq, outcome: RunOutcome },
     /// One or more tracked sessions had a bundled tool program superseded by a host upgrade.
     BundleUpgraded { sessions: Vec<SessionId> },
+    /// A tracked session received newly declared slots without overwriting existing ones.
+    SessionSlotsAdded { session: SessionId, slots: BTreeMap<SlotName, SlotDecl> },
     /// A tracked session's offered tool list was replaced (for example after a host upgrade added new core tools).
     SessionToolsUpdated { session: SessionId, tools: Vec<ToolOffer> },
 }
@@ -141,6 +143,9 @@ impl Tracker {
         }
         if let Some(upgraded) = event::<ProgramBundleUpgraded>(entry) {
             return self.upgrade_bundle(upgraded);
+        }
+        if let Some(added) = event::<SessionSlotsAdded>(entry) {
+            return self.add_session_slots(added);
         }
         if let Some(updated) = event::<SessionToolsUpdated>(entry) {
             return self.update_session_tools(updated);
@@ -238,6 +243,29 @@ impl Tracker {
     #[must_use]
     pub fn is_idle(&self, session: &SessionId) -> bool {
         self.sessions.get(session).is_some_and(|tracked| tracked.phase == Phase::Idle)
+    }
+
+    /// Merges newly declared slots into an open tracked session without clobbering any existing slot.
+    fn add_session_slots(&mut self, added: SessionSlotsAdded) -> Folded {
+        let Some(tracked) = self.sessions.get_mut(&added.session) else {
+            return Folded::Nothing;
+        };
+        if tracked.phase == Phase::Ended {
+            return Folded::Nothing;
+        }
+        let mut inserted = BTreeMap::new();
+        for (name, decl) in added.slots {
+            if !tracked.slots.contains_key(&name) {
+                tracked.opened.slots.entry(name.clone()).or_insert(decl);
+                tracked.slots.insert(name.clone(), decl);
+                inserted.insert(name, decl);
+            }
+        }
+        if inserted.is_empty() {
+            Folded::Nothing
+        } else {
+            Folded::SessionSlotsAdded { session: added.session, slots: inserted }
+        }
     }
 
     /// Replaces the static offered tool list of an open tracked session when it actually changed.
@@ -615,6 +643,74 @@ mod tests {
         assert_eq!(tracker.session(&ended_sid).expect("ended tracked").opened().tools.len(), 1);
         assert_eq!(
             tracker.fold(&entry(7, &SessionToolsUpdated { session: session("unknown"), tools: upgraded }, Cause::Seed)),
+            Folded::Nothing
+        );
+    }
+
+    #[test]
+    fn tracker_folds_session_slots_added_idempotently_without_clobbering_existing_or_ended() {
+        // Catches `Tracker` clobbering existing slots on `SessionSlotsAdded`, emitting redundant notifications when no
+        // new slot was added, or mutating an ended session.
+        let mut tracker = Tracker::default();
+        let workspace = SlotName::parse("workspace").expect("slot");
+        let owned_branch = SlotName::parse("owned_branch").expect("slot");
+        let ws_initial = staged(&Blob(b"workspace-initial".to_vec()));
+        let ws_clobber = staged(&Blob(b"workspace-clobber".to_vec()));
+        let branch_ref = staged(&Blob(b"owned-branch-meta".to_vec()));
+        let branch_ref_v2 = staged(&Blob(b"owned-branch-meta-v2".to_vec()));
+
+        let mut opened = agent_session("legacy");
+        opened.slots = BTreeMap::from([(workspace.clone(), SlotDecl::Filled(ws_initial.erase()))]);
+        let sid = opened.session.clone();
+
+        let mut ended = agent_session("ended");
+        ended.slots = BTreeMap::from([(workspace.clone(), SlotDecl::Filled(ws_initial.erase()))]);
+        let ended_sid = ended.session.clone();
+
+        tracker.fold(&entry(1, &opened, Cause::Seed));
+        tracker.fold(&entry(2, &ended, Cause::Seed));
+        tracker.fold(&entry(3, &SessionCancelled { session: ended_sid.clone(), reason: Str::empty() }, Cause::Seed));
+
+        let backfill = BTreeMap::from([
+            (workspace.clone(), SlotDecl::Filled(ws_clobber.erase())),
+            (owned_branch.clone(), SlotDecl::Filled(branch_ref.erase())),
+        ]);
+        let expected_inserted = BTreeMap::from([(owned_branch.clone(), SlotDecl::Filled(branch_ref.erase()))]);
+        assert_eq!(
+            tracker.fold(&entry(4, &SessionSlotsAdded { session: sid.clone(), slots: backfill.clone() }, Cause::Seed)),
+            Folded::SessionSlotsAdded { session: sid.clone(), slots: expected_inserted }
+        );
+        let tracked = tracker.session(&sid).expect("tracked");
+        assert_eq!(tracked.slots().get(&workspace), Some(&SlotDecl::Filled(ws_initial.erase())));
+        assert_eq!(tracked.slots().get(&owned_branch), Some(&SlotDecl::Filled(branch_ref.erase())));
+        assert_eq!(tracked.opened().slots.get(&owned_branch), Some(&SlotDecl::Filled(branch_ref.erase())));
+
+        assert_eq!(
+            tracker.fold(&entry(
+                5,
+                &SessionSlotsAdded {
+                    session: sid.clone(),
+                    slots: BTreeMap::from([(owned_branch.clone(), SlotDecl::Filled(branch_ref_v2.erase()))]),
+                },
+                Cause::Seed
+            )),
+            Folded::Nothing
+        );
+        assert_eq!(
+            tracker.session(&sid).expect("tracked").slots().get(&owned_branch),
+            Some(&SlotDecl::Filled(branch_ref.erase()))
+        );
+        assert_eq!(
+            tracker.fold(&entry(
+                6,
+                &SessionSlotsAdded { session: ended_sid.clone(), slots: backfill.clone() },
+                Cause::Seed
+            )),
+            Folded::Nothing
+        );
+        assert!(!tracker.session(&ended_sid).expect("ended tracked").slots().contains_key(&owned_branch));
+        assert_eq!(
+            tracker.fold(&entry(7, &SessionSlotsAdded { session: session("unknown"), slots: backfill }, Cause::Seed)),
             Folded::Nothing
         );
     }

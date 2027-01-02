@@ -429,6 +429,7 @@ External control events (submitted by callers):
 - `SessionCancelled { session: SessionId, reason: Str }` — stops further scheduling for `session`.
 - `SessionRetryRequested { session: SessionId }` — resumes a paused session after a `RateLimited` pause or `SessionCompacted` event.
 - `ProgramBundleUpgraded { from: Ref<Blob>, to: Ref<Blob> }` — rewrites bundled program `.wasm` references across open sessions after a host release upgrade.
+- `SessionSlotsAdded { session: SessionId, slots: BTreeMap<SlotName, SlotDecl> }` — adds newly introduced slots to an open session (e.g. when a host or reactor upgrade introduces a slot such as `owned_branch` required by upgraded core tools) without overwriting any slot already declared on the session.
 - `SessionToolsUpdated { session: SessionId, tools: Vec<ToolOffer> }` — replaces an open session's offered tool list (e.g. when a host or reactor upgrade adds new core tools or retires obsolete ones) while preserving its system prompt, transcript, slots, and driver.
 
 Reactor progress & outcome events (emitted by `SessionReactor` atomically alongside `Requested` events so `SessionView` and external observers never need to inspect erased tool artifacts or `.wasm` manifests):

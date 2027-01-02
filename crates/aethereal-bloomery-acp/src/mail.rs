@@ -4,9 +4,12 @@ use crate::Token;
 use aethereal_actor::{ProtocolRef, protocol};
 use aethereal_bloomery_agent::{AgentLifetime, AgentStatus, CodeSource, SessionScope};
 use aethereal_bloomery_journal::{AgentId, ErasedRef, ProjectId, Seq};
-use aethereal_bloomery_llm::{AgentProfileName, ModeId, ModelId, SessionId, ToolOffer, UserPrompted};
+use aethereal_bloomery_llm::{
+    AgentProfileName, ModeId, ModelId, SessionId, SlotDecl, SlotName, ToolOffer, UserPrompted,
+};
 use aethereal_data::{ActorPath, Bound, FixedStr, Key, KindName, Migrate, Plain, Str, text};
 use aethereal_tools::{ToolSheet, Tooling};
+use std::collections::BTreeMap;
 
 /// How a run a tool call requested ended, as its terminal entry, at `at`, says.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -216,6 +219,13 @@ pub struct SetSessionConfig {
 #[kind(name = "bloomery.acp.apply_session_config")]
 pub struct ApplySessionConfig {
     pub config: SessionConfig,
+}
+
+/// Internal worker command merging newly declared slots into a running `AcpSession` after `SessionSlotsAdded`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.apply_session_slots")]
+pub struct ApplySessionSlots {
+    pub slots: BTreeMap<SlotName, SlotDecl>,
 }
 
 /// Internal worker command replacing a running `AcpSession`'s static offered tool list after `SessionToolsUpdated`.
