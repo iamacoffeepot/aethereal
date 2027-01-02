@@ -384,6 +384,7 @@ name = "aethereal-bloomery-reactors"
 version = "0.1.0"
 dependencies = [
  "aethereal-bloomery-agent",
+ "aethereal-bloomery-effects",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-llm",
  "aethereal-bloomery-program",

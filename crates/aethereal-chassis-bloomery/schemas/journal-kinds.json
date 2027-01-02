@@ -334,6 +334,17 @@
       ]
     },
     {
+      "kind_name": "bloomery.llm.session_tools_updated",
+      "layouts": [
+        {
+          "kind_id_hex": "34c028a033211222",
+          "note": "current",
+          "schema_base64": "DQAAAAMAAAAFAAAAAAAAAAEAAAAAAAAABwAAAAIAAAAgAAAACQAAAAYAAABEaWdlc3QBAAAAAQAAADADAAAADwAAAAQAAAABvDvoImfJvCwJAAAACgAAAFByb2dyYW1SZWYCAAAABgAAAGJ1bmRsZQUAAAAEAAAAbmFtZQAAAAAIAAAAAAAAAAAAAAALAAAADQAAAE91dHB1dEJpbmRpbmcCAAAABAAAAFJvb3QAAAAAAQAAAAEAAAAAAAAABgAAAEZpZWxkcwEAAAABAAAAAQAAAAcAAAAFAAAACAAAAAkAAAAJAAAAVG9vbE9mZmVyBQAAAAkAAAB0b29sX25hbWUAAAAACwAAAGRlc2NyaXB0aW9uAQAAAAcAAABwcm9ncmFtBgAAAA4AAABpbnB1dF9iaW5kaW5ncwcAAAAOAAAAb3V0cHV0X2JpbmRpbmcJAAAABgAAAAoAAAAJAAAAEwAAAFNlc3Npb25Ub29sc1VwZGF0ZWQCAAAABwAAAHNlc3Npb24AAAAABQAAAHRvb2xzCwAAAA==",
+          "sample_payload_base64": "BgAAAGRlc2stMQAAAAA="
+        }
+      ]
+    },
+    {
       "kind_name": "bloomery.llm.session_cancelled",
       "layouts": [
         {

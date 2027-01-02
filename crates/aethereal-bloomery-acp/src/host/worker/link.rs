@@ -4,6 +4,7 @@
 
 use super::colony::{ColonySyncState, ColonyToolsState, LocalAgentSyncState};
 use super::stage_tools::{BridgeToolsState, StageSyncState};
+use super::tools::{LinkRecycle, StaticToolsSync};
 use super::{
     AcpSession, Commit, Describing, DesiredMode, DesiredModel, JoinAttempt, Link, Linking, Minting, Offering,
     Registering, Toolbox, Turning, WorkerExternalSession,
@@ -23,7 +24,7 @@ use aethereal_acp::{
 use aethereal_actor::{Answered, Draw, Drawn, Fault, Turn, path};
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Ref};
 use aethereal_bloomery_llm::codec::{is_media_result, tool_declarations, validate_offer};
-use aethereal_bloomery_llm::{AcpSessionBound, ExternalSessionId, ModeId, ModelId, ToolDeclaration};
+use aethereal_bloomery_llm::{AcpSessionBound, ExternalSessionId, ModeId, ModelId, ToolDeclaration, ToolOffer};
 use aethereal_bloomery_program::{BundleDescribed, BundleManifest, DescribeBundle, Driver, unpack};
 use aethereal_data::{Budget, Str, text};
 use aethereal_mcp::Mcp;
@@ -31,7 +32,7 @@ use aethereal_tools::{OfferScoped, Offered, Output, ToolSheet, Tooling};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most bytes the codec writes for the session's tool declarations.
-const DECLARATION_BUDGET_BYTES: usize = 1 << 20;
+pub(super) const DECLARATION_BUDGET_BYTES: usize = 1 << 20;
 
 impl AcpSession {
     /// Asks the driver for each of the session's bundles' manifests, once.
@@ -40,11 +41,14 @@ impl AcpSession {
             return Ok(());
         }
         let bundles: BTreeSet<Ref<Blob>> = self.opened.tools.iter().map(|offer| offer.program.bundle).collect();
+        self.describe_generation = self.describe_generation.wrapping_add(1);
+        let generation = self.describe_generation;
         for bundle in &bundles {
-            turn.to(path::<Driver>(())).ask(&DescribeBundle { bundle: *bundle }, &Describing { bundle: *bundle })?;
+            turn.to(path::<Driver>(()))
+                .ask(&DescribeBundle { bundle: *bundle }, &Describing { bundle: *bundle, generation })?;
         }
         let left = u32::try_from(bundles.len()).unwrap_or(u32::MAX);
-        self.toolbox = Toolbox::Reading { programs: BTreeMap::new(), left };
+        self.toolbox = Toolbox::Reading { generation, programs: BTreeMap::new(), left };
 
         self.tools_read(turn)
     }
@@ -53,12 +57,16 @@ impl AcpSession {
     pub(super) fn take_manifest(
         &mut self,
         bundle: Ref<Blob>,
+        generation: u64,
         answered: Answered<BundleDescribed>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Toolbox::Reading { programs, left } = &mut self.toolbox else {
-            return Ok(());
+        let Toolbox::Reading { generation: active, programs, left } = &mut self.toolbox else {
+            return self.take_static_sync_manifest(bundle, generation, answered, turn);
         };
+        if *active != generation {
+            return self.take_static_sync_manifest(bundle, generation, answered, turn);
+        }
         let manifest = match answered {
             Answered::Yes(BundleDescribed::Found { manifest }) => unpack::<BundleManifest>(turn.read(&manifest))
                 .map_err(|error| text!("tool bundle {:?} declares no programs: {error}", bundle.digest())),
@@ -85,7 +93,7 @@ impl AcpSession {
     /// Once every bundle is read, checks each offer against its program's manifest and declares the tools: an offer
     /// whose program its bundle does not declare, or that does not fit it, faults the session.
     fn tools_read(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Toolbox::Reading { programs, left: 0 } = &self.toolbox else {
+        let Toolbox::Reading { programs, left: 0, .. } = &self.toolbox else {
             return Ok(());
         };
         let manifests = programs.clone();
@@ -165,26 +173,14 @@ impl AcpSession {
         let Toolbox::Ready { manifests, declarations } = &self.toolbox else {
             return Ok(());
         };
-        let mut tools: Vec<ToolSheet> = declarations
-            .iter()
-            .map(|declaration| {
-                let output = self
-                    .opened
-                    .tools
-                    .iter()
-                    .find(|offer| offer.tool_name == declaration.name)
-                    .and_then(|offer| manifests.get(&offer.program).map(|manifest| (offer, manifest)))
-                    .filter(|(offer, manifest)| is_media_result(offer, manifest))
-                    .map_or(Output::Json, |_| Output::JsonOrImage);
-                sheet(declaration, output)
-            })
-            .collect();
+        let static_sheets = static_tool_sheets(&self.opened.tools, manifests, declarations);
+        let mut tools = static_sheets.clone();
         let (stage_sheets, stage_names, offered_bridge) = self.initial_stage_tool_sheets(turn);
         tools.extend(stage_sheets);
         let (colony_sheets, offered_colony) = self.initial_colony_tool_sheets();
         tools.extend(colony_sheets);
         let offer = OfferScoped { scope: self.scope, tools, worker: turn.me().protocol::<Tooling>() };
-        let initial = Offering::Initial { stage_names, offered_bridge, offered_colony };
+        let initial = Offering::Initial { static_sheets, stage_names, offered_bridge, offered_colony };
         turn.to(path::<Mcp>(())).ask(&offer, &initial)?;
         self.link = Link::Offering { url, bearer };
 
@@ -196,6 +192,7 @@ impl AcpSession {
     pub(super) fn take_offered(
         &mut self,
         answered: &Answered<Offered>,
+        static_sheets: Vec<ToolSheet>,
         stage_names: Vec<Str>,
         offered_bridge: bool,
         offered_colony: bool,
@@ -209,6 +206,8 @@ impl AcpSession {
         match answered {
             Answered::Yes(Offered::Yes) => {
                 self.tools_offered = true;
+                self.offered_static_sheets =
+                    static_sheets.into_iter().map(|sheet| (sheet.name.clone(), sheet)).collect();
                 self.offered_stage_tools = stage_names;
                 self.bridge_tools = if offered_bridge {
                     BridgeToolsState::Offered
@@ -220,6 +219,9 @@ impl AcpSession {
                 } else {
                     ColonyToolsState::Unoffered
                 };
+                if self.static_tools_sync == StaticToolsSync::Dirty {
+                    self.sync_static_tools_to_mcp(turn)?;
+                }
                 if self.stage_sync == StageSyncState::Dirty {
                     self.sync_stage_tools_to_mcp(turn)?;
                 }
@@ -248,11 +250,12 @@ impl AcpSession {
         let Link::SyncingInitialTools { url, bearer } = &self.link else {
             return Ok(());
         };
+        let static_busy = self.static_tools_sync != StaticToolsSync::Idle;
         let stage_busy = matches!(self.stage_sync, StageSyncState::InFlight | StageSyncState::InFlightDirty);
         let colony_busy = matches!(self.colony_sync, ColonySyncState::InFlight | ColonySyncState::InFlightDirty);
         let local_busy =
             matches!(self.local_agent_sync, LocalAgentSyncState::InFlight | LocalAgentSyncState::InFlightDirty);
-        if stage_busy || colony_busy || local_busy {
+        if static_busy || stage_busy || colony_busy || local_busy {
             return Ok(());
         }
         let server = McpServer::Http {
@@ -265,12 +268,19 @@ impl AcpSession {
         self.open(vec![server], turn)
     }
 
-    /// Closes an idle ACP connection when the session's `Mcp` toolset changed after the connection opened so the next
-    /// prompt reconnects with a fresh `tools/list` snapshot.
+    /// Closes an idle (or pre-send starting) ACP connection when the session's `Mcp` toolset changed after the
+    /// connection opened so the next prompt reconnects with a fresh `tools/list` snapshot. When a turn is already
+    /// running, marks [`LinkRecycle::PendingOnIdle`] so the connection recycles as soon as the turn finishes.
     pub(super) fn recycle_idle_link_for_tool_change(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.turning != Turning::Idle {
-            return Ok(());
+        match self.turning {
+            Turning::Running { .. } | Turning::Finishing { .. } => {
+                self.link_recycle = LinkRecycle::PendingOnIdle;
+                return Ok(());
+            }
+            Turning::Ending => return Ok(()),
+            Turning::Idle | Turning::Starting { .. } => {}
         }
+        self.link_recycle = LinkRecycle::Current;
         if matches!(
             self.link,
             Link::Opening { .. }
@@ -280,6 +290,9 @@ impl AcpSession {
                 | Link::Ready { .. }
         ) {
             self.close_link(turn)?;
+        }
+        if matches!(self.turning, Turning::Starting { .. }) {
+            self.advance(turn)?;
         }
 
         Ok(())
@@ -594,6 +607,9 @@ impl AcpSession {
             self.prewarming = false;
             return self.connect(turn);
         }
+        if self.static_tools_sync != StaticToolsSync::Idle {
+            return Ok(());
+        }
         if starting {
             return self.send_prompt(turn);
         }
@@ -605,11 +621,33 @@ impl AcpSession {
     pub(super) fn close_link(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Some(connection) = self.link.connection() {
             turn.to(connection).send(&aethereal_acp::Close)?;
+            self.closing_links = self.closing_links.saturating_add(1);
         }
         self.link = Link::Closed;
+        self.link_recycle = LinkRecycle::Current;
 
         Ok(())
     }
+}
+
+/// Builds the `Mcp` [`ToolSheet`] list for `declarations` from `offers` and `manifests`.
+pub(super) fn static_tool_sheets(
+    offers: &[ToolOffer],
+    manifests: &BTreeMap<aethereal_bloomery_program::ProgramRef, aethereal_bloomery_program::ProgramManifest>,
+    declarations: &[ToolDeclaration],
+) -> Vec<ToolSheet> {
+    declarations
+        .iter()
+        .map(|declaration| {
+            let output = offers
+                .iter()
+                .find(|offer| offer.tool_name == declaration.name)
+                .and_then(|offer| manifests.get(&offer.program).map(|manifest| (offer, manifest)))
+                .filter(|(offer, manifest)| is_media_result(offer, manifest))
+                .map_or(Output::Json, |_| Output::JsonOrImage);
+            sheet(declaration, output)
+        })
+        .collect()
 }
 
 /// The sheet `Mcp` lists the session's tool `tool` by: its arguments as the JSON Schema the codec wrote of them, which

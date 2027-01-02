@@ -205,3 +205,14 @@ pub struct ProgramBundleUpgraded {
     /// Replacement bundled program `.wasm` artifact to invoke for subsequent calls.
     pub to: Ref<Blob>,
 }
+
+/// Replaces the offered tool list for an open session (for example after a host or reactor upgrade introduces new core
+/// tools or retires obsolete ones) while leaving its system prompt, transcript, slots, and driver unchanged (ADR-0069).
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "bloomery.llm.session_tools_updated")]
+pub struct SessionToolsUpdated {
+    /// The session whose offered tools are replaced.
+    pub session: SessionId,
+    /// The complete replacement list of tools offered to the session.
+    pub tools: Vec<ToolOffer>,
+}

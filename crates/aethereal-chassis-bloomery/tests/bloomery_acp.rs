@@ -80,6 +80,9 @@ enum Agent {
     /// Begins a call of its own shell tool, [`BUILT_IN`], and asks permission to run it; once answered, reports the call
     /// failed and ends its turn having said nothing.
     BuiltIn,
+    /// Reports its PID and MCP `tools/list`; on a prompt containing `"refresh"`, also checks permissions for newly
+    /// added `edit_file` vs retired `read_file` and calls `edit_file`.
+    ToolsRefresh,
 }
 
 /// What a token among an agent's arguments begins with.
@@ -107,7 +110,7 @@ const BUILT_IN_CALL: &str = "call-1";
 const PERMISSION_ID: &str = r#""permission-1""#;
 
 impl Agent {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Parity,
         Self::Parallel,
         Self::Errors,
@@ -117,6 +120,7 @@ impl Agent {
         Self::Login,
         Self::Streams,
         Self::BuiltIn,
+        Self::ToolsRefresh,
     ];
 
     /// The name its token carries, and its profile is listed under.
@@ -131,6 +135,7 @@ impl Agent {
             Self::Login => "login",
             Self::Streams => "streams",
             Self::BuiltIn => "built-in",
+            Self::ToolsRefresh => "tools-refresh",
         }
     }
 
@@ -508,7 +513,9 @@ fn turn(agent: Agent, server: &Server, params: JsonView<'_, '_>) -> Option<Strin
             None
         }
         Agent::Login => Some(String::from("logged out")),
-        Agent::Streams | Agent::BuiltIn => panic!("{agent:?} is served as its turn runs, by `serve`"),
+        Agent::Streams | Agent::BuiltIn | Agent::ToolsRefresh => {
+            panic!("{agent:?} is served as its turn runs, by `serve`")
+        }
     }
 }
 
@@ -546,6 +553,62 @@ fn serve(input: impl BufRead, output: &mut impl Write, agent: Agent) {
                     send(output, &said(chunk));
                 }
                 holding = Some(id);
+            }
+            (Some("session/prompt"), Some(id), Some(params)) if agent == Agent::ToolsRefresh => {
+                let Some(server) = &told else {
+                    panic!("a prompt comes once the session is open");
+                };
+                let text = prompted(params);
+                let mut tools = server.list();
+                tools.sort();
+                let pid = std::process::id();
+                if text.contains("refresh") {
+                    let req_new = format!(
+                        r#"{{"jsonrpc":"2.0","id":"perm-new","method":"session/request_permission","params":{{"sessionId":"{AGENT_SESSION}","toolCall":{{"toolCallId":"call-new","name":"mcp__bloomery__edit_file","title":"Edit"}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}},{{"optionId":"no","name":"Reject","kind":"reject_once"}}]}}}}"#
+                    );
+                    let req_old = format!(
+                        r#"{{"jsonrpc":"2.0","id":"perm-old","method":"session/request_permission","params":{{"sessionId":"{AGENT_SESSION}","toolCall":{{"toolCallId":"call-old","name":"mcp__bloomery__read_file","title":"Read"}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}},{{"optionId":"no","name":"Reject","kind":"reject_once"}}]}}}}"#
+                    );
+                    send(output, &req_new);
+                    send(output, &req_old);
+                    asking = Some(id);
+                } else {
+                    send(output, &said(&format!("pid={pid} tools={tools:?}")));
+                    send(output, &result(&id, r#"{"stopReason":"end_turn"}"#));
+                }
+            }
+            (None, Some(id), _) if agent == Agent::ToolsRefresh && (id == r#""perm-new""# || id == r#""perm-old""#) => {
+                let decision = root
+                    .field("result")
+                    .and_then(|r| r.field("outcome"))
+                    .and_then(|o| o.field("optionId"))
+                    .and_then(|v| v.text())
+                    .unwrap_or("none")
+                    .to_string();
+                if id == r#""perm-new""# {
+                    holding = Some(decision);
+                } else {
+                    let allow_new = holding.take().unwrap_or_else(|| String::from("missing"));
+                    let deny_old = decision;
+                    let Some(prompt_id) = asking.take() else {
+                        panic!("prompt id held while checking permissions");
+                    };
+                    let Some(server) = &told else {
+                        panic!("server present");
+                    };
+                    let mut tools = server.list();
+                    tools.sort();
+                    let (edit_failed, _) = server.call(10, "edit_file", EDIT_ARGUMENTS);
+                    let pid = std::process::id();
+                    send(
+                        output,
+                        &said(&format!(
+                            "pid={pid} tools={tools:?} allow_new={allow_new} deny_old={deny_old} edit_ok={}",
+                            !edit_failed
+                        )),
+                    );
+                    send(output, &result(&prompt_id, r#"{"stopReason":"end_turn"}"#));
+                }
             }
             (Some("session/prompt"), Some(id), _) if agent == Agent::BuiltIn => {
                 let thought = format!(
@@ -1651,6 +1714,84 @@ fn claude_stream_json_session_streams_chunks_usage_mcp_bearer_and_reports_missin
         unavailable.1
     );
     assert_eq!(completions(&missing_entries, "missing-peer").len(), 0);
+
+    Ok(())
+}
+
+#[test]
+fn session_tools_updated_refreshes_mcp_tools_permissions_and_recycles_idle_link() -> Result<(), Unheard> {
+    // Catches `SessionToolsUpdated` failing to update a live `AcpSession` worker's scoped `Mcp` `tools/list` (adding
+    // new tools and withdrawing retired ones), failing to refresh its permission allowlist, or failing to recycle its
+    // idle ACP subprocess so the next turn reconnects with the updated tools.
+    use aethereal_bloomery_llm::SessionToolsUpdated;
+
+    let dir = Dir::new("session-tools-updated");
+    let mut harness = engine(&dir)?;
+    let deployed = deploy(&mut harness)?;
+
+    // Open session offering ONLY `read_file` initially.
+    let mut batch = Batch::new();
+    let ws = workspace(&mut batch, &[("notes.txt", "before")]);
+    let mut builder = SessionBuilder::acp(session_id("upgrade"), Agent::ToolsRefresh.session_profile(), Str::empty());
+    let slot = builder.slot(workspace_slot(), ws).expect("workspace slot");
+    builder
+        .offer::<ReadFile>(tool("read_file"), deployed.programs)
+        .expect("offer read_file")
+        .bind_input(field!(ReadFileInput::tree), &slot)
+        .expect("bind read_file");
+    batch.event(&builder.build(), Cause::Seed)?;
+    commit(&mut harness, &batch)?;
+
+    // Turn 1: subprocess connects and observes only `read_file`.
+    record(&mut harness, &prompt("upgrade", "initial", Vec::new()), Cause::Seed)?;
+    let entries1 = completed(&mut harness, "upgrade", 1)?;
+    let (_, _, turn1) = only(completions(&entries1, "upgrade"));
+    assert!(
+        turn1.assistant_text.as_str().contains(r#"tools=["read_file"]"#),
+        "turn 1 must see only read_file: {}",
+        turn1.assistant_text
+    );
+    let pid1 = turn1
+        .assistant_text
+        .as_str()
+        .strip_prefix("pid=")
+        .and_then(|rest| rest.split_whitespace().next())
+        .expect("turn 1 pid")
+        .to_string();
+
+    // Build replacement tool list: withdraw `read_file`, add `edit_file`.
+    let mut upgraded_builder =
+        SessionBuilder::acp(session_id("upgrade"), Agent::ToolsRefresh.session_profile(), Str::empty());
+    let upgraded_slot = upgraded_builder.empty_slot::<Tree>(workspace_slot()).expect("workspace slot");
+    upgraded_builder
+        .offer::<EditFile>(tool("edit_file"), deployed.programs)
+        .expect("offer edit_file")
+        .bind_input(field!(EditFileInput::tree), &upgraded_slot)
+        .expect("bind edit_file input")
+        .bind_output(field!(EditFileOutput::new_tree), &upgraded_slot)
+        .expect("bind edit_file output");
+    let new_tools = upgraded_builder.build().tools;
+
+    record(&mut harness, &SessionToolsUpdated { session: session_id("upgrade"), tools: new_tools }, Cause::Seed)?;
+
+    // Turn 2: idle link recycled (new PID), MCP tools/list has only `edit_file`, permissions allow `edit_file` and
+    // deny retired `read_file`, and calling `edit_file` updates the workspace tree.
+    record(&mut harness, &prompt("upgrade", "refresh", Vec::new()), Cause::Seed)?;
+    let entries2 = completed(&mut harness, "upgrade", 2)?;
+    let turns = completions(&entries2, "upgrade");
+    assert_eq!(turns.len(), 2);
+    let turn2 = &turns[1].2;
+    let text2 = turn2.assistant_text.as_str();
+    let pid2 = text2.strip_prefix("pid=").and_then(|rest| rest.split_whitespace().next()).expect("turn 2 pid");
+    assert_ne!(pid2, pid1, "idle ACP subprocess must be recycled after SessionToolsUpdated: {text2}");
+    assert!(
+        text2.contains(r#"tools=["edit_file"]"#),
+        "MCP tools/list must add edit_file and withdraw read_file: {text2}"
+    );
+    assert!(text2.contains("allow_new=yes"), "newly added tool must be permitted: {text2}");
+    assert!(text2.contains("deny_old=no"), "withdrawn tool must be denied: {text2}");
+    assert!(text2.contains("edit_ok=true"), "calling newly added edit_file must succeed: {text2}");
+    assert_eq!(file_text(&mut harness, final_workspace(turn2), "notes.txt")?, "rewritten");
 
     Ok(())
 }

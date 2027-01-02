@@ -428,6 +428,8 @@ External control events (submitted by callers):
 - `UserPrompted { session: SessionId, content: Str, attachments: Vec<MediaRef> }` — initiates or continues a multi-turn conversation; resets the per-prompt turn counter.
 - `SessionCancelled { session: SessionId, reason: Str }` — stops further scheduling for `session`.
 - `SessionRetryRequested { session: SessionId }` — resumes a paused session after a `RateLimited` pause or `SessionCompacted` event.
+- `ProgramBundleUpgraded { from: Ref<Blob>, to: Ref<Blob> }` — rewrites bundled program `.wasm` references across open sessions after a host release upgrade.
+- `SessionToolsUpdated { session: SessionId, tools: Vec<ToolOffer> }` — replaces an open session's offered tool list (e.g. when a host or reactor upgrade adds new core tools or retires obsolete ones) while preserving its system prompt, transcript, slots, and driver.
 
 Reactor progress & outcome events (emitted by `SessionReactor` atomically alongside `Requested` events so `SessionView` and external observers never need to inspect erased tool artifacts or `.wasm` manifests):
 - `LlmTurnDispatched { session: SessionId, turn_index: u32, input: Ref<LlmTurnInput> }` — emitted in the same `Batch` as the provider `Requested`, binding that `Requested` `Seq` to `(session, turn_index)`.
@@ -483,7 +485,7 @@ A provider that can refuse for now must be a `Sampled` program, as every live pr
 Prompt caching depends on byte-identical prefixes across turns. `aethereal-bloomery-llm` protects cache hit rate structurally and makes cache behavior directly observable from the `Journal`:
 
 1. **Prefix stability by construction:**
-   - `SessionOpened.system` and `SessionOpened.tools` are immutable for the session.
+   - `SessionOpened.system` is immutable for the session; `SessionOpened.tools` stays fixed across steady-state turns and changes only on explicit `SessionToolsUpdated` upgrades.
    - `LlmTurnInput.tools` is always emitted in canonical sorted order by `ToolName`, with JSON Schema properties in the program's declared field order — never `HashMap` iteration order.
    - `SessionView.messages` is strictly append-only (dynamic state such as updated slots and tool outputs only appends at the tail; earlier messages and `system` are never rewritten except on explicit compaction).
 2. **Explicit retention policy (`CachePolicy`):**

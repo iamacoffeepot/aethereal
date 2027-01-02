@@ -412,6 +412,15 @@ impl SessionState {
         changed
     }
 
+    /// Replaces the offered tool list of an open session, leaving its driver, system prompt, slots, and transcript
+    /// untouched. Ended sessions ignore tool updates.
+    pub fn update_tools(&mut self, tools: Vec<ToolOffer>) {
+        if self.is_ended() {
+            return;
+        }
+        self.opened.tools = tools;
+    }
+
     /// What it is doing.
     #[must_use]
     pub fn status(&self) -> SessionStatus {
