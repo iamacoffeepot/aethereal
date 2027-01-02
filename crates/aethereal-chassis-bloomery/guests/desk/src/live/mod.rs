@@ -71,6 +71,12 @@ pub struct DeskAppend;
 pub enum DeskWatch {
     /// Watching [`GitView`](aethereal_bloomery_views::GitView) for all configured Git remotes.
     Git(WatchTicket),
+    /// Watching [`ReviewView`](aethereal_bloomery_views::ReviewView) for patches, cadence, and project roster.
+    Review(WatchTicket),
+    /// Watching [`AgentView`](aethereal_bloomery_views::AgentView) for the active agent roster.
+    Agents(WatchTicket),
+    /// Watching [`BuildView`](aethereal_bloomery_views::BuildView) for active/queued build counts.
+    Build(WatchTicket),
 }
 
 /// Context kept while asking `Reactors` for a view answer.
@@ -316,6 +322,7 @@ impl Desk {
         let _ = self.drawer_cache.git_state.watch.watch(GitQuery::All, turn, DeskWatch::Git)?;
         turn.to(path::<GitBridge>(())).send(&SubscribeGitActivity)?;
         self.drawer_cache.git_state.activity_subscribed = true;
+        self.connect_review_runtime(turn)?;
         if let Ok(query_bytes) = to_bytes(&GenesisQuery::ForDesk(self.id.clone())) {
             if let Ok(query) = turn.put(query_bytes) {
                 turn.to(path::<Reactors>(()))

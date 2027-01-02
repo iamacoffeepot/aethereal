@@ -4,7 +4,9 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use aethereal_acp::Acp;
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Reply, Services, Tick, actor};
+use aethereal_bloomery_acp::{AcpSessions, AcpSessionsSettings};
 use aethereal_bloomery_agent::{
     AgentId, DataLink, HeadRef, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm,
     PatchReviewCard,
@@ -17,11 +19,12 @@ use aethereal_bloomery_patch::{
     PatchResolution, PatchStage, ResolveInboxEntry, SetStageTheme, SetStageUiScale, SubscribeInboxActions,
     SubscribePatchActions,
 };
+use aethereal_bloomery_program::{Driver, DriverSettings};
 use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
 use aethereal_bloomery_stage::{
     AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
     CostEntrySummary, CostProofTier, CostSummary, CritiqueVerdict, DomainReviewCard, ReviewCritique, ReviewDomain,
-    ReviewMetric, StageBus, StageControl, StandaloneViewers, SteeringCadence, TrajectoryPhase,
+    ReviewMetric, ReviewQueue, StageBus, StageControl, StandaloneViewers, SteeringCadence, TrajectoryPhase,
 };
 #[cfg(feature = "bundled")]
 use aethereal_data::Kind;
@@ -29,6 +32,8 @@ use aethereal_data::{ActorPath, Bound, KindName, Plain, Str};
 use aethereal_files::{Files, FilesConfig};
 use aethereal_library::Library;
 use aethereal_math::Vec2;
+use aethereal_mcp::Mcp;
+use aethereal_process::{Processes, ProcessesSettings};
 use aethereal_render::Renderer;
 use aethereal_render::frame::Frame;
 use aethereal_render::harness::{begin_on, gpu};
@@ -36,6 +41,7 @@ use aethereal_render::shape::ColourFormat;
 use aethereal_render::surface::WindowFormat;
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
+use aethereal_tools::Tools;
 use aethereal_ui::{
     PinConfig, PinMode, PinName, SandboxAction, SandboxInput, SandboxInputApplied, ScreenInspected, Screens, Viewport,
     assert_no_layout_shift, assert_screen_clean,
@@ -105,6 +111,55 @@ impl Bootstrap<StageDesk> for Files {
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, StageDesk, Self>) -> Result<(), Unbuilt> {
         cx.begin(&(), FilesConfig::default())?;
+        Ok(())
+    }
+}
+
+impl Bootstrap<StageDesk> for Processes {
+    const SECTION: &'static str = "processes";
+    type Settings = ProcessesSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: ProcessesSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, StageDesk, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), settings.config())?;
+        Ok(())
+    }
+}
+
+impl Bootstrap<StageDesk> for Driver {
+    const SECTION: &'static str = "driver";
+    type Settings = DriverSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: DriverSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, StageDesk, Self>,
+    ) -> Result<(), Unbuilt> {
+        let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
+        cx.begin(&(), config)?;
+        Ok(())
+    }
+}
+
+impl Bootstrap<StageDesk> for AcpSessions {
+    const SECTION: &'static str = "bloomery_acp";
+    type Settings = AcpSessionsSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: AcpSessionsSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, StageDesk, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), settings)?;
         Ok(())
     }
 }
@@ -257,8 +312,15 @@ fn build_harness() -> Result<Harness<StageDesk>, Unheard> {
         .root::<Files>()
         .root::<Library>()
         .root::<Journal>()
+        .root::<Driver>()
         .root::<Reactors>()
+        .root::<Tools>()
+        .root::<Processes>()
+        .root::<Acp>()
+        .root::<Mcp>()
+        .root::<AcpSessions>()
         .root::<StageBus>()
+        .root::<ReviewQueue>()
         .root::<Screens<()>>()
         .root_by_default::<StandaloneViewers<()>>()
         .root::<StageTestHost>();

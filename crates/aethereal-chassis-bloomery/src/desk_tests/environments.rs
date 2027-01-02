@@ -20,10 +20,7 @@ use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, Seq, Vault};
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{ReactorSet, Reactors, View, ViewRef};
-use aethereal_bloomery_stage::{
-    AttentionSummary, CostSummary, MergeStatus, PatchDiffStats, QueuedPatch, ReadStageSnapshot, StageBus,
-    StageBusCommand, StageQueueSync, StageState, SteeringCadence,
-};
+use aethereal_bloomery_stage::{ReadStageSnapshot, StageBus, StageBusCommand, StageState};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{ACTIVE_REACTORS, BuildView};
 use aethereal_chassis_headless::guest::Runtime;
@@ -234,31 +231,7 @@ fn isolated_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal()
             supports_playback: true,
         }),
     )?;
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            agents: Vec::new(),
-            workers: Vec::new(),
-            patches: vec![QueuedPatch {
-                id: 42,
-                stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
-                title: Str::from_static("Live patch must stay untouched"),
-                summary: Str::from_static("Do not discard from environment"),
-                branch: aethereal_bloomery_stage::HeadRef::Branch(Str::from_static("patch-42")),
-                files_touched: Str::from_static("guests/pong/src/lib.rs"),
-                merge_status: MergeStatus::Clean,
-                merge_error: Str::empty(),
-                previewing: false,
-                diff_stats: PatchDiffStats::default(),
-                diff_lines: Vec::new(),
-                cost: CostSummary::default(),
-                attention: AttentionSummary::default(),
-                review_cards: Vec::new(),
-            }],
-            steering_cadence: SteeringCadence::PerCompile,
-            ..Default::default()
-        },
-    )?;
+
     harness.tell(
         bus,
         &StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Project(
@@ -325,8 +298,10 @@ fn isolated_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal()
     let Answered::Yes(live_snapshot) = harness.answer(live_bus_ask)? else {
         panic!("live StageBus answers ReadStageSnapshot");
     };
-    assert_eq!(live_snapshot.patches.len(), 1, "live StageBus patch untouched");
-    assert_eq!(live_snapshot.patches[0].id, 42);
+    assert!(
+        live_snapshot.stages.iter().any(|stage| stage.title.as_str() == "Live Pong"),
+        "live StageBus stage untouched"
+    );
 
     let head_ask = harness.ask(journal, &GetHead)?;
     let Answered::Yes(HeadIs { head }) = harness.answer(head_ask)? else {

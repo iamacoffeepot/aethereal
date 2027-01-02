@@ -482,7 +482,13 @@ pub fn ensure_colony_views_deployed(harness: &mut Harness<Headless>) -> Result<(
     let mut batch = Batch::new();
     let bundle = batch.stage(&Blob(colony_views_bundle_wasm())).expect("stage colony view bundle");
     let mut set = ReactorSet::default();
-    for name in [GenesisView::NAME, BranchView::NAME, BuildView::NAME, AgentView::NAME] {
+    for name in [
+        GenesisView::NAME,
+        BranchView::NAME,
+        BuildView::NAME,
+        AgentView::NAME,
+        aethereal_bloomery_views::ReviewView::NAME,
+    ] {
         set.views.insert(name, ViewRef { bundle, name });
     }
     let set_ref = batch.stage(&set).expect("stage ReactorSet");
@@ -513,6 +519,7 @@ pub fn ensure_colony_views_deployed(harness: &mut Harness<Headless>) -> Result<(
 fn mount_colony_roots(harness: &mut Harness<Headless>, settings: ColonyConfig) -> Result<(), Unheard> {
     ensure_colony_views_deployed(harness)?;
     harness.add_root::<aethereal_bloomery_stage::StageBus>(&(), aethereal_bloomery_stage::StageBusConfig)?;
+    harness.add_root::<aethereal_bloomery_stage::ReviewQueue>(&(), aethereal_bloomery_stage::ReviewQueueConfig)?;
     harness.add_root::<AgentBus>(&(), AgentBusConfig)?;
     harness.add_root::<Colony>(&(), settings)?;
     Ok(())
@@ -5453,6 +5460,7 @@ fn colony_runtime_retries_view_watches_until_reactors_deploy() -> Result<(), Unh
 
     // Mount Colony + Colony BEFORE deploying ACTIVE_REACTORS so initial WatchView asks answer NotDeployed!
     harness.add_root::<aethereal_bloomery_stage::StageBus>(&(), aethereal_bloomery_stage::StageBusConfig)?;
+    harness.add_root::<aethereal_bloomery_stage::ReviewQueue>(&(), aethereal_bloomery_stage::ReviewQueueConfig)?;
     harness.add_root::<AgentBus>(&(), AgentBusConfig)?;
     harness.add_root::<Colony>(&(), ColonyConfig::default())?;
     harness.settle();

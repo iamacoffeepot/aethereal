@@ -35,7 +35,7 @@ use std::path::Path;
 #[cfg(feature = "host")]
 use {
     crate::{
-        StageActorClaimed, StageBus, StageHubSnapshot, StageRuntimeFault, StageUpgradeNotice,
+        ReviewQueue, StageActorClaimed, StageBus, StageHubSnapshot, StageRuntimeFault, StageUpgradeNotice,
         patch::{InboxAction, PatchAction},
     },
     aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Turn},
@@ -970,7 +970,7 @@ impl<D, B: Boundary> Decode<B> for Viewers<D> {
 }
 
 #[actor(
-    depends(Journal, Reactors, Files, Library, StageBus, Screens<D>),
+    depends(Journal, Reactors, Files, Library, StageBus, ReviewQueue, Screens<D>),
     spawns(PrefsWriter),
     run(with = "host")
 )]

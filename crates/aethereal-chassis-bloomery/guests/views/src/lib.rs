@@ -14,6 +14,7 @@ mod git;
 mod links;
 mod proof;
 mod release;
+mod review;
 mod version;
 mod view;
 
@@ -61,6 +62,11 @@ pub use release::{
     ACTIVE_REACTORS, BACKDROP_SCREEN, BRANCH_PREFIX, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, MAIN_SOURCE,
     PROJECT_PREFIX, RELEASE_HEAD, Release, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
 };
+pub use review::{
+    PatchCloseOutcome, PatchClosed, PatchMergeChecked, PatchQueued, ReviewAnswer, ReviewCounts, ReviewFault,
+    ReviewMainHead, ReviewPatchDetail, ReviewPatchLookup, ReviewPatchSummary, ReviewQuery, ReviewStagePin,
+    ReviewSummary, ReviewView,
+};
 pub use version::{ReleaseVersion, VersionError};
 pub use view::{ActiveAgentsHead, ActiveStagesHead, GenesisQuery, GenesisSnapshot, GenesisView};
 
@@ -72,5 +78,6 @@ aethereal_bloomery_reactor::views!(
     BranchView,
     AgentView,
     ProofView,
-    GitView
+    GitView,
+    ReviewView
 );

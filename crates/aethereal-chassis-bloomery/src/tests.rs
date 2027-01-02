@@ -469,34 +469,39 @@ impl TestHost {
 
 /// Boots the native test host with `VoidBackdrop` and `Desk` laid out to `SURFACE`.
 pub fn program() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(false, false, false, false, ControlsPlacement::Right, None)
+    boot_bench(false, false, false, false, ControlsPlacement::Right, None, &[])
 }
 
 /// Boots the native test host with an installed `Service<dyn AudioOutputHost>` for end-to-end `Desk <-> Audio` tests.
 pub fn program_with_audio_host(audio_host: Arc<dyn AudioOutputHost>) -> Result<Harness<Bench>, Unheard> {
-    boot_bench(false, false, false, false, ControlsPlacement::Right, Some(audio_host))
+    boot_bench(false, false, false, false, ControlsPlacement::Right, Some(audio_host), &[])
+}
+
+/// Boots the native test host with explicit ACP profile names advertised by `Acp`.
+pub fn program_with_profiles(profiles: &[&str]) -> Result<Harness<Bench>, Unheard> {
+    boot_bench(false, false, false, false, ControlsPlacement::Right, None, profiles)
 }
 
 /// Boots the native test host with Wasmtime guests and without granting `DaemonsControl` (read-only daemon mode).
 pub fn program_with_guests_read_only_daemons() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(true, false, false, true, ControlsPlacement::Right, None)
+    boot_bench(true, false, false, true, ControlsPlacement::Right, None, &[])
 }
 
 /// Boots the native test host with `QueueBridge` attached to `StageBus` and `Tools` for end-to-end Review tests.
 pub fn program_with_queue_bridge() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(false, false, true, false, ControlsPlacement::Right, None)
+    boot_bench(false, false, true, false, ControlsPlacement::Right, None, &[])
 }
 
 /// Boots the native test host with an explicit host OS window-control placement (`Left` for macOS, `Right` elsewhere).
 pub fn program_with_controls(controls: ControlsPlacement) -> Result<Harness<Bench>, Unheard> {
-    boot_bench(false, false, false, false, controls, None)
+    boot_bench(false, false, false, false, controls, None, &[])
 }
 
 /// Boots the native test host with a real headless GPU adapter so `Renderer` executes real WGSL shaders and
 /// GPU-picking `InspectPixel` readbacks. Returns `Ok(None)` where there is no GPU adapter and a run may skip for it
 /// ([`gpu::primary`]).
 pub fn program_gpu() -> Result<Option<Harness<Bench>>, Unheard> {
-    let mut harness = boot_bench(false, true, false, false, ControlsPlacement::Right, None)?;
+    let mut harness = boot_bench(false, true, false, false, ControlsPlacement::Right, None, &[])?;
     if harness.host().kept().gpu.is_none() {
         return Ok(None);
     }
@@ -505,7 +510,7 @@ pub fn program_gpu() -> Result<Option<Harness<Bench>>, Unheard> {
 
 /// Boots the native test host with a Wasmtime guest runtime so `Reactors` and `Daemons` can execute real WASM guests.
 pub fn program_with_guests() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(true, false, false, false, ControlsPlacement::Right, None)
+    boot_bench(true, false, false, false, ControlsPlacement::Right, None, &[])
 }
 
 fn boot_bench(
@@ -515,9 +520,11 @@ fn boot_bench(
     read_only_daemons: bool,
     controls: ControlsPlacement,
     audio_host: Option<Arc<dyn AudioOutputHost>>,
+    profiles: &[&str],
 ) -> Result<Harness<Bench>, Unheard> {
-    use crate::runtime::QueueBridge;
-    use aethereal_acp::Acp;
+    use crate::runtime::ReviewQueue;
+    use aethereal_acp::protocol::{AgentProfileName, ClientCapabilities};
+    use aethereal_acp::{Acp, AcpSettings, AgentProfile, AgentProtocol};
     use aethereal_bloomery_acp::AcpSessions;
     use aethereal_bloomery_journal::memory::Memory;
     use aethereal_bloomery_journal::{Journal, Vault};
@@ -528,7 +535,7 @@ fn boot_bench(
     use aethereal_library::Library;
     use aethereal_mcp::Mcp;
     use aethereal_process::Processes;
-    use aethereal_tools::{Toolbox, Tools};
+    use aethereal_tools::Tools;
 
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
     let mut builder = Bench::program().with_cycle::<(Tick, Prepare, Render)>().with_engine(settings);
@@ -550,28 +557,38 @@ fn boot_bench(
         .root::<Driver>()
         .root::<Reactors>()
         .root::<Processes>()
-        .root::<Acp>()
+        .root_with::<Acp>({
+            let mut acp = AcpSettings::default();
+            for &name in profiles {
+                let parsed =
+                    AgentProfileName::parse(aethereal_data::Str::copy_str(name)).expect("valid test ACP profile name");
+                let profile = AgentProfile {
+                    program: aethereal_data::Str::from_static("true"),
+                    args: Vec::new(),
+                    working_dir: None,
+                    env_set: Vec::new(),
+                    env_remove: Vec::new(),
+                    client_capabilities: ClientCapabilities::default(),
+                    protocol: AgentProtocol::default(),
+                };
+                acp = acp.with_profile(parsed, profile);
+            }
+            acp
+        })
         .root::<Mcp>()
         .root::<AcpSessions>()
         .root::<StageBus>()
+        .root::<ReviewQueue>()
         .root::<crate::runtime::GitBridge>()
         .root::<aethereal_ui::Screens<()>>()
         .root_by_default::<crate::runtime::StandaloneViewers<()>>();
     let host_settings = TestHostSettings { read_only_daemons };
-    let built = if with_queue_bridge {
-        builder
-            .root::<Toolbox<(QueueBridge,), Tools>>()
-            .root_with::<TestHost>(host_settings)
-            .draws::<(TestHost,)>()
-            .build()
-            .map_err(|error| Unheard::Program(error.to_string()))?
-    } else {
-        builder
-            .root_with::<TestHost>(host_settings)
-            .draws::<(TestHost,)>()
-            .build()
-            .map_err(|error| Unheard::Program(error.to_string()))?
-    };
+    let _ = with_queue_bridge;
+    let built = builder
+        .root_with::<TestHost>(host_settings)
+        .draws::<(TestHost,)>()
+        .build()
+        .map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
     let mut services = Services::none().with::<dyn Vault>(Arc::new(Memory::default()));
     if let Some(host) = audio_host {

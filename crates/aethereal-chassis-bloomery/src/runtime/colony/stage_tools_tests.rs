@@ -16,7 +16,7 @@ use aethereal_bloomery_agent::AgentBus;
 use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, JournalSettings, Seq};
 use aethereal_bloomery_llm::{AcpDriver, AgentProfileName, SessionDriver, SessionId, SessionOpened};
 use aethereal_bloomery_reactor::ReactorSettings;
-use aethereal_bloomery_stage::{BindStageActor, OfferStageTools, StageBus, StageGuest, StageToolsOffered};
+use aethereal_bloomery_stage::{BindStageActor, OfferStageTools, ReviewQueue, StageBus, StageGuest, StageToolsOffered};
 use aethereal_bloomery_views::{
     AgentConfig, AgentCreated, AgentId, AgentModelChoice, AgentRescoped, AgentRole, AgentScope, AgentThoughtLevel,
 };
@@ -215,6 +215,7 @@ fn build_stage_tools_harness(label: &str) -> Result<(Harness<Headless>, Scratch,
             .root_by::<NativeAcpSessions>(acp_sessions)
             .root_with::<AcpStack>(acp_stack_defaults())
             .root::<StageBus>()
+            .root::<ReviewQueue>()
             .root::<AgentBus>(),
     )?;
     ensure_colony_views_deployed(&mut harness)?;

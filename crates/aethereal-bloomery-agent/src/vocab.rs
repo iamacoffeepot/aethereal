@@ -460,3 +460,18 @@ pub struct AgentPauseChanged {
     /// Whether the colony holds it paused from here on.
     pub paused: bool,
 }
+
+/// Whether a patch merges into the branch it is for, as the merge that applying it makes tells.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "bloomery.patch.merge_status")]
+pub enum MergeStatus {
+    /// It cannot be told: the patch's commit or the branch's does not read, or they have no one commit to merge from.
+    #[default]
+    Unknown,
+    /// It is being worked out.
+    Checking,
+    /// It merges, whether or not the branch moved on since the patch was made.
+    Clean,
+    /// Both changed one path differently.
+    Overlaps,
+}

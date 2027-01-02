@@ -25,6 +25,7 @@ mod layout;
 mod live;
 mod outgoing;
 pub mod pins;
+mod review;
 mod sabi_view;
 mod stage;
 mod storage;
@@ -75,6 +76,7 @@ pub use items::{
 };
 pub use live::{DeskAppend, DeskArtifactRead, DeskLink, DeskModelQuery, DeskQuery, DeskStageMedia, DeskToolCall};
 pub use pins::HeldPin;
+pub use review::ReviewWorkbenchState;
 pub use state::{Activity, DeskState, Placement, Visibility};
 pub use storage::{
     BlobCategory, BlobCategoryStat, JournalStorageStats, ReadingStorageJournalStats, StatingStorageUsage,
@@ -97,6 +99,7 @@ pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem,
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
 
 use crate::live::DeskWatch;
+use aethereal_acp::{Acp, AcpProfiles, ProfileList};
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, JobId, Portability, Sleep, Slept, Tick, Turn, Upgrades, actor, path,
 };
@@ -106,10 +109,10 @@ pub use aethereal_bloomery_agent::{ColonyBinding, GrantColony};
 use aethereal_bloomery_agent::{ColonySnapshot, ColonyToolResult};
 use aethereal_bloomery_git::{GitActivitySnapshot, GitBridge};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, Journal, Ref, Staged, StatsRead};
-use aethereal_bloomery_reactor::{Reactors, ViewQueried, ViewUpdated, ViewWatched};
+use aethereal_bloomery_reactor::{Reactors, ViewAvailable, ViewQueried, ViewUpdated, ViewWatched};
 use aethereal_bloomery_stage::{
-    ProbePinReply, ProjectId, StageBus, StageBusCommand, StageHubSnapshot, StageId, StageRuntimeFault,
-    StageUpgradeNotice, ViewerSnapshot, Viewers,
+    ProbePinReply, ProjectId, ReviewActivitySnapshot, ReviewQueue, StageBus, StageBusCommand, StageHubSnapshot,
+    StageId, StageRuntimeFault, StageUpgradeNotice, ViewerSnapshot, Viewers,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_daemons::{DaemonEvent, DaemonList, Daemons, DaemonsQuery, RestartResult, StopResult};
@@ -182,6 +185,7 @@ struct DrawerViewCache {
     project_open_files: ProjectOpenFiles,
     git_editor: git::GitRemoteEditor,
     git_state: git::GitWorkbenchState,
+    pub review: review::ReviewWorkbenchState,
     expanded_code_blocks: Vec<(u64, u32)>,
     copied_code_block: CopiedCodeBlock,
     file_diff: diff::FileDiffState,
@@ -514,14 +518,14 @@ impl Desk {
     /// Whether idle agent hibernation is set to 30 minutes (`1800` seconds).
     #[must_use]
     pub fn is_hibernation_30m(&self) -> bool {
-        self.stage_hub.runtime_settings.idle_hibernation
+        self.drawer_cache.review.runtime_settings.idle_hibernation
             == aethereal_bloomery_stage::StageHibernationPolicy::AfterSeconds(1800)
     }
 
     /// Whether idle agent hibernation is set to 1 hour (`3600` seconds).
     #[must_use]
     pub fn is_hibernation_1h(&self) -> bool {
-        self.stage_hub.runtime_settings.idle_hibernation
+        self.drawer_cache.review.runtime_settings.idle_hibernation
             == aethereal_bloomery_stage::StageHibernationPolicy::AfterSeconds(3600)
     }
 
@@ -619,6 +623,12 @@ impl Desk {
     #[must_use]
     pub const fn stage_hub(&self) -> &StageHubSnapshot {
         &self.stage_hub
+    }
+
+    /// Current reactive review, agent roster, build activity, and ACP profile state owned by [`Desk`].
+    #[must_use]
+    pub fn review_state(&self) -> &review::ReviewWorkbenchState {
+        &self.drawer_cache.review
     }
 
     /// Whether the active chat tab currently has a running agent turn.
@@ -849,6 +859,8 @@ impl Desk {
         AcpSessions,
         Tools,
         StageBus,
+        ReviewQueue,
+        Acp as AcpProfiles,
         GitBridge,
         Daemons as DaemonsQuery,
         Viewers,
@@ -867,8 +879,7 @@ impl Desk {
         if matches!(window, DeskWindow::Offscreen) {
             ui.set_motion_policy(MotionPolicy::Instant);
         }
-        let initial_stage_hub =
-            StageHubSnapshot { active_stage: StageId::Void, stages: Vec::new(), ..StageHubSnapshot::default() };
+        let initial_stage_hub = StageHubSnapshot { active_stage: StageId::Void, stages: Vec::new() };
         let theme = WorkbenchTheme::default();
         let mut desk = Self {
             ui,
@@ -1063,27 +1074,24 @@ impl Desk {
     fn stage_hub_snapshot(&mut self, snapshot: StageHubSnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let prev_stage = self.stage_hub.active_stage;
         let next_stage = snapshot.active_stage;
-        let prev_active_phase = self.active_agent_summary().map(|a| a.phase);
         for state in &snapshot.stages {
             if let Some(project) = state.id.project() {
                 self.drawer_cache.stage_upgrades.clear_porting(project);
             }
         }
-        self.apply_project_roster(&snapshot.project_roster);
         self.stage_hub = snapshot;
         self.reconcile_playable_app_tabs(prev_stage, turn)?;
         self.reconcile_standalone_stage_tabs(self.viewer.active_stage_tab, turn)?;
         self.ensure_git_subscriptions(turn)?;
+        self.ensure_review_subscriptions(turn)?;
         self.ensure_colony_subscription(turn)?;
-        self.reconcile_pending_draft_bind(turn)?;
-        self.reconcile_pending_created_agent(turn)?;
         let live_boot_sync = !self.is_sandbox()
             && !self.drawer_cache.boot_stage_synced
-            && !self.stage_hub.available_profiles.is_empty()
+            && !self.drawer_cache.review.available_profiles.is_empty()
             && self.active_agent.is_main()
             && self.thread.is_empty()
             && !self.state.waits();
-        if !self.is_sandbox() && !self.stage_hub.available_profiles.is_empty() {
+        if !self.is_sandbox() && !self.drawer_cache.review.available_profiles.is_empty() {
             let active_profile = self.effective_profile_name();
             self.ensure_profile_models_queried(active_profile.as_str(), turn)?;
         }
@@ -1093,11 +1101,6 @@ impl Desk {
         if next_stage != prev_stage || live_boot_sync {
             self.drawer_cache.boot_stage_synced = true;
             self.sync_active_agent_for_stage(prev_stage, next_stage, turn)?;
-        }
-        self.sync_active_agent_running_state(prev_active_phase, turn)?;
-
-        if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
-            self.query_agent_detail(agent_id, true, turn)?;
         }
         self.sync_stage_rect(turn)
     }
@@ -1221,17 +1224,46 @@ impl Desk {
     ) -> Result<(), Fault> {
         match context {
             DeskWatch::Git(ticket) => self.on_git_view_watched(ticket, answered, turn),
+            DeskWatch::Review(ticket) => self.on_review_view_watched(ticket, answered, turn),
+            DeskWatch::Agents(ticket) => self.on_agent_view_watched(ticket, answered, turn),
+            DeskWatch::Build(ticket) => self.on_build_view_watched(ticket, answered, turn),
         }
+    }
+
+    #[answer]
+    fn view_available(
+        &mut self,
+        (answered, context): (Answered<ViewAvailable>, review::DeskAwaitView),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_view_available(context, answered, turn)
     }
 
     #[tell]
     fn view_updated(&mut self, updated: ViewUpdated, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.on_git_view_updated(&updated, turn)
+        self.on_git_view_updated(&updated, turn)?;
+        self.on_review_views_updated(&updated, turn)
     }
 
     #[tell]
     fn git_activity(&mut self, snapshot: GitActivitySnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.on_git_activity(snapshot, turn)
+    }
+
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+    fn review_activity(&mut self, snapshot: ReviewActivitySnapshot) -> Result<(), Fault> {
+        self.on_review_activity(snapshot);
+        Ok(())
+    }
+
+    #[answer]
+    fn acp_profiles(
+        &mut self,
+        (answered, _): (Answered<ProfileList>, review::DeskAcpProfiles),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_acp_profiles(answered, turn)
     }
 
     #[tell]

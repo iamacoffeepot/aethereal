@@ -9,9 +9,10 @@ mod settings;
 #[cfg(test)]
 mod tests;
 
+pub use crate::acp::Acp;
+pub use acp::Waiting;
 pub use acp::{
-    Acp, AcpStartError, AttachTransport, LaunchOutcome, Launched, ListProfiles, OpenConnection, Opened, ProbeAgent,
-    ProbeResult, Probing, ProfileList,
+    AcpStartError, AttachTransport, LaunchOutcome, Launched, OpenConnection, Opened, ProbeAgent, ProbeResult, Probing,
 };
 pub use connection::{
     AcpConnection, AnswerPermission, Authenticate, Cancel, ClaudeLaunchMode, Close, ConnectionConfig, Initialize,

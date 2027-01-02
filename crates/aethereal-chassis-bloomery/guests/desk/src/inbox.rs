@@ -8,8 +8,8 @@ use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_agent::ColonyAction;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_stage::{
-    AgentId, HumanInbox, InboxEntryId, InboxEntryKind as ColonyInboxEntryKind, PaneId, PatchId, QueuedPatch,
-    StageBusCommand, StageId, StageInputKind, ViewerAction, is_human_actor_path,
+    AgentId, HumanInbox, InboxEntryId, InboxEntryKind as ColonyInboxEntryKind, PaneId, PatchId, QueuedPatch, StageId,
+    StageInputKind, ViewerAction, is_human_actor_path,
 };
 use aethereal_data::Kind;
 use aethereal_data::{Str, text};
@@ -101,10 +101,10 @@ impl Desk {
     /// Count of deduplicated pending patches across `stage_hub.patches` and `Colony`'s snapshot patches.
     #[must_use]
     pub fn unified_patch_count(&self) -> usize {
-        let mut count = self.stage_hub.patches.len();
+        let mut count = self.drawer_cache.review.patches.len();
         for colony_patch in &self.drawer_cache.colony.snapshot.patches {
             let pid = colony_patch.patch.patch_id.raw();
-            if !self.stage_hub.patches.iter().any(|p| p.id == pid) {
+            if !self.drawer_cache.review.patches.iter().any(|p| p.id == pid) {
                 count = count.saturating_add(1);
             }
         }
@@ -289,7 +289,7 @@ impl Desk {
 
     /// Dismisses a patch from the queue and resolves any matching `HumanInbox` entry.
     pub fn discard_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        self.send_stage_command(&StageBusCommand::DiscardPatch(id), turn)?;
+        self.send_review_action(&aethereal_bloomery_stage::ReviewAction::DiscardPatch(id), turn)?;
         self.send_colony_action(&ColonyAction::ResolvePatch { patch_id: PatchId::new(id) }, turn)?;
         self.sync_stage_rect(turn)
     }

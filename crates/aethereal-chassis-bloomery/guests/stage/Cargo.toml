@@ -4,12 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Shared stage control bus and Viewers host root connecting hosted multi-screen game/viewer actors and Bloomery's Desk workbench"
+description = "Shared stage control bus, ReviewQueue, and Viewers host roots connecting hosted multi-screen game/viewer actors and Bloomery's Desk workbench"
 
 [features]
 default = []
 host = [
+    "aethereal-bloomery-build/host",
+    "aethereal-bloomery-tree/programs",
+    "aethereal-bloomery-tree/vault",
     "aethereal-data/json",
+    "aethereal-tools/host",
+    "dep:aethereal-bloomery-acp",
+    "dep:aethereal-bloomery-programs",
     "dep:aethereal-bloomery-reactor",
     "dep:aethereal-bloomery-views",
     "dep:aethereal-ichor-asset",
@@ -19,12 +25,14 @@ host = [
 
 [dependencies]
 aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-bloomery-acp = { path = "../../../aethereal-bloomery-acp", default-features = false, optional = true }
 aethereal-bloomery-agent = { path = "../../../aethereal-bloomery-agent" }
 aethereal-bloomery-build = { path = "../../../aethereal-bloomery-build", default-features = false }
 aethereal-bloomery-derive = { path = "../../../aethereal-bloomery-derive" }
 aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal" }
 aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
 aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", default-features = false }
+aethereal-bloomery-programs = { path = "../programs", default-features = false, optional = true }
 aethereal-bloomery-reactor = { path = "../../../aethereal-bloomery-reactor", default-features = false, features = ["mail"], optional = true }
 aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", default-features = false }
 aethereal-bloomery-views = { path = "../views", default-features = false, optional = true }

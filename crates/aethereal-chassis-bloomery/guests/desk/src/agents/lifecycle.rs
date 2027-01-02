@@ -15,7 +15,7 @@ use aethereal_bloomery_desk_ui::thread::Thread;
 use aethereal_bloomery_llm::{MediaRef, SessionId, SessionQuery, SessionView};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View as _};
 use aethereal_bloomery_stage::{
-    StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageBusCommand, StageId, StageThoughtLevel,
+    StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageId, StageThoughtLevel,
 };
 use aethereal_bloomery_views::{AgentDetail, AgentId, AgentQuery, AgentView, agent_wire_session_id};
 use aethereal_data::{Str, to_bytes};
@@ -72,7 +72,9 @@ impl Desk {
                     }
                     self.effort = saved.effort;
                 }
-                if let Some(summary) = self.stage_hub.agents.iter().find(|agent| agent.id == agent_id).cloned() {
+                if let Some(summary) =
+                    self.drawer_cache.review.agents.iter().find(|agent| agent.id == agent_id).cloned()
+                {
                     if self.selected_profile.is_empty() && !summary.profile.is_empty() {
                         self.selected_profile = summary.profile.clone();
                     }
@@ -244,7 +246,8 @@ impl Desk {
             return Ok(());
         }
         let next_session = self
-            .stage_hub
+            .drawer_cache
+            .review
             .agents
             .iter()
             .find(|agent| agent.id == agent_id)
@@ -454,7 +457,8 @@ impl Desk {
             super::timeline::auto_title_from_prompt(title_prompt.as_str())
         };
         let (_, system_prompt) = self.resolve_archetype_prompt(&draft.archetype);
-        let known_max_agent_id = self.stage_hub.agents.iter().map(|agent| agent.id).max().unwrap_or(AgentId::MAIN);
+        let known_max_agent_id =
+            self.drawer_cache.review.agents.iter().map(|agent| agent.id).max().unwrap_or(AgentId::MAIN);
         let scope = match draft.project {
             StageId::Void => StageAgentScope::General,
             StageId::Project(p) => StageAgentScope::Project(p),
@@ -484,7 +488,7 @@ impl Desk {
             initial_media,
             system_prompt,
         };
-        self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+        self.send_review_action(&aethereal_bloomery_stage::ReviewAction::Agent(action), turn)?;
         self.reconcile_pending_draft_bind(turn)?;
         Ok(())
     }
@@ -505,12 +509,13 @@ impl Desk {
                 }
         };
         let matched = self
-            .stage_hub
+            .drawer_cache
+            .review
             .agents
             .iter()
             .filter(matches_draft_project)
             .find(|agent| agent.title == title)
-            .or_else(|| self.stage_hub.agents.iter().find(matches_draft_project))
+            .or_else(|| self.drawer_cache.review.agents.iter().find(matches_draft_project))
             .map(|agent| (agent.id, agent.session));
         let Some((agent_id, session_str)) = matched else {
             return Ok(());
@@ -552,7 +557,7 @@ impl Desk {
             let candidate = aethereal_data::text!("Chat {number}");
             let used_by_draft =
                 self.draft_agent_tabs.iter().any(|draft| draft.project == project && draft.title == candidate);
-            let used_by_agent = self.stage_hub.agents.iter().any(|agent| {
+            let used_by_agent = self.drawer_cache.review.agents.iter().any(|agent| {
                 let same_project = match &agent.scope {
                     StageAgentScope::Project(p) => project == StageId::Project(*p),
                     StageAgentScope::General => project.is_void(),
@@ -576,10 +581,10 @@ impl Desk {
                     (!trimmed.is_empty()).then(|| StageAgentAction::Rename { agent_id, title: Str::copy_str(trimmed) });
                 self.agent_rename.cancel();
                 if let Some(rename) = action {
-                    if let Some(agent) = self.stage_hub.agents.iter_mut().find(|entry| entry.id == agent_id) {
+                    if let Some(agent) = self.drawer_cache.review.agents.iter_mut().find(|entry| entry.id == agent_id) {
                         agent.title = Str::copy_str(trimmed);
                     }
-                    self.send_stage_command(&StageBusCommand::Agent(rename), turn)?;
+                    self.send_review_action(&aethereal_bloomery_stage::ReviewAction::Agent(rename), turn)?;
                 }
                 self.settle_focus();
                 Ok(())
@@ -589,8 +594,11 @@ impl Desk {
 
     /// Restores an archived/recent agent back to the Active bar and opens it in the right dock.
     pub fn restore_and_open_agent(&mut self, agent_id: AgentId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.send_stage_command(
-            &StageBusCommand::Agent(StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Active }),
+        self.send_review_action(
+            &aethereal_bloomery_stage::ReviewAction::Agent(StageAgentAction::SetRoster {
+                agent_id,
+                roster: StageAgentRoster::Active,
+            }),
             turn,
         )?;
         self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)
@@ -609,7 +617,7 @@ impl Desk {
                     agent_id,
                     reason: Str::from_static("Continued from durable journal"),
                 };
-                self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+                self.send_review_action(&aethereal_bloomery_stage::ReviewAction::Agent(action), turn)?;
             } else {
                 self.query_agent_detail(agent_id, false, turn)?;
             }

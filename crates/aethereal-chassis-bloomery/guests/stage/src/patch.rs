@@ -7,7 +7,9 @@
 use crate::review::DomainReviewCard;
 use crate::sabi::{AttentionFrameId, AttentionSummary, AttentionVerdict, CostSummary};
 use aethereal_actor::protocol;
-use aethereal_bloomery_agent::{AgentId, DataLink, HeadRef, HumanInbox, InboxEntryId, InboxEntryKind, Patch, PatchId};
+use aethereal_bloomery_agent::{
+    AgentId, DataLink, GrantColony, HeadRef, HumanInbox, InboxEntryId, InboxEntryKind, Patch, PatchId,
+};
 use aethereal_data::{ActorPath, Plain, Str};
 
 /// Hydrates `PatchStage` with a typed [`Patch`], its unified diff text, and optional Sabi / review evidence.
@@ -98,8 +100,16 @@ pub type PatchActionHearing = (PatchAction,);
 #[kind(name = "bloomery.patch_stage.subscribe_actions")]
 pub struct SubscribePatchActions;
 
-/// Narrow protocol spoken by a live pinned `PatchStage` actor for typed hydration and action subscription.
-#[protocol(LoadPatch, SubscribePatchActions)]
+/// Tells a live `PatchStage` actor to bind `Watched<ReviewView>` directly to `ReviewQuery::Patch(patch_id)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.patch_stage.watch_patch")]
+pub struct WatchPatch {
+    /// Numeric patch identifier watched in `ReviewView`.
+    pub patch_id: u64,
+}
+
+/// Narrow protocol spoken by a live pinned `PatchStage` actor for typed hydration, reactive watching, and actions.
+#[protocol(LoadPatch, WatchPatch, SubscribePatchActions)]
 pub struct PatchStageActor;
 
 /// Typed action emitted when the human opens one `InboxStage` entry.
@@ -150,7 +160,7 @@ pub type InboxActionHearing = (InboxAction,);
 pub struct SubscribeInboxActions;
 
 /// Narrow protocol spoken by a live pinned `InboxStage` actor for typed hydration and action subscription.
-#[protocol(LoadInbox, SubscribeInboxActions)]
+#[protocol(LoadInbox, SubscribeInboxActions, GrantColony)]
 pub struct InboxStageActor;
 
 /// Sent by `Desk` on startup to receive [`ColonyDeskDirective`] navigation deliveries from [`StageBus`](crate::StageBus).
@@ -172,4 +182,11 @@ pub enum ColonyDeskDirective {
     FocusActorCode { path: ActorPath },
     /// Open `Human`'s programmable mailbox actor source (`HumanActor`'s `human.rs`).
     OpenHumanCode,
+}
+
+/// Deterministic content-addressed placeholder `Blob` reference keyed by `patch_id` for `DataLink::for_patch`.
+#[must_use]
+pub fn patch_diff_blob_for_id(patch_id: u64) -> aethereal_bloomery_journal::Ref<aethereal_bloomery_journal::Blob> {
+    crate::review::blob_ref_from_digest(aethereal_data::Digest::of(&patch_id.to_le_bytes()))
+        .unwrap_or_else(|| unreachable!("Blob Ref from digest is always valid"))
 }

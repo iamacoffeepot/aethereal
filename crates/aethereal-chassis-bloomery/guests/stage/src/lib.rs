@@ -9,6 +9,7 @@ mod branch;
 mod diff;
 pub mod manifest;
 pub mod patch;
+mod queue;
 mod review;
 mod roster;
 mod sabi;
@@ -22,16 +23,19 @@ pub use aethereal_bloomery_agent::{
     HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, MergeStatus, Patch, PatchId, PatchPreviewWasm,
     PatchReviewCard, colony_agent_path, is_human_actor_path,
 };
+pub use aethereal_bloomery_build::{
+    PatchCommitRef, PatchDeployLayer, PatchDeployPin, PatchDiffStats, PatchPinKind, PatchTreeRef,
+};
 pub use aethereal_bloomery_derive::stage;
 pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, Ref, Seq, StageId, SwarmRunId};
-use aethereal_bloomery_tree::{Commit, Tree};
+use aethereal_bloomery_tree::Tree;
 pub use agent::{
     StageAgentAction, StageAgentApplyOutcome, StageAgentPhase, StageAgentRole, StageAgentRoster,
     StageAgentRuntimeSettings, StageAgentScope, StageAgentSummary, StageHibernationPolicy, StageThoughtLevel,
     apply_stage_agent_action,
 };
 pub use branch::{BranchDiff, BranchDiffFile, BranchDiffStatus, DiffBranch};
-pub use diff::{LoadPatchFileDiff, PatchFileDiffLoaded, StagePatchFileDiffResult};
+pub use diff::{LoadPatchFileDiff, PatchFileDiffLoaded};
 pub use manifest::{
     ACTIVE_STAGES, AnyEnvelope, Extension, ExtensionInput, MAX_STAGE_LABEL_BYTES, STAGE_SECTION_NAME,
     StageBundleManifest, StageInputForm, StageInputKind, StageInputSpec, StageManifest, StageManifestError, StageSet,
@@ -41,14 +45,18 @@ pub use patch::{
     ApplyPatch, ColonyDeskDirective, DismissPatch, InboxAction, InboxActionHearing, InboxStageActor, LoadInbox,
     LoadPatch, OpenAgentChat, OpenHumanCode, OpenInboxEntry, PatchAction, PatchActionHearing, PatchStageActor,
     RecordPatchAttentionVerdict, ResolveInboxEntry, SubscribeColonyDirectives, SubscribeInboxActions,
-    SubscribePatchActions,
+    SubscribePatchActions, WatchPatch, patch_diff_blob_for_id,
+};
+pub use queue::{
+    PatchMergeError, PreviewingPatch, ReviewAction, ReviewActivitySnapshot, ReviewQueue, ReviewQueueConfig,
+    SubscribeReviewActivity, UnsubscribeReviewActivity, resolve_stage_pin_layer, truncate_utf8,
 };
 pub use review::{
     AttachReviewCard, AudioComparison, AudioComparisonInput, CritiqueVerdict, DomainReviewAttached, DomainReviewCard,
     MetricStatus, ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, VisualComparison,
     VisualComparisonInput, blob_ref_from_digest,
 };
-pub use roster::{ProjectRosterChanged, ProjectRosterState, SubscribeProjectRoster, SyncProjectRoster};
+pub use roster::{ProjectRosterChanged, ProjectRosterState, SubscribeProjectRoster};
 pub use sabi::{
     AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
     CostEntrySummary, CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
@@ -78,10 +86,9 @@ use aethereal_actor::{
     Beginning, Checks, Conforms, Ended, Fault, Guard, Held, Kinds, Listed, ProtocolRef, Reply, Sender, SenderTypes,
     Sent, SentBy, Speaks, Subscribers, Turn, actor, protocol,
 };
-use aethereal_data::{ActorId, ActorPath, Bound, Digest, Kind, KindName, Plain, Str, text};
+use aethereal_data::{ActorId, ActorPath, Bound, Plain, Str, text};
 use aethereal_tools::{ToolSheet, Tooling};
 use aethereal_ui::{PinLayer, PinName};
-use core::mem;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Items named by [`stages!`] and `#[stage]`, [`stage::handles!`], and [`stage::depends!`] so stage crates need not import them.
@@ -397,23 +404,6 @@ pub struct WorkerJob {
     pub elapsed_seconds: u32,
 }
 
-/// Exact pre-truncation file and line diff totals for one [`QueuedPatch`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.stage.patch_diff_stats")]
-pub struct PatchDiffStats {
-    pub files: u32,
-    pub added: u32,
-    pub removed: u32,
-}
-
-impl PatchDiffStats {
-    /// Whether authoritative diff counts were recorded ahead of display truncation.
-    #[must_use]
-    pub const fn is_populated(self) -> bool {
-        self.files > 0 || self.added > 0 || self.removed > 0
-    }
-}
-
 /// One completed worker patch waiting in the Patch Queue for Main to review, merge, and apply.
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.queued_patch")]
@@ -434,35 +424,17 @@ pub struct QueuedPatch {
     pub review_cards: Vec<DomainReviewCard>,
 }
 
-/// Aggregated multi-stage and worker/patch queue snapshot pushed from [`StageBus`] to `Desk`.
+/// Aggregated multi-stage snapshot pushed from [`StageBus`] to `Desk` and host observers.
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.hub_snapshot")]
 pub struct StageHubSnapshot {
     pub active_stage: StageId,
     pub stages: Vec<StageState>,
-    pub agents: Vec<StageAgentSummary>,
-    pub workers: Vec<WorkerJob>,
-    pub patches: Vec<QueuedPatch>,
-    pub steering_cadence: SteeringCadence,
-    pub available_profiles: Vec<Str>,
-    pub runtime_settings: StageAgentRuntimeSettings,
-    /// Each project moved between active, archived, and deleted, as it stands now.
-    pub project_roster: Vec<ProjectRosterChanged>,
 }
 
 impl Default for StageHubSnapshot {
     fn default() -> Self {
-        Self {
-            active_stage: StageId::Void,
-            stages: Vec::new(),
-            agents: Vec::new(),
-            workers: Vec::new(),
-            patches: Vec::new(),
-            steering_cadence: SteeringCadence::default(),
-            available_profiles: Vec::new(),
-            runtime_settings: StageAgentRuntimeSettings::default(),
-            project_roster: Vec::new(),
-        }
+        Self { active_stage: StageId::Void, stages: Vec::new() }
     }
 }
 
@@ -565,26 +537,12 @@ pub enum StageBusCommand {
         stage: ProjectId,
         action: Str,
     },
-    CancelWorker(u64),
-    TogglePreviewPatch(u64),
-    DiscardPatch(u64),
-    CompletePatch(u64),
-    SetSteeringCadence(SteeringCadence),
-    RecordAttentionVerdict {
-        patch_id: u64,
-        frame_id: AttentionFrameId,
-        fingerprint: Str,
-        verdict: AttentionVerdict,
-    },
     SetThemeDark(bool),
     SetBackdropVisible(bool),
-    Agent(StageAgentAction),
     /// Marks whether an active viewer or standalone stage tab covers the bound project stage viewport.
     SetStageCovered(bool),
     /// Dismisses a failed stage-upgrade notice for `stage` so it stays hidden across Desk reloads.
     DismissStageUpgrade(ProjectId),
-    /// Moves a project between active, archived, and deleted, journaled so it stays there across launches.
-    SetProjectRoster(ProjectRosterChanged),
     /// Typed navigation or direct tool feedback directive forwarded to `Desk` observers.
     ColonyDirective(ColonyDeskDirective),
     /// Host/test-only state upsert for synthetic stage snapshots (not part of [`StageGuest`]).
@@ -608,6 +566,13 @@ pub struct BindStageActor {
 #[kind(name = "bloomery.stage.allocate_project_id")]
 pub struct AllocateProjectId {
     pub min_project: ProjectId,
+}
+
+/// Host-only tell from `Boot` reserving put-away project IDs so [`AllocateProjectId`] never reuses them.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.reserve_project_ids")]
+pub struct ReserveProjectIds {
+    pub projects: Vec<ProjectId>,
 }
 
 /// Host-only request sent by [`Viewers`] to claim exclusive ownership of a newly pinned standalone stage actor so
@@ -636,71 +601,6 @@ pub struct UnclaimStageActor {
 pub enum StageFrameUpdate {
     SetRect(Option<StageRect>),
     SetActivePin(StageId),
-}
-
-/// User queue/review commands forwarded from [`StageBus`] to the host `QueueBridge`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.stage.queue_action")]
-pub enum StageQueueAction {
-    CancelWorker(u64),
-    TogglePreviewPatch(u64),
-    DiscardPatch(u64),
-    CompletePatch(u64),
-    SetSteeringCadence(SteeringCadence),
-    RecordAttentionVerdict { patch_id: u64, frame_id: AttentionFrameId, fingerprint: Str, verdict: AttentionVerdict },
-    LoadPatchFileDiff { request_id: u64, patch_id: u64, path: Str },
-    Agent(StageAgentAction),
-    SetProjectRoster(ProjectRosterChanged),
-    RegisterVerifiedPatch(Box<VerifiedPatchRegistration>),
-}
-
-/// Optional commit reference carried on [`VerifiedPatchRegistration`] without `Option<T>`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.stage.patch_commit_ref")]
-pub enum PatchCommitRef {
-    #[default]
-    Absent,
-    At(Ref<Commit>),
-}
-
-impl PatchCommitRef {
-    /// Referenced commit when [`Self::At`].
-    #[must_use]
-    pub const fn commit(self) -> Option<Ref<Commit>> {
-        match self {
-            Self::Absent => None,
-            Self::At(commit) => Some(commit),
-        }
-    }
-}
-
-/// Optional tree reference carried on [`VerifiedPatchRegistration`] without `Option<T>`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.stage.patch_tree_ref")]
-pub enum PatchTreeRef {
-    #[default]
-    Absent,
-    At(Ref<Tree>),
-}
-
-impl PatchTreeRef {
-    /// Referenced tree when [`Self::At`].
-    #[must_use]
-    pub const fn tree(self) -> Option<Ref<Tree>> {
-        match self {
-            Self::Absent => None,
-            Self::At(tree) => Some(tree),
-        }
-    }
-}
-
-/// Optional kind override for a [`VerifiedPatchPin`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.stage.patch_pin_kind")]
-pub enum PatchPinKind {
-    #[default]
-    Auto,
-    Kind(KindName),
 }
 
 /// Optional layer override for a [`VerifiedPatchPin`].
@@ -755,18 +655,6 @@ pub struct VerifiedPatchRegistration {
     pub attention_report_json: Str,
 }
 
-/// Authoritative worker and patch queue projection pushed from the host `QueueBridge` into [`StageBus`].
-#[derive(Debug, Clone, Default, PartialEq, Plain)]
-#[kind(name = "bloomery.stage.queue_sync")]
-pub struct StageQueueSync {
-    pub agents: Vec<StageAgentSummary>,
-    pub workers: Vec<WorkerJob>,
-    pub patches: Vec<QueuedPatch>,
-    pub steering_cadence: SteeringCadence,
-    pub available_profiles: Vec<Str>,
-    pub runtime_settings: StageAgentRuntimeSettings,
-}
-
 /// Live reactor or view fault observed in the journal and broadcast to studio observers (`Desk`) so failures never
 /// hide silently behind an endlessly thinking composer.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -808,11 +696,6 @@ pub struct SeedStageSnapshot(pub StageHubSnapshot);
 #[kind(name = "bloomery.stage.subscribe_frame_bridge")]
 pub struct SubscribeFrameBridge;
 
-/// Sent by the host `QueueBridge` on startup so it receives [`StageQueueAction`] commands from `Desk`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.stage.subscribe_queue_bridge")]
-pub struct SubscribeQueueBridge;
-
 /// Configuration for [`StageBus`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.bus_config")]
@@ -836,8 +719,6 @@ pub struct StageGuest;
 type ObserverHearing = (StageHubSnapshot, StageRuntimeFault, StageUpgradeNotice);
 type ColonyDirectiveHearing = (ColonyDeskDirective,);
 type FrameBridgeHearing = (StageFrameUpdate,);
-type QueueBridgeHearing = (StageQueueAction,);
-type RosterHearing = (ProjectRosterChanged,);
 
 /// Current stage viewport rectangle tracked by [`StageBus`].
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
@@ -858,15 +739,6 @@ impl StageRectState {
             Self::Laid(rect) => Some(rect),
         }
     }
-}
-
-/// Held `Desk` request waiting for host `QueueBridge` to finish loading one file's full unified diff.
-#[derive(Bound)]
-#[kind(name = "bloomery.stage.pending_file_diff")]
-struct PendingFileDiff {
-    held: Held<PatchFileDiffLoaded>,
-    patch_id: u64,
-    path: Str,
 }
 
 /// Checked sender handed to [`StageBus::subscribe_stage`]: every stage speaks [`StageActor`], and stages opting
@@ -955,29 +827,18 @@ pub struct StageBus {
     backdrops: Subscribers<BackdropHearing>,
     observers: Subscribers<ObserverHearing>,
     frame_bridges: Subscribers<FrameBridgeHearing>,
-    queue_bridges: Subscribers<QueueBridgeHearing>,
-    roster_listeners: Subscribers<RosterHearing>,
     colony_directive_listeners: Subscribers<ColonyDirectiveHearing>,
     stage_tools: tools::StageToolsRegistry,
     active_stage: StageId,
     stage_rect: StageRectState,
     stage_states: Vec<StageState>,
-    agents: Vec<StageAgentSummary>,
-    workers: Vec<WorkerJob>,
-    patches: Vec<QueuedPatch>,
-    steering_cadence: SteeringCadence,
-    available_profiles: Vec<Str>,
-    runtime_settings: StageAgentRuntimeSettings,
     title_overrides: Vec<(ProjectId, Str)>,
     next_blank_stage: ProjectId,
     theme_dark: bool,
     backdrop_visible: bool,
-    next_file_diff_request: u64,
-    pending_file_diffs: BTreeMap<u64, PendingFileDiff>,
     stage_upgrades: BTreeMap<ProjectId, StageUpgradeNotice>,
     /// The last notice of guests kept over an upgrade, told to each observer that comes: none once all are up to date.
     kept_guests: Vec<Str>,
-    project_roster: BTreeMap<ProjectId, ProjectRosterState>,
 }
 
 impl StageBus {
@@ -998,90 +859,7 @@ impl StageBus {
     }
 
     fn snapshot(&self) -> StageHubSnapshot {
-        StageHubSnapshot {
-            active_stage: self.active_stage,
-            stages: self.stage_states.clone(),
-            agents: self.agents.clone(),
-            workers: self.workers.clone(),
-            patches: self.patches.clone(),
-            steering_cadence: self.steering_cadence,
-            available_profiles: self.available_profiles.clone(),
-            runtime_settings: self.runtime_settings,
-            project_roster: self
-                .project_roster
-                .iter()
-                .map(|(&project, &state)| ProjectRosterChanged { project, state })
-                .collect(),
-        }
-    }
-
-    /// Whether `project` was archived or soft-deleted, so nothing about its upgrades is shown.
-    fn is_project_put_away(&self, project: ProjectId) -> bool {
-        self.project_roster.get(&project).is_some_and(|state| *state != ProjectRosterState::Active)
-    }
-
-    /// Moves `changed.project` on the roster, forgetting its upgrade notice once it is put away.
-    fn place_on_roster(&mut self, changed: ProjectRosterChanged) {
-        self.project_roster.insert(changed.project, changed.state);
-        if changed.state != ProjectRosterState::Active {
-            self.stage_upgrades.remove(&changed.project);
-        }
-    }
-
-    fn apply_standalone_agent_action(&mut self, agent_action: &StageAgentAction) -> bool {
-        apply_stage_agent_action(&mut self.agents, &mut self.runtime_settings, &self.available_profiles, agent_action)
-            != StageAgentApplyOutcome::Unchanged
-    }
-
-    fn dispatch_queue_action(&mut self, action: StageQueueAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.queue_bridges.references().is_empty() {
-            turn.to(&self.queue_bridges).send(&action)?;
-            return Ok(());
-        }
-        let changed = match action {
-            StageQueueAction::CancelWorker(id) => {
-                let before = self.workers.len();
-                self.workers.retain(|job| job.id != id);
-                self.workers.len() != before
-            }
-            StageQueueAction::TogglePreviewPatch(id) => {
-                let found = self.patches.iter().any(|patch| patch.id == id);
-                if found {
-                    for patch in &mut self.patches {
-                        patch.previewing = patch.id == id && !patch.previewing;
-                    }
-                }
-                found
-            }
-            StageQueueAction::DiscardPatch(id) | StageQueueAction::CompletePatch(id) => {
-                let before = self.patches.len();
-                self.patches.retain(|patch| patch.id != id);
-                self.patches.len() != before
-            }
-            StageQueueAction::SetSteeringCadence(cadence) => {
-                let updated = self.steering_cadence != cadence;
-                self.steering_cadence = cadence;
-                updated
-            }
-            StageQueueAction::RecordAttentionVerdict { patch_id, frame_id, verdict, .. } => {
-                let mut updated = false;
-                if let Some(patch) = self.patches.iter_mut().find(|patch| patch.id == patch_id) {
-                    if let Some(item) = patch.attention.items.iter_mut().find(|item| item.frame_id == frame_id) {
-                        item.verdict = verdict;
-                        updated = true;
-                    }
-                }
-                updated
-            }
-            StageQueueAction::LoadPatchFileDiff { .. }
-            | StageQueueAction::SetProjectRoster(_)
-            | StageQueueAction::RegisterVerifiedPatch(_) => false,
-            StageQueueAction::Agent(agent_action) => self.apply_standalone_agent_action(&agent_action),
-        };
-        if changed {
-            self.broadcast_snapshot(turn)?;
-        }
-        Ok(())
+        StageHubSnapshot { active_stage: self.active_stage, stages: self.stage_states.clone() }
     }
 
     fn broadcast_snapshot(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -1102,21 +880,6 @@ impl StageBus {
         for &project in self.stage_upgrades.keys() {
             bump(project, &mut next);
         }
-        for agent in &self.agents {
-            if let StageAgentScope::Project(project) = agent.scope {
-                bump(project, &mut next);
-            }
-        }
-        for worker in &self.workers {
-            if let Some(project) = worker.stage.project() {
-                bump(project, &mut next);
-            }
-        }
-        for patch in &self.patches {
-            if let Some(project) = patch.stage.project() {
-                bump(project, &mut next);
-            }
-        }
         for &(project, _) in &self.title_overrides {
             bump(project, &mut next);
         }
@@ -1124,9 +887,6 @@ impl StageBus {
             bump(project, &mut next);
         }
         for &project in &self.reserved_projects {
-            bump(project, &mut next);
-        }
-        for &project in self.project_roster.keys() {
             bump(project, &mut next);
         }
         next
@@ -1340,21 +1100,6 @@ impl StageBus {
         self.broadcast_snapshot(turn)
     }
 
-    pub fn queued_patch_diff_blob(
-        queued: &QueuedPatch,
-    ) -> aethereal_bloomery_journal::Ref<aethereal_bloomery_journal::Blob> {
-        blob_ref_from_digest(Digest::of(&queued.id.to_le_bytes()))
-            .unwrap_or_else(|| unreachable!("Blob Ref from digest is always valid"))
-    }
-
-    pub fn build_load_patch(&self, patch_id: u64) -> Option<LoadPatch> {
-        self.patches.iter().find(|item| item.id == patch_id).map(build_load_patch_from_queued)
-    }
-
-    pub fn build_load_inbox(&self) -> LoadInbox {
-        build_load_inbox_from_queued(&self.patches)
-    }
-
     fn rename_stage(&mut self, project: ProjectId, title: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let trimmed = title.as_str().trim();
         if trimmed.is_empty() {
@@ -1371,91 +1116,6 @@ impl StageBus {
         }
         self.broadcast_snapshot(turn)
     }
-}
-
-/// Builds a [`LoadPatch`] hydration payload for `PatchStage` from one [`QueuedPatch`].
-#[must_use]
-pub fn build_load_patch_from_queued(queued: &QueuedPatch) -> LoadPatch {
-    let author = match &queued.branch {
-        HeadRef::DeskAgent(agent) => *agent,
-        _ => AgentId::new(1),
-    };
-    let diff_text = if queued.diff_lines.is_empty() {
-        Str::empty()
-    } else {
-        let mut buf = String::new();
-        for (index, line) in queued.diff_lines.iter().enumerate() {
-            if index > 0 {
-                buf.push('\n');
-            }
-            buf.push_str(line.as_str());
-        }
-        Str::from_owned(buf)
-    };
-    let summary = if queued.summary.is_empty() {
-        queued.title.clone()
-    } else {
-        queued.summary.clone()
-    };
-    let patch = Patch {
-        patch_id: PatchId::new(queued.id),
-        author,
-        source_branch: queued.branch.clone(),
-        target_branch: HeadRef::EngineMain,
-        summary,
-        diff_blob: StageBus::queued_patch_diff_blob(queued),
-        build_ids: Vec::new(),
-        review_card: PatchReviewCard::Absent,
-        sabi_evidence: Vec::new(),
-        preview_wasm: PatchPreviewWasm::Absent,
-    };
-    let cost = queued.cost.is_present().then(|| queued.cost.clone());
-    let attention =
-        (queued.attention.has_findings() || queued.attention.has_overrides()).then(|| queued.attention.clone());
-
-    LoadPatch { patch, diff_text, cost, attention, review_cards: queued.review_cards.clone() }
-}
-
-/// Builds a [`LoadInbox`] hydration payload for `InboxStage` from queued patches.
-#[must_use]
-pub fn build_load_inbox_from_queued(patches: &[QueuedPatch]) -> LoadInbox {
-    let mut inbox = HumanInbox::default();
-    let mut next_entry_id: u64 = 0;
-    for queued in patches {
-        next_entry_id = next_entry_id.saturating_add(1);
-        let sender_agent = match &queued.branch {
-            HeadRef::DeskAgent(agent) => *agent,
-            _ => AgentId::new(1),
-        };
-        let sender = colony_agent_path(
-            &ActorPath::new("bloomery.colony.runtime"),
-            KindName::new(DEFAULT_AGENT_KIND_NAME),
-            u64::from(sender_agent.raw()),
-        );
-        let body = if queued.summary.is_empty() {
-            queued.files_touched.clone()
-        } else {
-            queued.summary.clone()
-        };
-        inbox.push(InboxEntry {
-            id: InboxEntryId::new(next_entry_id),
-            kind: InboxEntryKind::Patch,
-            sender,
-            title: queued.title.clone(),
-            body,
-            attachments: vec![DataLink {
-                kind_key: <Patch as Kind>::KEY,
-                blob: StageBus::queued_patch_diff_blob(queued),
-                label: text!("Patch #{}", queued.id),
-                patch: DataLinkPatch::None,
-            }],
-            created_at_millis: 0,
-            read: false,
-            resolved: false,
-        });
-    }
-
-    LoadInbox { inbox }
 }
 
 #[actor]
@@ -1475,28 +1135,17 @@ impl StageBus {
             backdrops: Subscribers::new(),
             observers: Subscribers::new(),
             frame_bridges: Subscribers::new(),
-            queue_bridges: Subscribers::new(),
-            roster_listeners: Subscribers::new(),
             colony_directive_listeners: Subscribers::new(),
             stage_tools: tools::StageToolsRegistry::new(),
             active_stage: StageId::Void,
             stage_rect: StageRectState::Unlaid,
             stage_states: vec![void_stage_state(true)],
-            agents: Vec::new(),
-            workers: Vec::new(),
-            patches: Vec::new(),
-            steering_cadence: SteeringCadence::default(),
-            available_profiles: Vec::new(),
-            runtime_settings: StageAgentRuntimeSettings::default(),
             title_overrides: Vec::new(),
             next_blank_stage: ProjectId::new(1),
             theme_dark: true,
             backdrop_visible: true,
-            next_file_diff_request: 1,
-            pending_file_diffs: BTreeMap::new(),
             stage_upgrades: BTreeMap::new(),
             kept_guests: Vec::new(),
-            project_roster: BTreeMap::new(),
         })
     }
 
@@ -1608,6 +1257,15 @@ impl StageBus {
         Ok(project)
     }
 
+    #[tell]
+    fn reserve_project_ids(&mut self, req: ReserveProjectIds) -> Result<(), Fault> {
+        for project in req.projects {
+            self.reserved_projects.insert(project);
+            self.stage_upgrades.remove(&project);
+        }
+        Ok(())
+    }
+
     #[request]
     #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result<_, Fault>")]
     fn claim_stage_actor(&mut self, claim: ClaimStageActor) -> Result<StageActorClaimed, Fault> {
@@ -1648,16 +1306,6 @@ impl StageBus {
     fn seed_snapshot(&mut self, SeedStageSnapshot(snapshot): SeedStageSnapshot) -> Result<(), Fault> {
         self.active_stage = snapshot.active_stage;
         self.stage_states = snapshot.stages;
-        self.agents = snapshot.agents;
-        self.workers = snapshot.workers;
-        self.patches = snapshot.patches;
-        self.steering_cadence = snapshot.steering_cadence;
-        self.available_profiles = snapshot.available_profiles;
-        self.runtime_settings = snapshot.runtime_settings;
-        self.project_roster.clear();
-        for changed in snapshot.project_roster {
-            self.project_roster.insert(changed.project, changed.state);
-        }
 
         Ok(())
     }
@@ -1704,42 +1352,6 @@ impl StageBus {
         }
     }
 
-    #[request]
-    fn load_patch_file_diff(
-        &mut self,
-        request: LoadPatchFileDiff,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<PatchFileDiffLoaded>, Fault> {
-        if self.queue_bridges.references().is_empty() {
-            return Ok(Reply::Now(PatchFileDiffLoaded::Unavailable {
-                patch_id: request.patch_id,
-                path: request.path,
-                reason: Str::from_static("Queue diff loader is unavailable"),
-            }));
-        }
-        let request_id = self.next_file_diff_request;
-        self.next_file_diff_request = self.next_file_diff_request.saturating_add(1);
-        let (held, later) = turn.hold();
-        let action =
-            StageQueueAction::LoadPatchFileDiff { request_id, patch_id: request.patch_id, path: request.path.clone() };
-        self.pending_file_diffs
-            .insert(request_id, PendingFileDiff { held, patch_id: request.patch_id, path: request.path });
-        turn.to(&self.queue_bridges).send(&action)?;
-        Ok(Reply::Later(later))
-    }
-
-    #[tell]
-    fn patch_file_diff_result(
-        &mut self,
-        reply: StagePatchFileDiffResult,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        if let Some(pending) = self.pending_file_diffs.remove(&reply.request_id) {
-            turn.answer(pending.held, &reply.result)?;
-        }
-        Ok(())
-    }
-
     #[tell]
     fn subscribe_observer(
         &mut self,
@@ -1775,17 +1387,6 @@ impl StageBus {
     }
 
     #[tell]
-    fn subscribe_queue_bridge(
-        &mut self,
-        _: SubscribeQueueBridge,
-        turn: &mut Turn<'_, Self, Speaks<QueueBridgeHearing>>,
-    ) -> Result<(), Fault> {
-        let who = *turn.from();
-        let _ = self.queue_bridges.subscribe(turn, who);
-        Ok(())
-    }
-
-    #[tell]
     fn subscribe_colony_directives(
         &mut self,
         _: SubscribeColonyDirectives,
@@ -1804,9 +1405,6 @@ impl StageBus {
 
     #[tell]
     fn report_stage_upgrade(&mut self, notice: StageUpgradeNotice, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if notice.state.stage().is_some_and(|stage| self.is_project_put_away(stage)) {
-            return Ok(());
-        }
         match &notice.state {
             StageUpgradeState::Rebuilding { stage, .. } | StageUpgradeState::Failed { stage, .. } => {
                 self.stage_upgrades.insert(*stage, notice.clone());
@@ -1818,36 +1416,6 @@ impl StageBus {
         }
         turn.to(&self.observers).send(&notice)?;
         Ok(())
-    }
-
-    #[tell]
-    fn subscribe_project_roster(
-        &mut self,
-        _: SubscribeProjectRoster,
-        turn: &mut Turn<'_, Self, Speaks<RosterHearing>>,
-    ) -> Result<(), Fault> {
-        let who = *turn.from();
-        let _ = self.roster_listeners.subscribe(turn, who);
-        Ok(())
-    }
-
-    #[tell]
-    fn sync_project_roster(&mut self, sync: SyncProjectRoster, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        for entry in sync.entries {
-            self.place_on_roster(entry);
-        }
-        self.broadcast_snapshot(turn)
-    }
-
-    #[tell]
-    fn sync_queue(&mut self, sync: StageQueueSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.agents = sync.agents;
-        self.workers = sync.workers;
-        self.patches = sync.patches;
-        self.steering_cadence = sync.steering_cadence;
-        self.available_profiles = sync.available_profiles;
-        self.runtime_settings = sync.runtime_settings;
-        self.broadcast_snapshot(turn)
     }
 
     #[tell]
@@ -1869,16 +1437,6 @@ impl StageBus {
         }
         self.pending_reports.insert(actor_path, report);
         Ok(())
-    }
-
-    /// Host-internal registration forwarding a receiver-verified patch from `ColonyRuntime` to `QueueBridge`.
-    #[tell]
-    fn register_verified_patch(
-        &mut self,
-        registration: VerifiedPatchRegistration,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.dispatch_queue_action(StageQueueAction::RegisterVerifiedPatch(Box::new(registration)), turn)
     }
 
     #[tell]
@@ -1911,25 +1469,6 @@ impl StageBus {
             StageBusCommand::TriggerAction { stage, action } => {
                 self.send_to_project_stage(stage, &StageControl::TriggerAction(action), turn)?;
             }
-            StageBusCommand::CancelWorker(id) => {
-                self.dispatch_queue_action(StageQueueAction::CancelWorker(id), turn)?;
-            }
-            StageBusCommand::TogglePreviewPatch(id) => {
-                self.dispatch_queue_action(StageQueueAction::TogglePreviewPatch(id), turn)?;
-            }
-            StageBusCommand::DiscardPatch(id) => {
-                self.dispatch_queue_action(StageQueueAction::DiscardPatch(id), turn)?;
-            }
-            StageBusCommand::CompletePatch(id) => {
-                self.dispatch_queue_action(StageQueueAction::CompletePatch(id), turn)?;
-            }
-            StageBusCommand::SetSteeringCadence(cadence) => {
-                self.dispatch_queue_action(StageQueueAction::SetSteeringCadence(cadence), turn)?;
-            }
-            StageBusCommand::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict } => {
-                let action = StageQueueAction::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict };
-                self.dispatch_queue_action(action, turn)?;
-            }
             StageBusCommand::SetThemeDark(dark) => {
                 self.theme_dark = dark;
                 turn.to(&self.stages).send(&StageControl::SetThemeDark(dark))?;
@@ -1940,9 +1479,6 @@ impl StageBus {
                     self.backdrop_visible = visible;
                     turn.to(&self.backdrops).send(&BackdropControl::SetVisible(visible))?;
                 }
-            }
-            StageBusCommand::Agent(action) => {
-                self.dispatch_queue_action(StageQueueAction::Agent(action), turn)?;
             }
             StageBusCommand::SetStageCovered(covered) => {
                 if self.stage_covered != covered {
@@ -1957,12 +1493,6 @@ impl StageBus {
             }
             StageBusCommand::DismissStageUpgrade(stage) => {
                 self.stage_upgrades.remove(&stage);
-            }
-            StageBusCommand::SetProjectRoster(changed) => {
-                self.place_on_roster(changed);
-                turn.to(&self.roster_listeners).send(&changed)?;
-                self.dispatch_queue_action(StageQueueAction::SetProjectRoster(changed), turn)?;
-                self.broadcast_snapshot(turn)?;
             }
             StageBusCommand::UpsertStageState(state) => {
                 self.upsert_stage_state(state, turn)?;
@@ -2093,19 +1623,6 @@ impl StageBus {
         self.backdrops.ended(&ended);
         self.observers.ended(&ended);
         self.frame_bridges.ended(&ended);
-        self.queue_bridges.ended(&ended);
-        if self.queue_bridges.references().is_empty() && !self.pending_file_diffs.is_empty() {
-            let pending = mem::take(&mut self.pending_file_diffs);
-            for (_, item) in pending {
-                let result = PatchFileDiffLoaded::Unavailable {
-                    patch_id: item.patch_id,
-                    path: item.path,
-                    reason: Str::from_static("Queue diff loader disconnected"),
-                };
-                turn.answer(item.held, &result)?;
-            }
-        }
-        self.roster_listeners.ended(&ended);
         self.colony_directive_listeners.ended(&ended);
         self.stage_tools.ended(&ended, turn)
     }

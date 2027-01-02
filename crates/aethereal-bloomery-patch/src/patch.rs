@@ -20,14 +20,18 @@ use crate::styles::{
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Ended, Fault, Portability, Speaks, Subscribers, Turn, Upgrades, actor, path,
 };
-use aethereal_bloomery_agent::{HeadRef, Patch};
+use aethereal_bloomery_agent::{AgentId, HeadRef, Patch, PatchId, PatchPreviewWasm, PatchReviewCard};
 use aethereal_bloomery_desk_ui::DiffLineKind;
 use aethereal_bloomery_desk_ui::styles::{SabiTone, WorkbenchTheme};
+use aethereal_bloomery_reactor::{
+    AwaitView, Reactors, View, ViewAvailable, ViewUpdated, ViewWatched, WatchState, WatchTicket, Watched,
+};
 use aethereal_bloomery_stage::{
     AttentionSummary, AttentionVerdict, CostSummary, CritiqueVerdict, DomainReviewCard, MetricStatus, OpenTarget,
-    StageRect, TrajectoryPhase, ViewerTargetKind, stage,
+    StageRect, TrajectoryPhase, ViewerTargetKind, WatchPatch, patch_diff_blob_for_id, stage,
 };
-use aethereal_data::{Bound, Budget, Plain, Rope, Str, from_bytes, text, unframe_kind};
+use aethereal_bloomery_views::{ReviewAnswer, ReviewPatchDetail, ReviewPatchLookup, ReviewQuery, ReviewView};
+use aethereal_data::{Bound, Budget, Ephemeral, Plain, Rope, Str, from_bytes, text, unframe_kind};
 use aethereal_files::{FileRead, Files, ReadFile};
 use aethereal_render::pass::Interface;
 use aethereal_ui::prelude::*;
@@ -72,6 +76,17 @@ impl PatchResolution {
 /// Ask context for in-flight [`Files`] reads of framed [`Patch`] blobs.
 pub struct PatchReadCtx {
     generation: u64,
+}
+
+/// Ask context for `Watched<ReviewView>` subscriptions owned by [`PatchStage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.patch_stage.review_watch")]
+pub struct PatchReviewWatch(WatchTicket);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.patch_stage.await_review")]
+pub struct PatchAwaitReview {
+    patch_id: u64,
 }
 
 #[derive(Debug, Clone, Default, Plain)]
@@ -203,6 +218,7 @@ pub struct PatchStage {
     active: bool,
     generation: u64,
     rect: RectSlot,
+    review_watch: Ephemeral<Watched<ReviewView>>,
 }
 
 aethereal_ui::view! { PatchStage, ui,
@@ -856,7 +872,7 @@ const fn critique_tone(verdict: CritiqueVerdict) -> SabiTone {
 }
 
 #[aethereal_bloomery_stage::stage(label = "Patch", input = Patch, bundle = false)]
-#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen), depends(Files))]
+#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen), depends(Files, Reactors))]
 impl PatchStage {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;
@@ -874,6 +890,7 @@ impl PatchStage {
             active: true,
             generation: 0,
             rect: RectSlot::Unset,
+            review_watch: Ephemeral::default(),
         };
         stage::begin(&stage_actor, turn)?;
         stage::begin_viewer(config.name, turn)?;
@@ -901,6 +918,55 @@ impl PatchStage {
     fn load_patch(&mut self, load: LoadPatch, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.hydrate_patch(load);
         stage::publish(self, turn)
+    }
+
+    /// Binds `Watched<ReviewView>` directly to `ReviewQuery::Patch(patch_id)` on `Reactors`.
+    #[tell]
+    fn watch_patch(&mut self, watch: WatchPatch, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let _ = self.review_watch.watch(ReviewQuery::Patch(watch.patch_id), turn, PatchReviewWatch)?;
+        Ok(())
+    }
+
+    #[tell]
+    fn on_review_updated(&mut self, updated: ViewUpdated, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.review_watch.on_updated(&updated, turn) {
+            return self.apply_review_watch(turn);
+        }
+        Ok(())
+    }
+
+    #[answer]
+    fn on_review_watched(
+        &mut self,
+        (answered, PatchReviewWatch(ticket)): (Answered<ViewWatched>, PatchReviewWatch),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if self.review_watch.on_watched(ticket, answered, turn)? {
+            let needs_wait = matches!(self.review_watch.state(), WatchState::NotDeployed | WatchState::Faulted);
+            if needs_wait {
+                if let Some(ReviewQuery::Patch(patch_id)) = self.review_watch.query() {
+                    let patch_id = *patch_id;
+                    let _ = turn
+                        .to(path::<Reactors>(()))
+                        .ask(&AwaitView { view: ReviewView::NAME }, &PatchAwaitReview { patch_id });
+                    return Ok(());
+                }
+            }
+            return self.apply_review_watch(turn);
+        }
+        Ok(())
+    }
+
+    #[answer]
+    fn on_review_available(
+        &mut self,
+        (answered, ctx): (Answered<ViewAvailable>, PatchAwaitReview),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if matches!(answered, Answered::Yes(ViewAvailable::Ready)) {
+            let _ = self.review_watch.watch(ReviewQuery::Patch(ctx.patch_id), turn, PatchReviewWatch);
+        }
+        Ok(())
     }
 
     /// Switches this stage to any of the four Bloomery Studio [`WorkbenchTheme`] palettes.
@@ -1026,4 +1092,60 @@ impl PatchStage {
         turn.to(path::<Files>(())).ask(&read, &PatchReadCtx { generation: self.generation })?;
         Ok(())
     }
+}
+
+impl PatchStage {
+    fn apply_review_watch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let WatchState::Ready { value: ReviewAnswer::Patch(lookup), .. } = self.review_watch.state() else {
+            return Ok(());
+        };
+        match lookup {
+            ReviewPatchLookup::Found(detail) => {
+                let load = load_patch_from_review_detail(detail);
+                self.hydrate_patch(load);
+                stage::publish(self, turn)
+            }
+            ReviewPatchLookup::Missing => Ok(()),
+        }
+    }
+}
+
+fn load_patch_from_review_detail(detail: &ReviewPatchDetail) -> LoadPatch {
+    let author = match &detail.summary.branch {
+        HeadRef::DeskAgent(agent) => *agent,
+        _ => AgentId::new(1),
+    };
+    let diff_text = if detail.diff_lines.is_empty() {
+        Str::empty()
+    } else {
+        let mut buf = String::new();
+        for (index, line) in detail.diff_lines.iter().enumerate() {
+            if index > 0 {
+                buf.push('\n');
+            }
+            buf.push_str(line.as_str());
+        }
+        Str::from_owned(buf)
+    };
+    let summary = if detail.summary.summary.is_empty() {
+        detail.summary.title.clone()
+    } else {
+        detail.summary.summary.clone()
+    };
+    let patch = Patch {
+        patch_id: PatchId::new(detail.summary.id),
+        author,
+        source_branch: detail.summary.branch.clone(),
+        target_branch: HeadRef::EngineMain,
+        summary,
+        diff_blob: patch_diff_blob_for_id(detail.summary.id),
+        build_ids: Vec::new(),
+        review_card: PatchReviewCard::Absent,
+        sabi_evidence: Vec::new(),
+        preview_wasm: PatchPreviewWasm::Absent,
+    };
+    let cost = detail.summary.cost.is_present().then(|| detail.summary.cost.clone());
+    let attention = (detail.summary.attention.has_findings() || detail.summary.attention.has_overrides())
+        .then(|| detail.summary.attention.clone());
+    LoadPatch { patch, diff_text, cost, attention, review_cards: detail.summary.review_cards.clone() }
 }

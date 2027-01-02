@@ -2,6 +2,7 @@
 //! layout under long replies, large code blocks/tables, heavy composer input, and deep conversation history.
 
 use super::driving::{click, click_node, enter, hover, key, right_click, type_text};
+use super::{deploy_desk_views, program_with_profiles, seed_desk_review_and_agents};
 use crate::tests::{Bench, desk_of, program, run, window_of};
 use aethereal_acp::protocol::SessionUpdate;
 use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
@@ -534,15 +535,20 @@ fn scaling_high_cardinality_projects_workers_and_patches_stays_within_viewport()
             review_cards: Vec::new(),
         });
     }
+    let _ = workers;
     harness.tell(
         desk,
         &StageHubSnapshot {
             active_stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
             stages,
-            workers,
-            patches,
-            ..StageHubSnapshot::default()
         },
+    )?;
+    seed_desk_review_and_agents(
+        &mut harness,
+        desk,
+        &patches,
+        &[],
+        aethereal_bloomery_stage::SteeringCadence::PerCompile,
     )?;
     run(&mut harness, 3);
     super::open_desk_chat(&mut harness)?;
@@ -641,13 +647,13 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     use aethereal_bloomery_desk::EffortLevel;
     use aethereal_bloomery_stage::{StageHubSnapshot, void_stage_state};
 
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["agy", "claude"])?;
+    deploy_desk_views(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
     let mut snap = StageHubSnapshot {
         active_stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
-        available_profiles: vec![Str::from_static("agy"), Str::from_static("claude")],
-        ..StageHubSnapshot::default()
+        stages: Vec::new(),
     };
     snap.stages.push(void_stage_state(false));
     let bus = harness.root::<aethereal_bloomery_stage::StageBus>();
@@ -656,14 +662,6 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
         &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Project(
             aethereal_bloomery_stage::ProjectId::new(1),
         )),
-    )?;
-    harness.tell(
-        bus,
-        &aethereal_bloomery_stage::StageQueueSync {
-            agents: snap.agents.clone(),
-            available_profiles: snap.available_profiles.clone(),
-            ..Default::default()
-        },
     )?;
     harness.tell(desk, &snap)?;
     run(&mut harness, 3);
@@ -674,7 +672,7 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     assert!(draft_state.active_agent.is_draft(), "clicking + opens a local Draft tab on the project");
     assert!(!draft_state.is_active_provider_locked(), "Provider stays editable while in Draft");
     assert_eq!(draft_state.draft_agent_tabs().len(), 1);
-    assert!(draft_state.stage_hub().agents.is_empty(), "Draft tab must not eagerly spawn an ACP agent");
+    assert!(draft_state.review_state().agents.is_empty(), "Draft tab must not eagerly spawn an ACP agent");
 
     let default_model_popup =
         DeskNode::composer(ComposerNode::ModelPickerList).path().child(Segment::Item(ItemKey::new(0)));
@@ -689,10 +687,13 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     assert_eq!(harness.state(desk)?.last_used_agent_config().effort, EffortLevel::Low);
 
     send_prompt_text(&mut harness, "Fix ball spin physics")?;
-    run(&mut harness, 3);
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok((h.state(desk)?.review_state().agents.len() == 1).then_some(()))
+    })?;
 
     let after_send = harness.state(desk)?;
-    assert_eq!(after_send.stage_hub().agents.len(), 1, "first send initializes one project-scoped peer agent");
+    assert_eq!(after_send.review_state().agents.len(), 1, "first send initializes one project-scoped peer agent");
     assert!(after_send.active_agent.agent_id().is_some(), "Draft promotes in place to initialized peer agent");
     assert!(after_send.is_active_provider_locked(), "Provider locks once the agent session initializes");
     assert!(after_send.draft_agent_tabs().is_empty(), "Promoted Draft tab is removed from draft_agent_tabs");
@@ -707,7 +708,7 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
 
 #[test]
 fn archived_projects_scroll_and_queue_filter_meta_fit_1024_without_overflow() -> Result<(), Unheard> {
-    use aethereal_bloomery_stage::{StageHubSnapshot, StageState, WorkerJob, WorkerPhase, void_stage_state};
+    use aethereal_bloomery_stage::{StageHubSnapshot, StageState, void_stage_state};
     use aethereal_ui::{InspectScreen, LayoutFindingKind};
 
     let mut harness = program()?;
@@ -715,7 +716,7 @@ fn archived_projects_scroll_and_queue_filter_meta_fit_1024_without_overflow() ->
 
     let mut snap = StageHubSnapshot {
         active_stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
-        ..StageHubSnapshot::default()
+        stages: Vec::new(),
     };
     snap.stages.push(void_stage_state(false));
     for idx in 0..14_u32 {
@@ -731,18 +732,7 @@ fn archived_projects_scroll_and_queue_filter_meta_fit_1024_without_overflow() ->
             supports_playback: true,
         });
     }
-    for idx in 1..=26_u64 {
-        snap.workers.push(WorkerJob {
-            id: idx,
-            stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
-            intent: text!("Worker {idx}"),
-            phase: WorkerPhase::Editing,
-            detail: Str::from_static("Editing"),
-            recent_steps: Vec::new(),
-            stream_preview: Str::empty(),
-            elapsed_seconds: 12,
-        });
-    }
+
     harness.tell(desk, &snap)?;
     run(&mut harness, 2);
 
@@ -778,7 +768,6 @@ fn projects_and_right_panel_toggle_independently_across_all_four_states() -> Res
                 supports_playback: true,
             },
         ],
-        ..StageHubSnapshot::default()
     };
     harness.tell(desk, &snap)?;
     run(&mut harness, 2);
@@ -828,75 +817,73 @@ fn projects_and_right_panel_toggle_independently_across_all_four_states() -> Res
     Ok(())
 }
 
-fn sample_pr3_workbench_snapshot() -> aethereal_bloomery_stage::StageHubSnapshot {
+fn sample_pr3_workbench_snapshot()
+-> (aethereal_bloomery_stage::StageHubSnapshot, Vec<aethereal_bloomery_stage::StageAgentSummary>) {
     use aethereal_bloomery_stage::{
         AgentId, HeadRef, ProjectId, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope,
         StageAgentSummary, StageHubSnapshot, StageId, StageState, StageThoughtLevel, void_stage_state,
     };
 
-    StageHubSnapshot {
-        active_stage: StageId::Project(ProjectId::new(1)),
-        stages: vec![
-            void_stage_state(false),
-            StageState {
-                id: StageId::Project(ProjectId::new(1)),
-                title: Str::from_static("Pong"),
-                summary: Str::from_static("Live pong"),
-                actions: Vec::new(),
-                paused: false,
-                active: true,
-                tick: 1,
-                is_blank: false,
-                supports_playback: true,
-            },
-        ],
-        agents: vec![
-            StageAgentSummary {
-                id: AgentId::new(1),
-                role: StageAgentRole::Agent,
-                scope: StageAgentScope::Project(ProjectId::new(1)),
-                title: Str::from_static("Paddle Physics"),
-                session: AgentId::new(1).session(1),
-                branch: HeadRef::Branch(Str::from_static("paddle-physics")),
-                phase: StageAgentPhase::Idle,
-                roster: StageAgentRoster::Active,
-                pinned: false,
-                sticky: false,
-                behind_main: false,
-                open_patch_count: 0,
-                profile: Str::from_static("agy"),
-                model: Str::from_static("gemini-neon"),
-                thought_level: StageThoughtLevel::High,
-                detail: Str::from_static("Ready"),
-                recent_steps: Vec::new(),
-                stream_preview: Str::empty(),
-                elapsed_seconds: 0,
-            },
-            StageAgentSummary {
-                id: AgentId::new(2),
-                role: StageAgentRole::Agent,
-                scope: StageAgentScope::Project(ProjectId::new(1)),
-                title: Str::from_static("Old Archived Run"),
-                session: AgentId::new(2).session(1),
-                branch: HeadRef::Branch(Str::from_static("old-archived")),
-                phase: StageAgentPhase::Stopped,
-                roster: StageAgentRoster::Archived,
-                pinned: false,
-                sticky: false,
-                behind_main: false,
-                open_patch_count: 0,
-                profile: Str::from_static("agy"),
-                model: Str::from_static("gemini-neon"),
-                thought_level: StageThoughtLevel::Medium,
-                detail: Str::from_static("Archived"),
-                recent_steps: Vec::new(),
-                stream_preview: Str::empty(),
-                elapsed_seconds: 0,
-            },
-        ],
-        available_profiles: vec![Str::from_static("agy")],
-        ..StageHubSnapshot::default()
-    }
+    let stages = vec![
+        void_stage_state(false),
+        StageState {
+            id: StageId::Project(ProjectId::new(1)),
+            title: Str::from_static("Pong"),
+            summary: Str::from_static("Live pong"),
+            actions: Vec::new(),
+            paused: false,
+            active: true,
+            tick: 1,
+            is_blank: false,
+            supports_playback: true,
+        },
+    ];
+    let agents = vec![
+        StageAgentSummary {
+            id: AgentId::new(1),
+            role: StageAgentRole::Agent,
+            scope: StageAgentScope::Project(ProjectId::new(1)),
+            title: Str::from_static("Paddle Physics"),
+            session: AgentId::new(1).session(1),
+            branch: HeadRef::Branch(Str::from_static("paddle-physics")),
+            phase: StageAgentPhase::Idle,
+            roster: StageAgentRoster::Active,
+            pinned: false,
+            sticky: false,
+            behind_main: false,
+            open_patch_count: 0,
+            profile: Str::from_static("agy"),
+            model: Str::from_static("gemini-neon"),
+            thought_level: StageThoughtLevel::High,
+            detail: Str::from_static("Ready"),
+            recent_steps: Vec::new(),
+            stream_preview: Str::empty(),
+            elapsed_seconds: 0,
+        },
+        StageAgentSummary {
+            id: AgentId::new(2),
+            role: StageAgentRole::Agent,
+            scope: StageAgentScope::Project(ProjectId::new(1)),
+            title: Str::from_static("Old Archived Run"),
+            session: AgentId::new(2).session(1),
+            branch: HeadRef::Branch(Str::from_static("old-archived")),
+            phase: StageAgentPhase::Stopped,
+            roster: StageAgentRoster::Archived,
+            pinned: false,
+            sticky: false,
+            behind_main: false,
+            open_patch_count: 0,
+            profile: Str::from_static("agy"),
+            model: Str::from_static("gemini-neon"),
+            thought_level: StageThoughtLevel::Medium,
+            detail: Str::from_static("Archived"),
+            recent_steps: Vec::new(),
+            stream_preview: Str::empty(),
+            elapsed_seconds: 0,
+        },
+    ];
+    let snap = StageHubSnapshot { active_stage: StageId::Project(ProjectId::new(1)), stages };
+    (snap, agents)
 }
 
 #[test]
@@ -905,18 +892,16 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
     use aethereal_bloomery_desk::{DrawerTab, EffortLevel, SessionModelChoice, StageLens};
     use aethereal_bloomery_llm::{AgentProfileName, ExternalSessionId, ModelId, SessionId};
 
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["agy"])?;
     super::report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    let snap = sample_pr3_workbench_snapshot();
-    let bus = harness.root::<aethereal_bloomery_stage::StageBus>();
-    harness.tell(
-        bus,
-        &aethereal_bloomery_stage::StageQueueSync {
-            agents: snap.agents,
-            available_profiles: snap.available_profiles,
-            ..Default::default()
-        },
+    let (_snap, agents) = sample_pr3_workbench_snapshot();
+    seed_desk_review_and_agents(
+        &mut harness,
+        desk,
+        &[],
+        &agents,
+        aethereal_bloomery_stage::SteeringCadence::PerCompile,
     )?;
     run(&mut harness, 3);
 
@@ -1024,58 +1009,54 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     use aethereal_bloomery_desk::{ActiveAgent, DrawerTab};
     use aethereal_bloomery_stage::{
         AttentionSummary, CostSummary, MergeStatus, PatchDiffStats, QueuedPatch, StageAgentPhase, StageAgentRole,
-        StageAgentRoster, StageAgentScope, StageAgentSummary, StageBus, StageQueueSync, StageThoughtLevel,
+        StageAgentRoster, StageAgentScope, StageAgentSummary, StageBus, StageThoughtLevel, SteeringCadence,
     };
 
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["agy"])?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
     harness.tell(bus, &aethereal_bloomery_stage::StageBusCommand::UpsertStageState(super::demo_pong_stage_state()))?;
     harness
         .tell(bus, &aethereal_bloomery_stage::StageBusCommand::UpsertStageState(super::demo_sandbox_stage_state()))?;
 
-    let sync = StageQueueSync {
-        agents: vec![StageAgentSummary {
-            id: aethereal_bloomery_stage::AgentId::new(10),
-            role: StageAgentRole::Agent,
-            scope: StageAgentScope::Project(aethereal_bloomery_stage::ProjectId::new(1)),
-            title: Str::from_static("Pong Main"),
-            session: aethereal_bloomery_stage::AgentId::new(10).session(1),
-            branch: aethereal_bloomery_stage::HeadRef::DeskAgent(aethereal_bloomery_stage::AgentId::new(10)),
-            phase: StageAgentPhase::Running,
-            roster: StageAgentRoster::Active,
-            pinned: false,
-            sticky: false,
-            behind_main: false,
-            open_patch_count: 1,
-            profile: Str::from_static("agy"),
-            model: Str::from_static("gemini-neon"),
-            thought_level: StageThoughtLevel::High,
-            detail: Str::from_static("Editing"),
-            recent_steps: Vec::new(),
-            stream_preview: Str::empty(),
-            elapsed_seconds: 2,
-        }],
-        patches: vec![QueuedPatch {
-            id: 42,
-            stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
-            title: Str::from_static("Add spin physics"),
-            summary: Str::from_static("Adds paddle spin"),
-            branch: aethereal_bloomery_stage::HeadRef::DeskAgent(aethereal_bloomery_stage::AgentId::new(10)),
-            files_touched: Str::from_static("crates/pong/src/lib.rs"),
-            merge_status: MergeStatus::Clean,
-            merge_error: Str::empty(),
-            previewing: false,
-            diff_stats: PatchDiffStats::default(),
-            diff_lines: vec![Str::from_static("+++ b/crates/pong/src/lib.rs"), Str::from_static("+let spin = 1.0;")],
-            cost: CostSummary::default(),
-            attention: AttentionSummary::default(),
-            review_cards: Vec::new(),
-        }],
-        available_profiles: vec![Str::from_static("agy")],
-        ..Default::default()
-    };
-    harness.tell(bus, &sync)?;
+    let seeded_agents = vec![StageAgentSummary {
+        id: aethereal_bloomery_stage::AgentId::new(10),
+        role: StageAgentRole::Agent,
+        scope: StageAgentScope::Project(aethereal_bloomery_stage::ProjectId::new(1)),
+        title: Str::from_static("Pong Main"),
+        session: aethereal_bloomery_stage::AgentId::new(10).session(1),
+        branch: aethereal_bloomery_stage::HeadRef::DeskAgent(aethereal_bloomery_stage::AgentId::new(10)),
+        phase: StageAgentPhase::Running,
+        roster: StageAgentRoster::Active,
+        pinned: false,
+        sticky: false,
+        behind_main: false,
+        open_patch_count: 1,
+        profile: Str::from_static("agy"),
+        model: Str::from_static("gemini-neon"),
+        thought_level: StageThoughtLevel::High,
+        detail: Str::from_static("Editing"),
+        recent_steps: Vec::new(),
+        stream_preview: Str::empty(),
+        elapsed_seconds: 2,
+    }];
+    let seeded_patches = vec![QueuedPatch {
+        id: 42,
+        stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
+        title: Str::from_static("Add spin physics"),
+        summary: Str::from_static("Adds paddle spin"),
+        branch: aethereal_bloomery_stage::HeadRef::DeskAgent(aethereal_bloomery_stage::AgentId::new(10)),
+        files_touched: Str::from_static("crates/pong/src/lib.rs"),
+        merge_status: MergeStatus::Clean,
+        merge_error: Str::empty(),
+        previewing: false,
+        diff_stats: PatchDiffStats::default(),
+        diff_lines: vec![Str::from_static("+++ b/crates/pong/src/lib.rs"), Str::from_static("+let spin = 1.0;")],
+        cost: CostSummary::default(),
+        attention: AttentionSummary::default(),
+        review_cards: Vec::new(),
+    }];
+    seed_desk_review_and_agents(&mut harness, desk, &seeded_patches, &seeded_agents, SteeringCadence::PerCompile)?;
     run(&mut harness, 3);
 
     // 1. Switch to Void -> no phantom Main chat. Switch to Pong (index 1, below General) -> selects Pong's project agent!
@@ -1151,16 +1132,26 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
 
     // Stop the running peer agent via SubmitBtn (Stop square).
     click_node(&mut harness, DeskNode::composer(ComposerNode::SubmitBtn))?;
-    run(&mut harness, 3);
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok(h.state(desk)?
+            .review_state()
+            .agents
+            .iter()
+            .any(|a| {
+                a.id == aethereal_bloomery_stage::AgentId::new(10)
+                    && matches!(a.phase, StageAgentPhase::Idle | StageAgentPhase::Stopped)
+            })
+            .then_some(()))
+    })?;
     let stopped = harness.state(desk)?;
     assert!(!stopped.is_waiting(), "Stop button settles running peer agent cleanly");
     assert!(
-        stopped
-            .stage_hub()
-            .agents
-            .iter()
-            .any(|a| a.id == aethereal_bloomery_stage::AgentId::new(10) && a.phase == StageAgentPhase::Idle),
-        "StageAgentAction::Stop transitions peer agent to Idle"
+        stopped.review_state().agents.iter().any(|a| {
+            a.id == aethereal_bloomery_stage::AgentId::new(10)
+                && matches!(a.phase, StageAgentPhase::Idle | StageAgentPhase::Stopped)
+        }),
+        "StageAgentAction::Stop transitions peer agent out of Running"
     );
 
     // 3. Switch to Sandbox (index 2, below General and Pong) -> starts cleanly with no selected agent (zero bleed!).
@@ -1192,9 +1183,16 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     assert_eq!(harness.state(desk)?.drawer_tab, DrawerTab::Queue);
 
     // Inject a merge failure on patch 42 -> Inbox patch card surfaces the failed merge state cleanly.
-    let mut failed_sync = sync;
-    failed_sync.patches[0].merge_error = Str::from_static("publish refused: stale crate hash");
-    harness.tell(bus, &failed_sync)?;
+    harness.tell(
+        desk,
+        &aethereal_bloomery_stage::ReviewActivitySnapshot {
+            previewing: aethereal_bloomery_stage::PreviewingPatch::None,
+            merge_errors: vec![aethereal_bloomery_stage::PatchMergeError {
+                patch_id: 42,
+                reason: Str::from_static("publish refused: stale crate hash"),
+            }],
+        },
+    )?;
     run(&mut harness, 2);
     let failed = harness.state(desk)?;
     assert_eq!(failed.patch_items()[0].merge_label.as_str(), "Merge failed");
@@ -1251,21 +1249,18 @@ fn stopped_peer_agent_recovers_on_followup_streams_next_gen_and_drains_queue() -
     // chunks from the newly opened generation (`agent-10-g2`), or failing to drain queued follow-ups once turn 1
     // finishes cleanly.
     use aethereal_bloomery_desk::ActiveAgent;
-    use aethereal_bloomery_stage::{StageAgentPhase, StageBus, StageQueueSync};
+    use aethereal_bloomery_journal::{Batch, Cause};
+    use aethereal_bloomery_llm::{TurnCompleted, TurnStopReason, UserPrompted};
+    use aethereal_bloomery_stage::{StageAgentPhase, StageBus, SteeringCadence};
+    use std::collections::BTreeMap;
 
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["agy"])?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
     harness.tell(bus, &aethereal_bloomery_stage::StageBusCommand::UpsertStageState(super::demo_pong_stage_state()))?;
 
-    let mut agent = demo_pong_peer_agent(StageAgentPhase::Running);
-    let mut sync = StageQueueSync {
-        agents: vec![agent.clone()],
-        available_profiles: vec![Str::from_static("agy")],
-        ..Default::default()
-    };
-    harness.tell(bus, &sync)?;
-    run(&mut harness, 3);
+    let agent = demo_pong_peer_agent(StageAgentPhase::Running);
+    seed_desk_review_and_agents(&mut harness, desk, &[], &[agent], SteeringCadence::PerCompile)?;
     assert!(harness.state(desk)?.projects_sidebar_open());
     let pong_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
@@ -1285,47 +1280,83 @@ fn stopped_peer_agent_recovers_on_followup_streams_next_gen_and_drains_queue() -
     run(&mut harness, 2);
 
     click_node(&mut harness, DeskNode::composer(ComposerNode::SubmitBtn))?;
-    run(&mut harness, 2);
-    agent.phase = StageAgentPhase::Stopped;
-    agent.detail = Str::from_static("Stopped");
-    sync.agents = vec![agent.clone()];
-    harness.tell(bus, &sync)?;
-    run(&mut harness, 2);
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok(h.state(desk)?
+            .review_state()
+            .agents
+            .iter()
+            .any(|a| a.id == aethereal_bloomery_stage::AgentId::new(10) && a.phase == StageAgentPhase::Stopped)
+            .then_some(()))
+    })?;
     assert!(!harness.state(desk)?.is_waiting(), "Stop settles active turn cleanly");
 
     type_text(&mut harness, "Follow-up after stop")?;
     enter(&mut harness)?;
-    run(&mut harness, 2);
     let g2 = aethereal_bloomery_views::agent_wire_session_id(aethereal_bloomery_stage::AgentId::new(10).session(2))
         .expect("valid g2 session");
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok(h.state(desk)?
+            .review_state()
+            .agents
+            .iter()
+            .any(|a| a.id == aethereal_bloomery_stage::AgentId::new(10) && a.session.generation == 2)
+            .then_some(()))
+    })?;
+    let mut start1 = Batch::new();
+    start1
+        .event(
+            &UserPrompted {
+                session: g2.clone(),
+                content: Str::from_static("Follow-up after stop"),
+                attachments: Vec::new(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage UserPrompted 1");
+    super::git::commit_bench_batch(&mut harness, &start1)?;
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok(h.state(desk)?
+            .review_state()
+            .agents
+            .iter()
+            .any(|a| {
+                a.id == aethereal_bloomery_stage::AgentId::new(10)
+                    && a.session.generation == 2
+                    && a.phase == StageAgentPhase::Running
+            })
+            .then_some(()))
+    })?;
     assert!(harness.state(desk)?.is_waiting(), "follow-up after stop enters waiting");
     assert!(harness.state(desk)?.followed_agent_session.matches(&g2), "Desk pre-subscribes to `agent-10-g2`");
-
-    // An unrelated snapshot still showing `g1 Stopped` must NOT cancel our in-flight follow-up.
-    harness.tell(bus, &sync)?;
-    run(&mut harness, 2);
-    assert!(harness.state(desk)?.is_waiting());
-    assert!(harness.state(desk)?.followed_agent_session.matches(&g2));
 
     type_text(&mut harness, "Second queued follow-up")?;
     enter(&mut harness)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.queued_messages().len(), 1);
 
-    agent.session = aethereal_bloomery_stage::AgentId::new(10).session(2);
-    agent.phase = StageAgentPhase::Running;
-    agent.detail = Str::from_static("Running turn");
-    sync.agents = vec![agent.clone()];
-    harness.tell(bus, &sync)?;
-    run(&mut harness, 2);
     harness.tell(desk, &stream_chunk(g2.as_str(), "Recovered on gen 2!"))?;
     run(&mut harness, 2);
 
-    agent.phase = StageAgentPhase::Idle;
-    agent.detail = Str::from_static("Recovered on gen 2!");
-    sync.agents = vec![agent.clone()];
-    harness.tell(bus, &sync)?;
-    run(&mut harness, 2);
+    let mut done1 = Batch::new();
+    done1
+        .event(
+            &TurnCompleted {
+                session: g2.clone(),
+                stop_reason: TurnStopReason::EndTurn,
+                assistant_text: Str::from_static("Recovered on gen 2!"),
+                slots: BTreeMap::new(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage TurnCompleted 1");
+    super::git::commit_bench_batch(&mut harness, &done1)?;
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok(h.state(desk)?.queued_messages().is_empty().then_some(()))
+    })?;
 
     let after_first = harness.state(desk)?;
     assert!(after_first.queued_messages().is_empty(), "queued follow-up drains once gen-2 turn 1 completes");
@@ -1335,24 +1366,48 @@ fn stopped_peer_agent_recovers_on_followup_streams_next_gen_and_drains_queue() -
     assert!(chat_texts.iter().any(|t| t.contains("Recovered on gen 2!")), "gen-2 live reply captured");
     assert!(chat_texts.iter().any(|t| t.contains("Second queued follow-up")), "queued follow-up dispatched");
 
-    agent.phase = StageAgentPhase::Running;
-    sync.agents = vec![agent.clone()];
-    harness.tell(bus, &sync)?;
-    run(&mut harness, 2);
-    agent.phase = StageAgentPhase::Idle;
-    sync.agents = vec![agent.clone()];
-    harness.tell(bus, &sync)?;
-    run(&mut harness, 2);
-    assert!(!harness.state(desk)?.is_waiting(), "after queued follow-up finishes Desk is cleanly idle");
+    let mut start2 = Batch::new();
+    start2
+        .event(
+            &UserPrompted {
+                session: g2.clone(),
+                content: Str::from_static("Second queued follow-up"),
+                attachments: Vec::new(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage UserPrompted 2");
+    super::git::commit_bench_batch(&mut harness, &start2)?;
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok(h.state(desk)?
+            .review_state()
+            .agents
+            .iter()
+            .any(|a| {
+                a.id == aethereal_bloomery_stage::AgentId::new(10)
+                    && a.session.generation == 2
+                    && a.phase == StageAgentPhase::Running
+            })
+            .then_some(()))
+    })?;
 
-    type_text(&mut harness, "Prompt that faults")?;
-    enter(&mut harness)?;
-    run(&mut harness, 2);
-    agent.phase = StageAgentPhase::Faulted;
-    agent.detail = Str::from_static("provider exited");
-    sync.agents = vec![agent];
-    harness.tell(bus, &sync)?;
-    run(&mut harness, 2);
-    assert!(!harness.state(desk)?.is_waiting(), "authoritative Faulted phase reconciles waiting state to idle");
+    let mut done2 = Batch::new();
+    done2
+        .event(
+            &TurnCompleted {
+                session: g2,
+                stop_reason: TurnStopReason::EndTurn,
+                assistant_text: Str::from_static("Second turn done."),
+                slots: BTreeMap::new(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage TurnCompleted 2");
+    super::git::commit_bench_batch(&mut harness, &done2)?;
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok((!h.state(desk)?.is_waiting()).then_some(()))
+    })?;
     Ok(())
 }

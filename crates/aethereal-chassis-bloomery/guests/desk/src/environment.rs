@@ -9,10 +9,10 @@ use aethereal_actor::{Answered, Beginning, Fault, Turn, path};
 use aethereal_bloomery_stage::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, BuiltinViewer,
     CostEntrySummary, CostProofTier, CostSummary, FileExtension, HeadRef, MergeStatus, OpenStageTab, PatchDiffStats,
-    ProjectId, QueuedPatch, ReadStageSnapshot, ReadViewerSnapshot, ResolvedFileViewer, StageAction,
+    ProjectId, QueuedPatch, ReadStageSnapshot, ReadViewerSnapshot, ResolvedFileViewer, ReviewAction, StageAction,
     StageAgentApplyOutcome, StageBus, StageBusCommand, StageControl, StageHubSnapshot, StageId, StagePlayback,
     StageState, StageTabId, SteeringCadence, TrajectoryPhase, ViewerAction, ViewerCandidate, ViewerDefaultEntry,
-    ViewerKind, ViewerMatcher, ViewerSnapshot, Viewers, WorkerJob, WorkerPhase, apply_stage_agent_action,
+    ViewerKind, ViewerMatcher, ViewerSnapshot, Viewers, apply_stage_agent_action,
 };
 use aethereal_bloomery_views::PinTarget;
 use aethereal_data::{Plain, Str, text};
@@ -96,7 +96,7 @@ impl Desk {
                 .patches
                 .iter()
                 .map(|lp| lp.patch.patch_id.raw())
-                .chain(self.stage_hub.patches.iter().map(|p| p.id))
+                .chain(self.drawer_cache.review.patches.iter().map(|p| p.id))
                 .max()
                 .unwrap_or(0)
                 .saturating_add(1);
@@ -275,34 +275,7 @@ impl Desk {
                     }
                 }
             }
-            StageBusCommand::CancelWorker(id) => {
-                self.stage_hub.workers.retain(|job| job.id != *id);
-            }
-            StageBusCommand::TogglePreviewPatch(id) => {
-                for patch in &mut self.stage_hub.patches {
-                    patch.previewing = patch.id == *id && !patch.previewing;
-                }
-            }
-            StageBusCommand::DiscardPatch(id) | StageBusCommand::CompletePatch(id) => {
-                self.stage_hub.patches.retain(|patch| patch.id != *id);
-            }
-            StageBusCommand::SetSteeringCadence(cadence) => {
-                self.stage_hub.steering_cadence = *cadence;
-            }
-            StageBusCommand::RecordAttentionVerdict { patch_id, frame_id, verdict, .. } => {
-                if let Some(patch) = self.stage_hub.patches.iter_mut().find(|patch| patch.id == *patch_id) {
-                    if let Some(item) = patch.attention.items.iter_mut().find(|item| item.frame_id == *frame_id) {
-                        item.verdict = *verdict;
-                    }
-                }
-            }
-            StageBusCommand::Agent(agent_action) => self.apply_sandbox_agent_action(agent_action),
-
             StageBusCommand::ColonyDirective(_) => {}
-            StageBusCommand::SetProjectRoster(changed) => {
-                self.stage_hub.project_roster.retain(|entry| entry.project != changed.project);
-                self.stage_hub.project_roster.push(*changed);
-            }
             StageBusCommand::UpsertStageState(state) => {
                 if let Some(existing) = self.stage_hub.stages.iter_mut().find(|item| item.id == state.id) {
                     *existing = state.clone();
@@ -520,11 +493,41 @@ impl Desk {
         }
     }
 
+    pub fn apply_sandbox_review_action(&mut self, action: &ReviewAction) {
+        match action {
+            ReviewAction::TogglePreviewPatch(id) => {
+                for patch in &mut self.drawer_cache.review.patches {
+                    patch.previewing = patch.id == *id && !patch.previewing;
+                }
+            }
+            ReviewAction::DiscardPatch(id) | ReviewAction::CompletePatch(id) => {
+                self.drawer_cache.review.patches.retain(|patch| patch.id != *id);
+            }
+            ReviewAction::SetSteeringCadence(cadence) => {
+                self.drawer_cache.review.steering_cadence = *cadence;
+            }
+            ReviewAction::RecordAttentionVerdict { patch_id, frame_id, verdict, .. } => {
+                if let Some(patch) = self.drawer_cache.review.patches.iter_mut().find(|patch| patch.id == *patch_id) {
+                    if let Some(item) = patch.attention.items.iter_mut().find(|item| item.frame_id == *frame_id) {
+                        item.verdict = *verdict;
+                    }
+                }
+            }
+            ReviewAction::Agent(agent_action) => self.apply_sandbox_agent_action(agent_action),
+            ReviewAction::SetProjectRoster(changed) => {
+                self.drawer_cache.review.project_roster.retain(|entry| entry.project != changed.project);
+                self.drawer_cache.review.project_roster.push(*changed);
+            }
+            ReviewAction::RegisterVerifiedPatch(_) => {}
+        }
+    }
+
     fn apply_sandbox_agent_action(&mut self, agent_action: &aethereal_bloomery_stage::StageAgentAction) {
+        let review = &mut self.drawer_cache.review;
         if let StageAgentApplyOutcome::Created(new_id) = apply_stage_agent_action(
-            &mut self.stage_hub.agents,
-            &mut self.stage_hub.runtime_settings,
-            &self.stage_hub.available_profiles,
+            &mut review.agents,
+            &mut review.runtime_settings,
+            &review.available_profiles,
             agent_action,
         ) {
             self.active_agent = crate::ActiveAgent::Agent(new_id);
@@ -636,9 +639,16 @@ impl Desk {
         Some(out)
     }
 
+    fn seed_stress_review_state(&mut self) {
+        self.drawer_cache.review.patches = stress_patches();
+        self.drawer_cache.review.steering_cadence = SteeringCadence::PerCompile;
+        self.drawer_cache.review.active_build_count = 2;
+    }
+
     fn seed_review_fixture(&mut self, now_seconds: u64) {
         self.wall_now_secs = now_seconds;
         self.stage_hub = stress_stage_hub_snapshot();
+        self.seed_stress_review_state();
         self.queue_open = true;
         self.drawer_tab = DrawerTab::Queue;
         self.queue_filter = crate::items::QueueFilter::All;
@@ -648,6 +658,7 @@ impl Desk {
     fn seed_queue_fixture(&mut self, now_seconds: u64) {
         self.wall_now_secs = now_seconds;
         self.stage_hub = stress_stage_hub_snapshot();
+        self.seed_stress_review_state();
         self.queue_open = true;
         self.drawer_tab = DrawerTab::Queue;
         self.queue_filter = crate::items::QueueFilter::All;
@@ -657,6 +668,7 @@ impl Desk {
     pub fn seed_chat_fixture(&mut self, now_seconds: u64) {
         self.wall_now_secs = now_seconds;
         self.stage_hub = stress_stage_hub_snapshot();
+        self.seed_stress_review_state();
         self.queue_open = false;
         self.seed_sample_thread(now_seconds);
         self.queued_messages.push(QueuedMessage {
@@ -693,24 +705,11 @@ impl Desk {
                 self.archived_stages.push(ProjectId::new(100 + idx));
             }
         }
-        for idx in 10..34_u64 {
-            hub.workers.push(WorkerJob {
-                id: idx,
-                stage: StageId::Project(ProjectId::new(1)),
-                intent: text!("Scaling audit pass #{idx} checking appended list growth and scroll residency"),
-                phase: match idx % 3 {
-                    0 => WorkerPhase::Editing,
-                    1 => WorkerPhase::Compiling,
-                    _ => WorkerPhase::Verifying,
-                },
-                detail: text!("Verified batch {idx}"),
-                recent_steps: vec![text!("Checked batch {idx}")],
-                stream_preview: Str::empty(),
-                elapsed_seconds: u32::try_from(idx).unwrap_or(0),
-            });
-        }
+        self.stage_hub = hub;
+        self.seed_stress_review_state();
+        self.drawer_cache.review.active_build_count = 24;
         for idx in 200..224_u64 {
-            hub.patches.push(QueuedPatch {
+            self.drawer_cache.review.patches.push(QueuedPatch {
                 id: idx,
                 stage: StageId::Project(ProjectId::new(1)),
                 branch: HeadRef::Branch(text!("scale-{idx}")),
@@ -727,7 +726,6 @@ impl Desk {
                 review_cards: Vec::new(),
             });
         }
-        self.stage_hub = hub;
         self.projects_sidebar_open = true;
         self.queue_open = true;
         self.drawer_tab = DrawerTab::Queue;
@@ -764,15 +762,7 @@ impl Desk {
 /// Builds a dense realistic [`StageHubSnapshot`] fixture with stages, running workers, and a queued patch carrying
 /// real diff lines, Sabi Cost ledger entries, and Sabi Attention items for offscreen UX stress testing.
 fn stress_stage_hub_snapshot() -> StageHubSnapshot {
-    StageHubSnapshot {
-        active_stage: StageId::Project(ProjectId::new(1)),
-        stages: stress_stages(),
-        agents: Vec::new(),
-        workers: stress_workers(),
-        patches: stress_patches(),
-        steering_cadence: SteeringCadence::PerCompile,
-        ..StageHubSnapshot::default()
-    }
+    StageHubSnapshot { active_stage: StageId::Project(ProjectId::new(1)), stages: stress_stages() }
 }
 
 fn stress_stages() -> Vec<StageState> {
@@ -805,35 +795,6 @@ fn stress_stages() -> Vec<StageState> {
             tick: 320,
             is_blank: false,
             supports_playback: true,
-        },
-    ]
-}
-
-fn stress_workers() -> Vec<WorkerJob> {
-    vec![
-        WorkerJob {
-            id: 1,
-            stage: StageId::Void,
-            intent: Str::from_static("Tighten Review header spacing and narrow-width overflow"),
-            phase: WorkerPhase::Verifying,
-            detail: Str::from_static("Running offscreen sandbox audit at 1280x720 and 800x600"),
-            recent_steps: vec![
-                Str::from_static("Edited guests/desk/src/review.rs"),
-                Str::from_static("Compiled bloomery.desk via Sabi"),
-                Str::from_static("Captured offscreen PNGs"),
-            ],
-            stream_preview: Str::from_static("0 ViewportOverflow, 0 ClippedContent"),
-            elapsed_seconds: 18,
-        },
-        WorkerJob {
-            id: 2,
-            stage: StageId::Project(ProjectId::new(1)),
-            intent: Str::from_static("Add paddle hit flash and subtle court grid"),
-            phase: WorkerPhase::Compiling,
-            detail: Str::from_static("Compiling aethereal-bloomery-pong"),
-            recent_steps: vec![Str::from_static("Updated paddle shader uniforms")],
-            stream_preview: Str::from_static("sabi::analyse passed (0 attention defects)"),
-            elapsed_seconds: 9,
         },
     ]
 }

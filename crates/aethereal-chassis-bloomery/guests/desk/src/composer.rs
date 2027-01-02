@@ -279,12 +279,18 @@ impl Desk {
     #[must_use]
     pub fn active_chat_ready_patch(&self) -> Option<(u64, bool)> {
         if let Some(patch_id) = self.active_agent_open_patch_id() {
-            if let Some(patch) = self.stage_hub.patches.iter().find(|patch| patch.id == patch_id) {
+            if let Some(patch) = self.drawer_cache.review.patches.iter().find(|patch| patch.id == patch_id) {
                 return Some((patch.id, patch.previewing));
             }
         }
         let stage = self.active_stage_id();
-        self.stage_hub.patches.iter().rev().find(|patch| patch.stage == stage).map(|patch| (patch.id, patch.previewing))
+        self.drawer_cache
+            .review
+            .patches
+            .iter()
+            .rev()
+            .find(|patch| patch.stage == stage)
+            .map(|patch| (patch.id, patch.previewing))
     }
 
     #[must_use]

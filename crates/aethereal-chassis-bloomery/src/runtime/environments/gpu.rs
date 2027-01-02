@@ -15,8 +15,8 @@ use aethereal_bloomery_programs::{
 };
 use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
 use aethereal_bloomery_stage::{
-    ControlStageActor, ControlStageActorReply, SeedStageSnapshot, StageActorCommand, StageBus, StageBusConfig,
-    StageControl, StageHubSnapshot, StagePlayback, Viewers, ViewersConfig,
+    ControlStageActor, ControlStageActorReply, ReviewQueue, ReviewQueueConfig, SeedStageSnapshot, StageActorCommand,
+    StageBus, StageBusConfig, StageControl, StageHubSnapshot, StagePlayback, Viewers, ViewersConfig,
 };
 use aethereal_bloomery_tree::git::remote::{GitRemote, GitRemoteConfig as RemoteActorConfig};
 use aethereal_daemons::{Daemons, DaemonsSettings};
@@ -215,6 +215,9 @@ impl CapabilityProvider for BloomeryScreensProvider {
         builder
             .add_root::<StageBus>(&(), StageBusConfig)
             .map_err(|refused| ProviderError::Failed(text!("could not start child StageBus root: {refused:?}")))?;
+        builder
+            .add_root::<ReviewQueue>(&(), ReviewQueueConfig)
+            .map_err(|refused| ProviderError::Failed(text!("could not start child ReviewQueue root: {refused:?}")))?;
         builder
             .add_root::<GitBridge>(&(), GitBridgeConfig)
             .map_err(|refused| ProviderError::Failed(text!("could not start child GitBridge root: {refused:?}")))?;

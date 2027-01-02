@@ -13,7 +13,8 @@ pub use self::kept::{
 pub use aethereal_bloomery_views::{
     ACTIVE_REACTORS, AgentView, BACKDROP_SCREEN, BASE_LAYER, BranchView, BuildEntry, BuildQuery, BuildSnapshot,
     BuildView, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, GenesisQuery, GenesisSnapshot, GenesisView, GitView, MAIN_SOURCE,
-    ProofView, RELEASE_HEAD, Release, ReleaseVersion, SABI_TOOLCHAIN, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
+    ProofView, RELEASE_HEAD, Release, ReleaseVersion, ReviewView, SABI_TOOLCHAIN, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
+    VersionError,
 };
 
 use self::kept::{NextGuests, ShippedGuests, settle};
@@ -327,6 +328,7 @@ fn build_bundled_reactors(
             AgentView::NAME,
             ProofView::NAME,
             GitView::NAME,
+            ReviewView::NAME,
         ] {
             reactors.views.insert(name, ViewRef { bundle, name });
         }

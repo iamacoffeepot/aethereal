@@ -64,13 +64,13 @@ impl Desk {
     ) -> Result<(), Fault> {
         let changed = ProjectRosterChanged { project, state };
         self.place_on_roster(changed);
-        self.send_stage_command(&StageBusCommand::SetProjectRoster(changed), turn)
+        self.send_review_action(&aethereal_bloomery_stage::ReviewAction::SetProjectRoster(changed), turn)
     }
 
     /// Takes each entry of `next` the last snapshot did not hold, so one sent before a click here undoes nothing.
     pub fn apply_project_roster(&mut self, next: &[ProjectRosterChanged]) {
         for changed in next {
-            if !self.stage_hub.project_roster.contains(changed) {
+            if !self.drawer_cache.review.project_roster.contains(changed) {
                 self.place_on_roster(*changed);
             }
         }
@@ -98,7 +98,8 @@ impl Desk {
     ) -> Result<(), Fault> {
         self.project_active_agent.retain(|(stage, _)| *stage != StageId::Project(project));
         let to_archive: Vec<AgentId> = self
-            .stage_hub
+            .drawer_cache
+            .review
             .agents
             .iter()
             .filter(|agent| {
@@ -108,11 +109,14 @@ impl Desk {
             .map(|agent| agent.id)
             .collect();
         for agent_id in to_archive {
-            if let Some(summary) = self.stage_hub.agents.iter_mut().find(|item| item.id == agent_id) {
+            if let Some(summary) = self.drawer_cache.review.agents.iter_mut().find(|item| item.id == agent_id) {
                 summary.roster = StageAgentRoster::Archived;
             }
-            self.send_stage_command(
-                &StageBusCommand::Agent(StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Archived }),
+            self.send_review_action(
+                &aethereal_bloomery_stage::ReviewAction::Agent(StageAgentAction::SetRoster {
+                    agent_id,
+                    roster: StageAgentRoster::Archived,
+                }),
                 turn,
             )?;
         }

@@ -456,6 +456,7 @@ pub mod booting {
             .root::<Mcp>()
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
+            .root::<crate::runtime::ReviewQueue>()
             .root::<crate::runtime::GitBridge>()
             .root::<crate::AgentBus>()
             .root::<crate::runtime::Colony>()
@@ -2438,6 +2439,7 @@ pub mod booting {
             .root::<Mcp>()
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
+            .root::<crate::runtime::ReviewQueue>()
             .root::<crate::runtime::GitBridge>()
             .root::<crate::AgentBus>()
             .root::<crate::runtime::Colony>()
@@ -3228,8 +3230,7 @@ pub mod booting {
         // id to a new project, and a project brought back staying unmounted until the next launch.
         use aethereal_bloomery_journal::{Batch, Cause, ProjectId};
         use aethereal_bloomery_stage::{
-            AllocateProjectId, ProjectRosterChanged, ProjectRosterState, ReadStageSnapshot, StageBusCommand,
-            StageUpgradeState,
+            AllocateProjectId, ProjectRosterChanged, ProjectRosterState, StageUpgradeState,
         };
 
         let project = ProjectId::new(1);
@@ -3258,16 +3259,12 @@ pub mod booting {
             assert!(listed_projects(&mut harness)?.is_empty(), "{state:?} is not registered as a live stage");
 
             let bus = harness.root::<crate::StageBus>();
-            let asked = harness.ask(bus, &ReadStageSnapshot)?;
-            let Answered::Yes(snapshot) = harness.answer(asked)? else {
-                panic!("StageBus answers ReadStageSnapshot");
-            };
-            assert_eq!(snapshot.project_roster, vec![put_away], "Desk is told where the project stands");
             let asked = harness.ask(bus, &AllocateProjectId { min_project: project })?;
             assert_eq!(harness.answer(asked)?, Answered::Yes(ProjectId::new(2)), "{state:?} keeps its id");
 
+            let review_queue = harness.root::<crate::runtime::ReviewQueue>();
             let back = ProjectRosterChanged { project, state: ProjectRosterState::Active };
-            harness.tell(bus, &StageBusCommand::SetProjectRoster(back))?;
+            harness.tell(review_queue, &aethereal_bloomery_stage::ReviewAction::SetProjectRoster(back))?;
             harness.wait_until(|harness| {
                 run(harness, 1);
                 let upgrades = &harness.state(probe)?.upgrades;
@@ -3318,6 +3315,7 @@ pub mod booting {
             .root::<Mcp>()
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
+            .root::<crate::runtime::ReviewQueue>()
             .root::<crate::runtime::GitBridge>()
             .root::<crate::AgentBus>()
             .root::<crate::runtime::Colony>()
@@ -3435,6 +3433,7 @@ pub mod booting {
             .root::<Mcp>()
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
+            .root::<crate::runtime::ReviewQueue>()
             .root::<crate::runtime::GitBridge>()
             .root::<crate::AgentBus>()
             .root::<crate::runtime::Colony>()

@@ -40,7 +40,7 @@ impl SteeringCadence {
 }
 
 /// Provenance tier of one `sabi-cost` summary entry.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.stage.cost_proof_tier")]
 pub enum CostProofTier {
     /// Statically verified from MIR/Cost-CFG with a SHA-256 certificate hash.
@@ -71,7 +71,7 @@ impl CostProofTier {
 }
 
 /// One function's verified or unproved `sabi-cost` bound attached to a queued patch.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.stage.cost_entry_summary")]
 pub struct CostEntrySummary {
     pub fn_id: Str,
@@ -85,7 +85,7 @@ pub struct CostEntrySummary {
 }
 
 /// Aggregated `sabi-cost` proof summary attached to one `QueuedPatch`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.stage.cost_summary")]
 pub struct CostSummary {
     pub entries: Vec<CostEntrySummary>,
@@ -122,7 +122,7 @@ impl CostSummary {
 }
 
 /// Operational role of one `sabi-attention` frame.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.stage.attention_frame_role")]
 pub enum AttentionFrameRole {
     /// Actionable bug or anti-pattern expected to close to zero when fixed.
@@ -144,7 +144,7 @@ impl AttentionFrameRole {
 }
 
 /// Lifecycle state of an encountered `sabi-attention` frame across authoring and review.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.stage.attention_resolution")]
 pub enum AttentionResolution {
     /// Still active in the submitted patch without a discharge entry.
@@ -169,7 +169,7 @@ impl AttentionResolution {
 }
 
 /// Human review verdict recorded on one `sabi-attention` item (feeds `verdicts.jsonl` and `TasteHead`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.stage.attention_verdict")]
 pub enum AttentionVerdict {
     /// No human feedback recorded yet.
@@ -200,7 +200,7 @@ impl AttentionVerdict {
 }
 
 /// Closed-loop attention trajectory status between baseline and submitted checkpoints.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.stage.trajectory_phase")]
 pub enum TrajectoryPhase {
     /// No attention report was attached to this patch.
@@ -240,7 +240,7 @@ impl TrajectoryPhase {
 }
 
 /// Typed identifier for one `sabi-attention` frame, separating its external wire id from its extracted symbol name.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.stage.attention_frame_id")]
 pub struct AttentionFrameId {
     /// Original external `sabi-attention` frame identifier used for verdict persistence.
@@ -265,7 +265,7 @@ impl AttentionFrameId {
 }
 
 /// One encountered, addressed, or discharged `sabi-attention` item displayed in Review.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.stage.attention_item")]
 pub struct AttentionItem {
     pub frame_id: AttentionFrameId,
@@ -283,7 +283,7 @@ pub struct AttentionItem {
 }
 
 /// Aggregated `sabi-attention` summary and audit log attached to one `QueuedPatch`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.stage.attention_summary")]
 pub struct AttentionSummary {
     pub cadence: SteeringCadence,
@@ -346,7 +346,7 @@ pub struct SteeringCadenceChanged {
 
 /// Durable journal event recording one human Review verdict (RealCatch / Noise / TasteOnly / Defer) in
 /// `verdicts.jsonl` format.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.sabi.attention_verdict_recorded")]
 pub struct AttentionVerdictRecorded {
     pub patch_id: u64,
@@ -357,7 +357,7 @@ pub struct AttentionVerdictRecorded {
 }
 
 /// Concise steering feedback returned by `evaluate_build_steering` for Per-Edit agent guidance.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.queue.edit_steering_outcome")]
 pub struct EditSteeringOutcome {
     /// Number of open `Defect` findings in the build.

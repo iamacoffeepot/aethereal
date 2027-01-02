@@ -56,7 +56,7 @@ use aethereal_bloomery_journal::{
 use aethereal_bloomery_llm::{AgentProfileName, ModelId, SessionId, TurnStopReason};
 use aethereal_bloomery_programs::{ListAgents, ReadAgentTranscript, SpawnAgent};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried, ViewUpdated, ViewWatched, WatchState, WatchTicket, Watched};
-use aethereal_bloomery_stage::{StageBus, StageId, StageToolsChanged, SubscribeAllStageTools};
+use aethereal_bloomery_stage::{ReviewQueue, StageBus, StageId, StageToolsChanged, SubscribeAllStageTools};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     ActiveAgentsHead, AgentAnswer, AgentColonySnapshot, AgentConfig, AgentLastTurn, AgentModelChoice, AgentPhase,
@@ -1733,7 +1733,7 @@ impl Colony {
 #[tools(async)]
 #[actor(
     parent = Anywhere,
-    depends(AgentBus, Journal, Reactors, Library, AcpSessions, StageBus, Tools),
+    depends(AgentBus, Journal, Reactors, Library, AcpSessions, StageBus, ReviewQueue, Tools),
     spawns(AgentActor, HumanMailbox)
 )]
 impl Colony {

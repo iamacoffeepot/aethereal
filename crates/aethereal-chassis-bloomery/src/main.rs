@@ -49,7 +49,7 @@ mod native {
     use aethereal_chassis_bloomery::runtime::{
         BloomeryEnvironments, BloomeryEnvironmentsSettings, Boot, BuildTools, Colony, EnvironmentScreenTools,
         EnvironmentTools, GitBridge, HostWriteTool, JournalMount, JournalMountSettings, MOST_BLOB_BYTES, ProofTools,
-        QueueBridge, ReactorTools, RuntimeSettings, SabiSeed, SabiSeedSettings, SourceTools, Viewers, ViewersSettings,
+        ReactorTools, ReviewQueue, RuntimeSettings, SabiSeed, SabiSeedSettings, SourceTools, Viewers, ViewersSettings,
     };
     use aethereal_chassis_bloomery::{AgentBus, BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -264,6 +264,7 @@ mod native {
             .root_with::<Link>(link)
             .root::<AgentBus>()
             .root::<StageBus>()
+            .root::<ReviewQueue>()
             .root::<GitBridge>()
             .root::<Colony>()
             .root::<StudioBoard>()
@@ -272,7 +273,7 @@ mod native {
                 (
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
                     (CaptureTool, RecordTool, TargetTool, StatsTool),
-                    (BuildTools, SourceTools, ProofTools, QueueBridge, EngineStatsTool),
+                    (BuildTools, SourceTools, ProofTools, EngineStatsTool),
                     (RecentStallsTool, ReactorTools, ReadTool, ListMountsTool),
                     (DaemonsTools, ScreensTools, TestTools, EnvironmentTools, EnvironmentScreenTools),
                 ),

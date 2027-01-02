@@ -6,7 +6,7 @@ use crate::outgoing::Markup;
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_bloomery_journal::{Blob, Journal, Stage as StageArtifact, StagePayload, Staged};
 use aethereal_bloomery_llm::{MediaRef, MediaType};
-use aethereal_bloomery_stage::{StageAgentAction, StageBusCommand};
+use aethereal_bloomery_stage::StageAgentAction;
 use aethereal_bloomery_views::format_attachment_badge;
 use aethereal_data::Str;
 use aethereal_render::{CAPTURE_WAIT_NANOS, Capture};
@@ -200,7 +200,7 @@ impl Desk {
             PendingPromptSubmission::Agent { agent_id, content, sources, media, .. } => {
                 self.presubscribe_agent_prompt_session(agent_id, turn)?;
                 let action = StageAgentAction::Prompt { agent_id, content, media, sources };
-                self.send_stage_command(&StageBusCommand::Agent(action), turn)
+                self.send_review_action(&aethereal_bloomery_stage::ReviewAction::Agent(action), turn)
             }
             PendingPromptSubmission::Draft { draft_id, title_prompt, content, media, stroke_count, pin_count } => {
                 self.initialize_draft_on_first_send(draft_id, &title_prompt, &content, media, turn)?;

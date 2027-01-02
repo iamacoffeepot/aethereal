@@ -86,6 +86,7 @@ fn program_with_source_tools(with_guests: bool) -> Result<Harness<Bench>, Unhear
         .root::<Mcp>()
         .root::<AcpSessions>()
         .root::<StageBus>()
+        .root::<crate::runtime::ReviewQueue>()
         .root::<crate::runtime::GitBridge>()
         .root::<aethereal_ui::Screens<()>>()
         .root_by_default::<crate::runtime::StandaloneViewers<()>>()

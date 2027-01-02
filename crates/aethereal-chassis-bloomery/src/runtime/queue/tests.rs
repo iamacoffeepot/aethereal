@@ -1,7 +1,7 @@
 //! Tests for [`QueueBridge`]: live worker progression from journal build/turn events, real `enqueue_patch`
 //! cleanliness checking against `engine/main`, and `StageBus` queue action synchronization.
 
-use super::QueueBridge;
+use super::{ReviewAction, ReviewActivitySnapshot, ReviewQueue};
 use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
 use crate::runtime::BuildTools;
 use crate::runtime::colony::tests::{ReplayedColonyReactors, ensure_colony_views_deployed};
@@ -11,7 +11,7 @@ use aethereal_acp::Acp;
 use aethereal_actor::Reply;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Beginning, Fault, Turn, actor, path};
 use aethereal_bloomery_agent::AgentBus;
-use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, SabiToolchain};
+use aethereal_bloomery_build::{BaseLayer, BuildGraph, BuildRequested, SabiToolchain};
 use aethereal_bloomery_build::{SabiDischarge, SabiEvaluation, SabiEvaluator, SabiPatchInput};
 use aethereal_bloomery_journal::{
     AgentId, Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal,
@@ -26,12 +26,15 @@ use aethereal_bloomery_reactor::{
 };
 use aethereal_bloomery_stage::{
     AttentionResolution, AttentionSummary, AttentionVerdict, CostSummary, MergeStatus, PatchCommitRef, PatchPinKind,
-    PatchPinLayer, PatchTreeRef, StageAgentSummary, StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault,
-    SteeringCadence, SubscribeObserver, TrajectoryPhase, VerifiedPatchPin, VerifiedPatchRegistration, WorkerPhase,
+    PatchPinLayer, PatchTreeRef, PreviewingPatch, StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault,
+    SteeringCadence, SubscribeObserver, SubscribeReviewActivity, TrajectoryPhase, VerifiedPatchPin,
+    VerifiedPatchRegistration,
 };
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree};
 use aethereal_bloomery_views::{
-    BranchHead, BuildDeployed, BuildQuery, BuildView, DEPLOYED_SOURCE, MAIN_SOURCE, UPSTREAM_SOURCE,
+    AgentAnswer, AgentPhase, AgentQuery, AgentRosterSnapshot, AgentRosterState, AgentSummary, AgentThoughtLevel,
+    AgentView, BranchHead, BuildDeployed, BuildQuery, BuildView, DEPLOYED_SOURCE, MAIN_SOURCE, ReviewAnswer,
+    ReviewQuery, ReviewSummary, ReviewView, UPSTREAM_SOURCE,
 };
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::guest::Runtime;
@@ -59,14 +62,27 @@ struct ObserverConfig;
 #[kind(name = "bloomery.queue_test.observer")]
 struct Observer {
     latest: StageHubSnapshot,
+    activity: ReviewActivitySnapshot,
     faults: Vec<StageRuntimeFault>,
 }
 
-#[actor(parent = Anywhere, depends(StageBus))]
+#[actor(parent = Anywhere, depends(StageBus, ReviewQueue))]
 impl Observer {
     fn begin(_: ObserverConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<StageBus>(())).send(&SubscribeObserver)?;
-        Ok(Self { latest: StageHubSnapshot::default(), faults: Vec::new() })
+        turn.to(path::<ReviewQueue>(())).send(&SubscribeReviewActivity)?;
+        Ok(Self {
+            latest: StageHubSnapshot::default(),
+            activity: ReviewActivitySnapshot::default(),
+            faults: Vec::new(),
+        })
+    }
+
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
+    fn on_activity(&mut self, activity: ReviewActivitySnapshot, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.activity = activity;
+        Ok(())
     }
 
     #[tell]
@@ -105,6 +121,100 @@ impl<H: Host> Bootstrap<H> for Observer {
     }
 }
 
+fn deploy_review_and_build_views(harness: &mut Harness<Headless>) -> Result<(), Unheard> {
+    deploy_views_named(harness, &[ReviewView::NAME, BuildView::NAME, AgentView::NAME])
+}
+
+fn deploy_views_named(harness: &mut Harness<Headless>, names: &[ViewName]) -> Result<(), Unheard> {
+    let reactors = harness.root::<Reactors>();
+    let probe_q = harness.put(to_bytes(&ReviewQuery::Counts)?)?;
+    let probe = harness.ask(reactors, &QueryView { view: ReviewView::NAME, query: probe_q })?;
+    harness.settle();
+    if matches!(harness.answer(probe)?, Answered::Yes(ViewQueried::Answer { .. })) {
+        return Ok(());
+    }
+    let views_wasm = bundled_views_wasm().expect("bundled views wasm");
+    let head = journal_head(harness)?;
+    let mut batch = Batch::new();
+    let bundle = batch.stage(&Blob(views_wasm.to_vec()))?;
+    let mut set = ReactorSet::default();
+    for &name in names {
+        set.views.insert(name, ViewRef { bundle, name });
+    }
+    let set_ref = batch.stage(&set)?;
+    batch.event(&ACTIVE_REACTORS.move_to(set_ref).into_event(), Cause::Seed)?;
+    let _ = append_batch(harness, head, &batch)?;
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let q = h.put(to_bytes(&ReviewQuery::Counts)?)?;
+        let ask = h.ask(reactors, &QueryView { view: ReviewView::NAME, query: q })?;
+        Ok(matches!(h.answer(ask)?, Answered::Yes(ViewQueried::Answer { .. })).then_some(()))
+    })?;
+    harness.settle();
+    Ok(())
+}
+
+const fn is_spent(waited: &Result<(), Unheard>) -> bool {
+    matches!(waited, Err(Unheard::Spent { .. }))
+}
+
+fn query_review_summary(harness: &mut Harness<Headless>) -> Result<ReviewSummary, Unheard> {
+    let reactors = harness.root::<Reactors>();
+    let q = harness.put(to_bytes(&ReviewQuery::Summary)?)?;
+    let ask = harness.ask(reactors, &QueryView { view: ReviewView::NAME, query: q })?;
+    harness.settle();
+    let Answered::Yes(ViewQueried::Answer { payload, .. }) = harness.answer(ask)? else {
+        return Err(Unheard::Program(String::from("ReviewView did not answer Summary")));
+    };
+    let bytes = harness.read(&payload).ok_or_else(|| Unheard::Program(String::from("ReviewView bytes missing")))?;
+    let answer = from_bytes::<ReviewAnswer>(bytes, &mut Budget::new(1 << 20))
+        .map_err(|why| Unheard::Program(format!("decode ReviewAnswer: {why}")))?;
+    match answer {
+        ReviewAnswer::Summary(summary) => Ok(*summary),
+        other => Err(Unheard::Program(format!("unexpected ReviewAnswer: {other:?}"))),
+    }
+}
+
+fn query_agent_roster(harness: &mut Harness<Headless>, active_lru_cap: u32) -> Result<AgentRosterSnapshot, Unheard> {
+    let reactors = harness.root::<Reactors>();
+    let q = harness.put(to_bytes(&AgentQuery::Roster { active_lru_cap, include_deleted: false })?)?;
+    let ask = harness.ask(reactors, &QueryView { view: AgentView::NAME, query: q })?;
+    harness.settle();
+    let Answered::Yes(ViewQueried::Answer { payload, .. }) = harness.answer(ask)? else {
+        return Err(Unheard::Program(String::from("AgentView did not answer Roster")));
+    };
+    let bytes = harness.read(&payload).ok_or_else(|| Unheard::Program(String::from("AgentView bytes missing")))?;
+    let answer = from_bytes::<AgentAnswer>(bytes, &mut Budget::new(1 << 20))
+        .map_err(|why| Unheard::Program(format!("decode AgentAnswer: {why}")))?;
+    match answer {
+        AgentAnswer::Roster(roster) => Ok(roster),
+        other => Err(Unheard::Program(format!("unexpected AgentAnswer: {other:?}"))),
+    }
+}
+
+fn wait_for_review(
+    harness: &mut Harness<Headless>,
+    mut predicate: impl FnMut(&ReviewSummary) -> bool,
+) -> Result<ReviewSummary, Unheard> {
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let summary = query_review_summary(h)?;
+        Ok(predicate(&summary).then_some(summary))
+    })
+}
+
+fn wait_for_agent(
+    harness: &mut Harness<Headless>,
+    active_lru_cap: u32,
+    mut predicate: impl FnMut(&AgentSummary) -> bool,
+) -> Result<AgentSummary, Unheard> {
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let roster = query_agent_roster(h, active_lru_cap)?;
+        Ok(roster.agents.into_iter().next().filter(&mut predicate))
+    })
+}
+
 fn harness_with_queue(name: &str) -> Result<(Harness<Headless>, Scratch), Unheard> {
     let dir = Scratch::new(name);
     let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
@@ -119,10 +229,12 @@ fn harness_with_queue(name: &str) -> Result<(Harness<Headless>, Scratch), Unhear
             .root::<Mcp>()
             .root_by_default::<NativeAcpSessions>()
             .root::<StageBus>()
-            .root::<Toolbox<(BuildTools, QueueBridge), Tools>>()
+            .root::<ReviewQueue>()
+            .root::<Toolbox<(BuildTools,), Tools>>()
             .root::<Observer>(),
     )?;
     harness.settle();
+    deploy_review_and_build_views(&mut harness)?;
     Ok((harness, dir))
 }
 
@@ -142,8 +254,9 @@ fn harness_with_queue_and_colony(name: &str) -> Result<(Harness<Headless>, Scrat
             .root::<Mcp>()
             .root_by_default::<NativeAcpSessions>()
             .root::<StageBus>()
+            .root::<ReviewQueue>()
             .root::<AgentBus>()
-            .root::<Toolbox<(BuildTools, QueueBridge), Tools>>()
+            .root::<Toolbox<(BuildTools,), Tools>>()
             .root::<Observer>(),
     )?;
     ensure_colony_views_deployed(&mut harness)?;
@@ -196,156 +309,51 @@ fn dummy_build_request(batch: &mut Batch, target: &'static str) -> Result<(Build
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "end-to-end build, enqueue, and discard queue test")]
-fn queue_bridge_tracks_real_builds_enqueues_clean_patch_and_handles_discard() -> Result<(), Unheard> {
-    // Catches broken journal scanning in `QueueBridge`, missing worker phase transitions (`Compiling` -> `Verifying` ->
-    // graduated on `enqueue_patch`), wrong `Clean` detection against `engine/main`, or unsynced `Discard`.
-    let (mut harness, _dir) = harness_with_queue("clean_and_discard")?;
-    let observer = harness.root::<Observer>();
-    let tools = harness.root::<Tools>();
-    let bus = harness.root::<StageBus>();
+fn review_queue_enqueues_clean_patch_and_handles_discard() -> Result<(), Unheard> {
+    let (mut harness, _dir) = harness_with_queue("enqueue-clean-and-discard")?;
+    let queue = harness.root::<ReviewQueue>();
 
     let mut seed = Batch::new();
-    let (request, tree_ref) = dummy_build_request(&mut seed, "aethereal-bloomery-pong")?;
-    let main_commit = seed
-        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let patch_commit = seed
-        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("pong fix"), author: None })
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let pinned_wasm = seed.stage(&Blob(b"stub-wasm".to_vec())).map_err(|why| Unheard::Program(format!("{why}")))?;
-    seed.event(
-        &aethereal_bloomery_views::StagePinned {
-            stage: ProjectId::new(7),
-            kind: aethereal_data::KindName::new("bloomery.pong"),
-            layer: aethereal_bloomery_views::StagePinLayer::Board,
-            at: None,
-            modules: vec![pinned_wasm],
-        },
-        Cause::Seed,
-    )
-    .map_err(|why| Unheard::Program(format!("{why}")))?;
-    seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    seed.event(&request, Cause::Seed).map_err(|why| Unheard::Program(format!("{why}")))?;
-    let build_seq = append_batch(&mut harness, Seq::ZERO, &seed)?;
-    harness.settle();
-
-    let snap = &harness.state(observer)?.latest;
-    assert_eq!(snap.workers.len(), 1);
-    assert_eq!(snap.workers[0].stage, StageId::Project(ProjectId::new(7)));
-    assert_eq!(snap.workers[0].phase, WorkerPhase::Compiling);
-
-    let mut done = Batch::new();
-    let wasm = done.stage(&Blob(b"wasm".to_vec())).map_err(|why| Unheard::Program(format!("{why}")))?;
-    done.event(
-        &BuildCompleted {
-            build: build_seq,
-            target: Str::from_static("aethereal-bloomery-pong"),
-            wasm,
-            diagnostics: Str::empty(),
-            cached_steps: 3,
-            ran_steps: 1,
-        },
-        Cause::Seed,
-    )
-    .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let _ = append_batch(&mut harness, build_seq, &done)?;
-    harness.settle();
-    assert_eq!(harness.state(observer)?.latest.workers[0].phase, WorkerPhase::Verifying);
-
-    // Verify legacy sender-side `enqueue_patch` tool is retired from `Tools`.
-    let listed = harness.ask(tools, &ListTools)?;
-    harness.settle();
-    let Answered::Yes(Sheets { tools: offered_tools, .. }) = harness.answer(listed)? else {
-        panic!("ListTools must answer Sheets");
-    };
-    assert!(
-        !offered_tools.iter().any(|sheet| sheet.name.as_str() == "enqueue_patch"),
-        "legacy sender-side enqueue_patch tool must be retired from QueueBridge"
-    );
+    let (_, tree_ref) = dummy_build_request(&mut seed, "aethereal-bloomery-pong")?;
+    let main_commit =
+        seed.stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })?;
+    let patch_commit =
+        seed.stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("feat"), author: None })?;
+    seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)?;
+    let head = journal_head(&mut harness)?;
+    let _ = append_batch(&mut harness, head, &seed)?;
 
     let reg = VerifiedPatchRegistration {
         patch_id: 0,
         stage: StageId::Project(ProjectId::new(1)),
-        title: Str::from_static("Tune paddle speed"),
-        summary: Str::from_static("Increases return speed slightly."),
+        title: Str::from_static("Smooth paddle trail"),
+        summary: Str::from_static("Added trail ribbon"),
         branch: aethereal_bloomery_journal::HeadRef::Branch(Str::from_static("branch/desk-1")),
-        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
+        crate_dir: Str::from_static("crates/demo/pong"),
         commit: PatchCommitRef::At(patch_commit),
         base_commit: PatchCommitRef::At(main_commit),
         base_tree: PatchTreeRef::At(tree_ref),
         tree: tree_ref,
-        build: build_seq,
+        build: Seq::new(2),
         pin: VerifiedPatchPin::Absent,
         files_touched: Str::from_static("1 file"),
-        files_changed: 0,
-        added_lines: 0,
-        removed_lines: 0,
-        diff_lines: vec![
-            Str::from_static("diff --git a/lib.rs b/lib.rs"),
-            Str::from_static("@@ -1,1 +1,1 @@"),
-            Str::from_static("-old"),
-            Str::from_static("+new"),
-        ],
+        files_changed: 1,
+        added_lines: 12,
+        removed_lines: 2,
+        diff_lines: vec![Str::from_static("+trail")],
         merge_status: MergeStatus::Clean,
         cost: CostSummary::default(),
         attention: AttentionSummary::default(),
         attention_report_json: Str::empty(),
     };
-    harness.tell(bus, &reg)?;
-    harness.settle();
-    let patch_id = harness.state(observer)?.latest.patches[0].id;
+    harness.tell(queue, &ReviewAction::RegisterVerifiedPatch(Box::new(reg)))?;
+    let summary = wait_for_review(&mut harness, |s| s.patches.len() == 1)?;
+    let patch_id = summary.patches[0].id;
+    assert_eq!(summary.patches[0].merge_status, MergeStatus::Clean);
 
-    let snap = &harness.state(observer)?.latest;
-    assert!(snap.workers.is_empty());
-    assert_eq!(snap.patches.len(), 1);
-    assert_eq!(snap.patches[0].id, patch_id);
-    assert_eq!(snap.patches[0].merge_status, MergeStatus::Clean);
-
-    harness.tell(bus, &StageBusCommand::DiscardPatch(patch_id))?;
-    harness.settle();
-    assert!(harness.state(observer)?.latest.patches.is_empty());
-    Ok(())
-}
-
-#[test]
-fn queue_bridge_surfaces_failed_build_until_cancelled() -> Result<(), Unheard> {
-    // Catches failed Sabi builds silently disappearing from `Workers` instead of staying visible with diagnostics.
-    let (mut harness, _dir) = harness_with_queue("failed_build")?;
-    let observer = harness.root::<Observer>();
-    let bus = harness.root::<StageBus>();
-
-    let mut req_batch = Batch::new();
-    let (request, _) = dummy_build_request(&mut req_batch, "aethereal-bloomery-sandbox")?;
-    req_batch.event(&request, Cause::Seed).map_err(|why| Unheard::Program(format!("{why}")))?;
-    let build_seq = append_batch(&mut harness, Seq::ZERO, &req_batch)?;
-
-    let mut fail_batch = Batch::new();
-    fail_batch
-        .event(
-            &BuildFailed {
-                build: build_seq,
-                target: Str::from_static("aethereal-bloomery-sandbox"),
-                failed_crate: Str::from_static("sandbox"),
-                detail: Str::from_static("type mismatch"),
-                diagnostics: Str::from_static("error[E0308]: mismatched types"),
-            },
-            Cause::Seed,
-        )
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let _ = append_batch(&mut harness, build_seq, &fail_batch)?;
-    harness.settle();
-
-    let snap = &harness.state(observer)?.latest;
-    assert_eq!(snap.workers.len(), 1);
-    assert_eq!(snap.workers[0].phase, WorkerPhase::Failed);
-    assert!(snap.workers[0].stream_preview.as_str().contains("E0308"));
-
-    let worker_id = snap.workers[0].id;
-    harness.tell(bus, &StageBusCommand::CancelWorker(worker_id))?;
-    harness.settle();
-    assert!(harness.state(observer)?.latest.workers.is_empty());
+    harness.tell(queue, &ReviewAction::DiscardPatch(patch_id))?;
+    let after = wait_for_review(&mut harness, |s| s.patches.is_empty())?;
+    assert!(after.patches.is_empty());
     Ok(())
 }
 
@@ -551,8 +559,8 @@ fn harness_with_review_tools(name: &str) -> Result<(Harness<Headless>, Scratch),
             .root::<Mcp>()
             .root_by_default::<NativeAcpSessions>()
             .root::<StageBus>()
+            .root::<ReviewQueue>()
             .root::<ReviewToolHost>()
-            .root::<Toolbox<(QueueBridge,), Tools>>()
             .root::<Observer>(),
     )?;
     harness.settle();
@@ -567,8 +575,7 @@ fn register_sample_patch(
     tree: Ref<Tree>,
     build: Seq,
 ) -> Result<u64, Unheard> {
-    let bus = harness.root::<StageBus>();
-    let observer = harness.root::<Observer>();
+    let queue = harness.root::<ReviewQueue>();
     let reg = VerifiedPatchRegistration {
         patch_id: 0,
         stage: StageId::Project(ProjectId::new(1)),
@@ -592,11 +599,10 @@ fn register_sample_patch(
         attention: AttentionSummary::default(),
         attention_report_json: Str::empty(),
     };
-    harness.tell(bus, &reg)?;
-    harness.settle();
-    let patch_id = harness
-        .state(observer)?
-        .latest
+    let before_count = query_review_summary(harness)?.patches.len();
+    harness.tell(queue, &ReviewAction::RegisterVerifiedPatch(Box::new(reg)))?;
+    let summary = wait_for_review(harness, |s| s.patches.len() > before_count)?;
+    let patch_id = summary
         .patches
         .last()
         .map(|p| p.id)
@@ -609,6 +615,7 @@ fn deploy_build_view(batch: &mut Batch, views_wasm: &[u8]) -> Result<(), Unheard
     let bundle = batch.stage(&Blob(views_wasm.to_vec()))?;
     let mut set = ReactorSet::default();
     set.views.insert(BuildView::NAME, ViewRef { bundle, name: BuildView::NAME });
+    set.views.insert(ReviewView::NAME, ViewRef { bundle, name: ReviewView::NAME });
     let set = batch.stage(&set)?;
     batch.event(&ACTIVE_REACTORS.move_to(set).into_event(), Cause::Seed)?;
 
@@ -630,13 +637,16 @@ fn wait_for_build_view(harness: &mut Harness<Headless>) -> Result<(), Unheard> {
 /// Enters or leaves the preview of the one patch queued, and waits until the stage shows it did.
 fn toggle_preview(harness: &mut Harness<Headless>, patch_id: u64) -> Result<(), Unheard> {
     let observer = harness.root::<Observer>();
-    let bus = harness.root::<StageBus>();
-    let was_previewing = harness.state(observer)?.latest.patches[0].previewing;
-    harness.tell(bus, &StageBusCommand::TogglePreviewPatch(patch_id))?;
-    wait_for_snapshot(harness, observer, |snapshot| {
-        snapshot.patches.first().is_some_and(|patch| patch.previewing != was_previewing)
+    let queue = harness.root::<ReviewQueue>();
+    let was_previewing = harness.state(observer)?.activity.previewing == PreviewingPatch::Active(patch_id);
+    harness.tell(queue, &ReviewAction::TogglePreviewPatch(patch_id))?;
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let now = h.state(observer)?.activity.previewing == PreviewingPatch::Active(patch_id);
+        Ok((now != was_previewing).then_some(()))
     })?;
-    assert_ne!(harness.state(observer)?.latest.patches[0].previewing, was_previewing, "the preview toggles");
+    let now_previewing = harness.state(observer)?.activity.previewing == PreviewingPatch::Active(patch_id);
+    assert_ne!(now_previewing, was_previewing, "the preview toggles");
 
     Ok(())
 }
@@ -648,13 +658,33 @@ struct Previewable {
 }
 
 /// Commits `seed` with a patch made on `engine/main`, and queues the patch as build 7.
-fn queue_previewable(harness: &mut Harness<Headless>, mut seed: Batch) -> Result<Previewable, Unheard> {
+fn queue_previewable(harness: &mut Harness<Headless>, seed: Batch) -> Result<Previewable, Unheard> {
+    queue_previewable_views(harness, seed, true)
+}
+
+fn queue_previewable_views(
+    harness: &mut Harness<Headless>,
+    mut seed: Batch,
+    seed_deployed_views: bool,
+) -> Result<Previewable, Unheard> {
     let host = harness.root::<ReviewToolHost>();
     let tree = seed.stage(&Tree::empty())?;
     let main = seed.stage(&Commit { tree, parents: Vec::new(), message: text!("main"), author: None })?;
     let patch = seed.stage(&Commit { tree, parents: vec![main], message: text!("p1"), author: None })?;
     seed.event(&MAIN_SOURCE.move_to(main).into_event(), Cause::Seed)?;
-    let _ = append_batch(harness, Seq::ZERO, &seed)?;
+    let head = journal_head(harness)?;
+    let _ = append_batch(harness, head, &seed)?;
+    if seed_deployed_views {
+        let reactors = harness.root::<Reactors>();
+        harness.wait_until(|h| {
+            h.settle_blocking();
+            let q = h.put(to_bytes(&ReviewQuery::Counts)?)?;
+            let ask = h.ask(reactors, &QueryView { view: ReviewView::NAME, query: q })?;
+            Ok(matches!(h.answer(ask)?, Answered::Yes(ViewQueried::Answer { .. })).then_some(()))
+        })?;
+    } else {
+        deploy_views_named(harness, &[ReviewView::NAME, AgentView::NAME])?;
+    }
     harness.tell(host, &SetMergeOutcome { refuse: false, commit: patch, tree })?;
     harness.settle();
     let patch_id = register_sample_patch(harness, "branch/desk-1", "Preview me", patch, tree, Seq::new(7))?;
@@ -670,8 +700,7 @@ fn queue_bridge_live_preview_deploys_rolls_back_and_discard_rolls_back() -> Resu
         return Ok(());
     };
     let (mut harness, _dir) = harness_with_review_tools("live_preview")?;
-    let observer = harness.root::<Observer>();
-    let bus = harness.root::<StageBus>();
+    let queue = harness.root::<ReviewQueue>();
     let host = harness.root::<ReviewToolHost>();
 
     let mut seed = Batch::new();
@@ -699,9 +728,9 @@ fn queue_bridge_live_preview_deploys_rolls_back_and_discard_rolls_back() -> Resu
 
     // Re-enter Live Preview then Discard -> rolls back AND removes patch.
     toggle_preview(&mut harness, patch_id)?;
-    harness.tell(bus, &StageBusCommand::DiscardPatch(patch_id))?;
-    harness.settle();
-    assert!(harness.state(observer)?.latest.patches.is_empty());
+    harness.tell(queue, &ReviewAction::DiscardPatch(patch_id))?;
+    let after = wait_for_review(&mut harness, |s| s.patches.is_empty())?;
+    assert!(after.patches.is_empty());
     assert_eq!(harness.state(host)?.calls.len(), 4, "enter + exit + re-enter + discard-rollback");
     Ok(())
 }
@@ -754,11 +783,11 @@ fn a_preview_is_refused_when_what_is_deployed_does_not_read() -> Result<(), Unhe
     // deployed code as it is left, and a refusal the person is told nothing of.
     let (mut harness, _dir) = harness_with_review_tools("preview_unread_deployment")?;
     let observer = harness.root::<Observer>();
-    let bus = harness.root::<StageBus>();
+    let queue = harness.root::<ReviewQueue>();
     let host = harness.root::<ReviewToolHost>();
-    let Previewable { patch_id, .. } = queue_previewable(&mut harness, Batch::new())?;
+    let Previewable { patch_id, .. } = queue_previewable_views(&mut harness, Batch::new(), false)?;
 
-    harness.tell(bus, &StageBusCommand::TogglePreviewPatch(patch_id))?;
+    harness.tell(queue, &ReviewAction::TogglePreviewPatch(patch_id))?;
     harness.wait_until(|harness| {
         let is_told = !harness.state(observer)?.faults.is_empty();
         let is_published = !harness.state(host)?.calls.is_empty();
@@ -767,7 +796,7 @@ fn a_preview_is_refused_when_what_is_deployed_does_not_read() -> Result<(), Unhe
     })?;
     assert_eq!(harness.state(host)?.calls, Vec::new(), "nothing is published over what is deployed");
     let told = harness.state(observer)?;
-    assert!(!told.latest.patches[0].previewing);
+    assert_eq!(told.activity.previewing, PreviewingPatch::None);
     let reason = text!("{} is not deployed", BuildView::NAME);
     assert!(told.faults[0].detail.contains(reason.as_str()), "the person is told why: {:?}", told.faults);
 
@@ -809,12 +838,11 @@ fn move_main(harness: &mut Harness<Headless>, commit: Ref<Commit>) -> Result<(),
 /// Waits until the queued patches are told to merge as `expected` says, in the order queued: the log is read, and the
 /// merges are made, on threads of the host's.
 fn assert_merges(harness: &mut Harness<Headless>, expected: &[MergeStatus]) -> Result<(), Unheard> {
-    let observer = harness.root::<Observer>();
-    let told = |snapshot: &StageHubSnapshot| -> Vec<MergeStatus> {
-        snapshot.patches.iter().map(|patch| patch.merge_status).collect()
-    };
-    wait_for_snapshot(harness, observer, |snapshot| told(snapshot) == expected)?;
-    assert_eq!(told(&harness.state(observer)?.latest), expected);
+    let summary = wait_for_review(harness, |summary| {
+        summary.patches.iter().map(|patch| patch.merge_status).collect::<Vec<_>>() == expected
+    })?;
+    let actual: Vec<MergeStatus> = summary.patches.iter().map(|patch| patch.merge_status).collect();
+    assert_eq!(actual, expected);
 
     Ok(())
 }
@@ -824,8 +852,9 @@ fn a_merge_publishes_its_patch_and_each_patch_left_is_merged_anew_to_tell_whethe
     // Catches `CompletePatch` skipping `merge_branch` or `publish_build`; every patch left told as overlapping once
     // `engine/main` moved on without it, or still told as it was; and a conflicted patch dropped from the queue.
     let (mut harness, _dir) = harness_with_review_tools("deterministic_merge")?;
+    deploy_review_and_build_views(&mut harness)?;
     let observer = harness.root::<Observer>();
-    let bus = harness.root::<StageBus>();
+    let queue = harness.root::<ReviewQueue>();
     let host = harness.root::<ReviewToolHost>();
 
     let mut seed = Batch::new();
@@ -834,7 +863,8 @@ fn a_merge_publishes_its_patch_and_each_patch_left_is_merged_anew_to_tell_whethe
     let (beside, beside_tree) = stage_files(&mut seed, &[main], ("one", "two"))?;
     let (across, across_tree) = stage_files(&mut seed, &[main], ("three", "one"))?;
     seed.event(&MAIN_SOURCE.move_to(main).into_event(), Cause::Seed)?;
-    let _ = append_batch(&mut harness, Seq::ZERO, &seed)?;
+    let head = journal_head(&mut harness)?;
+    let _ = append_batch(&mut harness, head, &seed)?;
     harness.tell(host, &SetMergeOutcome { refuse: false, commit: merged, tree: merged_tree })?;
     harness.settle();
 
@@ -843,11 +873,11 @@ fn a_merge_publishes_its_patch_and_each_patch_left_is_merged_anew_to_tell_whethe
     let third = register_sample_patch(&mut harness, "branch/desk-3", "Patch 3", across, across_tree, Seq::new(13))?;
     assert_merges(&mut harness, &[MergeStatus::Clean; 3])?;
 
-    harness.tell(bus, &StageBusCommand::CompletePatch(first))?;
-    harness.settle();
+    harness.tell(queue, &ReviewAction::CompletePatch(first))?;
+    let _ = wait_for_review(&mut harness, |summary| summary.patches.len() == 2)?;
     move_main(&mut harness, merged)?;
     assert_merges(&mut harness, &[MergeStatus::Clean, MergeStatus::Overlaps])?;
-    let left: Vec<u64> = harness.state(observer)?.latest.patches.iter().map(|patch| patch.id).collect();
+    let left: Vec<u64> = query_review_summary(&mut harness)?.patches.iter().map(|patch| patch.id).collect();
     assert_eq!(left, [second, third]);
     assert_eq!(
         harness.state(host)?.calls,
@@ -862,14 +892,22 @@ fn a_merge_publishes_its_patch_and_each_patch_left_is_merged_anew_to_tell_whethe
 
     // A merge refused for its conflicts leaves the patch queued, with the reason, and publishes nothing.
     harness.tell(host, &SetMergeOutcome { refuse: true, commit: across, tree: across_tree })?;
-    harness.tell(bus, &StageBusCommand::CompletePatch(third))?;
-    harness.settle();
-    let patches = &harness.state(observer)?.latest.patches;
+    harness.tell(queue, &ReviewAction::CompletePatch(third))?;
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        Ok(h.state(observer)?.activity.merge_errors.iter().any(|e| e.patch_id == third).then_some(()))
+    })?;
+    let summary = query_review_summary(&mut harness)?;
+    let patches = &summary.patches;
     assert_eq!(patches.len(), 2);
-    assert_eq!(
-        (patches[1].merge_status, patches[1].merge_error.as_str()),
-        (MergeStatus::Overlaps, "conflict in lib.rs")
-    );
+    let merge_err = harness
+        .state(observer)?
+        .activity
+        .merge_errors
+        .iter()
+        .find(|e| e.patch_id == third)
+        .expect("refused merge records merge error");
+    assert_eq!((patches[1].merge_status, merge_err.reason.as_str()), (MergeStatus::Overlaps, "conflict in lib.rs"));
     assert_eq!(harness.state(host)?.calls.len(), 3, "only the refused merge_branch was attempted, no publish");
 
     Ok(())
@@ -946,8 +984,7 @@ fn sabi_cost_closed_proof_auto_discharges_defect() {
 #[test]
 fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_records_verdict() -> Result<(), Unheard> {
     let (mut harness, _dir) = harness_with_queue("sabi-attention-override-verdict")?;
-    let observer = harness.root::<Observer>();
-    let bus = harness.root::<StageBus>();
+    let queue = harness.root::<ReviewQueue>();
     let journal = harness.root::<Journal>();
 
     let mut seed = Batch::new();
@@ -960,11 +997,12 @@ fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_record
         .map_err(|why| Unheard::Program(format!("{why}")))?;
     seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
         .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let _ = append_batch(&mut harness, Seq::ZERO, &seed)?;
+    let head = journal_head(&mut harness)?;
+    let _ = append_batch(&mut harness, head, &seed)?;
 
-    harness.tell(bus, &StageBusCommand::SetSteeringCadence(SteeringCadence::PerEdit))?;
-    harness.settle();
-    assert_eq!(harness.state(observer)?.latest.steering_cadence, SteeringCadence::PerEdit);
+    harness.tell(queue, &ReviewAction::SetSteeringCadence(SteeringCadence::PerEdit))?;
+    let after_cadence = wait_for_review(&mut harness, |s| s.steering_cadence == SteeringCadence::PerEdit)?;
+    assert_eq!(after_cadence.steering_cadence, SteeringCadence::PerEdit);
 
     let attention_json = sample_defect_attention_json("disk:pong::save_replay", "unsynced_disk_mutation", "fp-disk-1");
     let mut evaluator = SabiEvaluator::default();
@@ -1030,22 +1068,23 @@ fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_record
         attention,
         attention_report_json: attention_json,
     };
-    harness.tell(bus, &reg)?;
-    harness.settle();
+    harness.tell(queue, &ReviewAction::RegisterVerifiedPatch(Box::new(reg)))?;
+    let with_patch = wait_for_review(&mut harness, |s| s.patches.len() == 1)?;
 
-    let patch_id = harness.state(observer)?.latest.patches[0].id;
+    let patch_id = with_patch.patches[0].id;
     harness.tell(
-        bus,
-        &StageBusCommand::RecordAttentionVerdict {
+        queue,
+        &ReviewAction::RecordAttentionVerdict {
             patch_id,
             frame_id: aethereal_bloomery_stage::AttentionFrameId::from_external("disk:pong::save_replay"),
             fingerprint: Str::from_static("fp-disk-1"),
             verdict: AttentionVerdict::RealCatch,
         },
     )?;
-    harness.settle();
-
-    assert_eq!(harness.state(observer)?.latest.patches[0].attention.items[0].verdict, AttentionVerdict::RealCatch);
+    let with_verdict = wait_for_review(&mut harness, |s| {
+        s.patches.first().is_some_and(|p| p.attention.items[0].verdict == AttentionVerdict::RealCatch)
+    })?;
+    assert_eq!(with_verdict.patches[0].attention.items[0].verdict, AttentionVerdict::RealCatch);
     let recorded = read_recorded_verdict(&mut harness, journal)?;
     assert_eq!(recorded.verdict, AttentionVerdict::RealCatch);
     let parsed_jsonl = parse_verdicts_jsonl(recorded.verdict_jsonl.as_str())
@@ -1216,11 +1255,10 @@ fn queue_bridge_auto_extracts_sabi_outputs_from_step_completed_and_evaluates_per
     // CheckSteeringCadence / EvaluateBuildSteering Per-Edit steering without queuing a patch, or lost Cost/Attention
     // summaries when enqueue_patch passes None for all optional Sabi text fields.
     use aethereal_bloomery_programs::{CheckSteeringCadence, EvaluateBuildSteering};
-    use aethereal_bloomery_stage::{StageBusCommand, SteeringCadence};
+    use aethereal_bloomery_stage::SteeringCadence;
 
     let (mut harness, _dir) = harness_with_queue("sabi-auto-extract-and-steer")?;
-    let observer = harness.root::<Observer>();
-    let bus = harness.root::<StageBus>();
+    let queue = harness.root::<ReviewQueue>();
 
     let mut seed = Batch::new();
     let tree_ref = seed.stage(&Tree::empty()).map_err(|why| Unheard::Program(format!("{why}")))?;
@@ -1232,7 +1270,8 @@ fn queue_bridge_auto_extracts_sabi_outputs_from_step_completed_and_evaluates_per
         .map_err(|why| Unheard::Program(format!("{why}")))?;
     seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
         .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let head = append_batch(&mut harness, Seq::ZERO, &seed)?;
+    let seed_head = journal_head(&mut harness)?;
+    let head = append_batch(&mut harness, seed_head, &seed)?;
 
     let ledger = "sabi-cost-ledger v1\ncrate\tpong\nfn\tpong::step\ttime=O(n)\tspace=O(1)\tallocs=0\talloc_bytes=0\tstack=32\tqualifier=worst_case\tproof=static_mir:ab12cd34ef56\n";
     let defect_json = sample_defect_attention_json("disk:pong::save_replay", "unsynced_disk_mutation", "fp-auto-1");
@@ -1246,7 +1285,7 @@ fn queue_bridge_auto_extracts_sabi_outputs_from_step_completed_and_evaluates_per
     assert!(!initial_cadence.per_edit);
     assert_eq!(initial_cadence.cadence.as_str(), "per-compile");
 
-    harness.tell(bus, &StageBusCommand::SetSteeringCadence(SteeringCadence::PerEdit))?;
+    harness.tell(queue, &ReviewAction::SetSteeringCadence(SteeringCadence::PerEdit))?;
     wait_for_journal_head(&mut harness, journal, after_build.value() + 1)?;
     harness.settle();
     let per_edit_cadence = call_tool_typed(&mut harness, &CheckSteeringCadence)?;
@@ -1261,7 +1300,7 @@ fn queue_bridge_auto_extracts_sabi_outputs_from_step_completed_and_evaluates_per
     )?;
     assert_eq!(steering.open_defects, 1);
     assert!(steering.findings_card.as_ref().is_some_and(|card| card.as_str().contains("unsynced_disk_mutation")));
-    assert!(harness.state(observer)?.latest.patches.is_empty(), "Per-Edit steering must not queue a patch");
+    assert!(query_review_summary(&mut harness)?.patches.is_empty(), "Per-Edit steering must not queue a patch");
 
     Ok(())
 }
@@ -1368,9 +1407,10 @@ fn call_spawn_agent(
     let bytes = harness.read(&out).map(<[u8]>::to_vec).unwrap_or_default();
     let spawned: aethereal_bloomery_programs::AgentSpawned =
         from_bytes(&bytes, &mut Budget::new(1 << 16)).map_err(|why| Unheard::Program(format!("{why}")))?;
-    let observer = harness.root::<Observer>();
-    wait_for_snapshot(harness, observer, |snapshot| {
-        snapshot.agents.iter().any(|agent| u64::from(agent.id.0) == spawned.agent_id)
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let roster = query_agent_roster(h, 8)?;
+        Ok(roster.agents.iter().any(|agent| u64::from(agent.agent_id.0) == spawned.agent_id).then_some(()))
     })?;
     Ok(spawned)
 }
@@ -1382,7 +1422,6 @@ fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard
 
     let (mut harness, _dir) = harness_with_queue_and_colony("spawn_agent_transcript")?;
     let tools = harness.root::<Tools>();
-    let observer = harness.root::<Observer>();
 
     let listed_tools = harness.ask(tools, &ListTools)?;
     harness.settle();
@@ -1404,8 +1443,7 @@ fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard
     assert_eq!(spawned.session.as_str(), expected_session.as_str());
     assert_eq!(spawned.branch.as_str(), "branch/desk-agent-1");
     assert_eq!(spawned.scope, aethereal_bloomery_views::AgentScope::Project(ProjectId::new(1)));
-    assert_eq!(harness.state(observer)?.latest.workers.len(), 1);
-    assert_eq!(harness.state(observer)?.latest.agents.len(), 1);
+    assert_eq!(query_agent_roster(&mut harness, 8)?.agents.len(), 1);
 
     let session = expected_session;
     let mut step_batch = Batch::new();
@@ -1536,8 +1574,7 @@ fn stage_agent_actions_rename_archive_and_cancel_cleanly() -> Result<(), Unheard
 
     let (mut harness, _dir) = harness_with_queue_and_colony("stage_agent_actions")?;
     let tools = harness.root::<Tools>();
-    let bus = harness.root::<StageBus>();
-    let observer = harness.root::<Observer>();
+    let queue = harness.root::<ReviewQueue>();
     let journal = harness.root::<Journal>();
 
     let listed_tools = harness.ask(tools, &ListTools)?;
@@ -1558,36 +1595,30 @@ fn stage_agent_actions_rename_archive_and_cancel_cleanly() -> Result<(), Unheard
 
     let spawned_agent = AgentId::new(u32::try_from(spawned.agent_id).expect("u32 agent id"));
     harness.tell(
-        bus,
-        &StageBusCommand::Agent(StageAgentAction::Rename {
+        queue,
+        &ReviewAction::Agent(StageAgentAction::Rename {
             agent_id: spawned_agent,
             title: Str::from_static("Review Markdown Audit"),
         }),
     )?;
     harness.tell(
-        bus,
-        &StageBusCommand::Agent(StageAgentAction::SetRoster {
+        queue,
+        &ReviewAction::Agent(StageAgentAction::SetRoster {
             agent_id: spawned_agent,
             roster: StageAgentRoster::Archived,
         }),
     )?;
-    wait_for_first_agent(&mut harness, observer, |agent| {
-        agent.title.as_str() == "Review Markdown Audit" && agent.roster == StageAgentRoster::Archived
+    let agent = wait_for_agent(&mut harness, 8, |agent| {
+        agent.title.as_str() == "Review Markdown Audit" && agent.effective_bucket == AgentRosterState::Archived
     })?;
-    let snap = &harness.state(observer)?.latest;
-    assert_eq!(snap.agents[0].title.as_str(), "Review Markdown Audit");
-    assert_eq!(snap.agents[0].roster, StageAgentRoster::Archived);
+    assert_eq!(agent.title.as_str(), "Review Markdown Audit");
+    assert_eq!(agent.effective_bucket, AgentRosterState::Archived);
 
-    let head_ask = harness.ask(journal, &GetHead)?;
-    harness.settle();
-    let Answered::Yes(HeadIs { head: before_cancel }) = harness.answer(head_ask)? else {
-        panic!("expected journal head");
-    };
-
-    harness.tell(bus, &StageBusCommand::CancelWorker(spawned.agent_id))?;
+    let before_cancel = journal_head(&mut harness)?;
+    harness.tell(queue, &ReviewAction::Agent(StageAgentAction::Stop { agent_id: spawned_agent }))?;
     wait_for_journal_head(&mut harness, journal, before_cancel.value() + 1)?;
-    wait_for_snapshot(&mut harness, observer, |snapshot| snapshot.workers.is_empty())?;
-    assert!(harness.state(observer)?.latest.workers.is_empty());
+    let stopped = wait_for_agent(&mut harness, 8, |agent| agent.phase == AgentPhase::Stopped)?;
+    assert_eq!(stopped.phase, AgentPhase::Stopped);
 
     let decoded = read_journal_entries_since(&mut harness, journal, before_cancel)?;
     assert!(decoded.iter().any(|entry| entry.kind_key == SessionCancelled::KEY));
@@ -1601,7 +1632,6 @@ fn background_agent_turn_completed_keeps_done_summary_visible() -> Result<(), Un
 
     let (mut harness, _dir) = harness_with_queue_and_colony("background_agent_done_summary")?;
     let tools = harness.root::<Tools>();
-    let observer = harness.root::<Observer>();
     let journal = harness.root::<Journal>();
 
     let listed_tools = harness.ask(tools, &ListTools)?;
@@ -1642,12 +1672,8 @@ fn background_agent_turn_completed_keeps_done_summary_visible() -> Result<(), Un
     let _ = append_batch(&mut harness, current_head, &done_batch)?;
     harness.settle();
 
-    let snap = &harness.state(observer)?.latest;
-    assert_eq!(snap.workers.len(), 1);
-    assert_eq!(snap.workers[0].phase, WorkerPhase::Done);
-    assert!(snap.workers[0].stream_preview.as_str().contains("low-contrast labels"));
-    assert_eq!(snap.agents.len(), 1);
-    assert!(snap.agents[0].detail.as_str().contains("low-contrast labels"));
+    let agent = wait_for_agent(&mut harness, 8, |agent| agent.detail.as_str().contains("low-contrast labels"))?;
+    assert!(agent.detail.as_str().contains("low-contrast labels"));
     Ok(())
 }
 
@@ -1672,124 +1698,78 @@ fn wait_for_journal_head(
     waited
 }
 
-/// Waits until what the stage last told its observer `shows` what the test then asserts, or the harness's budget is
-/// spent: the assertion then fails naming where the stage stood. What the journal holds reaches the stage only after.
-fn wait_for_snapshot(
-    harness: &mut Harness<Headless>,
-    observer: ActorRef<Observer>,
-    shows: impl Fn(&StageHubSnapshot) -> bool,
-) -> Result<(), Unheard> {
-    let waited = harness.wait_until(|harness| Ok(shows(&harness.state(observer)?.latest).then_some(())));
-    if is_spent(&waited) {
-        return Ok(());
-    }
-
-    waited
-}
-
-/// As [`wait_for_snapshot`], for the first agent the stage lists.
-fn wait_for_first_agent(
-    harness: &mut Harness<Headless>,
-    observer: ActorRef<Observer>,
-    shows: impl Fn(&StageAgentSummary) -> bool,
-) -> Result<(), Unheard> {
-    wait_for_snapshot(harness, observer, |snapshot| snapshot.agents.first().is_some_and(&shows))
-}
-
-const fn is_spent(waited: &Result<(), Unheard>) -> bool {
-    matches!(waited, Err(Unheard::Spent { .. }))
-}
-
 #[test]
-fn queue_bridge_handles_switch_config_compact_and_runtime_lru_cap() -> Result<(), Unheard> {
+fn review_queue_handles_switch_config_compact_and_runtime_lru_cap() -> Result<(), Unheard> {
     use aethereal_bloomery_stage::{
-        StageAgentAction, StageAgentRuntimeSettings, StageAgentScope, StageBus, StageBusCommand,
-        StageHibernationPolicy, StageThoughtLevel,
+        StageAgentAction, StageAgentRuntimeSettings, StageAgentScope, StageHibernationPolicy, StageThoughtLevel,
     };
 
-    let (mut harness, _dir) = harness_with_queue("queue_pr4_config_compact_lru")?;
-    let bus = harness.root::<StageBus>();
-    let observer = harness.root::<Observer>();
-    let journal = harness.root::<Journal>();
+    let (mut harness, _dir) = harness_with_queue_and_colony("switch_config_compact_lru")?;
+    let queue = harness.root::<ReviewQueue>();
 
-    // Configure runtime settings (LRU cap 4, hibernation 15m, auto-compact off).
     let settings = StageAgentRuntimeSettings {
         idle_hibernation: StageHibernationPolicy::AfterSeconds(900),
-        auto_compact_on_hibernate: false,
+        auto_compact_on_hibernate: true,
         active_lru_cap: 4,
     };
-    harness.tell(bus, &StageBusCommand::Agent(StageAgentAction::ConfigureRuntime(settings)))?;
+    harness.tell(queue, &ReviewAction::Agent(StageAgentAction::ConfigureRuntime(settings)))?;
     harness.settle();
-    assert_eq!(harness.state(observer)?.latest.runtime_settings, settings);
 
-    // Create an agent via StageBus.
     harness.tell(
-        bus,
-        &StageBusCommand::Agent(StageAgentAction::Create {
-            title: Str::from_static("Polish Drawer"),
-            scope: StageAgentScope::General,
+        queue,
+        &ReviewAction::Agent(StageAgentAction::Create {
+            title: Str::from_static("Shader Refactor"),
+            scope: StageAgentScope::Project(ProjectId::new(1)),
             profile: Str::from_static("agy"),
-            model: Str::empty(),
+            model: Str::from_static("gemini-2.5-pro"),
             thought_level: StageThoughtLevel::High,
-            initial_prompt: None,
+            initial_prompt: Some(Str::from_static("Optimize the sky shader.")),
             initial_media: Vec::new(),
             system_prompt: Str::empty(),
         }),
     )?;
-    wait_for_journal_head(&mut harness, journal, 1)?;
-    wait_for_first_agent(&mut harness, observer, |_| true)?;
-    assert_eq!(harness.state(observer)?.latest.agents.len(), 1);
-    let agent_id = harness.state(observer)?.latest.agents[0].id;
-    assert_eq!(harness.state(observer)?.latest.agents[0].session.generation, 1);
+    let created = wait_for_agent(&mut harness, 4, |_| true)?;
+    let agent_id = created.agent_id;
+    assert_eq!(created.generation, 1);
 
-    // Same-provider SwitchConfig updates model & effort without bumping generation.
     harness.tell(
-        bus,
-        &StageBusCommand::Agent(StageAgentAction::SwitchConfig {
+        queue,
+        &ReviewAction::Agent(StageAgentAction::SwitchConfig {
             agent_id,
             profile: Str::from_static("agy"),
             model: Str::from_static("gemini-2.5-flash"),
-            thought_level: StageThoughtLevel::Low,
-        }),
-    )?;
-    wait_for_journal_head(&mut harness, journal, 2)?;
-    wait_for_first_agent(&mut harness, observer, |agent| agent.model.as_str() == "gemini-2.5-flash")?;
-    let after_same = &harness.state(observer)?.latest.agents[0];
-    assert_eq!(after_same.session.generation, 1);
-    assert_eq!(after_same.model.as_str(), "gemini-2.5-flash");
-    assert_eq!(after_same.thought_level, StageThoughtLevel::Low);
-
-    // Cross-provider SwitchConfig journals AgentConfigChanged + AgentGenerationOpened (gen 2).
-    harness.tell(
-        bus,
-        &StageBusCommand::Agent(StageAgentAction::SwitchConfig {
-            agent_id,
-            profile: Str::from_static("claude"),
-            model: Str::from_static("claude-sonnet-4"),
             thought_level: StageThoughtLevel::Medium,
         }),
     )?;
-    wait_for_journal_head(&mut harness, journal, 4)?;
-    wait_for_first_agent(&mut harness, observer, |agent| agent.session.generation == 2)?;
-    let after_cross = &harness.state(observer)?.latest.agents[0];
-    assert_eq!(after_cross.session.generation, 2);
-    assert_eq!(after_cross.profile.as_str(), "claude");
-    assert_eq!(after_cross.model.as_str(), "claude-sonnet-4");
+    let after_same = wait_for_agent(&mut harness, 4, |agent| agent.config.model.as_str() == Some("gemini-2.5-flash"))?;
+    assert_eq!(after_same.generation, 1, "same-provider switch keeps generation 1");
+    assert_eq!(after_same.config.thought_level, AgentThoughtLevel::Medium);
 
-    // Explicit Compact opens gen 3 while preserving agent identity.
-    harness.tell(bus, &StageBusCommand::Agent(StageAgentAction::Compact { agent_id }))?;
-    wait_for_journal_head(&mut harness, journal, 5)?;
-    wait_for_first_agent(&mut harness, observer, |agent| agent.session.generation == 3)?;
-    assert_eq!(harness.state(observer)?.latest.agents[0].session.generation, 3);
+    harness.tell(
+        queue,
+        &ReviewAction::Agent(StageAgentAction::SwitchConfig {
+            agent_id,
+            profile: Str::from_static("claude"),
+            model: Str::from_static("claude-sonnet-4-6"),
+            thought_level: StageThoughtLevel::High,
+        }),
+    )?;
+    let after_cross = wait_for_agent(&mut harness, 4, |agent| agent.generation == 2)?;
+    assert_eq!(after_cross.config.profile.as_str(), "claude");
+    assert_eq!(after_cross.config.model.as_str(), Some("claude-sonnet-4-6"));
+    assert_eq!(after_cross.generation, 2, "cross-provider switch opens generation 2");
+
+    harness.tell(queue, &ReviewAction::Agent(StageAgentAction::Compact { agent_id }))?;
+    let after_compact = wait_for_agent(&mut harness, 4, |agent| agent.generation == 3)?;
+    assert_eq!(after_compact.generation, 3, "explicit compact opens generation 3");
     Ok(())
 }
 
 #[test]
-fn live_reactor_and_view_faults_forward_to_observers() -> Result<(), Unheard> {
+fn live_reactor_and_view_faults_fold_into_review_view() -> Result<(), Unheard> {
     // Catches silent journal `ViewFault` / `ReactorFault` entries that leave `Desk` stuck waiting without notice.
     let (mut harness, _dir) = harness_with_queue("runtime_faults")?;
-    let observer = harness.root::<Observer>();
-    assert!(harness.state(observer)?.faults.is_empty());
+    assert!(query_review_summary(&mut harness)?.faults.is_empty());
 
     let mut batch = Batch::new();
     batch
@@ -1814,15 +1794,14 @@ fn live_reactor_and_view_faults_forward_to_observers() -> Result<(), Unheard> {
             Cause::Seed,
         )
         .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let _head = append_batch(&mut harness, Seq::ZERO, &batch)?;
-    harness.settle();
+    let head = journal_head(&mut harness)?;
+    let _ = append_batch(&mut harness, head, &batch)?;
 
-    let faults = &harness.state(observer)?.faults;
-    assert_eq!(faults.len(), 2, "both live view and reactor faults must reach StageBus observers");
-    assert_eq!(faults[0].source.as_str(), "view bloomery.llm.session");
-    assert_eq!(faults[0].detail.as_str(), "entry layout mismatch");
-    assert_eq!(faults[1].source.as_str(), "reactor bloomery.desk");
-    assert_eq!(faults[1].detail.as_str(), "session view faulted");
+    let summary = wait_for_review(&mut harness, |s| s.faults.len() == 2)?;
+    assert_eq!(summary.faults[0].source.as_str(), "view bloomery.llm.session");
+    assert_eq!(summary.faults[0].detail.as_str(), "entry layout mismatch");
+    assert_eq!(summary.faults[1].source.as_str(), "reactor bloomery.desk");
+    assert_eq!(summary.faults[1].detail.as_str(), "session view faulted");
     Ok(())
 }
 
@@ -1899,17 +1878,13 @@ fn seed_gen1_history_before_stop(harness: &mut Harness<Headless>, head: Seq) -> 
 #[test]
 fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interrupt_recovers() -> Result<(), Unheard> {
     // Catches `StageAgentAction::Prompt` on a stopped peer agent appending `AgentPrompted` against the dead
-    // cancelled session (which `DeskReactor` silently drops), and catches immediate `Stop` + `Prompt` (queued
-    // interrupt) failing to open the next generation while `SessionCancelled` is still pending in `QueueBridge`.
+    // generation instead of opening the next generation first, or losing prior transcript history on recovery.
     use aethereal_bloomery_llm::SessionCancelled;
-    use aethereal_bloomery_stage::{
-        StageAgentAction, StageAgentPhase, StageAgentScope, StageBusCommand, StageThoughtLevel,
-    };
+    use aethereal_bloomery_stage::{StageAgentAction, StageAgentScope, StageThoughtLevel};
     use aethereal_bloomery_views::{AgentGenerationOpened, AgentPrompted};
 
     let (mut harness, _dir) = harness_with_queue_and_colony("queue_stop_followup_recovery")?;
-    let bus = harness.root::<StageBus>();
-    let observer = harness.root::<Observer>();
+    let queue = harness.root::<ReviewQueue>();
     let journal = harness.root::<Journal>();
     let tools = harness.root::<Tools>();
 
@@ -1921,8 +1896,8 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
 
     let before_create = journal_head(&mut harness)?;
     harness.tell(
-        bus,
-        &StageBusCommand::Agent(StageAgentAction::Create {
+        queue,
+        &ReviewAction::Agent(StageAgentAction::Create {
             title: Str::from_static("Piano Inspector"),
             scope: StageAgentScope::Project(ProjectId::new(1)),
             profile: Str::from_static("agy"),
@@ -1934,24 +1909,23 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
         }),
     )?;
     wait_for_journal_head(&mut harness, journal, before_create.value() + 1)?;
-    wait_for_first_agent(&mut harness, observer, |_| true)?;
-    let created = harness.state(observer)?.latest.agents[0].clone();
-    let agent_id = created.id;
-    assert_eq!(created.session.generation, 1);
+    let created = wait_for_agent(&mut harness, 8, |_| true)?;
+    let agent_id = created.agent_id;
+    assert_eq!(created.generation, 1);
 
     let after_create = journal_head(&mut harness)?;
     let after_seed = seed_gen1_history_before_stop(&mut harness, after_create)?;
     harness.settle();
 
-    harness.tell(bus, &StageBusCommand::Agent(StageAgentAction::Stop { agent_id }))?;
+    harness.tell(queue, &ReviewAction::Agent(StageAgentAction::Stop { agent_id }))?;
     wait_for_journal_head(&mut harness, journal, after_seed.value() + 1)?;
-    wait_for_first_agent(&mut harness, observer, |agent| agent.phase == StageAgentPhase::Stopped)?;
-    assert_eq!(harness.state(observer)?.latest.agents[0].phase, StageAgentPhase::Stopped);
+    let stopped = wait_for_agent(&mut harness, 8, |agent| agent.phase == AgentPhase::Stopped)?;
+    assert_eq!(stopped.phase, AgentPhase::Stopped);
 
     let before_followup = Seq::new(after_seed.value() + 1);
     harness.tell(
-        bus,
-        &StageBusCommand::Agent(StageAgentAction::Prompt {
+        queue,
+        &ReviewAction::Agent(StageAgentAction::Prompt {
             agent_id,
             content: Str::from_static("Continue after stop"),
             media: Vec::new(),
@@ -1959,14 +1933,12 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
         }),
     )?;
     wait_for_journal_head(&mut harness, journal, before_followup.value() + 2)?;
-    wait_for_first_agent(&mut harness, observer, |agent| agent.session.generation == 2)?;
+    let recovered = wait_for_agent(&mut harness, 8, |agent| agent.generation == 2)?;
 
-    let recovered = harness.state(observer)?.latest.agents[0].clone();
-    assert_eq!(recovered.session.generation, 2, "follow-up on stopped agent bumps generation");
-    assert_eq!(recovered.session, AgentId::new(1).session(2));
+    assert_eq!(recovered.generation, 2, "follow-up on stopped agent bumps generation");
     assert_eq!(recovered.branch, created.branch, "same branch preserved across stop recovery");
-    assert_eq!(recovered.model.as_str(), "gemini-2.5-pro");
-    assert_eq!(recovered.thought_level, StageThoughtLevel::High);
+    assert_eq!(recovered.config.model.as_str(), Some("gemini-2.5-pro"));
+    assert_eq!(recovered.config.thought_level, AgentThoughtLevel::High);
 
     let decoded = read_journal_entries_since(&mut harness, journal, before_followup)?;
     assert_eq!(decoded.len(), 2);
@@ -1980,10 +1952,10 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
     assert!(transcript.items.iter().any(|item| item.kind.as_str() == "handoff" && item.generation == 2));
 
     let before_interrupt = Seq::new(before_followup.value() + 2);
-    harness.tell(bus, &StageBusCommand::Agent(StageAgentAction::Stop { agent_id }))?;
+    harness.tell(queue, &ReviewAction::Agent(StageAgentAction::Stop { agent_id }))?;
     harness.tell(
-        bus,
-        &StageBusCommand::Agent(StageAgentAction::Prompt {
+        queue,
+        &ReviewAction::Agent(StageAgentAction::Prompt {
             agent_id,
             content: Str::from_static("Urgent queued follow-up"),
             media: Vec::new(),
@@ -1991,11 +1963,8 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
         }),
     )?;
     wait_for_journal_head(&mut harness, journal, before_interrupt.value() + 3)?;
-    wait_for_first_agent(&mut harness, observer, |agent| agent.session.generation == 3)?;
-
-    let after_interrupt = harness.state(observer)?.latest.agents[0].clone();
-    assert_eq!(after_interrupt.session.generation, 3, "back-to-back Stop + Prompt bumps cleanly to gen 3");
-    assert_eq!(after_interrupt.session, AgentId::new(1).session(3));
+    let after_interrupt = wait_for_agent(&mut harness, 8, |agent| agent.generation == 3)?;
+    assert_eq!(after_interrupt.generation, 3, "back-to-back Stop + Prompt bumps cleanly to gen 3");
 
     let interrupt_decoded = read_journal_entries_since(&mut harness, journal, before_interrupt)?;
     assert_eq!(interrupt_decoded.len(), 3);
@@ -2086,7 +2055,7 @@ fn stage_bus_activates_board_pin_when_blank_stage_reports_live_state() -> Result
 fn resolve_stage_pin_layer_coerces_non_void_back_pins_to_board() {
     // Catches an agent submitting a stage patch with `layer: Some(PinLayer::Back)` pinning the stage beneath `Desk`
     // chrome instead of on `PinLayer::Board` where `Screens` applies `SetBoardViewport`.
-    use super::actions::resolve_stage_pin_layer;
+    use super::resolve_stage_pin_layer;
     use aethereal_ui::{PinLayer, PinName};
 
     assert_eq!(resolve_stage_pin_layer(&PinName::new("stage-1"), Some(PinLayer::Back)), Some(PinLayer::Board));
@@ -2104,8 +2073,9 @@ fn merge_pin_screen_refusal_emits_runtime_fault_and_keeps_patch_in_queue() -> Re
     use aethereal_ui::{PinLayer, PinName};
 
     let (mut harness, _dir) = harness_with_review_tools("merge_pin_refusal")?;
+    deploy_review_and_build_views(&mut harness)?;
     let observer = harness.root::<Observer>();
-    let bus = harness.root::<StageBus>();
+    let queue = harness.root::<ReviewQueue>();
     let host = harness.root::<ReviewToolHost>();
 
     let mut seed = Batch::new();
@@ -2118,7 +2088,8 @@ fn merge_pin_screen_refusal_emits_runtime_fault_and_keeps_patch_in_queue() -> Re
         .map_err(|why| Unheard::Program(format!("{why}")))?;
     seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
         .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let _ = append_batch(&mut harness, Seq::ZERO, &seed)?;
+    let head = journal_head(&mut harness)?;
+    let _ = append_batch(&mut harness, head, &seed)?;
     harness.tell(host, &SetMergeOutcome { refuse: false, commit: patch_commit, tree: tree_ref })?;
     harness.tell(
         host,
@@ -2153,20 +2124,25 @@ fn merge_pin_screen_refusal_emits_runtime_fault_and_keeps_patch_in_queue() -> Re
         attention: AttentionSummary::default(),
         attention_report_json: Str::empty(),
     };
-    harness.tell(bus, &reg)?;
-    harness.settle();
-    let patch_id = harness.state(observer)?.latest.patches[0].id;
+    harness.tell(queue, &ReviewAction::RegisterVerifiedPatch(Box::new(reg)))?;
+    let queued = wait_for_review(&mut harness, |s| s.patches.len() == 1)?;
+    let patch_id = queued.patches[0].id;
 
-    harness.tell(bus, &StageBusCommand::CompletePatch(patch_id))?;
-    harness.settle();
+    harness.tell(queue, &ReviewAction::CompletePatch(patch_id))?;
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        Ok(h.state(observer)?.activity.merge_errors.iter().any(|e| e.patch_id == patch_id).then_some(()))
+    })?;
 
+    let summary = query_review_summary(&mut harness)?;
+    assert_eq!(summary.patches.len(), 1, "refused PinScreen must keep patch in Review Queue");
+    assert_eq!(summary.patches[0].id, patch_id);
     let obs = harness.state(observer)?;
-    assert_eq!(obs.latest.patches.len(), 1, "refused PinScreen must keep patch in Review Queue");
-    assert_eq!(obs.latest.patches[0].id, patch_id);
+    let merge_err = obs.activity.merge_errors.iter().find(|e| e.patch_id == patch_id).expect("merge error recorded");
     assert!(
-        obs.latest.patches[0].merge_error.as_str().contains("call stack exhausted"),
+        merge_err.reason.as_str().contains("call stack exhausted"),
         "merge_error must surface PinScreen refusal reason, got: {:?}",
-        obs.latest.patches[0].merge_error
+        merge_err.reason
     );
     assert!(
         obs.faults.iter().any(|fault| fault.detail.as_str().contains("project-1")
@@ -2185,16 +2161,12 @@ fn a_project_moved_on_the_roster_is_journaled_for_the_next_launch() -> Result<()
     use aethereal_bloomery_stage::{ProjectRosterChanged, ProjectRosterState};
 
     let (mut harness, _dir) = harness_with_queue("project_roster_journaled")?;
-    let bus = harness.root::<StageBus>();
+    let queue = harness.root::<ReviewQueue>();
     let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &GetHead)?;
-    harness.settle();
-    let Answered::Yes(HeadIs { head: before }) = harness.answer(asked)? else {
-        panic!("expected journal head");
-    };
+    let before = journal_head(&mut harness)?;
 
     let changed = ProjectRosterChanged { project: ProjectId::new(3), state: ProjectRosterState::Archived };
-    harness.tell(bus, &StageBusCommand::SetProjectRoster(changed))?;
+    harness.tell(queue, &ReviewAction::SetProjectRoster(changed))?;
     wait_for_journal_head(&mut harness, journal, before.value() + 1)?;
 
     let entries = read_journal_entries_since(&mut harness, journal, before)?;
@@ -2204,39 +2176,6 @@ fn a_project_moved_on_the_roster_is_journaled_for_the_next_launch() -> Result<()
         .filter_map(|entry| decode::<ProjectRosterChanged>(&entry.payload).ok())
         .collect();
     assert_eq!(recorded, vec![changed]);
-
-    Ok(())
-}
-
-#[test]
-fn a_prompt_cancelled_before_it_is_recorded_gets_no_worker_card() -> Result<(), Unheard> {
-    // Catches a card made for a prompt its session never runs, which then shows as working for good.
-    use aethereal_bloomery_llm::{SessionCancelled, SessionId, UserPrompted};
-    use aethereal_bloomery_stage::{ProjectRosterChanged, ProjectRosterState};
-
-    let (mut harness, _dir) = harness_with_queue("cancelled_before_prompt")?;
-    let observer = harness.root::<Observer>();
-    let prompt = |name: &str| UserPrompted {
-        session: SessionId::parse(name).expect("a session's identifier"),
-        content: Str::from_static("go"),
-        attachments: Vec::new(),
-    };
-    let cancelled = SessionCancelled { session: prompt("stopped").session, reason: Str::empty() };
-    let request = ProjectRosterChanged { project: ProjectId::new(3), state: ProjectRosterState::Active };
-
-    let mut asked = Batch::new();
-    asked.event(&request, Cause::Seed).expect("stage an entry for the prompts to answer");
-    let asked = append_batch(&mut harness, Seq::ZERO, &asked)?;
-    let mut stopped = Batch::new();
-    stopped.event(&cancelled, Cause::Seed).expect("stage the cancel");
-    let head = append_batch(&mut harness, asked, &stopped)?;
-    let mut prompted = Batch::new();
-    prompted.event(&prompt("stopped"), Cause::Entry(asked)).expect("stage the cancelled prompt");
-    prompted.event(&prompt("running"), Cause::Entry(asked)).expect("stage the other prompt");
-    append_batch(&mut harness, head, &prompted)?;
-    wait_for_snapshot(&mut harness, observer, |snapshot| !snapshot.workers.is_empty())?;
-
-    assert_eq!(harness.state(observer)?.latest.workers.len(), 1, "only the session still running has a card");
 
     Ok(())
 }

@@ -19,11 +19,17 @@ use aethereal_actor::{
     Answered, Anywhere, Beginning, Ended, Fault, Portability, Speaks, Subscribers, Turn, Upgrades, actor, path,
 };
 use aethereal_bloomery_agent::{
-    HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, colony_supervisor, format_relative_path, is_human_actor_path,
+    AgentId, ColonyBinding, ColonySnapshot, ColonyToolResult, DEFAULT_AGENT_KIND_NAME, DataLink, DataLinkPatch,
+    GrantColony, HeadRef, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, SubscribeColony,
+    colony_agent_path, colony_supervisor, format_relative_path, is_human_actor_path,
 };
 use aethereal_bloomery_desk_ui::styles::{SabiTone, WorkbenchTheme};
-use aethereal_bloomery_stage::{OpenTarget, StageRect, ViewerTargetKind, stage};
-use aethereal_data::{ActorPath, Bound, Budget, Plain, Str, from_bytes, text, unframe_kind};
+use aethereal_bloomery_reactor::{
+    AwaitView, Reactors, View, ViewAvailable, ViewUpdated, ViewWatched, WatchState, WatchTicket, Watched,
+};
+use aethereal_bloomery_stage::{OpenTarget, StageRect, ViewerTargetKind, patch_diff_blob_for_id, stage};
+use aethereal_bloomery_views::{ReviewAnswer, ReviewQuery, ReviewSummary, ReviewView};
+use aethereal_data::{ActorPath, Bound, Budget, Ephemeral, Kind, KindName, Plain, Str, from_bytes, text, unframe_kind};
 use aethereal_files::{FileRead, Files, ReadFile};
 use aethereal_render::pass::Interface;
 use aethereal_ui::prelude::*;
@@ -47,6 +53,15 @@ pub enum InboxFilter {
 pub struct InboxReadCtx {
     generation: u64,
 }
+
+/// Ask context for `Watched<ReviewView>` subscriptions owned by [`InboxStage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.inbox_stage.review_watch")]
+pub struct InboxReviewWatch(WatchTicket);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.inbox_stage.await_review")]
+pub struct InboxAwaitReview;
 
 #[derive(Debug, Clone, Default, Plain)]
 #[kind(name = "bloomery.inbox_stage.rect_slot")]
@@ -88,11 +103,15 @@ pub struct InboxStage {
     theme: WorkbenchTheme,
     last_dark_theme: WorkbenchTheme,
     inbox: HumanInbox,
+    colony_binding: ColonyBinding,
     filter: InboxFilter,
     load_error: Str,
     active: bool,
     generation: u64,
     rect: InboxRectSlot,
+    review_watch: Ephemeral<Watched<ReviewView>>,
+    review_entries: Ephemeral<Vec<InboxEntry>>,
+    colony_inbox: Ephemeral<HumanInbox>,
 }
 
 aethereal_ui::view! { InboxStage, ui,
@@ -367,21 +386,27 @@ fn sender_badge(sender: &ActorPath) -> Str {
 }
 
 #[aethereal_bloomery_stage::stage(label = "Inbox", input = HumanInbox, bundle = false)]
-#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen), depends(Files))]
+#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen), depends(Files, Reactors))]
 impl InboxStage {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;
+        let mut review_watch = Watched::<ReviewView>::default();
+        let _ = review_watch.watch(ReviewQuery::Summary, turn, InboxReviewWatch);
         let stage_actor = Self {
             ui,
             action_listeners: Subscribers::new(),
             theme: WorkbenchTheme::Sumi,
             last_dark_theme: WorkbenchTheme::Sumi,
             inbox: HumanInbox::new(),
+            colony_binding: ColonyBinding::Unbound,
             filter: InboxFilter::All,
             load_error: Str::empty(),
             active: true,
             generation: 0,
             rect: InboxRectSlot::Unset,
+            review_watch: Ephemeral::new(review_watch),
+            review_entries: Ephemeral::default(),
+            colony_inbox: Ephemeral::default(),
         };
         stage::begin(&stage_actor, turn)?;
         stage::begin_viewer(config.name, turn)?;
@@ -410,6 +435,61 @@ impl InboxStage {
         self.inbox = load.inbox;
         self.load_error = Str::empty();
         stage::publish(self, turn)
+    }
+
+    #[tell]
+    fn on_review_updated(&mut self, updated: ViewUpdated, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.review_watch.on_updated(&updated, turn) {
+            return self.apply_review_watch(turn);
+        }
+        Ok(())
+    }
+
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+    fn on_colony_tool_result(&mut self, _: ColonyToolResult) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    #[answer]
+    fn on_review_watched(
+        &mut self,
+        (answered, InboxReviewWatch(ticket)): (Answered<ViewWatched>, InboxReviewWatch),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if self.review_watch.on_watched(ticket, answered, turn)? {
+            if matches!(self.review_watch.state(), WatchState::NotDeployed | WatchState::Faulted) {
+                let _ = turn.to(path::<Reactors>(())).ask(&AwaitView { view: ReviewView::NAME }, &InboxAwaitReview);
+                return Ok(());
+            }
+            return self.apply_review_watch(turn);
+        }
+        Ok(())
+    }
+
+    #[answer]
+    fn on_review_available(
+        &mut self,
+        (answered, _): (Answered<ViewAvailable>, InboxAwaitReview),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if matches!(answered, Answered::Yes(ViewAvailable::Ready)) {
+            let _ = self.review_watch.watch(ReviewQuery::Summary, turn, InboxReviewWatch);
+        }
+        Ok(())
+    }
+
+    #[tell]
+    fn grant_colony(&mut self, granted: GrantColony, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.colony_binding = ColonyBinding::Bound(granted.colony);
+        turn.to(granted.colony).send(&SubscribeColony)?;
+        Ok(())
+    }
+
+    #[tell]
+    fn on_colony_snapshot(&mut self, snapshot: ColonySnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        *self.colony_inbox = snapshot.inbox;
+        self.rebuild_merged_inbox(turn)
     }
 
     /// Switches this stage to any of the four Bloomery Studio [`WorkbenchTheme`] palettes.
@@ -527,4 +607,69 @@ impl InboxStage {
         turn.to(path::<Files>(())).ask(&read, &InboxReadCtx { generation: self.generation })?;
         Ok(())
     }
+}
+
+impl InboxStage {
+    fn apply_review_watch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let WatchState::Ready { value: ReviewAnswer::Summary(summary), .. } = self.review_watch.state() else {
+            return Ok(());
+        };
+        *self.review_entries = inbox_entries_from_review_summary(summary);
+        self.rebuild_merged_inbox(turn)
+    }
+
+    fn rebuild_merged_inbox(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut entries = self.colony_inbox.entries.clone();
+        for entry in self.review_entries.iter() {
+            let already_present = entry.attachments.first().is_some_and(|link| {
+                entries.iter().any(|existing| existing.attachments.iter().any(|att| att.blob == link.blob))
+            });
+            if !already_present {
+                entries.push(entry.clone());
+            }
+        }
+        self.inbox = HumanInbox { entries };
+        self.load_error = Str::empty();
+        stage::publish(self, turn)
+    }
+}
+
+fn inbox_entries_from_review_summary(summary: &ReviewSummary) -> Vec<InboxEntry> {
+    summary
+        .patches
+        .iter()
+        .enumerate()
+        .map(|(index, patch)| {
+            let sender_agent = match &patch.branch {
+                HeadRef::DeskAgent(agent) => *agent,
+                _ => AgentId::new(1),
+            };
+            let sender = colony_agent_path(
+                &ActorPath::new("bloomery.colony.runtime"),
+                KindName::new(DEFAULT_AGENT_KIND_NAME),
+                u64::from(sender_agent.raw()),
+            );
+            let body = if patch.summary.is_empty() {
+                patch.files_touched.clone()
+            } else {
+                patch.summary.clone()
+            };
+            InboxEntry {
+                id: InboxEntryId::new((index as u64).saturating_add(1)),
+                sender,
+                kind: InboxEntryKind::Patch,
+                title: patch.title.clone(),
+                body,
+                attachments: vec![DataLink {
+                    kind_key: <Patch as Kind>::KEY,
+                    blob: patch_diff_blob_for_id(patch.id),
+                    label: text!("Patch #{}", patch.id),
+                    patch: DataLinkPatch::None,
+                }],
+                created_at_millis: 0,
+                read: false,
+                resolved: false,
+            }
+        })
+        .collect()
 }

@@ -11,7 +11,7 @@ use aethereal_bloomery_desk::{
 };
 use aethereal_bloomery_stage::{
     HeadRef, ProjectId, ProjectRosterChanged, ProjectRosterState, StageAgentScope, StageBus, StageId,
-    StageUpgradeNotice, StageUpgradeState, SyncProjectRoster,
+    StageUpgradeNotice, StageUpgradeState,
 };
 use aethereal_data::Str;
 use aethereal_substrate::harness::Unheard;
@@ -291,7 +291,17 @@ fn stage_upgrade_failed_renders_out_of_date_card_without_lens_strip_tab_and_disp
     run(&mut harness, 4);
     assert!(harness.state(desk)?.show_stage_upgrade_card());
 
+    super::deploy_desk_views(&mut harness)?;
     click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::StageUpgradePortBtn))?;
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok(h.state(desk)?
+            .review_state()
+            .agents
+            .iter()
+            .any(|agent| agent.scope == StageAgentScope::Project(ARCADE_PROJECT))
+            .then_some(()))
+    })?;
 
     let after_port = harness.state(desk)?;
     assert_eq!(
@@ -381,12 +391,22 @@ fn failed_upgrade_project_opens_directly_from_sidebar_and_port_scopes_chat_to_pr
     assert_eq!(harness.state(desk)?.active_stage_id(), StageId::Void);
     assert_eq!(harness.state(desk)?.active_agent, ActiveAgent::None);
 
+    super::deploy_desk_views(&mut harness)?;
     click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::StageUpgradePortBtn))?;
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok(h.state(desk)?
+            .review_state()
+            .agents
+            .iter()
+            .any(|agent| agent.scope == StageAgentScope::Project(ARCADE_PROJECT))
+            .then_some(()))
+    })?;
     let after_port = harness.state(desk)?;
     assert_eq!(after_port.active_stage_id(), StageId::Project(ARCADE_PROJECT));
     assert_ne!(after_port.active_agent, ActiveAgent::Main);
     assert!(
-        after_port.stage_hub().agents.iter().any(|agent| agent.scope == StageAgentScope::Project(ARCADE_PROJECT)),
+        after_port.review_state().agents.iter().any(|agent| agent.scope == StageAgentScope::Project(ARCADE_PROJECT)),
         "Port & rebuild must create a project-scoped agent for the failed stage"
     );
     assert!(
@@ -471,13 +491,19 @@ fn desk_lists_the_projects_an_earlier_launch_archived() -> Result<(), Unheard> {
     // Catches a project boot leaves unrestored listed nowhere, with no way to bring it back.
     let mut harness = program_with_guests()?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
     run(&mut harness, 3);
+    super::deploy_desk_views(&mut harness)?;
 
     let archived = ProjectRosterChanged { project: ARCADE_PROJECT, state: ProjectRosterState::Archived };
     let deleted = ProjectRosterChanged { project: RUNNER_PROJECT, state: ProjectRosterState::Deleted };
-    harness.tell(bus, &SyncProjectRoster { entries: vec![archived, deleted] })?;
-    run(&mut harness, 4);
+    let mut batch = aethereal_bloomery_journal::Batch::new();
+    batch.event(&archived, aethereal_bloomery_journal::Cause::Seed).expect("stage archived roster");
+    batch.event(&deleted, aethereal_bloomery_journal::Cause::Seed).expect("stage deleted roster");
+    super::git::commit_bench_batch(&mut harness, &batch)?;
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok((h.state(desk)?.deleted_stages() == [RUNNER_PROJECT]).then_some(()))
+    })?;
 
     let state = harness.state(desk)?;
     let listed: Vec<StageId> = state.archived_project_items().into_iter().map(|item| item.id).collect();

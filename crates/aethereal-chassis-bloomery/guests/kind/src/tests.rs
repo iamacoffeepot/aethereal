@@ -8,11 +8,14 @@ use crate::model::{
     format_rust_schema, project_rows, tokenize_rust_lines,
 };
 use crate::viewer::ViewMode;
+use aethereal_acp::Acp;
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Services, Tick, actor};
+use aethereal_bloomery_acp::{AcpSessions, AcpSessionsSettings};
 use aethereal_bloomery_journal::{Journal, JournalSettings, Vault, memory::Memory};
+use aethereal_bloomery_program::{Driver, DriverSettings};
 use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
 use aethereal_bloomery_stage::{
-    OpenReason, OpenTarget, ProbePin, StageBus, StageControl, StandaloneViewers, ViewerTargetKind,
+    OpenReason, OpenTarget, ProbePin, ReviewQueue, StageBus, StageControl, StandaloneViewers, ViewerTargetKind,
 };
 use aethereal_data::{
     Bound, Digest, FilePath, Kind, KindHead, KindId, Migrate, Plain, SchemaNodes, Str, text, to_envelope_bytes,
@@ -27,6 +30,8 @@ use aethereal_lattice::palette::{Opacity, Palette, Theme};
 use aethereal_library::Library;
 use aethereal_math::Vec2;
 use aethereal_math::Vec3;
+use aethereal_mcp::Mcp;
+use aethereal_process::{Processes, ProcessesSettings};
 use aethereal_render::frame::Frame;
 use aethereal_render::shape::ColourFormat;
 use aethereal_render::stats::FrameBudget;
@@ -35,6 +40,7 @@ use aethereal_render::text::Colour;
 use aethereal_render::{Gpu, Renderer, RendererConfig};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
+use aethereal_tools::Tools;
 use aethereal_ui::{
     PinConfig, PinMode, PinName, SandboxAction, SandboxInput, SandboxInputApplied, ScreenInspected, Screens, Viewport,
     assert_no_layout_shift, assert_screen_clean,
@@ -461,6 +467,55 @@ impl KindTestHost {
     }
 }
 
+impl Bootstrap<KindDesk> for Processes {
+    const SECTION: &'static str = "processes";
+    type Settings = ProcessesSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: ProcessesSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, KindDesk, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), settings.config())?;
+        Ok(())
+    }
+}
+
+impl Bootstrap<KindDesk> for Driver {
+    const SECTION: &'static str = "driver";
+    type Settings = DriverSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: DriverSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, KindDesk, Self>,
+    ) -> Result<(), Unbuilt> {
+        let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
+        cx.begin(&(), config)?;
+        Ok(())
+    }
+}
+
+impl Bootstrap<KindDesk> for AcpSessions {
+    const SECTION: &'static str = "bloomery_acp";
+    type Settings = AcpSessionsSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: AcpSessionsSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, KindDesk, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), settings)?;
+        Ok(())
+    }
+}
+
 impl Bootstrap<KindDesk> for Journal {
     const SECTION: &'static str = "journal";
     type Settings = JournalSettings;
@@ -521,8 +576,15 @@ fn build_harness() -> Result<Harness<KindDesk>, Unheard> {
         .root::<Files>()
         .root::<Library>()
         .root::<Journal>()
+        .root::<Driver>()
         .root::<Reactors>()
+        .root::<Tools>()
+        .root::<Processes>()
+        .root::<Acp>()
+        .root::<Mcp>()
+        .root::<AcpSessions>()
         .root::<StageBus>()
+        .root::<ReviewQueue>()
         .root::<Screens<()>>()
         .root_by_default::<StandaloneViewers<()>>()
         .root::<KindTestHost>();

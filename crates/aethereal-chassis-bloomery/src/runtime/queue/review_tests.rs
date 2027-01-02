@@ -2,84 +2,34 @@
 //! persistence across fold/restart, automatic `SwarmVerdictRecorded` critique attachment, audio A/B preview command
 //! handling, and invalid payload rejection.
 
-use super::QueueBridge;
+use super::{ReviewAction, ReviewQueue};
 use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
+use crate::runtime::release::bundled_views_wasm;
 use aethereal_acp::Acp;
-use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Turn, actor, path};
+use aethereal_actor::Answered;
 use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildGraph, BuildRequested, SabiToolchain};
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Journal, JournalSettings, ProjectId,
-    ReadArtifact, ReadEntries, Ref, Seq,
+    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, JournalSettings,
+    ProjectId, ReadArtifact, ReadEntries, Ref, Seq,
 };
 use aethereal_bloomery_program::decode;
-use aethereal_bloomery_reactor::ReactorSettings;
+use aethereal_bloomery_reactor::{QueryView, ReactorSet, ReactorSettings, Reactors, View as _, ViewQueried, ViewRef};
 use aethereal_bloomery_stage::{
     AttachReviewCard, AudioComparisonInput, CritiqueVerdict, DomainReviewCard, MetricStatus, ProjectRosterChanged,
-    ProjectRosterState, ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, StageBus, StageBusCommand,
-    StageHubSnapshot, StageRuntimeFault, SubscribeObserver, VisualComparisonInput,
+    ProjectRosterState, ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, StageBus,
+    VisualComparisonInput,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
+use aethereal_bloomery_views::{ACTIVE_REACTORS, ReviewAnswer, ReviewQuery, ReviewSummary, ReviewView};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
-use aethereal_data::{Bound, Budget, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Budget, Kind, KindId, Str, from_bytes, text, to_bytes};
 use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
+use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Asked, Handed, Harness, Steps, Turned, Unheard};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_tools::{Call, CallTool, Called, Caller, ListTools, ToolSpec, Toolbox, Tools};
+use aethereal_tools::{Call, CallTool, Called, Caller, ListTools, ToolSpec, Tools};
 use std::collections::BTreeMap;
-
-#[derive(Debug, Default, Plain)]
-#[kind(name = "bloomery.queue_review_test.observer_config")]
-struct ReviewObserverConfig;
-
-#[derive(Bound)]
-#[kind(name = "bloomery.queue_review_test.observer")]
-struct ReviewObserver {
-    latest: StageHubSnapshot,
-}
-
-#[actor(parent = Anywhere, depends(StageBus))]
-impl ReviewObserver {
-    fn begin(_: ReviewObserverConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        turn.to(path::<StageBus>(())).send(&SubscribeObserver)?;
-        Ok(Self { latest: StageHubSnapshot::default() })
-    }
-
-    #[tell]
-    fn on_snapshot(&mut self, snapshot: StageHubSnapshot, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.latest = snapshot;
-        Ok(())
-    }
-
-    #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
-    fn on_runtime_fault(&mut self, _: StageRuntimeFault, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        Ok(())
-    }
-
-    #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
-    fn on_stage_upgrade(
-        &mut self,
-        _: aethereal_bloomery_stage::StageUpgradeNotice,
-        _: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        Ok(())
-    }
-}
-
-impl<H: Host> Bootstrap<H> for ReviewObserver {
-    const SECTION: &'static str = "queue_review_test_observer";
-    type Settings = ();
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), ReviewObserverConfig)?;
-        Ok(())
-    }
-}
 
 fn boot_harness_on_journal(journal_root: String) -> Result<Harness<Headless>, Unheard> {
     let journal = JournalSettings { root: journal_root, ..JournalSettings::default() };
@@ -94,11 +44,67 @@ fn boot_harness_on_journal(journal_root: String) -> Result<Harness<Headless>, Un
             .root::<Mcp>()
             .root_by_default::<NativeAcpSessions>()
             .root::<StageBus>()
-            .root::<Toolbox<(QueueBridge,), Tools>>()
-            .root::<ReviewObserver>(),
+            .root::<ReviewQueue>(),
     )?;
     harness.settle();
+    deploy_review_view(&mut harness)?;
     Ok(harness)
+}
+
+fn journal_head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
+    let journal = harness.root::<Journal>();
+    let ask = harness.ask(journal, &GetHead)?;
+    harness.settle();
+    match harness.answer(ask)? {
+        Answered::Yes(HeadIs { head }) => Ok(head),
+        other @ Answered::No(_) => Err(Unheard::Program(format!("GetHead failed: {other:?}"))),
+    }
+}
+
+fn deploy_review_view(harness: &mut Harness<Headless>) -> Result<(), Unheard> {
+    let reactors = harness.root::<Reactors>();
+    let query = harness.put(to_bytes(&ReviewQuery::Counts).expect("encode ReviewQuery::Counts"))?;
+    let probe = harness.ask(reactors, &QueryView { view: ReviewView::NAME, query })?;
+    harness.settle();
+    if matches!(harness.answer(probe)?, Answered::Yes(ViewQueried::Answer { .. })) {
+        return Ok(());
+    }
+    let head = journal_head(harness)?;
+    let views_bytes = bundled_views_wasm().expect("bundled views wasm");
+    let mut batch = Batch::new();
+    let bundle = batch.stage(&Blob(views_bytes.to_vec())).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let mut set = ReactorSet::default();
+    set.views.insert(ReviewView::NAME, ViewRef { bundle, name: ReviewView::NAME });
+    let set_ref = batch.stage(&set).map_err(|why| Unheard::Program(format!("{why}")))?;
+    batch
+        .event(&ACTIVE_REACTORS.move_to(set_ref).into_event(), Cause::Seed)
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let _ = append_batch(harness, head, &batch)?;
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let q = h.put(to_bytes(&ReviewQuery::Counts).expect("encode ReviewQuery::Counts"))?;
+        let ask = h.ask(reactors, &QueryView { view: ReviewView::NAME, query: q })?;
+        Ok(matches!(h.answer(ask)?, Answered::Yes(ViewQueried::Answer { .. })).then_some(()))
+    })?;
+    harness.settle();
+    Ok(())
+}
+
+fn query_review_summary(harness: &mut Harness<Headless>) -> Result<ReviewSummary, Unheard> {
+    let reactors = harness.root::<Reactors>();
+    let query = harness.put(to_bytes(&ReviewQuery::Summary).expect("encode ReviewQuery::Summary"))?;
+    let ask = harness.ask(reactors, &QueryView { view: ReviewView::NAME, query })?;
+    harness.settle();
+    let Answered::Yes(ViewQueried::Answer { payload, .. }) = harness.answer(ask)? else {
+        return Err(Unheard::Program(String::from("ReviewView did not answer Summary")));
+    };
+    let bytes = harness.read(&payload).ok_or_else(|| Unheard::Program(String::from("ReviewView bytes missing")))?;
+    let answer = from_bytes::<ReviewAnswer>(bytes, &mut Budget::new(1 << 20))
+        .map_err(|why| Unheard::Program(format!("decode ReviewAnswer: {why}")))?;
+    match answer {
+        ReviewAnswer::Summary(summary) => Ok(*summary),
+        other => Err(Unheard::Program(format!("unexpected ReviewAnswer: {other:?}"))),
+    }
 }
 
 fn append_batch(harness: &mut Harness<Headless>, expect_head: Seq, batch: &Batch) -> Result<Seq, Unheard> {
@@ -201,8 +207,7 @@ fn enqueue_sample_patch(
         AttentionSummary, CostSummary, MergeStatus, PatchCommitRef, PatchTreeRef, VerifiedPatchPin,
         VerifiedPatchRegistration,
     };
-    let bus = harness.root::<StageBus>();
-    let observer = harness.root::<ReviewObserver>();
+    let queue = harness.root::<ReviewQueue>();
     let reg = VerifiedPatchRegistration {
         patch_id: 0,
         stage: aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(1)),
@@ -230,15 +235,13 @@ fn enqueue_sample_patch(
         attention: AttentionSummary::default(),
         attention_report_json: Str::empty(),
     };
-    harness.tell(bus, &reg)?;
-    harness.settle();
-    let patch_id = harness
-        .state(observer)?
-        .latest
-        .patches
-        .last()
-        .map(|p| p.id)
-        .ok_or_else(|| Unheard::Program(String::from("verified patch not registered")))?;
+    let before_count = query_review_summary(harness)?.patches.len();
+    harness.tell(queue, &ReviewAction::RegisterVerifiedPatch(Box::new(reg)))?;
+    let patch_id = harness.wait_until(|h| {
+        h.settle_blocking();
+        let summary = query_review_summary(h)?;
+        Ok((summary.patches.len() > before_count).then(|| summary.patches.last().expect("patch").id))
+    })?;
     Ok(patch_id)
 }
 
@@ -373,11 +376,9 @@ fn build_sample_attach_request(patch_id: u64, before_png: Vec<u8>, after_png: Ve
 fn attach_review_card_stages_blobs_persists_across_restart_and_loads_audio() -> Result<(), Unheard> {
     let dir = Scratch::new("attach_and_restart");
     let mut harness = boot_harness_on_journal(dir.named("journal"))?;
-    let observer = harness.root::<ReviewObserver>();
     let journal = harness.root::<Journal>();
-    let _bus = harness.root::<StageBus>();
-
-    let (_head, commit, tree) = seed_patch_artifacts(&mut harness, Seq::ZERO)?;
+    let head = journal_head(&mut harness)?;
+    let (_head, commit, tree) = seed_patch_artifacts(&mut harness, head)?;
     let patch_id = enqueue_sample_patch(&mut harness, "branch/desk-turntable", commit, tree)?;
 
     let before_png = encode_test_png(2, 2, [40, 80, 120, 255]);
@@ -398,8 +399,12 @@ fn attach_review_card_stages_blobs_persists_across_restart_and_loads_audio() -> 
     assert_eq!(attached.card.metrics[0].status(), MetricStatus::Pass);
     assert_eq!(attached.card.critiques[0].verdict, CritiqueVerdict::Approve);
 
-    // Verify StageBus observer received the attached card on the queued patch.
-    let snap = harness.state(observer)?.latest.clone();
+    // Verify ReviewView folded the attached card onto the queued patch.
+    let snap = harness.wait_until(|h| {
+        h.settle_blocking();
+        let summary = query_review_summary(h)?;
+        Ok(summary.patches.first().is_some_and(|p| !p.review_cards.is_empty()).then_some(summary))
+    })?;
     assert_eq!(snap.patches.len(), 1);
     assert_eq!(snap.patches[0].review_cards.len(), 1);
     let projected_card = &snap.patches[0].review_cards[0];
@@ -427,19 +432,14 @@ fn attach_review_card_stages_blobs_persists_across_restart_and_loads_audio() -> 
     assert_eq!(decoded_after.0, after_png);
     assert_eq!(decoded_before.0, before_png);
 
-    // Restart on the same Journal directory and verify DomainReviewCard restores across fold/restart.
+    // Restart on the same Journal directory and verify ReviewView restores both the patch and DomainReviewCard.
     drop(harness);
     let mut restarted = boot_harness_on_journal(dir.named("journal"))?;
-    let restarted_observer = restarted.root::<ReviewObserver>();
-    let _requeued_id = enqueue_sample_patch(&mut restarted, "branch/desk-turntable", commit, tree)?;
-    aethereal_chassis_headless::waiting::until(aethereal_chassis_headless::waiting::BUDGET, || {
-        restarted.settle();
-        restarted
-            .state(restarted_observer)
-            .ok()
-            .is_some_and(|s| s.latest.patches.first().is_some_and(|p| !p.review_cards.is_empty()))
-    });
-    let restarted_snap = restarted.state(restarted_observer)?.latest.clone();
+    let restarted_snap = restarted.wait_until(|h| {
+        h.settle_blocking();
+        let summary = query_review_summary(h)?;
+        Ok(summary.patches.first().is_some_and(|p| !p.review_cards.is_empty()).then_some(summary))
+    })?;
     assert_eq!(restarted_snap.patches.len(), 1);
     assert_eq!(restarted_snap.patches[0].review_cards.len(), 1);
     let restored: &DomainReviewCard = &restarted_snap.patches[0].review_cards[0];
@@ -553,8 +553,8 @@ fn a_card_the_journal_refuses_is_refused_to_its_caller_and_what_was_recorded_beh
 
         Ok(turned.iter().any(was_handed::<Call>).then_some(()))
     })?;
-    let bus = harness.root::<StageBus>();
-    harness.tell(bus, &StageBusCommand::SetProjectRoster(archived))?;
+    let queue = harness.root::<ReviewQueue>();
+    harness.tell(queue, &ReviewAction::SetProjectRoster(archived))?;
     let attached = harness.answer(attaching)?;
     assert!(matches!(attached, Answered::Yes(Called::Refused(_))), "{attached:?}");
 
@@ -648,7 +648,8 @@ fn seed_large_diff_fixture(harness: &mut Harness<Headless>) -> Result<(Ref<Commi
     batch
         .event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: base_commit.erase() }, Cause::Seed)
         .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let _head = append_batch(harness, Seq::ZERO, &batch)?;
+    let head = journal_head(harness)?;
+    let _head = append_batch(harness, head, &batch)?;
     harness.settle();
     Ok((patch_commit, patch_tree))
 }
@@ -662,12 +663,12 @@ fn queue_bridge_loads_full_single_file_diff_on_demand_and_enforces_binary_and_si
 
     let temp = Scratch::new("on-demand-diff");
     let mut harness = boot_harness_on_journal(temp.named("journal"))?;
-    let bus = harness.root::<StageBus>();
+    let queue = harness.root::<ReviewQueue>();
     let (patch_commit, patch_tree) = seed_large_diff_fixture(&mut harness)?;
     let patch_id = enqueue_sample_patch(&mut harness, "branch/large-diff", patch_commit, patch_tree)?;
 
     // 1. Newly added 1,150-line file loads completely without truncation.
-    let lib_ask = harness.ask(bus, &LoadPatchFileDiff { patch_id, path: Str::from_static("src/lib.rs") })?;
+    let lib_ask = harness.ask(queue, &LoadPatchFileDiff { patch_id, path: Str::from_static("src/lib.rs") })?;
     harness.settle();
     match harness.answer(lib_ask)? {
         Answered::Yes(PatchFileDiffLoaded::Loaded { added_lines, removed_lines, patch, .. }) => {
@@ -682,7 +683,7 @@ fn queue_bridge_loads_full_single_file_diff_on_demand_and_enforces_binary_and_si
     }
 
     // 2. Modified 1,200-line file diffs accurately against base_tree at both edited hunks.
-    let mod_ask = harness.ask(bus, &LoadPatchFileDiff { patch_id, path: Str::from_static("src/modified.rs") })?;
+    let mod_ask = harness.ask(queue, &LoadPatchFileDiff { patch_id, path: Str::from_static("src/modified.rs") })?;
     harness.settle();
     match harness.answer(mod_ask)? {
         Answered::Yes(PatchFileDiffLoaded::Loaded { added_lines, removed_lines, patch, .. }) => {
@@ -699,15 +700,15 @@ fn queue_bridge_loads_full_single_file_diff_on_demand_and_enforces_binary_and_si
     }
 
     // 3. Binary file, >512 KiB file, and unknown patch id return typed bounds/unavailable replies.
-    let bin_ask = harness.ask(bus, &LoadPatchFileDiff { patch_id, path: Str::from_static("assets/icon.bin") })?;
+    let bin_ask = harness.ask(queue, &LoadPatchFileDiff { patch_id, path: Str::from_static("assets/icon.bin") })?;
     harness.settle();
     assert!(matches!(harness.answer(bin_ask)?, Answered::Yes(PatchFileDiffLoaded::BinaryOrOversized { .. })));
 
-    let huge_ask = harness.ask(bus, &LoadPatchFileDiff { patch_id, path: Str::from_static("assets/huge.txt") })?;
+    let huge_ask = harness.ask(queue, &LoadPatchFileDiff { patch_id, path: Str::from_static("assets/huge.txt") })?;
     harness.settle();
     assert!(matches!(harness.answer(huge_ask)?, Answered::Yes(PatchFileDiffLoaded::BinaryOrOversized { .. })));
 
-    let missing_ask = harness.ask(bus, &LoadPatchFileDiff { patch_id: 999, path: Str::from_static("src/lib.rs") })?;
+    let missing_ask = harness.ask(queue, &LoadPatchFileDiff { patch_id: 999, path: Str::from_static("src/lib.rs") })?;
     harness.settle();
     assert!(matches!(harness.answer(missing_ask)?, Answered::Yes(PatchFileDiffLoaded::Unavailable { .. })));
 

@@ -11,27 +11,27 @@ pub mod registry;
 pub mod watch;
 
 use crate::patch::{
-    ColonyDeskDirective, InboxAction, InboxStageActor, LoadInbox, LoadPatch, PatchAction, PatchStageActor,
-    SubscribeInboxActions, SubscribePatchActions,
+    ColonyDeskDirective, InboxAction, InboxStageActor, LoadPatch, PatchAction, PatchStageActor, SubscribeInboxActions,
+    SubscribePatchActions, WatchPatch, patch_diff_blob_for_id,
 };
 use crate::{
     AwaitStageSet, BuiltinViewer, ClaimStageActor, MAX_VIEWER_STATE_BYTES, OfferViewers, OpenReason, OpenStageTab,
     OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PlaybackStage, PrefsPath, ProbeActiveViewerPin, ProbePin,
-    ProbePinReply, PublishStageState, ResolvedFileViewer, SaveViewerState, SeedViewerSnapshot, SetViewerActive,
-    SetViewerRect, StageAction, StageActor, StageActorClaimed, StageBus, StageBusCommand, StageControl,
-    StageHubSnapshot, StageInputKind, StageManifest, StagePlayback, StageSet, StageSetSettled, StageSubscriber,
-    StageTabId, StageTabKind, SubscribeObserver, SubscribeViewer, UnclaimStageActor, ViewerAction, ViewerActiveSlot,
-    ViewerActor, ViewerCandidate, ViewerHearing, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey,
-    ViewerSnapshot, ViewerTargetKind, ViewerViewport, Viewers, ViewersConfig, ViewersOffered, ViewersSettings,
-    build_load_inbox_from_queued, build_load_patch_from_queued, read_stage_manifest,
+    ProbePinReply, PublishStageState, ResolvedFileViewer, ReviewAction, ReviewQueue, SaveViewerState,
+    SeedViewerSnapshot, SetViewerActive, SetViewerRect, StageAction, StageActor, StageActorClaimed, StageBus,
+    StageBusCommand, StageControl, StageHubSnapshot, StageInputKind, StageManifest, StagePlayback, StageSet,
+    StageSetSettled, StageSubscriber, StageTabId, StageTabKind, SubscribeObserver, SubscribeViewer, UnclaimStageActor,
+    ViewerAction, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerHearing, ViewerKind, ViewerMatcher,
+    ViewerOrigin, ViewerSlotKey, ViewerSnapshot, ViewerTargetKind, ViewerViewport, Viewers, ViewersConfig,
+    ViewersOffered, ViewersSettings, read_stage_manifest,
 };
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, Ended, Fault, Held, Level, ProtocolRef, Reply, Spawn, Speaks, Subscribers,
     Turn, path,
 };
 use aethereal_bloomery_agent::{
-    ColonyAction, ColonyBinding, ColonyControl, ColonyPatchSummary, ColonySnapshot, HumanInbox, InboxEntryKind, Patch,
-    SubscribeColony, is_human_actor_path,
+    ColonyAction, ColonyBinding, ColonyControl, ColonyPatchSummary, ColonySnapshot, GrantColony, HumanInbox,
+    InboxEntryKind, Patch, SubscribeColony, is_human_actor_path,
 };
 use aethereal_bloomery_journal::{ArtifactRead, Blob, HeadRef, Journal, ReadArtifact, Ref, Seq, StageId, Symbol};
 use aethereal_bloomery_reactor::{
@@ -41,6 +41,7 @@ use aethereal_bloomery_reactor::{
 use aethereal_bloomery_tree::{BranchLink, BranchMount, Commit, LinkTarget, Node, Tree, TreePath};
 use aethereal_bloomery_views::{
     ActiveStagesHead, BranchQuery, BranchSnapshot, BranchView, GenesisQuery, GenesisSnapshot, GenesisView,
+    ReviewAnswer, ReviewQuery, ReviewView,
 };
 use aethereal_data::{ActorPath, Budget, Ephemeral, FilePath, FixedStr, Kind, KindName, Plain, Str, from_bytes, text};
 use aethereal_files::{EntriesListed, Files, ListEntries, Mount, RangeRead, ReadRange};
@@ -70,6 +71,7 @@ const JOURNAL_DECODE_BUDGET_BYTES: usize = 2 * 1024 * 1024;
 pub enum ViewersWatch {
     Genesis(WatchTicket),
     Branch(WatchTicket),
+    Review(WatchTicket),
 }
 
 /// Ask context identifying which view deployment [`Viewers`] is waiting for via `Reactors::AwaitView`.
@@ -78,6 +80,7 @@ pub enum ViewersWatch {
 pub enum AwaitingView {
     Genesis,
     Branch,
+    Review,
 }
 
 /// Ask context for `Reactors::AwaitBarrier` while settling [`AwaitStageSet`] waiters.
@@ -205,18 +208,12 @@ enum SeededSnapshot {
 }
 
 /// Cached `StageBus` inbox hydration payload without `Option<LoadInbox>`.
-#[derive(Debug, Clone, Default)]
-enum StageInboxCache {
-    #[default]
-    Empty,
-    Loaded(LoadInbox),
-}
-
 /// Live reactive [`Watched`] handles held by [`Viewers`].
 #[derive(Default)]
 struct ViewersWatches {
     genesis: Watched<GenesisView>,
     branch: Watched<BranchView>,
+    review: Watched<ReviewView>,
 }
 
 /// Payload for an initial `OpenFile` Merkle digest walk before finishing target inspection.
@@ -507,6 +504,7 @@ pub struct ViewersRuntime {
     branch_view_phase: ViewSyncPhase,
     genesis_await: ViewAwaitPhase,
     branch_await: ViewAwaitPhase,
+    review_await: ViewAwaitPhase,
     waiter_probe: WaiterProbePhase,
     genesis_reached_seq: Seq,
     head_moves: BTreeMap<Symbol, Seq>,
@@ -540,8 +538,8 @@ pub struct ViewersRuntime {
     pending_stage_attaches: Vec<PendingStageAttach>,
     pending_stage_reports: Vec<PendingStageReport>,
     cached_patches: BTreeMap<u64, LoadPatch>,
+    cached_review_patch_blobs: BTreeMap<u64, Ref<Blob>>,
     cached_colony_patches: BTreeMap<u64, LoadPatch>,
-    cached_inbox: StageInboxCache,
     cached_colony_inbox: HumanInbox,
     theme_dark: bool,
 }
@@ -563,6 +561,7 @@ impl Default for ViewersRuntime {
             branch_view_phase: ViewSyncPhase::Initial,
             genesis_await: ViewAwaitPhase::Idle,
             branch_await: ViewAwaitPhase::Idle,
+            review_await: ViewAwaitPhase::Idle,
             waiter_probe: WaiterProbePhase::Idle,
             genesis_reached_seq: Seq::ZERO,
             head_moves: BTreeMap::new(),
@@ -596,8 +595,8 @@ impl Default for ViewersRuntime {
             pending_stage_attaches: Vec::new(),
             pending_stage_reports: Vec::new(),
             cached_patches: BTreeMap::new(),
+            cached_review_patch_blobs: BTreeMap::new(),
             cached_colony_patches: BTreeMap::new(),
-            cached_inbox: StageInboxCache::Empty,
             cached_colony_inbox: HumanInbox::default(),
             theme_dark: true,
         }
@@ -827,6 +826,12 @@ impl<D: DefaultPins> Viewers<D> {
         {
             self.runtime.branch_await = ViewAwaitPhase::Waiting;
             turn.to(path::<Reactors>(())).ask(&AwaitView { view: BranchView::NAME }, &AwaitingView::Branch)?;
+        }
+        if matches!(self.runtime.watches.review.state(), WatchState::NotDeployed | WatchState::Faulted)
+            && self.runtime.review_await == ViewAwaitPhase::Idle
+        {
+            self.runtime.review_await = ViewAwaitPhase::Waiting;
+            turn.to(path::<Reactors>(())).ask(&AwaitView { view: ReviewView::NAME }, &AwaitingView::Review)?;
         }
 
         Ok(())
@@ -1524,22 +1529,6 @@ impl<D: DefaultPins> Viewers<D> {
         Ok(())
     }
 
-    fn effective_load_inbox(&self) -> LoadInbox {
-        let mut entries = self.runtime.cached_colony_inbox.entries.clone();
-        if let StageInboxCache::Loaded(stage_inbox) = &self.runtime.cached_inbox {
-            for entry in &stage_inbox.inbox.entries {
-                let already_present = entry.attachments.first().is_some_and(|link| {
-                    entries.iter().any(|existing| existing.attachments.iter().any(|att| att.blob == link.blob))
-                });
-                if !already_present {
-                    entries.push(entry.clone());
-                }
-            }
-        }
-
-        LoadInbox { inbox: HumanInbox { entries } }
-    }
-
     fn hydrate_stage_tab(&self, tab_id: StageTabId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(record) = self.runtime.get_stage_tab(tab_id) else {
             return Ok(());
@@ -1549,16 +1538,20 @@ impl<D: DefaultPins> Viewers<D> {
         };
         match record.tab_kind {
             StageTabKind::Patch(patch_id) => {
-                if let (Some(actor), Some(payload)) = (patch_stage, self.runtime.patch_payload(patch_id)) {
+                if let Some(actor) = patch_stage {
                     turn.to(*actor).send(&SubscribePatchActions)?;
-                    turn.to(*actor).send(payload)?;
+                    turn.to(*actor).send(&WatchPatch { patch_id })?;
+                    if let Some(payload) = self.runtime.patch_payload(patch_id) {
+                        turn.to(*actor).send(payload)?;
+                    }
                 }
             }
             StageTabKind::Inbox => {
                 if let Some(actor) = inbox_stage {
-                    let payload = self.effective_load_inbox();
                     turn.to(*actor).send(&SubscribeInboxActions)?;
-                    turn.to(*actor).send(&payload)?;
+                    if let ColonyBinding::Bound(colony) = self.runtime.colony {
+                        turn.to(*actor).send(&GrantColony { colony })?;
+                    }
                 }
             }
             StageTabKind::Standalone => {}
@@ -2009,6 +2002,7 @@ impl<D: DefaultPins> Viewers<D> {
         let mut watches = ViewersWatches::default();
         let _ = watches.genesis.watch(GenesisQuery::Current, turn, ViewersWatch::Genesis)?;
         let _ = watches.branch.watch(BranchQuery::All, turn, ViewersWatch::Branch)?;
+        let _ = watches.review.watch(ReviewQuery::Summary, turn, ViewersWatch::Review)?;
 
         turn.to(path::<StageBus>(())).send(&SubscribeObserver)?;
         if let ColonyBinding::Bound(colony) = config.colony {
@@ -2465,18 +2459,17 @@ impl<D: DefaultPins> Viewers<D> {
             if let Some(tab_kind) = hydrate {
                 match tab_kind {
                     StageTabKind::Patch(patch_id) => {
-                        if let (Some(actor), Some(payload)) =
-                            (subscriber.patch_stage, self.runtime.patch_payload(patch_id))
-                        {
+                        if let Some(actor) = subscriber.patch_stage {
                             turn.to(actor).send(&SubscribePatchActions)?;
-                            turn.to(actor).send(payload)?;
+                            turn.to(actor).send(&WatchPatch { patch_id })?;
+                            if let Some(payload) = self.runtime.patch_payload(patch_id) {
+                                turn.to(actor).send(payload)?;
+                            }
                         }
                     }
                     StageTabKind::Inbox => {
                         if let Some(actor) = subscriber.inbox_stage {
-                            let payload = self.effective_load_inbox();
                             turn.to(actor).send(&SubscribeInboxActions)?;
-                            turn.to(actor).send(&payload)?;
                         }
                     }
                     StageTabKind::Standalone => {}
@@ -2607,6 +2600,12 @@ impl<D: DefaultPins> Viewers<D> {
                     WatchState::Idle | WatchState::Pending => {}
                 }
             }
+            ViewersWatch::Review(ticket) => {
+                let _ = self.runtime.watches.review.on_watched(ticket, answered, turn)?;
+                if matches!(self.runtime.watches.review.state(), WatchState::Ready { .. }) {
+                    self.on_review_watch_changed();
+                }
+            }
         }
         self.ensure_view_waiters(turn)
     }
@@ -2626,6 +2625,9 @@ impl<D: DefaultPins> Viewers<D> {
                 self.apply_branch_snapshot(&snapshot, seq, turn)?;
             }
         }
+        if self.runtime.watches.review.on_updated(updated, turn) {
+            self.on_review_watch_changed();
+        }
 
         self.ensure_view_waiters(turn)
     }
@@ -2639,6 +2641,7 @@ impl<D: DefaultPins> Viewers<D> {
         match which {
             AwaitingView::Genesis => self.runtime.genesis_await = ViewAwaitPhase::Idle,
             AwaitingView::Branch => self.runtime.branch_await = ViewAwaitPhase::Idle,
+            AwaitingView::Review => self.runtime.review_await = ViewAwaitPhase::Idle,
         }
         let Answered::Yes(ViewAvailable::Ready) = answered else {
             return Ok(());
@@ -2649,6 +2652,9 @@ impl<D: DefaultPins> Viewers<D> {
             }
             AwaitingView::Branch => {
                 let _ = self.runtime.watches.branch.watch(BranchQuery::All, turn, ViewersWatch::Branch)?;
+            }
+            AwaitingView::Review => {
+                let _ = self.runtime.watches.review.watch(ReviewQuery::Summary, turn, ViewersWatch::Review)?;
             }
         }
 
@@ -2703,6 +2709,19 @@ impl<D: DefaultPins> Viewers<D> {
         self.settle_stage_set(turn)
     }
 
+    fn on_review_watch_changed(&mut self) {
+        let patch_ids: Vec<u64> = match self.runtime.watches.review.state() {
+            WatchState::Ready { value: ReviewAnswer::Summary(summary), .. } => {
+                summary.patches.iter().map(|patch| patch.id).collect()
+            }
+            _ => return,
+        };
+        self.runtime.cached_review_patch_blobs.clear();
+        for patch_id in patch_ids {
+            self.runtime.cached_review_patch_blobs.insert(patch_id, patch_diff_blob_for_id(patch_id));
+        }
+    }
+
     pub fn handle_stage_hub_snapshot(
         &mut self,
         snapshot: StageHubSnapshot,
@@ -2711,27 +2730,6 @@ impl<D: DefaultPins> Viewers<D> {
         if snapshot.active_stage != self.runtime.active_stage {
             self.handle_stage_changed(snapshot.active_stage, turn)?;
         }
-
-        let mut next_patches = BTreeMap::new();
-        for queued in &snapshot.patches {
-            next_patches.insert(queued.id, build_load_patch_from_queued(queued));
-        }
-        let patches_changed = next_patches != self.runtime.cached_patches;
-        if patches_changed {
-            self.runtime.cached_patches = next_patches;
-            self.hydrate_open_patch_tabs(turn)?;
-        }
-
-        let next_inbox = build_load_inbox_from_queued(&snapshot.patches);
-        let inbox_changed = match &self.runtime.cached_inbox {
-            StageInboxCache::Loaded(existing) => *existing != next_inbox,
-            StageInboxCache::Empty => !next_inbox.inbox.entries.is_empty(),
-        };
-        if inbox_changed {
-            self.runtime.cached_inbox = StageInboxCache::Loaded(next_inbox);
-            self.hydrate_open_inbox_tabs(turn)?;
-        }
-
         Ok(())
     }
 
@@ -2753,7 +2751,7 @@ impl<D: DefaultPins> Viewers<D> {
         match action {
             PatchAction::Apply(apply) => {
                 let raw_id = apply.patch_id.raw();
-                turn.to(path::<StageBus>(())).send(&StageBusCommand::CompletePatch(raw_id))?;
+                turn.to(path::<ReviewQueue>(())).send(&ReviewAction::CompletePatch(raw_id))?;
                 if let ColonyBinding::Bound(colony) = self.runtime.colony {
                     turn.to(colony).send(&ColonyAction::ResolvePatch { patch_id: apply.patch_id })?;
                 }
@@ -2772,7 +2770,7 @@ impl<D: DefaultPins> Viewers<D> {
             }
             PatchAction::Dismiss(dismiss) => {
                 let raw_id = dismiss.patch_id.raw();
-                turn.to(path::<StageBus>(())).send(&StageBusCommand::DiscardPatch(raw_id))?;
+                turn.to(path::<ReviewQueue>(())).send(&ReviewAction::DiscardPatch(raw_id))?;
                 if let ColonyBinding::Bound(colony) = self.runtime.colony {
                     turn.to(colony).send(&ColonyAction::ResolvePatch { patch_id: dismiss.patch_id })?;
                 }
@@ -2798,7 +2796,7 @@ impl<D: DefaultPins> Viewers<D> {
                 ))?;
             }
             PatchAction::RecordAttentionVerdict(verdict) => {
-                turn.to(path::<StageBus>(())).send(&StageBusCommand::RecordAttentionVerdict {
+                turn.to(path::<ReviewQueue>(())).send(&ReviewAction::RecordAttentionVerdict {
                     patch_id: verdict.patch_id.raw(),
                     frame_id: verdict.frame_id,
                     fingerprint: verdict.fingerprint,
@@ -2819,16 +2817,24 @@ impl<D: DefaultPins> Viewers<D> {
                         .as_ref()
                         .and_then(|link| {
                             self.runtime
-                                .cached_patches
+                                .cached_review_patch_blobs
                                 .iter()
-                                .chain(self.runtime.cached_colony_patches.iter())
-                                .find(|(_, payload)| payload.patch.diff_blob == link.blob)
+                                .find(|(_, blob)| **blob == link.blob)
                                 .map(|(id, _)| *id)
+                                .or_else(|| {
+                                    self.runtime
+                                        .cached_patches
+                                        .iter()
+                                        .chain(self.runtime.cached_colony_patches.iter())
+                                        .find(|(_, payload)| payload.patch.diff_blob == link.blob)
+                                        .map(|(id, _)| *id)
+                                })
                         })
                         .or_else(|| {
                             self.runtime
-                                .cached_patches
+                                .cached_review_patch_blobs
                                 .keys()
+                                .chain(self.runtime.cached_patches.keys())
                                 .chain(self.runtime.cached_colony_patches.keys())
                                 .next()
                                 .copied()
