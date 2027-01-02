@@ -113,6 +113,53 @@ fn snapshot_and_materialize_round_trip_skipping_target_and_git() {
     let _ = fs::remove_dir_all(&base);
 }
 
+#[cfg(feature = "archive-fs")]
+#[test]
+fn snapshot_preserves_rust_source_target_modules_while_skipping_build_targets() {
+    // Catches `default_workspace_filter` stripping Rust module directories named `target/` beneath `src/`, `tests/`,
+    // `benches/`, or `examples/` while still excluding root and nested Cargo build `target/` directories.
+    use super::{default_workspace_filter, snapshot_directory};
+    use alloc::format;
+    use std::{env, fs, process};
+
+    let base = env::temp_dir().join(format!("aethereal-archive-src-target-test-{}", process::id()));
+    let _ = fs::remove_dir_all(&base);
+
+    let kept = [
+        ("crates/demo/src/programs/target/mod.rs", b"pub mod cfg;\n".as_slice()),
+        ("crates/demo/tests/target/helper.rs", b"pub fn check() {}\n".as_slice()),
+        ("crates/demo/benches/target/bench.rs", b"pub fn run() {}\n".as_slice()),
+        ("crates/demo/examples/target/demo.rs", b"fn main() {}\n".as_slice()),
+    ];
+    for (relative, contents) in kept {
+        let full = base.join(relative);
+        fs::create_dir_all(full.parent().expect("parent dir")).expect("create kept parent");
+        fs::write(&full, contents).expect("write kept source file");
+    }
+
+    let skipped = [
+        ("target/debug/bin", b"root build".as_slice()),
+        ("guests/demo/target/out.wasm", b"guest build".as_slice()),
+        ("crates/foo/target/debug/libfoo.rlib", b"crate build".as_slice()),
+    ];
+    for (relative, contents) in skipped {
+        let full = base.join(relative);
+        fs::create_dir_all(full.parent().expect("parent dir")).expect("create skipped parent");
+        fs::write(&full, contents).expect("write skipped build output");
+    }
+
+    let snapped = snapshot_directory(&base, default_workspace_filter).expect("snapshot");
+    for (relative, contents) in kept {
+        assert_eq!(snapped.entries.get(&path(relative)), Some(&ArchiveEntry::File(contents.to_vec())));
+    }
+    for (relative, _) in skipped {
+        assert!(!snapped.entries.contains_key(&path(relative)), "expected `{relative}` to be skipped");
+    }
+    assert_eq!(snapped.entries.len(), kept.len());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
 #[test]
 fn slim_and_materialized_archives_handle_branch_links_distinctly() {
     // Catches slim export duplicating linked blobs or losing link metadata on round-trip, and catches materialized

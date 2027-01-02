@@ -22,7 +22,7 @@ mod list;
 mod patch;
 mod read;
 mod search;
-mod target;
+mod targets;
 #[cfg(test)]
 mod tests;
 
@@ -46,9 +46,9 @@ pub use read::{
 #[cfg(feature = "vault")]
 pub use search::search_tree_in_vault;
 pub use search::{SearchMatch, SearchTree, SearchTreeInput, SearchTreeOutput, TextMatcher};
-pub use target::{GUEST_TRIPLE, GuestTargetResolution, guest_target_spec_holds, resolve_guest_crate_dir};
+pub use targets::{GUEST_TRIPLE, GuestTargetResolution, guest_target_spec_holds, resolve_guest_crate_dir};
 #[cfg(feature = "vault")]
-pub use target::{
+pub use targets::{
     dir_has_package_manifest_in_vault, find_edited_crate_dirs_in_vault, resolve_guest_crate_dir_in_vault,
 };
 
