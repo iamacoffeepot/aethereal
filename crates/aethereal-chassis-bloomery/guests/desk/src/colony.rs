@@ -9,10 +9,10 @@ use crate::items::{
     DRAFT_TAB_TAG, DrawerTab, EffortLevel, NewAgentArchetypeItem, NewAgentContinueItem, StageLens, stage_display_name,
 };
 use crate::view::ProjectsSidebarNode;
-use aethereal_actor::{Fault, Turn, path};
+use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_agent::{
-    Colony, ColonyAction, ColonyAgent, ColonyArchivePolicy, ColonyCompactThreshold, ColonyIdleHibernate,
-    ColonySnapshot, ColonyTool, ColonyToolResult, SubscribeColony,
+    ColonyAction, ColonyAgent, ColonyArchivePolicy, ColonyBinding, ColonyCompactThreshold, ColonyIdleHibernate,
+    ColonySnapshot, ColonyTool, ColonyToolResult, GrantColony, SubscribeColony,
 };
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::styles::{self, WorkbenchTheme};
@@ -577,7 +577,7 @@ pub enum DeleteProjectPrompt {
     },
 }
 
-/// Live direct subscription state to `path::<Colony>(())`.
+/// Live direct subscription state over [`ProtocolRef<ColonyControl>`](aethereal_bloomery_agent::ColonyControl).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ColonySubscription {
     #[default]
@@ -701,30 +701,48 @@ impl Desk {
         Ok(())
     }
 
-    /// Ensures direct subscription to `path::<Colony>(())` is active in live mode (re-subscribing after hot upgrade).
+    /// Stores the host-granted [`ProtocolRef<ColonyControl>`](aethereal_bloomery_agent::ColonyControl) capability token
+    /// on [`Desk`] and subscribes directly to live colony snapshots and tool results.
+    pub fn on_grant_colony(&mut self, grant: GrantColony, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.colony_binding = ColonyBinding::Bound(grant.colony);
+        self.drawer_cache.colony.subscription = ColonySubscription::Unsubscribed;
+        self.ensure_colony_subscription(turn)
+    }
+
+    /// Current direct [`ColonyBinding`] (`Unbound` vs `Bound`).
+    #[must_use]
+    pub const fn colony_binding(&self) -> ColonyBinding {
+        self.colony_binding
+    }
+
+    /// Ensures direct subscription over [`ColonyBinding`] is active in live mode (re-subscribing after hot upgrade).
     pub fn ensure_colony_subscription(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_sandbox() {
             return Ok(());
         }
         if self.drawer_cache.colony.subscription == ColonySubscription::Unsubscribed {
-            turn.to(path::<Colony>(())).send(&SubscribeColony)?;
-            self.drawer_cache.colony.subscription = ColonySubscription::Subscribed;
+            if let ColonyBinding::Bound(colony) = self.colony_binding {
+                turn.to(colony).send(&SubscribeColony)?;
+                self.drawer_cache.colony.subscription = ColonySubscription::Subscribed;
+            }
         }
         Ok(())
     }
 
-    /// Sends one typed [`ColonyAction`] directly to `path::<Colony>(())` (or applies its local fallback in sandbox mode).
+    /// Sends one typed [`ColonyAction`] directly over [`ColonyBinding`] (or applies its local fallback in sandbox mode).
     pub fn send_colony_action(&mut self, action: &ColonyAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_sandbox() {
             self.apply_sandbox_colony_action(action);
             return Ok(());
         }
         self.ensure_colony_subscription(turn)?;
-        turn.to(path::<Colony>(())).send(action)?;
+        if let ColonyBinding::Bound(colony) = self.colony_binding {
+            turn.to(colony).send(action)?;
+        }
         Ok(())
     }
 
-    /// Applies one live [`ColonySnapshot`] pushed directly from [`Colony`].
+    /// Applies one live [`ColonySnapshot`] pushed directly over [`ColonyControl`](aethereal_bloomery_agent::ColonyControl).
     pub fn on_colony_snapshot(&mut self, snapshot: ColonySnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_sandbox() {
             return Ok(());
@@ -734,7 +752,7 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    /// Applies one direct `0`-token `/` [`ColonyToolResult`] pushed directly from [`Colony`].
+    /// Applies one direct `0`-token `/` [`ColonyToolResult`] pushed directly over [`ColonyControl`](aethereal_bloomery_agent::ColonyControl).
     pub fn on_colony_tool_result(&mut self, result: ColonyToolResult, turn: &mut Turn<'_, Self>) {
         let now_secs = turn.wall_time().secs();
         self.wall_now_secs = now_secs;
@@ -749,7 +767,7 @@ impl Desk {
         );
     }
 
-    /// Projects live [`ColonySnapshot`] from [`Colony`] into Desk's settings and `HumanInbox`; the agents themselves
+    /// Projects live [`ColonySnapshot`] from `Colony` into Desk's settings and `HumanInbox`; the agents themselves
     /// are read from the snapshot as it stands.
     pub fn sync_colony_snapshot(&mut self) {
         let revision = self.drawer_cache.colony.snapshot.revision;

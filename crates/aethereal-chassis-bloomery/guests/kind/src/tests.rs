@@ -9,10 +9,11 @@ use crate::model::{
 };
 use crate::viewer::ViewMode;
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Services, Tick, actor};
-use aethereal_bloomery_agent::Colony;
 use aethereal_bloomery_journal::{Journal, JournalSettings, Vault, memory::Memory};
 use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
-use aethereal_bloomery_stage::{OpenReason, OpenTarget, ProbePin, StageBus, StageControl, ViewerTargetKind, Viewers};
+use aethereal_bloomery_stage::{
+    OpenReason, OpenTarget, ProbePin, StageBus, StageControl, StandaloneViewers, ViewerTargetKind,
+};
 use aethereal_data::{
     Bound, Digest, FilePath, Kind, KindHead, KindId, Migrate, Plain, SchemaNodes, Str, text, to_envelope_bytes,
 };
@@ -522,9 +523,8 @@ fn build_harness() -> Result<Harness<KindDesk>, Unheard> {
         .root::<Journal>()
         .root::<Reactors>()
         .root::<StageBus>()
-        .root::<Colony>()
         .root::<Screens<()>>()
-        .root::<Viewers<()>>()
+        .root_by_default::<StandaloneViewers<()>>()
         .root::<KindTestHost>();
     let built = program.build().map_err(|err| Unheard::Program(err.to_string()))?;
     let mut harness = Harness::over(built)?;

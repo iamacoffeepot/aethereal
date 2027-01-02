@@ -87,9 +87,8 @@ fn program_with_source_tools(with_guests: bool) -> Result<Harness<Bench>, Unhear
         .root::<AcpSessions>()
         .root::<StageBus>()
         .root::<crate::runtime::GitBridge>()
-        .root::<crate::runtime::Colony>()
         .root::<aethereal_ui::Screens<()>>()
-        .root::<Viewers<()>>()
+        .root_by_default::<crate::runtime::StandaloneViewers<()>>()
         .root::<Toolbox<(SourceTools,), Tools>>()
         .root::<TestHost>()
         .draws::<(TestHost,)>()
@@ -620,9 +619,8 @@ fn an_agent_s_code_opens_as_the_file_on_the_branch_it_runs_from() -> Result<(), 
         },
     ];
     let bus = harness.root::<StageBus>();
-    let colony = harness.root::<crate::runtime::Colony>();
     let snapshot = aethereal_bloomery_agent::ColonySnapshot { revision: 1, agents, ..Default::default() };
-    harness.tell(colony, &aethereal_bloomery_agent::SyncColonySnapshot { snapshot })?;
+    harness.tell(desk, &snapshot)?;
     run(&mut harness, 3);
 
     for (agent, line) in [(1, "pub struct Medic;"), (2, "pub struct FastMedic;"), (3, "pub struct FastMedic;")] {

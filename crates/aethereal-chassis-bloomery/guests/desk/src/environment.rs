@@ -130,7 +130,7 @@ impl Desk {
                 self.drawer_cache.colony.snapshot.agents.iter().find(|entry| entry.agent_id == *agent_id).map_or_else(
                     || {
                         aethereal_bloomery_stage::colony_agent_path(
-                            &aethereal_data::ActorPath::new("bloomery.colony.runtime"),
+                            &aethereal_data::ActorPath::new("bloomery.colony"),
                             aethereal_data::KindName::new(aethereal_bloomery_stage::DEFAULT_AGENT_KIND_NAME),
                             u64::from(agent_id.raw()),
                         )

@@ -5,12 +5,12 @@ use super::QueueBridge;
 use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
 use crate::runtime::BuildTools;
 use crate::runtime::colony::tests::{ReplayedColonyReactors, ensure_colony_views_deployed};
-use crate::runtime::colony::{ColonyRuntime, ColonyRuntimeConfig};
+use crate::runtime::colony::{Colony, ColonyConfig};
 use crate::runtime::release::{ACTIVE_REACTORS, bundled_views_wasm};
 use aethereal_acp::Acp;
 use aethereal_actor::Reply;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Beginning, Fault, Turn, actor, path};
-use aethereal_bloomery_agent::{AgentBus, Colony};
+use aethereal_bloomery_agent::AgentBus;
 use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, SabiToolchain};
 use aethereal_bloomery_build::{SabiDischarge, SabiEvaluation, SabiEvaluator, SabiPatchInput};
 use aethereal_bloomery_journal::{
@@ -143,12 +143,11 @@ fn harness_with_queue_and_colony(name: &str) -> Result<(Harness<Headless>, Scrat
             .root_by_default::<NativeAcpSessions>()
             .root::<StageBus>()
             .root::<AgentBus>()
-            .root::<Colony>()
             .root::<Toolbox<(BuildTools, QueueBridge), Tools>>()
             .root::<Observer>(),
     )?;
     ensure_colony_views_deployed(&mut harness)?;
-    harness.add_root::<ColonyRuntime>(&(), ColonyRuntimeConfig::default())?;
+    harness.add_root::<Colony>(&(), ColonyConfig::default())?;
     harness.settle();
     Ok((harness, dir))
 }

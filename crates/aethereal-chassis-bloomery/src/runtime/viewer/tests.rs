@@ -620,8 +620,7 @@ fn started_with(
         .root::<StageBus>()
         .root::<Screens>()
         .root::<Toolbox<(DaemonsTools, ScreensTools), Tools>>()
-        .root::<crate::runtime::Colony>()
-        .root_with::<Viewers<()>>(viewer)
+        .root_by::<crate::runtime::StandaloneViewers<()>>(viewer)
         .draws::<(Screens,)>()
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
@@ -2100,30 +2099,27 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
     };
     let diff_blob = StageBus::queued_patch_diff_blob(&queued);
     harness.tell(bus, &StageQueueSync { patches: vec![queued], ..Default::default() })?;
-    let colony = harness.root::<crate::runtime::Colony>();
     harness.tell(
-        colony,
-        &aethereal_bloomery_agent::SyncColonySnapshot {
-            snapshot: aethereal_bloomery_agent::ColonySnapshot {
-                inbox: HumanInbox {
-                    entries: vec![InboxEntry {
-                        id: InboxEntryId::new(1),
-                        sender: colony_agent_path(
-                            &aethereal_data::ActorPath::new("bloomery.colony.runtime"),
-                            aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
-                            1,
-                        ),
-                        kind: InboxEntryKind::Patch,
-                        title: Str::from_static("Optimize trail loop"),
-                        body: Str::from_static("Avoid per-tick clone"),
-                        attachments: vec![DataLink::for_kind::<Patch>(diff_blob, Str::from_static("Patch #77"))],
-                        created_at_millis: 1000,
-                        read: false,
-                        resolved: false,
-                    }],
-                },
-                ..Default::default()
+        viewers,
+        &aethereal_bloomery_agent::ColonySnapshot {
+            inbox: HumanInbox {
+                entries: vec![InboxEntry {
+                    id: InboxEntryId::new(1),
+                    sender: colony_agent_path(
+                        &aethereal_data::ActorPath::new("bloomery.colony"),
+                        aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
+                        1,
+                    ),
+                    kind: InboxEntryKind::Patch,
+                    title: Str::from_static("Optimize trail loop"),
+                    body: Str::from_static("Avoid per-tick clone"),
+                    attachments: vec![DataLink::for_kind::<Patch>(diff_blob, Str::from_static("Patch #77"))],
+                    created_at_millis: 1000,
+                    read: false,
+                    resolved: false,
+                }],
             },
+            ..Default::default()
         },
     )?;
     run(&mut harness, 8);
@@ -2354,8 +2350,7 @@ fn ichor_publish_auto_starts_baker_daemon_shared_by_viewers_and_reconnects_on_re
         .root::<StageBus>()
         .root::<Screens>()
         .root::<Toolbox<(DaemonsTools, ScreensTools), Tools>>()
-        .root::<crate::runtime::Colony>()
-        .root_with::<Viewers<()>>(ViewersSettings::default())
+        .root_by::<crate::runtime::StandaloneViewers<()>>(ViewersSettings::default())
         .draws::<(Screens,)>()
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;

@@ -1,7 +1,7 @@
 //! End-to-end deterministic integration tests for dynamic, hot-reloadable, chat-scoped stage tools across
-//! `StageBus` -> `ColonyRuntime` -> `AcpSessions` -> `AcpSession` -> `Mcp` -> live stage actors.
+//! `StageBus` -> `Colony` -> `AcpSessions` -> `AcpSession` -> `Mcp` -> live stage actors.
 
-use super::bus::{ColonyRuntime, ColonyRuntimeConfig};
+use super::bus::{Colony, ColonyConfig};
 use super::tests::{ReplayedColonyReactors, ensure_colony_views_deployed};
 use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal};
 use aethereal_acp::{Acp, AcpSettings};
@@ -12,7 +12,7 @@ use aethereal_bloomery_acp::{
     AcpSessions, AcpSessionsSettings, AcpStack, CallStageTool, FIXED_COLONY_TOOL_NAMES, FIXED_STAGE_TOOL_NAMES,
     ListStageTools, StageToolList, defaults as acp_stack_defaults,
 };
-use aethereal_bloomery_agent::{AgentBus, Colony};
+use aethereal_bloomery_agent::AgentBus;
 use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, JournalSettings, Seq};
 use aethereal_bloomery_llm::{AcpDriver, AgentProfileName, SessionDriver, SessionId, SessionOpened};
 use aethereal_bloomery_reactor::ReactorSettings;
@@ -215,11 +215,10 @@ fn build_stage_tools_harness(label: &str) -> Result<(Harness<Headless>, Scratch,
             .root_by::<NativeAcpSessions>(acp_sessions)
             .root_with::<AcpStack>(acp_stack_defaults())
             .root::<StageBus>()
-            .root::<AgentBus>()
-            .root::<Colony>(),
+            .root::<AgentBus>(),
     )?;
     ensure_colony_views_deployed(&mut harness)?;
-    harness.add_root::<ColonyRuntime>(&(), ColonyRuntimeConfig::default())?;
+    harness.add_root::<Colony>(&(), ColonyConfig::default())?;
     harness.add_root::<LivePianoStage>(&1, LiveStageConfig { version: 1 })?;
     harness.add_root::<LivePianoStage>(&2, LiveStageConfig { version: 2 })?;
     harness.settle();
@@ -290,7 +289,7 @@ fn open_scoped_agent_session(
         .expect("stage AgentCreated");
     let head = append_events(harness, head, &batch)?;
 
-    // Allow AgentView + ColonyRuntime to fold AgentCreated and send BindSessionStage before SessionOpened lands.
+    // Allow AgentView + Colony to fold AgentCreated and send BindSessionStage before SessionOpened lands.
     harness.settle();
 
     let mut open_batch = Batch::new();
@@ -438,7 +437,7 @@ fn stage_tools_are_strictly_scoped_per_chat_and_callable_directly_and_via_bridge
     assert!(!s2_names.contains(&Str::from_static("piano_insert_note")));
     assert!(FIXED_STAGE_TOOL_NAMES.iter().all(|name| s2_names.contains(&Str::from_static(name))), "{s2_names:?}");
 
-    // void sees ZERO stage tools in Mcp (only fixed colony tools from ColonyRuntime).
+    // void sees ZERO stage tools in Mcp (only fixed colony tools from Colony).
     let void_stage_tools: Vec<_> = scoped_tool_names(&mut harness, &void_session)?
         .into_iter()
         .filter(|name| !FIXED_COLONY_TOOL_NAMES.contains(&name.as_str()))

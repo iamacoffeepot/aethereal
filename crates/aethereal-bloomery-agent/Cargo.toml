@@ -8,7 +8,7 @@ description = "Programmable #[agent] actor contract, colony mail vocabulary, Hum
 
 [features]
 default = ["actor"]
-# Guest-addressable `Colony` actor and direct colony/inbox/mail vocabulary with zero proc-macro or host deps.
+# Capability-gated `ColonyControl` protocol and direct colony/inbox/mail vocabulary with zero proc-macro or host deps.
 mail = [
   "aethereal-bloomery-journal/actor",
   "dep:aethereal-actor",

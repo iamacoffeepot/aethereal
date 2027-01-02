@@ -1,13 +1,15 @@
-//! Direct guest-addressable [`Colony`] actor and protocol (`feature = "mail"`, Bloomery ADR-0005, ADR-0006).
+//! Capability-gated [`ColonyControl`] protocol and colony data vocabulary (`feature = "mail"`, Bloomery ADR-0005,
+//! ADR-0006).
 //!
-//! Decouples Bloomery's colony state, direct `/` tool results, and user actions from `StageBus`: UI guests (`Desk`)
-//! and viewers address `path::<Colony>(())` directly without linking host ACP, Library, or substrate dependencies.
+//! Decouples Bloomery's colony state, direct `/` tool results, and user actions from `StageBus` without a relay actor:
+//! the single host `Colony` root provides an unforgeable [`ProtocolRef<ColonyControl>`] capability handed directly to
+//! `Viewers` and pinned `Desk` guests via [`GrantColony`].
 
 use crate::{
     AgentControl, AgentId, AgentLifetime, AgentStatus, AutoTriagePolicy, HeadRef, HumanInbox, InboxEntryId, Patch,
     PatchId, StageId,
 };
-use aethereal_actor::{Beginning, Ended, Fault, Speaks, Subscribers, Top, Turn, actor};
+use aethereal_actor::{ProtocolRef, protocol};
 use aethereal_bloomery_journal::{Blob, Ref, Seq};
 use aethereal_data::{ActorPath, Bound, KindName, Plain, Str};
 use alloc::vec::Vec;
@@ -119,7 +121,7 @@ impl ColonyKnownGoodWasm {
     }
 }
 
-/// Selected agent focus reported to [`Colony`] (holds `Done` ephemeral auto-archive countdown).
+/// Selected agent focus reported over [`ColonyControl`] (holds `Done` ephemeral auto-archive countdown).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.colony.selected_agent")]
 pub enum ColonySelectedAgent {
@@ -256,7 +258,7 @@ pub struct ColonyPatchSummary {
     pub diff_text: Str,
 }
 
-/// Authoritative colony snapshot pushed directly from [`Colony`] to subscribed UI guests and viewers.
+/// Authoritative colony snapshot pushed directly over [`ColonyControl`] to subscribed UI guests and viewers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.colony.snapshot")]
 pub struct ColonySnapshot {
@@ -287,42 +289,22 @@ pub struct ColonyToolResult {
 /// Hearing tuple required by subscribers calling [`SubscribeColony`].
 pub type ColonyHearing = (ColonySnapshot, ColonyToolResult);
 
-/// Hearing tuple required by the host colony runtime calling [`SubscribeColonyRuntime`].
-pub type ColonyRuntimeHearing = (ColonyAction,);
-
-/// Subscribes the sender to live [`ColonySnapshot`] and [`ColonyToolResult`] pushes from [`Colony`].
+/// Subscribes the sender to live [`ColonySnapshot`] and [`ColonyToolResult`] pushes over [`ColonyControl`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.colony.subscribe")]
 pub struct SubscribeColony;
 
-/// Unsubscribes the sender from [`Colony`] snapshot and tool result pushes.
+/// Unsubscribes the sender from [`ColonyControl`] snapshot and tool result pushes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.colony.unsubscribe")]
 pub struct UnsubscribeColony;
 
-/// Queries [`Colony`]'s latest cached [`ColonySnapshot`].
+/// Queries the host `Colony` actor's latest live [`ColonySnapshot`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.colony.read_snapshot")]
 pub struct ReadColonySnapshot;
 
-/// Subscribes the host colony runtime to receive [`ColonyAction`] commands sent directly to [`Colony`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.colony.subscribe_runtime")]
-pub struct SubscribeColonyRuntime;
-
-/// Publishes a refreshed [`ColonySnapshot`] from the host colony runtime (or test harness) to [`Colony`] subscribers.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.colony.sync_snapshot")]
-pub struct SyncColonySnapshot {
-    pub snapshot: ColonySnapshot,
-}
-
-/// Publishes a direct `0`-token `/` [`ColonyToolResult`] from the host colony runtime to [`Colony`] subscribers.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.colony.emit_tool_result")]
-pub struct EmitColonyToolResult(pub ColonyToolResult);
-
-/// Typed colony runtime commands sent directly from `Desk` or `Viewers` to `path::<Colony>(())`.
+/// Typed colony commands sent directly from `Desk` or `Viewers` over [`ProtocolRef<ColonyControl>`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.colony.action")]
 pub enum ColonyAction {
@@ -373,233 +355,202 @@ pub enum ColonyAction {
     },
 }
 
-/// Startup configuration for [`Colony`].
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.colony.config")]
-pub struct ColonyConfig;
+/// Capability-gated colony protocol served directly by the single host `Colony` root actor and handed out via
+/// `Colony::bootstrap`'s `Provides = (ProtocolRef<ColonyControl>,)`.
+#[protocol(
+    SubscribeColony,
+    UnsubscribeColony,
+    ReadColonySnapshot(answers = ColonySnapshot),
+    ColonyAction,
+)]
+pub struct ColonyControl;
 
-/// Guest-addressable root colony actor at `path::<Colony>(())` serving live [`ColonySnapshot`] and
-/// [`ColonyToolResult`] subscriptions and forwarding [`ColonyAction`] commands to the host colony runtime
-/// (Bloomery ADR-0005, ADR-0006).
-#[derive(Bound)]
-#[kind(name = "bloomery.colony")]
-pub struct Colony {
-    subscribers: Subscribers<ColonyHearing>,
-    runtimes: Subscribers<ColonyRuntimeHearing>,
-    snapshot: ColonySnapshot,
+/// Host-to-guest capability grant handing over `Colony`'s unforgeable [`ProtocolRef<ColonyControl>`] token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.colony.grant")]
+pub struct GrantColony {
+    pub colony: ProtocolRef<ColonyControl>,
 }
 
-#[actor(parent = Top)]
-impl Colony {
-    #[allow(clippy::unnecessary_wraps, reason = "actor begin returns Result")]
-    fn begin(_: ColonyConfig, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        Ok(Self { subscribers: Subscribers::new(), runtimes: Subscribers::new(), snapshot: ColonySnapshot::default() })
-    }
-
-    #[tell]
-    fn subscribe(&mut self, _: SubscribeColony, turn: &mut Turn<'_, Self, Speaks<ColonyHearing>>) -> Result<(), Fault> {
-        let who = *turn.from();
-        let _ = self.subscribers.subscribe(turn, who);
-        turn.to(who).send(&self.snapshot)?;
-        Ok(())
-    }
-
-    #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
-    fn unsubscribe(&mut self, _: UnsubscribeColony, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.subscribers.unsubscribe(turn.sender());
-        Ok(())
-    }
-
-    #[request]
-    #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
-    fn read_snapshot(&mut self, _: ReadColonySnapshot) -> Result<ColonySnapshot, Fault> {
-        Ok(self.snapshot.clone())
-    }
-
-    #[tell]
-    fn action(&mut self, action: ColonyAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.runtimes.references().is_empty() {
-            turn.to(&self.runtimes).send(&action)?;
-        }
-        Ok(())
-    }
-
-    #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
-    fn subscribe_runtime(
-        &mut self,
-        _: SubscribeColonyRuntime,
-        turn: &mut Turn<'_, Self, Speaks<ColonyRuntimeHearing>>,
-    ) -> Result<(), Fault> {
-        let who = *turn.from();
-        let _ = self.runtimes.subscribe(turn, who);
-        Ok(())
-    }
-
-    #[tell]
-    fn sync_snapshot(&mut self, sync: SyncColonySnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.snapshot = sync.snapshot;
-        if !self.subscribers.references().is_empty() {
-            turn.to(&self.subscribers).send(&self.snapshot)?;
-        }
-        Ok(())
-    }
-
-    #[tell]
-    fn emit_tool_result(&mut self, emit: EmitColonyToolResult, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.subscribers.references().is_empty() {
-            turn.to(&self.subscribers).send(&emit.0)?;
-        }
-        Ok(())
-    }
-
-    #[ended]
-    fn subscriber_ended(&mut self, ended: Ended) {
-        self.subscribers.ended(&ended);
-        self.runtimes.ended(&ended);
-    }
+/// Capability-gated binding to [`ColonyControl`] held by UI guests (`Desk`) and host coordinators (`Viewers`, `Boot`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.colony.binding")]
+pub enum ColonyBinding {
+    /// No `ProtocolRef<ColonyControl>` granted (for example sandbox mode or standalone viewer tests).
+    #[default]
+    Unbound,
+    /// Granted the unforgeable `ProtocolRef<ColonyControl>` pointing directly to the single host `Colony` actor.
+    Bound(ProtocolRef<ColonyControl>),
 }
 
-#[cfg(feature = "host")]
-impl<H: aethereal_substrate::Host> aethereal_substrate::Bootstrap<H> for Colony {
-    const SECTION: &'static str = "colony";
-    type Settings = ();
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap(
-        (): (),
-        (): (),
-        cx: &mut aethereal_substrate::Bootstrapping<'_, H, Self>,
-    ) -> Result<(), aethereal_substrate::Unbuilt> {
-        cx.begin(&(), ColonyConfig)?;
-        Ok(())
+impl ColonyBinding {
+    /// Returns the granted [`ProtocolRef<ColonyControl>`] when bound.
+    #[must_use]
+    pub const fn colony(self) -> Option<ProtocolRef<ColonyControl>> {
+        match self {
+            Self::Unbound => None,
+            Self::Bound(colony) => Some(colony),
+        }
     }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use aethereal_actor::{Answered, path};
+    use aethereal_actor::{Answered, Beginning, Ended, Fault, Speaks, Subscribers, Top, Turn, actor};
     use aethereal_substrate::Engine;
     use aethereal_substrate::harness::{Bench, Harness, Unheard};
     use core::num::NonZeroUsize;
 
     #[derive(Debug, Default, Clone, Copy, Plain)]
-    #[kind(name = "bloomery.colony.test_subscriber_cfg")]
-    struct TestSubscriberCfg;
+    #[kind(name = "bloomery.colony.test_server_cfg")]
+    struct TestColonyCfg;
 
-    #[derive(Debug, Default, Plain)]
-    #[kind(name = "bloomery.colony.test_subscriber")]
-    struct TestSubscriber {
-        snapshots: Vec<u64>,
-        tool_results: Vec<Str>,
+    #[derive(Bound)]
+    #[kind(name = "bloomery.colony.test_server")]
+    struct TestColony {
+        subscribers: Subscribers<ColonyHearing>,
+        snapshot: ColonySnapshot,
+        actions: Vec<ColonyAction>,
     }
 
-    #[actor(depends(Colony))]
-    impl TestSubscriber {
-        fn begin(_: TestSubscriberCfg, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-            turn.to(path::<Colony>(())).send(&SubscribeColony)?;
-            Ok(Self::default())
+    #[actor(parent = Top)]
+    impl TestColony {
+        #[allow(clippy::unnecessary_wraps, reason = "actor begin returns Result")]
+        fn begin(_: TestColonyCfg, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            Ok(Self { subscribers: Subscribers::new(), snapshot: ColonySnapshot::default(), actions: Vec::new() })
+        }
+
+        #[tell]
+        fn subscribe(
+            &mut self,
+            _: SubscribeColony,
+            turn: &mut Turn<'_, Self, Speaks<ColonyHearing>>,
+        ) -> Result<(), Fault> {
+            let who = *turn.from();
+            let _ = self.subscribers.subscribe(turn, who);
+            turn.to(who).send(&self.snapshot)?;
+
+            Ok(())
         }
 
         #[tell]
         #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
-        fn on_snapshot(&mut self, snapshot: ColonySnapshot) -> Result<(), Fault> {
+        fn unsubscribe(&mut self, _: UnsubscribeColony, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.subscribers.unsubscribe(turn.sender());
+            Ok(())
+        }
+
+        #[request]
+        #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
+        fn read_snapshot(&mut self, _: ReadColonySnapshot) -> Result<ColonySnapshot, Fault> {
+            Ok(self.snapshot.clone())
+        }
+
+        #[tell]
+        fn action(&mut self, action: ColonyAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.actions.push(action);
+            self.snapshot.revision += 1;
+            if !self.subscribers.references().is_empty() {
+                turn.to(&self.subscribers).send(&self.snapshot)?;
+            }
+            Ok(())
+        }
+
+        #[ended]
+        fn subscriber_ended(&mut self, ended: Ended) {
+            self.subscribers.ended(&ended);
+        }
+    }
+
+    #[derive(Debug, Default, Clone, Copy, Plain)]
+    #[kind(name = "bloomery.colony.test_subscriber_cfg")]
+    struct TestSubscriberCfg;
+
+    #[derive(Debug, Default, Bound)]
+    #[kind(name = "bloomery.colony.test_subscriber")]
+    struct TestSubscriber {
+        binding: ColonyBinding,
+        snapshots: Vec<u64>,
+    }
+
+    #[actor(parent = Top)]
+    impl TestSubscriber {
+        #[allow(clippy::unnecessary_wraps, reason = "actor begin returns Result")]
+        fn begin(_: TestSubscriberCfg, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            Ok(Self::default())
+        }
+
+        #[tell]
+        fn grant(&mut self, grant: GrantColony, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.binding = ColonyBinding::Bound(grant.colony);
+            turn.to(grant.colony).send(&SubscribeColony)?;
+            Ok(())
+        }
+
+        #[tell]
+        fn on_snapshot(&mut self, snapshot: ColonySnapshot, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
             self.snapshots.push(snapshot.revision);
             Ok(())
         }
 
         #[tell]
         #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
-        fn on_tool_result(&mut self, result: ColonyToolResult) -> Result<(), Fault> {
-            self.tool_results.push(result.tool_name);
+        fn on_tool_result(&mut self, _: ColonyToolResult) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[tell]
+        fn send_keep(&mut self, action: ColonyAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            if let ColonyBinding::Bound(colony) = self.binding {
+                turn.to(colony).send(&action)?;
+            }
             Ok(())
         }
 
         #[tell]
         fn stop_listening(&mut self, _: UnsubscribeColony, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-            turn.to(path::<Colony>(())).send(&UnsubscribeColony)?;
-            Ok(())
-        }
-    }
-
-    #[derive(Debug, Default, Clone, Copy, Plain)]
-    #[kind(name = "bloomery.colony.test_runtime_cfg")]
-    struct TestRuntimeCfg;
-
-    #[derive(Debug, Default, Plain)]
-    #[kind(name = "bloomery.colony.test_runtime")]
-    struct TestRuntime {
-        actions: Vec<ColonyAction>,
-    }
-
-    #[actor(depends(Colony))]
-    impl TestRuntime {
-        fn begin(_: TestRuntimeCfg, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-            turn.to(path::<Colony>(())).send(&SubscribeColonyRuntime)?;
-            Ok(Self::default())
-        }
-
-        #[tell]
-        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
-        fn on_action(&mut self, action: ColonyAction) -> Result<(), Fault> {
-            self.actions.push(action);
+            if let ColonyBinding::Bound(colony) = self.binding {
+                turn.to(colony).send(&UnsubscribeColony)?;
+            }
             Ok(())
         }
     }
 
     #[test]
-    fn colony_routes_snapshots_tool_results_actions_and_unsubscribes_cleanly() -> Result<(), Unheard> {
-        // Catches dropped initial snapshot pushes, failed action routing to the host runtime, or lingering deliveries
-        // after UnsubscribeColony.
+    fn colony_control_ocap_grant_routes_snapshots_actions_and_unsubscribes_directly() -> Result<(), Unheard> {
+        // Catches broken ProtocolRef<ColonyControl> capability grants, direct SubscribeColony / ColonyAction /
+        // ReadColonySnapshot routing, or lingering deliveries after UnsubscribeColony.
         let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
             .with_cycle::<()>()
-            .add_root::<Colony>(&(), ColonyConfig)?
-            .add_root::<TestRuntime>(&(), TestRuntimeCfg)?
+            .add_root::<TestColony>(&(), TestColonyCfg)?
             .add_root::<TestSubscriber>(&(), TestSubscriberCfg)?
             .ready();
         let mut harness = Harness::<Bench>::bare(engine)?;
-        let colony = harness.root::<Colony>();
-        let runtime = harness.root::<TestRuntime>();
+        let colony = harness.root::<TestColony>();
         let sub = harness.root::<TestSubscriber>();
-        harness.settle();
+        let control = colony.protocol::<ColonyControl>();
 
+        harness.tell(sub, &GrantColony { colony: control })?;
+        harness.settle();
         assert_eq!(harness.state(sub)?.snapshots, alloc::vec![0]);
 
-        harness.tell(
-            colony,
-            &SyncColonySnapshot { snapshot: ColonySnapshot { revision: 4, ..ColonySnapshot::default() } },
-        )?;
-        harness.tell(
-            colony,
-            &EmitColonyToolResult(ColonyToolResult {
-                agent_id: AgentId::new(1),
-                tool_name: Str::from_static("reset_budget"),
-                succeeded: true,
-                output: Str::from_static("ok"),
-            }),
-        )?;
-        harness.tell(colony, &ColonyAction::KeepAgent { agent_id: AgentId::new(7) })?;
+        let keep = ColonyAction::KeepAgent { agent_id: AgentId::new(7) };
+        harness.tell(sub, &keep)?;
         harness.settle();
-
-        assert_eq!(harness.state(sub)?.snapshots, alloc::vec![0, 4]);
-        assert_eq!(harness.state(sub)?.tool_results, alloc::vec![Str::from_static("reset_budget")]);
-        assert_eq!(harness.state(runtime)?.actions, alloc::vec![ColonyAction::KeepAgent { agent_id: AgentId::new(7) }]);
+        assert_eq!(harness.state(sub)?.snapshots, alloc::vec![0, 1]);
+        assert_eq!(harness.state(colony)?.actions, alloc::vec![keep]);
 
         let read = harness.ask(colony, &ReadColonySnapshot)?;
         harness.settle();
-        assert_eq!(harness.answer(read)?, Answered::Yes(ColonySnapshot { revision: 4, ..ColonySnapshot::default() }));
+        assert_eq!(harness.answer(read)?, Answered::Yes(ColonySnapshot { revision: 1, ..ColonySnapshot::default() }));
 
         harness.tell(sub, &UnsubscribeColony)?;
         harness.settle();
-        harness.tell(
-            colony,
-            &SyncColonySnapshot { snapshot: ColonySnapshot { revision: 5, ..ColonySnapshot::default() } },
-        )?;
+        harness.tell(sub, &ColonyAction::KeepAgent { agent_id: AgentId::new(8) })?;
         harness.settle();
-        assert_eq!(harness.state(sub)?.snapshots, alloc::vec![0, 4]);
+        assert_eq!(harness.state(sub)?.snapshots, alloc::vec![0, 1]);
+
         Ok(())
     }
 }

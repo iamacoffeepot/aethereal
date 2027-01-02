@@ -59,11 +59,10 @@ pub use agent::{
 };
 #[cfg(feature = "mail")]
 pub use colony::{
-    Colony, ColonyAction, ColonyAgent, ColonyArchetypeChoice, ColonyArchiveCountdown, ColonyArchivePolicy,
-    ColonyCodeOverride, ColonyCompactThreshold, ColonyConfig, ColonyDeployedAgent, ColonyHearing, ColonyIdleHibernate,
-    ColonyKnownGoodWasm, ColonyParent, ColonyPatchSummary, ColonyRuntimeHearing, ColonySelectedAgent, ColonySnapshot,
-    ColonyTool, ColonyToolResult, EmitColonyToolResult, ReadColonySnapshot, SubscribeColony, SubscribeColonyRuntime,
-    SyncColonySnapshot, UnsubscribeColony,
+    ColonyAction, ColonyAgent, ColonyArchetypeChoice, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyBinding,
+    ColonyCodeOverride, ColonyCompactThreshold, ColonyControl, ColonyDeployedAgent, ColonyHearing, ColonyIdleHibernate,
+    ColonyKnownGoodWasm, ColonyParent, ColonyPatchSummary, ColonySelectedAgent, ColonySnapshot, ColonyTool,
+    ColonyToolResult, GrantColony, ReadColonySnapshot, SubscribeColony, UnsubscribeColony,
 };
 #[cfg(feature = "mail")]
 pub use inbox::{

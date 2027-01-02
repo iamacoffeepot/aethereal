@@ -72,7 +72,7 @@ pub use viewer::{
     ViewersOffered, ViewersSettings, peek_blob_kind_key, peek_envelope_schema_type, resolve_binary_kind_badge,
 };
 #[cfg(feature = "host")]
-pub use viewer::{inspect, prefs, registry, watch};
+pub use viewer::{StandaloneViewers, inspect, prefs, registry, watch};
 
 use aethereal_actor::{
     Beginning, Checks, Conforms, Ended, Fault, Guard, Held, Kinds, Listed, ProtocolRef, Reply, Sender, SenderTypes,
