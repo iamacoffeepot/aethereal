@@ -216,10 +216,6 @@ where
                 Visit::Enter(reference) => {
                     if !self.trees.contains_key(&reference) {
                         let tree = self.store.read_tree(reference).map_err(PackError::Store)?;
-                        #[allow(
-                            clippy::needless_collect,
-                            reason = "read before the tree moves into the step beneath them"
-                        )]
                         let mut subtrees = Vec::new();
                         for (name, node) in &tree.entries {
                             match node {

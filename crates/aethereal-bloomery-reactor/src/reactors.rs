@@ -16,7 +16,7 @@ use crate::{
     ViewName, ViewRef,
 };
 use aethereal_actor::{ActorRef, Bytes, Given, Handle, Held, Later, ProtocolRef, Speaks, actor};
-use aethereal_bloomery_journal::{Entry, Head, Lane, Ref, Seq, Symbol};
+use aethereal_bloomery_journal::{Entry, Lane, Ref, Seq, Symbol};
 use aethereal_data::{Bound, Digest, KindId, KindKey, Plain, Str};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -58,14 +58,6 @@ pub struct ReactorBounds {
     pub reactor_memory_limit_bytes: u64,
     /// The most bytes a fault's detail keeps.
     pub most_fault_detail_bytes: u32,
-}
-
-impl ReactorBounds {
-    /// The head whose moves deploy views and reactors.
-    #[must_use]
-    pub const fn reactor_set(&self) -> Head<ReactorSet> {
-        Head::new(self.reactor_set_symbol)
-    }
 }
 
 /// Whether and how a view's runner captures and restores materialized snapshots (ADR-0065).

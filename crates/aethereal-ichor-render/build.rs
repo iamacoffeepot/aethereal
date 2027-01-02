@@ -3,8 +3,6 @@
 //! `aethereal_ichor_render` for the build scripts of programs that draw into the stage (ADR-0030, ICDR-0001), and with
 //! `bundled` it compiles the guest whose stage a test draws.
 
-#![allow(clippy::print_stdout, reason = "build scripts emit cargo:: directives to stdout")]
-
 use aethereal_render::shaders::PACKAGE;
 use std::error::Error;
 use wesl::Compiler;

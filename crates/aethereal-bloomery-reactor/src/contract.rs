@@ -228,13 +228,6 @@ pub fn produced_artifact(entry: &Entry) -> Option<ErasedRef> {
     }
 }
 
-/// The typed `Ref<K>` produced by a [`Transition`] or [`Memoized`] entry, for cache-hit-transparent handling of
-/// [`Artifact<K>`] subscriptions.
-#[must_use]
-pub fn produced_ref<K: Kind>(entry: &Entry) -> Option<Ref<K>> {
-    produced_artifact(entry)?.typed::<K>()
-}
-
 /// Whether `entry` matches at least one subscription in `subscriptions`.
 #[must_use]
 pub fn matches_subscriptions(entry: &Entry, subscriptions: &[Subscription]) -> bool {

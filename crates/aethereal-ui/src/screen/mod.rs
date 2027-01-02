@@ -1513,7 +1513,6 @@ fn propagate_node(
 }
 
 /// Finalizes font metrics, listing caches, scroll sections, and animator pruning after walking `flat`.
-#[allow(clippy::type_complexity, reason = "grouped pass state tuple keeps lay_out readable")]
 fn finish_layout_pass(
     (waited, unmet, prune_animator, shape_generation): (bool, Vec<Face>, bool, u64),
     (fonts, texts, listings, culls, next_culls, sections_stale, sections, animator): (
@@ -1629,7 +1628,6 @@ fn walk_and_list_nodes<'flat>(
 }
 
 /// Computes node spans, parent indices, scroll windows, section anchor compensation, and settled scroll boxes in place.
-#[allow(clippy::too_many_arguments, reason = "grouped pass state keeps lay_out readable and concise")]
 fn settle_scrolls<'flat>(
     table: &mut Table,
     flat: &'flat [Flat<'flat>],

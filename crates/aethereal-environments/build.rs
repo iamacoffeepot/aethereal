@@ -1,8 +1,6 @@
 //! Compiles the sample WASM scenario guest crate for `wasm32-unknown-unknown` when `test-guest` is enabled on native
 //! targets so integration tests run real compiled WebAssembly scenarios (ADR-0077).
 
-#![allow(clippy::print_stdout, reason = "build scripts emit cargo:: directives to stdout")]
-
 use std::env;
 
 fn main() {

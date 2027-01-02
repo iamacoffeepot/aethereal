@@ -2,8 +2,6 @@
 //! target directory via `aethereal-guest-build` and skipping native test guest builds when cross-checking for `wasm32`
 //! (ADR-0015, ADR-0054).
 
-#![allow(clippy::print_stdout, reason = "build scripts emit cargo:: directives to stdout")]
-
 fn main() {
     let echo_watch = ["guests/echo/src", "../aethereal-actor/src", "../aethereal-data/src"];
     if let Some(first) = aethereal_guest_build::build_crate_variant(

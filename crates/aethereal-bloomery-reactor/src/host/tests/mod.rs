@@ -23,13 +23,13 @@ use crate::{
     AnyRequest, Artifact, Event, MovesHead, Queries, REACTOR_SECTION_NAME, Reactor, ReactorEnv, ReactorFault,
     ReactorFaultReason, ReactorName, ReactorRef, ReactorResume, ReactorSet, ReactorStart, VIEW_SECTION_NAME, View,
     ViewEnv, ViewFault, ViewFaultReason, ViewFoldResume, ViewName, ViewQueryCall, ViewQueryReply, ViewRef,
-    produced_ref,
+    produced_artifact,
 };
 use aethereal_actor::{ActorRef, Answered, JobId, JobType, Service, Services, Table};
 use aethereal_bloomery_journal::harness::{commit, events, log};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
-    Batch, Blob, Cause, Entry, Head, Journal, JournalSettings, Journaled, Ref, Seq, Symbol, Vault,
+    Batch, Blob, Cause, Entry, ErasedRef, Head, Journal, JournalSettings, Journaled, Ref, Seq, Symbol, Vault,
 };
 use aethereal_bloomery_program::{FaultError, Memoized, ProgramName, ProgramRef, Transition, decode};
 use aethereal_data::{
@@ -629,7 +629,7 @@ impl Reactor for Biased {
         entry: &Entry,
         env: &mut ReactorEnv<Self::Reads, Self::Emits, Self::Config>,
     ) -> Result<(), FaultError> {
-        let Some(note_ref) = produced_ref::<Note>(entry) else {
+        let Some(note_ref) = produced_artifact(entry).and_then(ErasedRef::typed::<Note>) else {
             return Ok(());
         };
         let note = env.read(note_ref).await?;

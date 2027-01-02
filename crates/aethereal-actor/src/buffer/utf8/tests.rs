@@ -169,11 +169,7 @@ fn readout(text: &mut impl Write, turn: usize) {
 }
 
 #[test]
-#[allow(
-    clippy::print_stdout,
-    clippy::disallowed_methods,
-    reason = "a measurement prints its table, timed on the machine's clock, which it never asserts on"
-)]
+#[allow(clippy::print_stdout, reason = "a measurement prints its table, which it never asserts on")]
 fn text_worked_in_place_in_a_pooled_buffer_allocates_nothing_once_kept() {
     // Catches a buffer of text that does not go back as it drops, or a trim or a lowering that makes a new buffer,
     // either of which allocates on every turn; measured against a new `String` formatted, trimmed, and lowered each
@@ -268,11 +264,7 @@ fn label(text: &mut impl Write, turn: usize) {
 }
 
 #[test]
-#[allow(
-    clippy::print_stdout,
-    clippy::disallowed_methods,
-    reason = "a measurement prints its table, timed on the machine's clock, which it never asserts on"
-)]
+#[allow(clippy::print_stdout, reason = "a measurement prints its table, which it never asserts on")]
 fn a_short_label_made_a_str_from_a_pooled_buffer_allocates_nothing_once_kept() {
     // Catches `into_str` freeing the buffer of a short label rather than giving it back, which would allocate on every
     // turn; measured against a new `String` formatted, trimmed, and made a `Str` each turn, as a retained label was

@@ -905,7 +905,6 @@ impl PatchStage {
 
     /// Switches this stage to any of the four Bloomery Studio [`WorkbenchTheme`] palettes.
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
     fn set_stage_theme(&mut self, set: SetStageTheme, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.theme = set.theme;
         if set.theme.is_dark() {
@@ -916,7 +915,6 @@ impl PatchStage {
 
     /// Applies the studio UI scale multiplier to this stage's [`Screen`].
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
     fn set_stage_ui_scale(&mut self, set: SetStageUiScale, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.ui.set_ui_scale(set.scale);
         Ok(())

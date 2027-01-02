@@ -586,7 +586,6 @@ fn cached(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-#[allow(clippy::disallowed_methods, reason = "a test makes and removes the cache directory it hands the executor")]
 fn an_executor_runs_a_module_another_kept_compiled_in_its_cache_directory_the_same() {
     // Catches an executor with a cache directory that writes nothing to it, or one whose module, loaded back by a
     // fresh executor, is not linked and vetted as a compiled one is, or runs to anything else.
@@ -709,7 +708,6 @@ fn framed_module(wasm: Vec<u8>) -> Vec<u8> {
 }
 
 #[test]
-#[allow(clippy::disallowed_methods, reason = "a test makes and removes the cache directory it hands the executor")]
 fn a_run_s_macro_host_runs_a_program_of_its_store_natively_each_time_it_is_asked() {
     // Catches `/macro-host` not mounted at the root, a program loaded from anything but its framed module in the
     // run's store, its standard input or output lost between the run and the program, a program compiled once that

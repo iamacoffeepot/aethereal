@@ -1,6 +1,5 @@
 //! Connections dialed to Unix sockets on the native host (ADR-0033): each test against a real socket in a directory of
 //! its own under the system's temporary directory.
-#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use super::*;
 use crate::scratch::Scratch;

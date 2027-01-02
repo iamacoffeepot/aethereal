@@ -91,7 +91,6 @@ async fn stamp_multi(input: &Number, env: &mut Env<_>) -> Result<Stamped, FaultE
 }
 
 #[program(name = CONST_PROGRAM_NAME, doc = CONST_PROGRAM_DOC, crate = custom_program_crate)]
-#[allow(clippy::unnecessary_wraps)]
 fn const_named(input: &Number) -> Result<Answer, FaultError> {
     Ok(Answer { value: input.value })
 }

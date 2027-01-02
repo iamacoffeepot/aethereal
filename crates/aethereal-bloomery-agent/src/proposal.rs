@@ -23,17 +23,6 @@ pub enum ProposalTree {
     Exact(Ref<Tree>),
 }
 
-impl ProposalTree {
-    /// Returns the explicit tree reference when [`Self::Exact`].
-    #[must_use]
-    pub const fn exact_tree(self) -> Option<Ref<Tree>> {
-        match self {
-            Self::BranchHead => None,
-            Self::Exact(tree) => Some(tree),
-        }
-    }
-}
-
 /// Base tree snapshot selector for diffing and verifying a [`PatchProposal`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.agent.proposal_base")]
@@ -43,17 +32,6 @@ pub enum ProposalBase {
     TargetBranchHead,
     /// Diff and verify against this exact base Merkle tree snapshot.
     ExactTree(Ref<Tree>),
-}
-
-impl ProposalBase {
-    /// Returns the explicit base tree reference when [`Self::ExactTree`].
-    #[must_use]
-    pub const fn exact_tree(self) -> Option<Ref<Tree>> {
-        match self {
-            Self::TargetBranchHead => None,
-            Self::ExactTree(tree) => Some(tree),
-        }
-    }
 }
 
 /// Target crate selector for verifying a [`PatchProposal`] with Sabi.

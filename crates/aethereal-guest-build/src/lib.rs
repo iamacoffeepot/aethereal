@@ -18,10 +18,7 @@ mod abi;
 mod cache;
 mod deps;
 
-pub use abi::{
-    AbiMismatch, abi_target_subdir, find_custom_section, invalidate_stale_cached_wasm, read_wasm_abi_hash,
-    verify_wasm_abi,
-};
+pub use abi::{AbiMismatch, abi_target_subdir, find_custom_section, invalidate_stale_cached_wasm, verify_wasm_abi};
 pub use deps::{collect_transitive_watch_paths, watch_transitive_path_deps};
 
 use cache::{GuestBuildKind, GuestBuildProfile, GuestCacheKeyInput, GuestWasmCache};

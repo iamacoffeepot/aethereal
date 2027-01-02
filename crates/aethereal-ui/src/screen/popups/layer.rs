@@ -196,10 +196,6 @@ fn in_view(laid: &Laid) -> Option<Rect2> {
 /// `boxes`, to where it is placed within `screen` against the part of the popup in view. While the scrolls around it
 /// cut the popup wholly out of view its content stands hidden in `surfaces`, `ends` the first place past each node's
 /// descendants, and nothing is opened.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "lift wires popup placement, modal scrim fade, and enter animation seeding"
-)]
 pub fn lift(
     (out, surfaces, around, animator): (&mut ListedOut, &mut [Surface], &mut Around, &mut Animator),
     (table, flat, boxes, ends): (&Table, &[Flat<'_>], &[Boxed], &[usize]),

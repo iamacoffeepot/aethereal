@@ -49,10 +49,6 @@ pub(super) enum ReadSide {
 
 /// Where a connection is in its requests.
 #[derive(Bound)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "one phase is kept for each connection, in place: a box would allocate for each request"
-)]
 pub(super) enum Phase {
     /// Between requests: nothing of the next has come since `since`.
     Idle { since: Time },

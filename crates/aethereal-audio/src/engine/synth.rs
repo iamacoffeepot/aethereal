@@ -506,7 +506,6 @@ impl Voice {
     }
 
     #[inline]
-    #[allow(clippy::cast_precision_loss)]
     fn render_synth_frame(&mut self, half_pedal_damping: f32) -> (f32, f32) {
         let mut mono = 0.0_f32;
         for partial in &mut self.partials {

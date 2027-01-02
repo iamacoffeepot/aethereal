@@ -204,12 +204,6 @@ impl ViewerState {
         }
     }
 
-    /// Whom it shows.
-    #[must_use]
-    pub const fn entity(&self) -> EntityId {
-        self.entity
-    }
-
     /// Where it is seen from.
     #[must_use]
     pub const fn camera(&self) -> &OrbitCamera {
@@ -235,12 +229,6 @@ impl ViewerState {
     #[must_use]
     pub const fn is_paused(&self) -> bool {
         self.is_paused
-    }
-
-    /// Whether the stage rests, as nobody sees the viewer.
-    #[must_use]
-    pub const fn is_suspended(&self) -> bool {
-        self.is_suspended
     }
 
     /// How fast the stage's time goes when it does.

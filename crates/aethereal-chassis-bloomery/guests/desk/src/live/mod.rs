@@ -261,7 +261,6 @@ enum Outbound {
 /// Live runtime connection state kept inside [`Desk`] (preserved across hot-reloads).
 #[derive(Debug, Clone, PartialEq, Default, Bound, Portability)]
 #[kind(name = "bloomery.desk.link")]
-#[allow(clippy::struct_excessive_bools, reason = "independent capability and status flags on DeskLink")]
 pub struct DeskLink {
     /// The requests and cancels on their way into the journal, in the order the person asked for them.
     lane: Lane<Outbound>,

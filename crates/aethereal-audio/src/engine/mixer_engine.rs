@@ -549,7 +549,7 @@ impl MixerEngine {
 
     /// Renders stereo interleaved `[L, R, L, R, ...]` samples deterministically with ZERO heap allocations, ZERO
     /// locks, and ZERO `Arc` drops.
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(clippy::cast_precision_loss)]
     pub fn render_block(&mut self, interleaved_stereo: &mut [f32]) {
         let total_frames = interleaved_stereo.len() / 2;
         if total_frames == 0 {

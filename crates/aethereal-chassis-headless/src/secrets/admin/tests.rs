@@ -1,5 +1,4 @@
 //! The tool run as a shell runs it, on a vault and keys of its own: what it keeps, what it prints, and what it refuses.
-#![allow(clippy::disallowed_methods, reason = "a test makes and reads its own files, outside the engine")]
 
 use super::*;
 use crate::secrets::tests::{Dir, bytes_of, name, opened, scope, used};

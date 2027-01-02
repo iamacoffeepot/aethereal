@@ -1,8 +1,6 @@
 //! Compiles the sample WASM daemon guest crate (`v1` and `v2`) for `wasm32-unknown-unknown` when `test-guest` is
 //! enabled on native targets so integration tests run real compiled WebAssembly daemons (ADR-0075).
 
-#![allow(clippy::print_stdout, reason = "build scripts emit cargo:: directives to stdout")]
-
 use std::env;
 
 fn main() {

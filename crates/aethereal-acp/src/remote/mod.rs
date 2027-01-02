@@ -6,15 +6,10 @@
 //! [`Http`](aethereal_http::Http) client, lending optional bearer credentials strictly by secret name over TLS via
 //! [`SecretAuth`] so raw secrets never enter logs or actor mail.
 
-pub mod loopback;
 pub mod stream;
 #[cfg(test)]
 mod tests;
 
-pub use loopback::{
-    LoopbackBound, LoopbackRemoteAcp, LoopbackRemoteAcpStack, LoopbackRemoteConfig, LoopbackRemoteSnapshot,
-    QueryLoopbackRemote,
-};
 pub use stream::{RemoteStreamFramer, ResponseFraming};
 
 use crate::protocol::{AgentProfileName, ClientCapabilities};

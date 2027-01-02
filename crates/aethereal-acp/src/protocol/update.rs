@@ -39,22 +39,6 @@ pub enum SessionUpdate {
     Other { session_id: Str, raw: Json },
 }
 
-impl SessionUpdate {
-    /// The session it is of.
-    #[must_use]
-    pub const fn session_id(&self) -> &Str {
-        match self {
-            Self::AgentMessageChunk { session_id, .. }
-            | Self::AgentThoughtChunk { session_id, .. }
-            | Self::ToolCall { session_id, .. }
-            | Self::ToolCallUpdate { session_id, .. }
-            | Self::Plan { session_id, .. }
-            | Self::CurrentModeUpdate { session_id, .. }
-            | Self::Other { session_id, .. } => session_id,
-        }
-    }
-}
-
 /// One entry of an agent's plan: what it is, and its priority and status as the agent names them.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.acp.plan_entry")]

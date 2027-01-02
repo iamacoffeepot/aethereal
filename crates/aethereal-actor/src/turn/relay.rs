@@ -418,12 +418,6 @@ impl Relayed {
         self.source
     }
 
-    /// Whether the item is a request, which the stand-in holds until the turn of it lands.
-    #[must_use]
-    pub const fn is_request(&self) -> bool {
-        matches!(self.tie.read(), Tied::Asks(_))
-    }
-
     /// The pins the item holds on blobs, each blob's bytes for the turn to read, as `shared` finds them: both the
     /// mail's own pins and, for an answer or unanswered reply, the pins held by the request's context and lent blobs
     /// (ADR-0014, ADR-0072).

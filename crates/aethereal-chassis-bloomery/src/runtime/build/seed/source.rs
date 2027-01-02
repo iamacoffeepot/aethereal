@@ -301,10 +301,6 @@ pub(crate) fn load_sysroot_for_compile(source: &SetSource) -> Result<(LibrarySet
 /// # Errors
 ///
 /// Why a file does not read, or does not read as the layout it is named as.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "a seed is read on the compute runner, outside actor turns, as genesis is"
-)]
 pub fn load(source: &SeedSource) -> Result<Seeded, Str> {
     let programs = match &source.toolchain {
         Some(toolchain) => Some(load_programs(toolchain)?),

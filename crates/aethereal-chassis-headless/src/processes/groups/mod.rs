@@ -534,10 +534,6 @@ fn end_unowned(child: &mut Child) {
 
 /// Marks `process` as reaped and reaps `child` while holding the launcher's lock, so no signal can race with the OS
 /// freeing the leader's pid.
-#[allow(
-    clippy::significant_drop_tightening,
-    reason = "the lock stays held across wait so no signal races with reaping the leader"
-)]
 fn reap_locked(shared: &Shared, process: u64, child: &mut Child) -> io::Result<WaitStatus> {
     let mut state = shared.state();
     mark_reaped(&mut state, process);

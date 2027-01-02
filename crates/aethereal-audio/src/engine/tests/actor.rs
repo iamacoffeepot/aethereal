@@ -84,7 +84,6 @@ impl TelemetrySubscriber {
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
     fn telemetry(&mut self, mail: AudioTelemetry, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.snapshots.push(mail);
 

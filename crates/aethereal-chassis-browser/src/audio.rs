@@ -206,12 +206,6 @@ impl WorkletFeeder {
         self.queued_frames_estimate
     }
 
-    /// Read-only access to the underlying [`AudioSink`].
-    #[must_use]
-    pub const fn sink(&self) -> &AudioSink {
-        &self.sink
-    }
-
     /// Records `frames` reported as consumed by the `AudioWorkletProcessor` over `MessagePort`.
     pub const fn note_consumed_frames(&mut self, frames: usize) {
         self.queued_frames_estimate = self.queued_frames_estimate.saturating_sub(frames);

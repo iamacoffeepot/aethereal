@@ -26,11 +26,8 @@ mod view;
 
 pub use build::{JsonArray, JsonObject};
 pub use error::{JsonError, JsonFault, JsonForm, JsonPath, JsonStep, TextFault};
-pub use float::{validate_text as validate_json_float, write_text as write_json_float};
 pub use from_json::{from_json, from_value, from_value_at};
-pub use hex::{read as read_hex, write as write_hex};
-pub use integer::{parse_text as parse_json_integer, write_text as write_json_integer};
-pub use key::{KeyShape as JsonKeyShape, shape as json_key_shape, validate_name as validate_json_key};
+pub use hex::read as read_hex;
 pub use layout::{At as JsonAt, Layout as JsonLayout};
 pub use pretty::to_json_pretty;
 pub use schema::{is_object, json_schema, json_schema_at};

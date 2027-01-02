@@ -6,7 +6,7 @@ mod macro_host;
 mod module;
 mod run;
 
-pub use crate::wasm::{MOST_CACHED_MODULES, default_wasm_cache_dir as default_wasi_cache_dir};
+pub use crate::wasm::MOST_CACHED_MODULES;
 
 use crate::jobs::MIN_JOB_STACK_BYTES;
 use crate::wasm::{
