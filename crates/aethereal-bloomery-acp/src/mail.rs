@@ -235,6 +235,53 @@ pub struct ApplySessionTools {
     pub tools: Vec<ToolOffer>,
 }
 
+/// Requests that [`AcpSessions`](crate::AcpSessions) submit a prompt turn to `session` (appending `UserPrompted` to
+/// the journal immediately when idle, or queuing until the active turn finishes or the session opens).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.prompt_session")]
+pub struct PromptSession {
+    pub session: SessionId,
+    pub content: Str,
+}
+
+/// Requests that [`AcpSessions`](crate::AcpSessions) interrupt the active turn running on `session` without cancelling
+/// the durable journal session.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.cancel_turn")]
+pub struct CancelTurn {
+    pub session: SessionId,
+}
+
+/// Internal worker command telling a running `AcpSession` worker to cancel its in-flight turn cleanly without faulting
+/// or ending the durable session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.interrupt_turn")]
+pub struct InterruptTurn;
+
+/// Requests that [`AcpSessions`](crate::AcpSessions) compact `session` when idle using summary-preserving compaction
+/// (native `/compact` in-session for Claude CLI, or a summarization turn + summary handoff for generic ACP providers).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.compact_session")]
+pub struct CompactSession {
+    pub session: SessionId,
+}
+
+/// Internal worker command asking an idle `AcpSession` worker to execute summary-preserving compaction through
+/// `through_seq`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.run_compact")]
+pub struct RunCompact {
+    pub through_seq: Seq,
+}
+
+/// Internal worker-to-root notification clearing the in-flight compaction marker when compaction was skipped or failed
+/// without emitting `SessionCompacted`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.compact_settled")]
+pub struct CompactSettled {
+    pub session: SessionId,
+}
+
 /// Requests that [`AcpSessions`](crate::AcpSessions) hibernate `session`'s idle ACP subprocess without cancelling the
 /// durable journal session, so the next prompt resumes via `session/load`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -420,13 +467,25 @@ pub struct ColonySessionScope {
 pub struct ColonyTurnTelemetry {
     /// Bloomery session that completed a prompt turn.
     pub session: SessionId,
-    /// Total context tokens reported by the agent for that turn.
+    /// Single-request context window tokens at the end of that turn.
     pub context_tokens: u64,
+    /// Model context window limit reported by the provider (`0` when unreported).
+    pub context_limit_tokens: u64,
+}
+
+/// Notification from [`AcpSessions`](crate::AcpSessions) to [`ColonyDispatcher`] confirming that `session` completed
+/// compaction and committed `SessionCompacted` to the journal.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.colony_session_compacted")]
+pub struct ColonySessionCompacted {
+    /// Bloomery session whose compaction completed.
+    pub session: SessionId,
 }
 
 /// Protocol spoken by the host colony runtime (`ColonyRuntime`) to receive per-session
-/// [`ToolScope`](aethereal_tools::ToolScope) and token telemetry updates from colony-bound ACP sessions.
-#[protocol(ColonySessionScope, ColonyTurnTelemetry)]
+/// [`ToolScope`](aethereal_tools::ToolScope), token telemetry, and compaction completion notifications from
+/// colony-bound ACP sessions.
+#[protocol(ColonySessionScope, ColonyTurnTelemetry, ColonySessionCompacted)]
 pub struct ColonyDispatcher;
 
 /// Live [`ColonyDispatcher`] actor endpoint receiving colony session scope notifications.

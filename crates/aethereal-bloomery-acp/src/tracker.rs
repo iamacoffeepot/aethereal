@@ -7,9 +7,9 @@ use crate::AcpTurnTelemetry;
 use crate::mail::RunOutcome;
 use aethereal_bloomery_journal::{Cause, Entry, ErasedRef, Journaled, Seq};
 use aethereal_bloomery_llm::{
-    AcpSessionBound, EarlyCancels, ExternalSessionId, ProgramBundleUpgraded, SessionCancelled, SessionDriver,
-    SessionFaulted, SessionId, SessionOpened, SessionSlotsAdded, SessionToolsUpdated, SlotDecl, SlotName,
-    ToolCallSettled, ToolOffer, TurnCompleted, UserPrompted,
+    AcpSessionBound, EarlyCancels, ExternalSessionId, ProgramBundleUpgraded, SessionCancelled, SessionCompacted,
+    SessionDriver, SessionFaulted, SessionId, SessionOpened, SessionSlotsAdded, SessionToolsUpdated, SlotDecl,
+    SlotName, ToolCallSettled, ToolOffer, TurnCompleted, UserPrompted,
 };
 use aethereal_bloomery_program::{Fault, Memoized, Requested, Transition, decode};
 use aethereal_data::{Decode, Kind, Plain};
@@ -88,7 +88,9 @@ pub enum Folded {
     /// The session's running prompt finished and the session is idle again.
     TurnCompleted { session: SessionId },
     /// Per-turn ACP token usage telemetry recorded beside a completed turn.
-    TurnTelemetry { session: SessionId, context_tokens: u64 },
+    TurnTelemetry { session: SessionId, context_tokens: u64, context_limit_tokens: u64 },
+    /// A tracked session completed compaction and unbound its external provider session.
+    SessionCompacted { session: SessionId },
     /// The session, which had not ended, is cancelled.
     Cancelled { session: SessionId },
     /// A run a tool call of the session requested at `request` ended, as `outcome` says.
@@ -187,15 +189,20 @@ impl Tracker {
             return Folded::Nothing;
         }
         if let Some(telemetry) = event::<AcpTurnTelemetry>(entry) {
-            if let Some(usage) = telemetry.usage {
-                let context_tokens = usage.total_tokens.max(
-                    usage
-                        .input_tokens
-                        .saturating_add(usage.cached_read_tokens)
-                        .saturating_add(usage.cached_write_tokens)
-                        .saturating_add(usage.output_tokens),
-                );
-                return Folded::TurnTelemetry { session: telemetry.session, context_tokens };
+            if let Some(context_tokens) = telemetry.effective_context_tokens() {
+                return Folded::TurnTelemetry {
+                    session: telemetry.session,
+                    context_tokens,
+                    context_limit_tokens: telemetry.context_limit_tokens,
+                };
+            }
+            return Folded::Nothing;
+        }
+        if let Some(compacted) = event::<SessionCompacted>(entry) {
+            if let Some(tracked) = self.sessions.get_mut(&compacted.session) {
+                if tracked.phase != Phase::Ended {
+                    return Folded::SessionCompacted { session: compacted.session };
+                }
             }
             return Folded::Nothing;
         }

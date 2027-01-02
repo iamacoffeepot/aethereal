@@ -227,7 +227,7 @@ pub struct PendingReactiveSwap {
 
 impl Colony {
     /// Clears cached failed-swap markers for `root` and its descendants after an explicit code-source change or build.
-    pub(super) fn clear_failed_swaps_subtree(&mut self, root: AgentId) {
+    pub fn clear_failed_swaps_subtree(&mut self, root: AgentId) {
         if let Ok(subtree) = self.roster.active_subtree(root) {
             for id in subtree {
                 self.failed_swaps.remove(&SwapSlot::Agent(id));
@@ -239,7 +239,7 @@ impl Colony {
 
     /// Computes the authoritative [`AgentIdentity`] for `agent_id` using its canonical logical [`ActorPath`] and
     /// unforgeable ACP `ToolScope`s.
-    pub(super) fn identity_for(&self, agent_id: AgentId) -> AgentIdentity {
+    pub fn identity_for(&self, agent_id: AgentId) -> AgentIdentity {
         let path = self.roster.get(agent_id).map_or_else(
             || {
                 colony_agent_path(
@@ -267,7 +267,7 @@ impl Colony {
     }
 
     /// Computes the authoritative [`AgentIdentity`] for live singleton `HumanActor`.
-    pub(super) fn human_identity(&self) -> AgentIdentity {
+    pub fn human_identity(&self) -> AgentIdentity {
         AgentIdentity {
             path: colony_human_path(self.roster.supervisor()),
             own_scope: SessionScope::Inactive,
@@ -277,7 +277,7 @@ impl Colony {
     }
 
     /// Delivers the refreshed [`AgentIdentity`] to `agent_id` and its direct children when scopes or live bindings change.
-    pub(super) fn push_identity_and_children(&self, agent_id: AgentId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn push_identity_and_children(&self, agent_id: AgentId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let mut targets = vec![agent_id];
         targets.extend(self.roster.children_of(agent_id));
         for id in targets {
@@ -291,7 +291,7 @@ impl Colony {
     }
 
     /// Reconciles live `HumanActor` and every active roster agent against published `ACTIVE_AGENTS` and completed builds.
-    pub(super) fn reconcile_all_agents(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn reconcile_all_agents(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.reconcile_human(turn)?;
         let ids: Vec<AgentId> = self.roster.iter().filter(|r| r.is_active()).map(|r| r.agent_id).collect();
         for agent_id in ids {
@@ -301,7 +301,7 @@ impl Colony {
     }
 
     /// Reconciles live replaceable singleton `HumanActor` against `self.human_code_source` and `ACTIVE_AGENTS`.
-    pub(super) fn reconcile_human(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn reconcile_human(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let slot = SwapSlot::Human;
         if self.pending_respawns.iter().any(|(_, pending)| pending.slot == slot) {
             return Ok(());
@@ -325,11 +325,12 @@ impl Colony {
                 )
             }
             CodeSource::Branch(branch) => {
-                if let Ok(symbol) = branch.to_symbol()
-                    && let Some(&tree) = self.branch_trees.get(&symbol)
-                    && let Some(crate_name) = self.loader.human_manifest().map(|m| m.crate_name.clone())
-                    && let Some(completed) = self.find_completed_build(tree, crate_name.as_str())
-                {
+                let completed_human = branch.to_symbol().ok().and_then(|symbol| {
+                    let tree = *self.branch_trees.get(&symbol)?;
+                    let crate_name = self.loader.human_manifest()?.crate_name.clone();
+                    self.find_completed_build(tree, crate_name.as_str())
+                });
+                if let Some(completed) = completed_human {
                     let desired = ActiveActorTarget::Locked {
                         branch: branch.clone(),
                         tree: completed.tree,
@@ -388,7 +389,7 @@ impl Colony {
 
     /// Reconciles one roster agent against its effective [`CodeSource`], spawning on `Origin::Head` or staging a
     /// verified `Origin::Locked` branch swap at the exact same logical slot.
-    pub(super) fn reconcile_agent(&mut self, agent_id: AgentId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn reconcile_agent(&mut self, agent_id: AgentId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(record) = self.roster.get(agent_id).cloned() else {
             return Ok(());
         };
@@ -414,9 +415,7 @@ impl Colony {
                 let Some(actor_kind) = self.resolve_published_actor_kind(&record.archetype) else {
                     return Ok(());
                 };
-                if let Some(live) = self.live_actors.get(&agent_id)
-                    && live.target == ActiveActorTarget::Head
-                {
+                if self.live_actors.get(&agent_id).is_some_and(|live| live.target == ActiveActorTarget::Head) {
                     return Ok(());
                 }
                 self.schedule_or_spawn_slot(
@@ -430,12 +429,12 @@ impl Colony {
                 )
             }
             ResolvedCodeSource::Branch { branch, .. } => {
-                let crate_name = self.loader.manifest_for(&record.archetype).map(|m| m.crate_name.clone());
-                if let Ok(symbol) = branch.to_symbol()
-                    && let Some(&tree) = self.branch_trees.get(&symbol)
-                    && let Some(crate_name) = crate_name
-                    && let Some(completed) = self.find_completed_build(tree, crate_name.as_str())
-                {
+                let completed_agent = branch.to_symbol().ok().and_then(|symbol| {
+                    let tree = *self.branch_trees.get(&symbol)?;
+                    let crate_name = self.loader.manifest_for(&record.archetype)?.crate_name.clone();
+                    self.find_completed_build(tree, crate_name.as_str())
+                });
+                if let Some(completed) = completed_agent {
                     let desired = ActiveActorTarget::Locked {
                         branch: branch.clone(),
                         tree: completed.tree,
@@ -477,9 +476,12 @@ impl Colony {
 
                 // No completed build for `(branch_tree, crate)` yet: keep any existing live actor running untouched,
                 // or spawn the published baseline so the agent's tools remain live while waiting for the build.
-                if !self.live_actors.contains_key(&agent_id)
-                    && let Some(actor_kind) = self.resolve_published_actor_kind(&record.archetype)
-                {
+                let fallback_kind = if self.live_actors.contains_key(&agent_id) {
+                    None
+                } else {
+                    self.resolve_published_actor_kind(&record.archetype)
+                };
+                if let Some(actor_kind) = fallback_kind {
                     self.schedule_or_spawn_slot(
                         slot,
                         actor_kind,
@@ -497,7 +499,7 @@ impl Colony {
 
     /// Validates a fetched candidate `.wasm` artifact's `bloomery.agents` manifest and stages it via
     /// `Library::StageBytes` BEFORE touching the currently running actor.
-    pub(super) fn finish_reactive_swap_artifact_read(
+    pub fn finish_reactive_swap_artifact_read(
         &mut self,
         swap_id: u64,
         answered: Answered<ArtifactRead>,
@@ -600,7 +602,7 @@ impl Colony {
     }
 
     /// Retries `Library::StageBytes` once `Library` finishes opening with `Defaults`.
-    pub(super) fn finish_reactive_swap_library_opened(
+    pub fn finish_reactive_swap_library_opened(
         &mut self,
         swap_id: u64,
         answered: &Answered<Defaulted>,
@@ -633,7 +635,7 @@ impl Colony {
 
     /// Initiates same-slot ADR-0076 respawn once `Library::StageBytes` succeeds, keeping the previous live actor
     /// intact if staging fails or if the slot's desired target already moved on.
-    pub(super) fn finish_reactive_swap_staged(
+    pub fn finish_reactive_swap_staged(
         &mut self,
         swap_id: u64,
         answered: Answered<BytesStaged>,
@@ -798,11 +800,7 @@ impl Colony {
     /// last-known-good if a newly spawned candidate generation faults during `begin()`.
     ///
     /// Returns `true` when `ended_id` belonged to a pending respawn or rollback guard.
-    pub(super) fn handle_hot_swap_child_ended(
-        &mut self,
-        ended_id: ActorId,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<bool, Fault> {
+    pub fn handle_hot_swap_child_ended(&mut self, ended_id: ActorId, turn: &mut Turn<'_, Self>) -> Result<bool, Fault> {
         if let Some(idx) = self.pending_respawns.iter().position(|(id, _)| *id == ended_id) {
             let (_, pending) = self.pending_respawns.swap_remove(idx);
             self.execute_slot_spawn(pending, turn)?;
@@ -830,39 +828,40 @@ impl Colony {
 
     /// Confirms a newly spawned generation after `AgentBusEvent::Registered` arrives, promoting its `(origin, blob)`
     /// to last-known-good and updating its concrete `ActorPath` (including ADR-0076 generation suffix).
-    pub(super) fn confirm_generation_registered(
+    pub fn confirm_generation_registered(
         &mut self,
         logical: &ActorPath,
         concrete: &ActorPath,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        if let LiveHumanActor::Live { mailbox, logical_path, concrete_path, .. } = &mut self.live_human
-            && *logical_path == *logical
-        {
-            *concrete_path = concrete.clone();
-            let actor_id = mailbox.id();
-            if let Some(idx) = self.awaiting_begin_rollback.iter().position(|(id, _)| *id == actor_id) {
-                let (_, guard) = self.awaiting_begin_rollback.swap_remove(idx);
-                self.last_known_good.insert(guard.slot, guard.next_lkg);
-                self.failed_swaps.remove(&guard.slot);
+        if let LiveHumanActor::Live { mailbox, logical_path, concrete_path, .. } = &mut self.live_human {
+            if *logical_path == *logical {
+                *concrete_path = concrete.clone();
+                let actor_id = mailbox.id();
+                if let Some(idx) = self.awaiting_begin_rollback.iter().position(|(id, _)| *id == actor_id) {
+                    let (_, guard) = self.awaiting_begin_rollback.swap_remove(idx);
+                    self.last_known_good.insert(guard.slot, guard.next_lkg);
+                    self.failed_swaps.remove(&guard.slot);
+                }
+                self.flush_pending_human_notices(turn)?;
+                self.request_human_inbox_refresh(turn)?;
+                return Ok(());
             }
-            self.flush_pending_human_notices(turn)?;
-            self.request_human_inbox_refresh(turn)?;
-            return Ok(());
         }
 
-        if let Some(agent_id) = self.roster.find_by_actor_path(logical)
-            && let Some(live) = self.live_actors.get_mut(&agent_id)
-            && live.logical_path == *logical
-        {
-            live.concrete_path = concrete.clone();
-            let actor_id = live.actor.id();
-            if let Some(idx) = self.awaiting_begin_rollback.iter().position(|(id, _)| *id == actor_id) {
-                let (_, guard) = self.awaiting_begin_rollback.swap_remove(idx);
-                self.last_known_good.insert(guard.slot, guard.next_lkg);
-                self.failed_swaps.remove(&guard.slot);
-                if let KnownGoodWasm::Verified(wasm) = guard.next_good_wasm {
-                    let _ = record_good_wasm(&mut self.roster, agent_id, wasm);
+        if let Some(agent_id) = self.roster.find_by_actor_path(logical) {
+            if let Some(live) = self.live_actors.get_mut(&agent_id) {
+                if live.logical_path == *logical {
+                    live.concrete_path = concrete.clone();
+                    let actor_id = live.actor.id();
+                    if let Some(idx) = self.awaiting_begin_rollback.iter().position(|(id, _)| *id == actor_id) {
+                        let (_, guard) = self.awaiting_begin_rollback.swap_remove(idx);
+                        self.last_known_good.insert(guard.slot, guard.next_lkg);
+                        self.failed_swaps.remove(&guard.slot);
+                        if let KnownGoodWasm::Verified(wasm) = guard.next_good_wasm {
+                            let _ = record_good_wasm(&mut self.roster, agent_id, wasm);
+                        }
+                    }
                 }
             }
         }
@@ -916,10 +915,11 @@ impl Colony {
                 turn.watch(mailbox);
                 let identity = self.human_identity();
                 turn.to(mailbox).send(&identity)?;
-                if let Some(raw_state) = self.saved_actor_states.get(&logical_path)
-                    && let Ok(state_envelope) = turn.put(raw_state.clone())
-                {
-                    turn.to(mailbox).send(&AgentStateRestore { state_envelope })?;
+                let state_key = self.normalize_saved_state_path(&logical_path);
+                if let Some(raw_state) = self.saved_actor_states.get(&state_key) {
+                    if let Ok(state_envelope) = turn.put(raw_state.clone()) {
+                        turn.to(mailbox).send(&AgentStateRestore { state_envelope })?;
+                    }
                 }
                 self.live_human = LiveHumanActor::Live {
                     mailbox,
@@ -967,13 +967,14 @@ impl Colony {
                 let identity = self.identity_for(agent_id);
                 turn.to(new_actor).send(&identity)?;
                 let is_held = self.roster.get(agent_id).is_some_and(AgentRecord::is_held);
-                if let Some(raw_state) = self.saved_actor_states.get(&logical_path)
-                    && let Ok(state_envelope) = turn.put(raw_state.clone())
-                {
-                    turn.to(new_actor).send(&AgentStateRestore { state_envelope })?;
-                    // An agent's own code may save that it was paused, and the resume since have reached nobody.
-                    if !is_held {
-                        turn.to(new_actor).send(&AgentControl::Resume)?;
+                let state_key = self.normalize_saved_state_path(&logical_path);
+                if let Some(raw_state) = self.saved_actor_states.get(&state_key) {
+                    if let Ok(state_envelope) = turn.put(raw_state.clone()) {
+                        turn.to(new_actor).send(&AgentStateRestore { state_envelope })?;
+                        // An agent's own code may save that it was paused, and the resume since have reached nobody.
+                        if !is_held {
+                            turn.to(new_actor).send(&AgentControl::Resume)?;
+                        }
                     }
                 }
                 // A pause sent while the slot stood empty reached nobody. It goes ahead of all other mail, and after
@@ -1056,11 +1057,7 @@ impl Colony {
     }
 
     /// Looks up a completed Sabi build for `(tree, crate_dir_or_name)`.
-    pub(super) fn find_completed_build(
-        &self,
-        tree: Ref<Tree>,
-        crate_dir_or_name: &str,
-    ) -> Option<CompletedBuildRecord> {
+    pub fn find_completed_build(&self, tree: Ref<Tree>, crate_dir_or_name: &str) -> Option<CompletedBuildRecord> {
         let key = TreeCrateKey::new(tree, crate_dir_or_name);
         self.completed_by_tree.get(&key).cloned()
     }

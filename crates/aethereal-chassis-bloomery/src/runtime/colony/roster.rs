@@ -286,6 +286,28 @@ impl RootAgentSpec {
     }
 }
 
+/// Direct supervising parent of one colony agent in [`AgentRoster`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Plain)]
+#[kind(name = "bloomery.agent_bridge.agent_parent")]
+pub enum AgentParent {
+    /// Top-level agent directly beneath the colony supervisor.
+    #[default]
+    Root,
+    /// Child agent supervised beneath this parent [`AgentId`].
+    ChildOf(AgentId),
+}
+
+/// How an [`AgentRecord`] entered [`AgentRoster`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Plain)]
+#[kind(name = "bloomery.agent_bridge.agent_origin")]
+pub enum AgentOrigin {
+    /// Durable or roster-managed agent (Desk agent, `spawn_root`, or `spawn_child` spec).
+    #[default]
+    Roster,
+    /// Dynamically spawned WASM sub-actor registered directly on `AgentBus` by its supervising parent actor.
+    DynamicChild,
+}
+
 /// Durable Desk agent registration parameters folded from [`AgentCreated`](aethereal_bloomery_views::AgentCreated).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.desk_agent_spec")]
@@ -340,9 +362,19 @@ pub struct AgentRecord {
     pub ephemeral_timer: EphemeralTimerState,
     /// Durable ACP session bound to this agent, once created.
     pub session: CortexSession,
+    /// Direct supervising parent of this agent (`Root` or `ChildOf(parent_id)`).
+    pub parent: AgentParent,
+    /// Whether this record is roster-managed or a dynamically spawned WASM child actor.
+    pub origin: AgentOrigin,
 }
 
 impl AgentRecord {
+    /// Returns `true` when this record represents a dynamically spawned WASM child actor.
+    #[must_use]
+    pub const fn is_dynamic_child(&self) -> bool {
+        matches!(self.origin, AgentOrigin::DynamicChild)
+    }
+
     /// Returns `true` when this agent is live (not archived).
     #[must_use]
     pub const fn is_active(&self) -> bool {
@@ -543,9 +575,13 @@ impl AgentRoster {
         }
     }
 
-    /// Derives the direct supervising parent [`AgentId`] from `agent_id`'s [`ActorPath`].
+    /// Returns the direct supervising parent [`AgentId`] from `agent_id`'s recorded parent or [`ActorPath`].
     #[must_use]
     pub fn parent_id_of(&self, agent_id: AgentId) -> Option<AgentId> {
+        let record = self.agents.get(&agent_id)?;
+        if let AgentParent::ChildOf(parent) = record.parent {
+            return Some(parent);
+        }
         let parent_path = self.parent_path_of(agent_id)?;
         self.find_by_actor_path(&parent_path)
     }
@@ -604,6 +640,8 @@ impl AgentRoster {
             last_known_good_wasm: KnownGoodWasm::None,
             ephemeral_timer: EphemeralTimerState::Inactive,
             session: CortexSession::Unbound,
+            parent: AgentParent::Root,
+            origin: AgentOrigin::Roster,
         };
         self.agents.insert(agent_id, record);
         Ok(agent_id)
@@ -659,6 +697,8 @@ impl AgentRoster {
             last_known_good_wasm: KnownGoodWasm::None,
             ephemeral_timer: EphemeralTimerState::Inactive,
             session: CortexSession::Bound(spec.session),
+            parent: AgentParent::Root,
+            origin: AgentOrigin::Roster,
         };
         self.agents.insert(spec.agent_id, record);
     }
@@ -769,10 +809,87 @@ impl AgentRoster {
             last_known_good_wasm: KnownGoodWasm::None,
             ephemeral_timer: EphemeralTimerState::Inactive,
             session: CortexSession::Unbound,
+            parent: AgentParent::ChildOf(parent),
+            origin: AgentOrigin::Roster,
         };
 
         self.agents.insert(child_id, child);
         Ok(child_id)
+    }
+
+    /// Registers a dynamically spawned WASM sub-actor beneath `parent` at its exact logical `actor_path`.
+    pub fn register_dynamic_child(
+        &mut self,
+        parent: AgentId,
+        actor_path: ActorPath,
+        archetype: KindName,
+        label: Str,
+        min_next_id: u32,
+    ) -> Result<AgentId, RosterError> {
+        let Some(parent_record) = self.agents.get(&parent) else {
+            return Err(RosterError::UnknownAgent(parent));
+        };
+        let provider = parent_record.provider.clone();
+        let model = parent_record.model.clone();
+        let effort = parent_record.effort;
+
+        self.next_id = self.next_id.max(min_next_id);
+        let child_id = self.alloc_id();
+        let logical = logical_actor_path(&actor_path);
+        let archetype = normalize_archetype(archetype);
+        let display_label = if label.as_str().trim().is_empty() {
+            Str::copy_str(archetype.as_str())
+        } else {
+            label
+        };
+
+        let child = AgentRecord {
+            agent_id: child_id,
+            actor_path: logical,
+            archetype,
+            label: display_label,
+            lifetime: AgentLifetime::Ephemeral,
+            status: AgentStatus::Resting,
+            status_detail: Str::empty(),
+            pause_hold: PauseHold::Released,
+            archive_state: ArchiveState::Active,
+            provider,
+            model,
+            effort,
+            app_branch: HeadRef::DeskAgent(child_id),
+            code_source: CodeSource::Inherit,
+            last_known_good_wasm: KnownGoodWasm::None,
+            ephemeral_timer: EphemeralTimerState::Inactive,
+            session: CortexSession::Unbound,
+            parent: AgentParent::ChildOf(parent),
+            origin: AgentOrigin::DynamicChild,
+        };
+
+        self.agents.insert(child_id, child);
+        Ok(child_id)
+    }
+
+    /// Removes a terminated dynamically spawned WASM child (and any dynamic descendants) from [`AgentRoster`].
+    pub fn remove_dynamic_child(&mut self, agent_id: AgentId) -> Vec<AgentId> {
+        if !self.agents.get(&agent_id).is_some_and(AgentRecord::is_dynamic_child) {
+            return Vec::new();
+        }
+        let mut stack = vec![agent_id];
+        let mut removed = Vec::new();
+        while let Some(id) = stack.pop() {
+            if !self.agents.get(&id).is_some_and(AgentRecord::is_dynamic_child) {
+                continue;
+            }
+            for child in self.children_of(id) {
+                stack.push(child);
+            }
+            self.agents.remove(&id);
+            if self.selected == SelectedAgent::Selected(id) {
+                self.selected = SelectedAgent::None;
+            }
+            removed.push(id);
+        }
+        removed
     }
 
     /// Renames an agent's human-readable label without changing its [`AgentId`] or [`ActorPath`].
@@ -798,14 +915,14 @@ impl AgentRoster {
         let Some(record) = self.agents.get_mut(&agent_id) else {
             return Err(RosterError::UnknownAgent(agent_id));
         };
-        if let ProviderConstraint::Expect(requested) = expected_provider
-            && *requested != record.provider
-        {
-            return Err(RosterError::ProviderLocked {
-                agent: agent_id,
-                locked: record.provider.clone(),
-                requested: requested.clone(),
-            });
+        if let ProviderConstraint::Expect(requested) = expected_provider {
+            if *requested != record.provider {
+                return Err(RosterError::ProviderLocked {
+                    agent: agent_id,
+                    locked: record.provider.clone(),
+                    requested: requested.clone(),
+                });
+            }
         }
         if let ModelUpdate::Set(new_model) = model {
             record.model = ModelSelection::Explicit(new_model);
@@ -960,25 +1077,30 @@ impl AgentRoster {
         }
         self.selected = next;
 
-        if let SelectedAgent::Selected(id) = next
-            && let Some(record) = self.agents.get_mut(&id)
-            && record.is_active()
-            && record.lifetime == AgentLifetime::Ephemeral
-            && record.status == AgentStatus::Done
-        {
-            record.ephemeral_timer = EphemeralTimerState::HeldBySelection;
+        if let SelectedAgent::Selected(id) = next {
+            if let Some(record) = self.agents.get_mut(&id) {
+                if record.is_active()
+                    && record.lifetime == AgentLifetime::Ephemeral
+                    && record.status == AgentStatus::Done
+                {
+                    record.ephemeral_timer = EphemeralTimerState::HeldBySelection;
+                }
+            }
         }
 
-        if let SelectedAgent::Selected(prev_id) = previous
-            && let EphemeralArchivePolicy::AfterSeconds(seconds) = self.ephemeral_policy
-            && let Some(record) = self.agents.get_mut(&prev_id)
-            && record.is_active()
-            && record.lifetime == AgentLifetime::Ephemeral
-            && record.status == AgentStatus::Done
-        {
-            let deadline_millis = now_millis.saturating_add(seconds.saturating_mul(1_000));
-            record.ephemeral_timer = EphemeralTimerState::Counting { deadline_millis };
-            return Some((prev_id, deadline_millis));
+        if let SelectedAgent::Selected(prev_id) = previous {
+            if let EphemeralArchivePolicy::AfterSeconds(seconds) = self.ephemeral_policy {
+                if let Some(record) = self.agents.get_mut(&prev_id) {
+                    if record.is_active()
+                        && record.lifetime == AgentLifetime::Ephemeral
+                        && record.status == AgentStatus::Done
+                    {
+                        let deadline_millis = now_millis.saturating_add(seconds.saturating_mul(1_000));
+                        record.ephemeral_timer = EphemeralTimerState::Counting { deadline_millis };
+                        return Some((prev_id, deadline_millis));
+                    }
+                }
+            }
         }
 
         None
@@ -1056,13 +1178,13 @@ impl AgentRoster {
         let targets = self.active_subtree(root)?;
         let mut resumed = Vec::new();
         for id in targets {
-            if let Some(record) = self.agents.get_mut(&id)
-                && record.is_paused()
-            {
-                record.pause_hold = PauseHold::Released;
-                record.status = AgentStatus::Resting;
-                record.status_detail = Str::empty();
-                resumed.push(id);
+            if let Some(record) = self.agents.get_mut(&id) {
+                if record.is_paused() {
+                    record.pause_hold = PauseHold::Released;
+                    record.status = AgentStatus::Resting;
+                    record.status_detail = Str::empty();
+                    resumed.push(id);
+                }
             }
         }
         Ok(resumed)

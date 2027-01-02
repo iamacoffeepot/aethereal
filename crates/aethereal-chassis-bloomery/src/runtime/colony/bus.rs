@@ -24,25 +24,26 @@ use super::roster::{
     ModelUpdate, ProviderConstraint, RootAgentSpec, RosterError, SelectedAgent,
 };
 use aethereal_actor::{
-    Answered, Anywhere, Beginning, Bytes, Ended, Fault, Level, ProtocolRef, Reply, Sleep, Slept, Speaks, Subscribers,
-    Turn, actor, path,
+    Answered, Anywhere, Beginning, Ended, Fault, Level, ProtocolRef, Reply, Sleep, Slept, Speaks, Subscribers, Turn,
+    actor, path,
 };
 use aethereal_bloomery_acp::{
-    AcpSessions, AgentToolsWorker, BindSessionColony, ColonyAgentEntry, ColonyAgentId, ColonyDispatcher,
-    ColonySessionScope, ColonySnapshot as AcpColonySnapshot, ColonySupervisor, ColonyTurnTelemetry, ColonyWorker,
-    ParentActorPath, SessionColony, SessionStage, ThoughtLevel, UpdateColonySnapshot,
+    AcpSessions, AgentToolsWorker, BindSessionColony, CancelTurn, ColonyAgentEntry, ColonyAgentId, ColonyDispatcher,
+    ColonySessionCompacted, ColonySessionScope, ColonySnapshot as AcpColonySnapshot, ColonySupervisor,
+    ColonyTurnTelemetry, ColonyWorker, CompactSession, HibernateSession, ParentActorPath, PromptSession, SessionColony,
+    SessionStage, ThoughtLevel, UpdateColonySnapshot,
 };
 use aethereal_bloomery_agent::{
-    ACTIVE_AGENTS, AgentActor, AgentBus, AgentBusEvent, AgentControl, AgentEvent, AgentLifetime, AgentMail,
-    AgentPauseChanged, AgentSet, AgentStateSaved, AgentStatus, BroadcastEvent, CodeSource, ColonyAction, ColonyAgent,
-    ColonyArchetypeChoice, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride, ColonyCompactThreshold,
-    ColonyControl, ColonyDeployedAgent, ColonyHearing, ColonyIdleHibernate, ColonyKnownGoodWasm, ColonyParent,
-    ColonyPatchSummary, ColonySelectedAgent, ColonySnapshot, ColonyTool, ColonyToolResult, DataLinkPatch,
-    DeliverControl, DeliverIdentity, DeliverMail, DeliverTimer, DeliverTurnDone, HumanInbox, InboxEntry, InboxEntryId,
-    InboxEntryKind, InitialPrompt, MAX_AGENT_TOOLS_PER_AGENT, Patch, PatchId, PatchPreviewWasm, PatchReviewCard,
-    PromptRequest, ReadColonySnapshot, SessionScope, SpawnAgentSpec, SubscribeColony, SubscribeColonyBridge,
-    TimerToken, TurnDone, TurnOutcome, UnsubscribeColony, colony_human_path, declared_offers_tooling,
-    is_human_actor_path, logical_actor_path, read_agent_manifest,
+    ACTIVE_AGENTS, AgentActor, AgentBus, AgentBusEvent, AgentCompacted, AgentControl, AgentEvent, AgentLifetime,
+    AgentMail, AgentPauseChanged, AgentSet, AgentStateSaved, AgentStatus, BroadcastEvent, CodeSource, ColonyAction,
+    ColonyAgent, ColonyArchetypeChoice, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride,
+    ColonyCompactThreshold, ColonyControl, ColonyDeployedAgent, ColonyHearing, ColonyIdleHibernate,
+    ColonyKnownGoodWasm, ColonyParent, ColonyPatchSummary, ColonySelectedAgent, ColonySnapshot, ColonyTool,
+    ColonyToolResult, DataLinkPatch, DeliverControl, DeliverEvent, DeliverIdentity, DeliverMail, DeliverTimer,
+    DeliverTurnDone, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, InitialPrompt, MAX_AGENT_TOOLS_PER_AGENT,
+    Patch, PatchId, PatchPreviewWasm, PatchReviewCard, PromptRequest, ReadColonySnapshot, SessionScope, SpawnAgentSpec,
+    SubscribeColony, SubscribeColonyBridge, TimerToken, TurnDone, TurnOutcome, UnsubscribeColony, colony_human_path,
+    declared_offers_tooling, is_human_actor_path, logical_actor_path, read_agent_manifest,
 };
 use aethereal_bloomery_agents::{
     HumanActor, HumanMailbox, MarkHumanInboxRead, ReadHumanActorInbox, RecordCircuitBreaker, RecordCompileError,
@@ -56,7 +57,9 @@ use aethereal_bloomery_journal::{
 use aethereal_bloomery_llm::{AgentProfileName, ModelId, SessionId, TurnStopReason};
 use aethereal_bloomery_programs::{ListAgents, ReadAgentTranscript, SpawnAgent};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried, ViewUpdated, ViewWatched, WatchState, WatchTicket, Watched};
-use aethereal_bloomery_stage::{ReviewQueue, StageBus, StageId, StageToolsChanged, SubscribeAllStageTools};
+use aethereal_bloomery_stage::{
+    ReviewAction, ReviewQueue, StageAgentAction, StageBus, StageId, StageToolsChanged, SubscribeAllStageTools,
+};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     ActiveAgentsHead, AgentAnswer, AgentColonySnapshot, AgentConfig, AgentLastTurn, AgentModelChoice, AgentPhase,
@@ -89,6 +92,19 @@ use verify::{
 
 /// Delay before retrying view watches when [`Reactors`] has not deployed `ACTIVE_REACTORS` yet.
 const WATCH_RETRY_DELAY_MILLIS: u64 = 50;
+
+/// Delay before retrying a transiently failed `AgentStateSaved` journal append.
+const STATE_SAVE_RETRY_DELAY_MILLIS: u64 = 100;
+
+/// Maximum consecutive scheduled retries for transiently failed `AgentStateSaved` appends before waiting for the next
+/// save or view update.
+const MAX_TRANSIENT_STATE_SAVE_RETRIES: u32 = 3;
+
+/// Maximum recent dispatched cortex requests retained in memory for diagnostics and tests (never unbounded).
+const MAX_RECENT_CORTEX_REQUESTS: usize = 64;
+
+/// Legacy supervisor root kind name prior to the `AgentBridge` -> `Colony` host rename.
+const LEGACY_SUPERVISOR_KIND: &str = "bloomery.agent_bridge";
 
 /// Runtime configuration passed to [`Colony`] at startup.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -153,6 +169,7 @@ struct SeenAgentEntry {
     title: Str,
     scope: AgentScope,
     config: AgentConfig,
+    phase: AgentPhase,
     roster_state: AgentRosterState,
     archive_count: u32,
     last_prompt_seq: Seq,
@@ -178,6 +195,14 @@ pub enum AppendingAgentState {
     AgentSpawn,
 }
 
+/// Latest per-turn context occupancy and context window limit reported by [`AcpSessions`] for one session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.colony.turn_token_metrics")]
+struct TurnTokenMetrics {
+    context_tokens: u64,
+    context_limit_tokens: u64,
+}
+
 /// Single-in-flight append state machine for persisting live `#[agent]` state checkpoints and the colony's pauses to
 /// `Journal`.
 #[derive(Debug, Clone, Default, Bound)]
@@ -186,11 +211,12 @@ enum StateSaveAppendPhase {
     /// No append of agent states or pauses is currently in flight.
     #[default]
     Idle,
-    /// One coalesced batch is being appended (retrying automatically on `Appended::HeadMoved`).
+    /// One coalesced batch is being appended (re-queuing `actors` on `HeadMoved` or transient failure).
     InFlight {
         append_id: u64,
-        batch: Bytes,
-        /// The pauses and releases in `batch`, which the journal holds once it commits.
+        /// Normalized actor paths whose `AgentStateSaved` checkpoints were included in this append.
+        actors: Vec<ActorPath>,
+        /// The pauses and releases in this batch, which the journal holds once it commits.
         pauses: Vec<AgentPauseChanged>,
     },
 }
@@ -251,6 +277,8 @@ pub enum BridgeTimer {
     EphemeralArchiveSweep { agent_id: AgentId, deadline_millis: u64 },
     /// Retry subscribing to any view watches that answered `NotDeployed` while `Boot` was deploying reactors.
     RetryWatches,
+    /// Bounded backoff retry for transiently failed `AgentStateSaved` journal appends.
+    RetryStateSave,
 }
 
 /// Live tool offer tracked for one logical [`ActorPath`] inside [`Colony`].
@@ -405,7 +433,7 @@ pub struct Colony {
     analyse_steps: Ephemeral<BTreeMap<Seq, BuildAnalyseStep>>,
     pending_verifications: BTreeMap<u64, PendingVerification>,
     next_verify_id: u64,
-    latest_turn_tokens: BTreeMap<SessionId, u64>,
+    latest_turn_tokens: BTreeMap<SessionId, TurnTokenMetrics>,
     watches: Ephemeral<ColonyWatches>,
     branch_view_phase: ViewSyncPhase,
     build_view_phase: ViewSyncPhase,
@@ -424,12 +452,14 @@ pub struct Colony {
     awaiting_begin_rollback: Vec<(ActorId, AwaitingBeginRollback)>,
     failed_swaps: BTreeMap<SwapSlot, FailedSwapTarget>,
     next_hot_swap_id: u64,
-    pub(super) saved_actor_states: BTreeMap<ActorPath, Vec<u8>>,
+    pub saved_actor_states: BTreeMap<ActorPath, Vec<u8>>,
     dirty_state_saves: BTreeSet<ActorPath>,
     /// The agents the journal says are paused. Where the roster says otherwise, the journal is yet to be told.
     journaled_pauses: BTreeSet<AgentId>,
     state_save_append: StateSaveAppendPhase,
     next_state_save_append_id: u64,
+    state_save_head: Seq,
+    state_save_retry_attempts: u32,
     pub bound_session_stages: BTreeMap<SessionId, SessionStage>,
     next_spawned_agent_id: u32,
     spawn_lane: Lane<PendingAgentSpawn>,
@@ -502,11 +532,11 @@ impl Colony {
         &self.cortex_requests
     }
 
-    pub(super) fn now_millis(turn: &Turn<'_, Self>) -> u64 {
+    pub fn now_millis(turn: &Turn<'_, Self>) -> u64 {
         turn.now().nanos() / 1_000_000
     }
 
-    pub(super) fn alloc_patch_id(&mut self) -> PatchId {
+    pub fn alloc_patch_id(&mut self) -> PatchId {
         let id = self.next_patch_id;
         self.next_patch_id = id.next();
         id
@@ -516,14 +546,93 @@ impl Colony {
         colony_human_path(self.roster.supervisor())
     }
 
-    pub(super) fn request_human_inbox_refresh(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Normalizes a saved-state actor path onto the current [`Colony`] supervisor root so checkpoints persisted under
+    /// the legacy `bloomery.agent_bridge/...` supervisor root (or with a generation segment) restore cleanly.
+    pub fn normalize_saved_state_path(&self, path: &ActorPath) -> ActorPath {
+        let logical = logical_actor_path(path);
+        let supervisor = self.roster.supervisor();
+        let sup_segments: Vec<_> = supervisor.segments().collect();
+        let path_segments: Vec<_> = logical.segments().collect();
+        if path_segments.len() >= sup_segments.len() && path_segments[..sup_segments.len()] == sup_segments[..] {
+            return logical;
+        }
+        let is_known_supervisor = path_segments
+            .first()
+            .is_some_and(|seg| matches!(seg.kind().as_str(), LEGACY_SUPERVISOR_KIND | "bloomery.colony"));
+        if !is_known_supervisor || path_segments.len() < 2 {
+            return logical;
+        }
+        let mut normalized = supervisor.clone();
+        for seg in &path_segments[1..] {
+            let Ok(next) = normalized.child(seg) else {
+                return logical;
+            };
+            normalized = next;
+        }
+        normalized
+    }
+
+    /// Dispatches an agent cortex verb directly to the agent's live ACP session (or `ReviewQueue` when reopening an
+    /// ended Desk agent generation) while keeping the recent diagnostic trace bounded.
+    fn dispatch_cortex_request(&mut self, request: CortexRequest, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.cortex_requests.len() >= MAX_RECENT_CORTEX_REQUESTS {
+            self.cortex_requests.remove(0);
+        }
+        self.cortex_requests.push(request.clone());
+
+        match request {
+            CortexRequest::Prompt { agent_id, request } => {
+                let content = format_prompt_request(&request);
+                if content.as_str().trim().is_empty() {
+                    return Ok(());
+                }
+                let needs_fresh_generation = self
+                    .seen_agents
+                    .get(&agent_id)
+                    .is_some_and(|seen| matches!(seen.phase, AgentPhase::Stopped | AgentPhase::Faulted));
+                if needs_fresh_generation {
+                    turn.to(path::<ReviewQueue>(())).send(&ReviewAction::Agent(StageAgentAction::Prompt {
+                        agent_id,
+                        content,
+                        media: Vec::new(),
+                        sources: Vec::new(),
+                    }))?;
+                    return Ok(());
+                }
+                if let Some(session) = self.roster.get(agent_id).and_then(|record| record.session.session().cloned()) {
+                    turn.to(path::<AcpSessions>(())).send(&PromptSession { session, content })?;
+                }
+                Ok(())
+            }
+            CortexRequest::Interrupt { agent_id } => {
+                if let Some(session) = self.roster.get(agent_id).and_then(|record| record.session.session().cloned()) {
+                    turn.to(path::<AcpSessions>(())).send(&CancelTurn { session })?;
+                }
+                Ok(())
+            }
+            CortexRequest::Compact { agent_id } => {
+                if let Some(session) = self.roster.get(agent_id).and_then(|record| record.session.session().cloned()) {
+                    turn.to(path::<AcpSessions>(())).send(&CompactSession { session })?;
+                }
+                Ok(())
+            }
+            CortexRequest::Hibernate { agent_id } => {
+                if let Some(session) = self.roster.get(agent_id).and_then(|record| record.session.session().cloned()) {
+                    turn.to(path::<AcpSessions>(())).send(&HibernateSession { session })?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn request_human_inbox_refresh(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let LiveHumanActor::Live { mailbox, .. } = self.live_human {
             turn.to(mailbox).ask(&ReadHumanActorInbox, &ReadingHumanInbox)?;
         }
         Ok(())
     }
 
-    pub(super) fn flush_pending_human_notices(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn flush_pending_human_notices(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let LiveHumanActor::Live { mailbox, .. } = self.live_human else {
             return Ok(());
         };
@@ -885,7 +994,7 @@ impl Colony {
         Ok(())
     }
 
-    pub(super) fn publish_colony_snapshot(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn publish_colony_snapshot(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let acp_snapshot = self.build_acp_colony_snapshot(turn);
         turn.to(path::<AcpSessions>(())).send(&UpdateColonySnapshot { snapshot: acp_snapshot })?;
         if !self.subscribers.references().is_empty() {
@@ -999,7 +1108,7 @@ impl Colony {
         Ok(())
     }
 
-    pub(super) fn ensure_view_watches(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn ensure_view_watches(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let mut watches = core::mem::take(&mut *self.watches);
         let result = (|| -> Result<(), Fault> {
             if matches!(watches.genesis.state(), WatchState::Idle | WatchState::NotDeployed | WatchState::Faulted) {
@@ -1195,12 +1304,26 @@ impl Colony {
         let mut needs_identities = false;
         let mut live_turns: Vec<(AgentId, SessionId, TurnStopReason, Str)> = Vec::new();
 
+        let mut legacy_saved = Vec::new();
+        let mut current_saved = Vec::new();
         for saved in snapshot.saved_states {
+            let is_legacy =
+                saved.actor.segments().next().is_some_and(|seg| seg.kind().as_str() == LEGACY_SUPERVISOR_KIND);
+            if is_legacy {
+                legacy_saved.push(saved);
+            } else {
+                current_saved.push(saved);
+            }
+        }
+        // Apply legacy `bloomery.agent_bridge/...` checkpoints first so any newer `bloomery.colony/...` checkpoint
+        // always takes precedence when both exist in the journal.
+        for saved in legacy_saved.into_iter().chain(current_saved) {
+            let normalized = self.normalize_saved_state_path(&saved.actor);
             if !is_live
                 || (matches!(self.state_save_append, StateSaveAppendPhase::Idle)
-                    && !self.dirty_state_saves.contains(&saved.actor))
+                    && !self.dirty_state_saves.contains(&normalized))
             {
-                self.saved_actor_states.insert(saved.actor, saved.state_envelope);
+                self.saved_actor_states.insert(normalized, saved.state_envelope);
             }
         }
 
@@ -1396,6 +1519,7 @@ impl Colony {
                     title: summary.title,
                     scope: summary.scope,
                     config: summary.config,
+                    phase: summary.phase,
                     roster_state: summary.roster_state,
                     archive_count: entry.archive_count,
                     last_prompt_seq: entry.last_prompt_seq,
@@ -1429,7 +1553,7 @@ impl Colony {
 
         for (agent_id, session, stop_reason, assistant_text) in live_turns {
             if let Some(record) = self.roster.get(agent_id) {
-                let context_tokens = self.latest_turn_tokens.get(&session).copied().unwrap_or(0);
+                let metrics = self.latest_turn_tokens.get(&session).copied().unwrap_or_default();
                 let outcome = match stop_reason {
                     TurnStopReason::EndTurn | TurnStopReason::MaxTokens | TurnStopReason::MaxTurns => {
                         TurnOutcome::Completed
@@ -1439,8 +1563,8 @@ impl Colony {
                 let done = TurnDone {
                     session: aethereal_bloomery_journal::AgentSessionId::new(record.agent_id, 1),
                     outcome,
-                    context_tokens,
-                    context_limit_tokens: 0,
+                    context_tokens: metrics.context_tokens,
+                    context_limit_tokens: metrics.context_limit_tokens,
                     summary: assistant_text,
                     attachments: Vec::new(),
                 };
@@ -1492,10 +1616,10 @@ impl Colony {
     fn sync_colony_session_bindings(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let mut desired: BTreeMap<SessionId, AgentId> = BTreeMap::new();
         for record in self.roster.iter() {
-            if record.is_active()
-                && let Some(session) = record.session.session()
-            {
-                desired.insert(session.clone(), record.agent_id);
+            if record.is_active() {
+                if let Some(session) = record.session.session() {
+                    desired.insert(session.clone(), record.agent_id);
+                }
             }
         }
 
@@ -1582,6 +1706,7 @@ impl Colony {
 
         let dirty = core::mem::take(&mut self.dirty_state_saves);
         let mut batch = Batch::new();
+        let mut staged_actors = Vec::new();
         let mut count = 0_usize;
         for actor in dirty {
             let Some(state_envelope) = self.saved_actor_states.get(&actor).cloned() else {
@@ -1591,6 +1716,7 @@ impl Colony {
                 turn.log(Level::Warn, format_args!("failed to stage AgentStateSaved for `{actor}`: {error}"));
                 continue;
             }
+            staged_actors.push(actor);
             count += 1;
         }
         for change in &pauses {
@@ -1605,15 +1731,18 @@ impl Colony {
         }
         let raw_batch = to_bytes(&batch)?;
         let Ok(batch_blob) = turn.put(raw_batch) else {
+            for actor in staged_actors {
+                self.dirty_state_saves.insert(actor);
+            }
             turn.log(Level::Warn, format_args!("failed to stage the journal batch of agent states and pauses"));
             return Ok(());
         };
         let append_id = self.next_state_save_append_id;
         self.next_state_save_append_id = self.next_state_save_append_id.saturating_add(1);
-        let expect_head = self.latest_view_seq();
+        let expect_head = self.latest_view_seq().max(self.state_save_head);
         turn.to(path::<Journal>(()))
-            .ask(&Append { expect_head, batch: batch_blob.clone() }, &AppendingAgentState::AgentState { append_id })?;
-        self.state_save_append = StateSaveAppendPhase::InFlight { append_id, batch: batch_blob, pauses };
+            .ask(&Append { expect_head, batch: batch_blob }, &AppendingAgentState::AgentState { append_id })?;
+        self.state_save_append = StateSaveAppendPhase::InFlight { append_id, actors: staged_actors, pauses };
         Ok(())
     }
 
@@ -1639,15 +1768,17 @@ impl Colony {
         let initial_prompt = spec.initial_prompt.clone();
         match self.roster.spawn_child(parent, spec) {
             Ok(agent_id) => {
-                if let InitialPrompt::Text(prompt_text) = initial_prompt {
-                    self.cortex_requests
-                        .push(CortexRequest::Prompt { agent_id, request: PromptRequest::new(prompt_text) });
-                    self.roster.mark_turn_started(agent_id);
-                }
                 if let Ok(session) = agent_wire_session_id(agent_id.session(1)) {
                     let _ = self.roster.bind_session(agent_id, session);
                 }
                 self.sync_colony_session_bindings(turn)?;
+                if let InitialPrompt::Text(prompt_text) = initial_prompt {
+                    self.dispatch_cortex_request(
+                        CortexRequest::Prompt { agent_id, request: PromptRequest::new(prompt_text) },
+                        turn,
+                    )?;
+                    self.roster.mark_turn_started(agent_id);
+                }
                 self.reconcile_agent(agent_id, turn)?;
                 self.publish_colony_snapshot(turn)?;
                 Ok(Ok(()))
@@ -1683,9 +1814,9 @@ impl Colony {
             self.emit_tool_result(&result, turn)?;
             return Ok(());
         };
-        let Some(sheet) =
-            offered.colony_tools.iter().chain(offered.session_tools.iter()).find(|s| s.name == tool_name).cloned()
-        else {
+        let found_sheet =
+            offered.colony_tools.iter().chain(offered.session_tools.iter()).find(|s| s.name == tool_name).cloned();
+        let Some(sheet) = found_sheet else {
             let result = ColonyToolResult {
                 agent_id,
                 tool_name: tool_name.clone(),
@@ -1812,6 +1943,8 @@ impl Colony {
             journaled_pauses: BTreeSet::new(),
             state_save_append: StateSaveAppendPhase::Idle,
             next_state_save_append_id: 1,
+            state_save_head: Seq::ZERO,
+            state_save_retry_attempts: 0,
             bound_session_stages: BTreeMap::new(),
             next_spawned_agent_id: 1,
             spawn_lane: Lane::default(),
@@ -1866,7 +1999,7 @@ impl Colony {
     }
 
     /// Receives an authoritative per-session [`ToolScope`] update from [`AcpSessions`] and pushes refreshed
-    /// [`AgentIdentity`] records to the agent and its direct children.
+    /// `AgentIdentity` records to the agent and its direct children.
     #[tell]
     fn colony_session_scope(&mut self, scope: ColonySessionScope, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match scope.scope {
@@ -1883,11 +2016,44 @@ impl Colony {
     /// Receives live per-turn token usage telemetry from [`AcpSessions`] for [`DeliverTurnDone`].
     #[tell]
     fn colony_turn_telemetry(&mut self, telemetry: ColonyTurnTelemetry) -> Result<(), Fault> {
-        self.latest_turn_tokens.insert(telemetry.session, telemetry.context_tokens);
+        self.latest_turn_tokens.insert(
+            telemetry.session,
+            TurnTokenMetrics {
+                context_tokens: telemetry.context_tokens,
+                context_limit_tokens: telemetry.context_limit_tokens,
+            },
+        );
         Ok(())
     }
 
-    /// Binds a live registered actor path to its durable [`AgentId`] and pushes its authoritative [`AgentIdentity`].
+    /// Receives confirmation from [`AcpSessions`] that `compacted.session` completed compaction and notifies its live
+    /// agent actor so `compaction_count` increments only on completed compactions.
+    #[tell]
+    fn colony_session_compacted(
+        &mut self,
+        compacted: ColonySessionCompacted,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Some(metrics) = self.latest_turn_tokens.get_mut(&compacted.session) {
+            metrics.context_tokens = 0;
+        }
+        let Some(agent_id) = self.roster.find_by_session(&compacted.session) else {
+            return Ok(());
+        };
+        let Some(target) = self.roster.get(agent_id).map(|record| record.actor_path.clone()) else {
+            return Ok(());
+        };
+        let seq = self.latest_view_seq();
+        if let Some(event) = AgentEvent::from_value(
+            seq,
+            &AgentCompacted { session: aethereal_bloomery_journal::AgentSessionId::new(agent_id, 1) },
+        ) {
+            turn.to(path::<AgentBus>(())).send(&DeliverEvent { target, event })?;
+        }
+        Ok(())
+    }
+
+    /// Binds a live registered actor path to its durable [`AgentId`] and pushes its authoritative `AgentIdentity`.
     #[tell]
     fn bind_actor_path(&mut self, bind: BindAgentActorPath, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.roster.bind_actor(bind.agent_id, bind.actor.clone()).is_err() {
@@ -1916,20 +2082,20 @@ impl Colony {
     ) -> Result<UpdateAgentModelResult, Fault> {
         match self.roster.update_model_and_effort(cmd.agent_id, &cmd.provider, cmd.model, cmd.effort) {
             Ok(()) => {
-                if let Some(record) = self.roster.get(cmd.agent_id)
-                    && let Some(session) = record.session.session().cloned()
-                {
-                    if let Some(model) = record.model.model().cloned() {
-                        turn.to(path::<AcpSessions>(())).send(&aethereal_bloomery_acp::SetSessionConfig {
-                            session: session.clone(),
-                            config: aethereal_bloomery_acp::SessionConfig::Model(model),
-                        })?;
-                    }
-                    if let Some(level) = record.effort.effort() {
-                        turn.to(path::<AcpSessions>(())).send(&aethereal_bloomery_acp::SetSessionConfig {
-                            session,
-                            config: aethereal_bloomery_acp::SessionConfig::ThoughtLevel(level),
-                        })?;
+                if let Some(record) = self.roster.get(cmd.agent_id) {
+                    if let Some(session) = record.session.session().cloned() {
+                        if let Some(model) = record.model.model().cloned() {
+                            turn.to(path::<AcpSessions>(())).send(&aethereal_bloomery_acp::SetSessionConfig {
+                                session: session.clone(),
+                                config: aethereal_bloomery_acp::SessionConfig::Model(model),
+                            })?;
+                        }
+                        if let Some(level) = record.effort.effort() {
+                            turn.to(path::<AcpSessions>(())).send(&aethereal_bloomery_acp::SetSessionConfig {
+                                session,
+                                config: aethereal_bloomery_acp::SessionConfig::ThoughtLevel(level),
+                            })?;
+                        }
                     }
                 }
                 self.push_identity_and_children(cmd.agent_id, turn)?;
@@ -2026,9 +2192,8 @@ impl Colony {
     fn on_colony_action(&mut self, action: ColonyAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match action {
             ColonyAction::CreateAgent { project, label, archetype, provider, model, lifetime } => {
-                let Ok(profile) =
-                    AgentProfileName::parse(provider.as_str()).or_else(|_| AgentProfileName::parse("agy"))
-                else {
+                let parsed = AgentProfileName::parse(provider.as_str()).or_else(|_| AgentProfileName::parse("agy"));
+                let Ok(profile) = parsed else {
                     return Ok(());
                 };
                 let mut spec = RootAgentSpec::persistent_default(label, profile);
@@ -2253,11 +2418,35 @@ impl Colony {
                     RegisteredActorMeta {
                         logical_path: actor.clone(),
                         concrete_path: concrete.clone(),
-                        archetype,
+                        archetype: archetype.clone(),
                         subscriptions,
                     },
                 );
                 self.confirm_generation_registered(&actor, &concrete, turn)?;
+                let dynamic_parent = if self.roster.find_by_actor_path(&actor).is_none() && !is_human_actor_path(&actor)
+                {
+                    actor.parent().and_then(|parent_path| self.roster.find_by_actor_path(&parent_path))
+                } else {
+                    None
+                };
+                if let Some(parent_id) = dynamic_parent {
+                    let label = self
+                        .loader
+                        .manifest_for(&archetype)
+                        .map_or_else(|| Str::copy_str(archetype.as_str()), |m| m.label.clone());
+                    if let Ok(child_id) = self.roster.register_dynamic_child(
+                        parent_id,
+                        actor.clone(),
+                        archetype,
+                        label,
+                        self.next_spawned_agent_id,
+                    ) {
+                        self.next_spawned_agent_id = self.next_spawned_agent_id.max(child_id.next().raw());
+                        if let Some(&project) = self.project_by_agent.get(&parent_id) {
+                            self.project_by_agent.insert(child_id, project);
+                        }
+                    }
+                }
                 if let Some(agent_id) = self.roster.find_by_actor_path(&actor) {
                     self.introduce_agent(agent_id, actor, turn)?;
                 }
@@ -2287,7 +2476,7 @@ impl Colony {
             }
             AgentBusEvent::PromptRequested { actor, request } => {
                 if let Some(id) = self.roster.find_by_actor_path(&actor) {
-                    self.cortex_requests.push(CortexRequest::Prompt { agent_id: id, request });
+                    self.dispatch_cortex_request(CortexRequest::Prompt { agent_id: id, request }, turn)?;
                     if self.roster.mark_turn_started(id) {
                         self.publish_colony_snapshot(turn)?;
                     }
@@ -2296,7 +2485,7 @@ impl Colony {
             }
             AgentBusEvent::InterruptRequested { actor } => {
                 if let Some(id) = self.roster.find_by_actor_path(&actor) {
-                    self.cortex_requests.push(CortexRequest::Interrupt { agent_id: id });
+                    self.dispatch_cortex_request(CortexRequest::Interrupt { agent_id: id }, turn)?;
                     if self.roster.clear_thinking(id) {
                         self.publish_colony_snapshot(turn)?;
                     }
@@ -2305,13 +2494,13 @@ impl Colony {
             }
             AgentBusEvent::CompactRequested { actor } => {
                 if let Some(id) = self.roster.find_by_actor_path(&actor) {
-                    self.cortex_requests.push(CortexRequest::Compact { agent_id: id });
+                    self.dispatch_cortex_request(CortexRequest::Compact { agent_id: id }, turn)?;
                 }
                 Ok(())
             }
             AgentBusEvent::HibernateRequested { actor } => {
                 if let Some(id) = self.roster.find_by_actor_path(&actor) {
-                    self.cortex_requests.push(CortexRequest::Hibernate { agent_id: id });
+                    self.dispatch_cortex_request(CortexRequest::Hibernate { agent_id: id }, turn)?;
                     if self.roster.clear_thinking(id) {
                         self.publish_colony_snapshot(turn)?;
                     }
@@ -2331,12 +2520,13 @@ impl Colony {
                 }
                 if let (Some(sender_id), Some(target_id)) =
                     (self.roster.find_by_actor_path(&actor), self.roster.find_by_actor_path(&to))
-                    && sender_id != target_id
                 {
-                    if let CircuitBreakerDecision::Tripped { hops, max_hops, participants } =
-                        self.circuit_breaker.record_autonomous_hop(sender_id, target_id)
-                    {
-                        self.trigger_circuit_breaker(actor, hops, max_hops, &participants, turn)?;
+                    if sender_id != target_id {
+                        if let CircuitBreakerDecision::Tripped { hops, max_hops, participants } =
+                            self.circuit_breaker.record_autonomous_hop(sender_id, target_id)
+                        {
+                            self.trigger_circuit_breaker(actor, hops, max_hops, &participants, turn)?;
+                        }
                     }
                 }
                 Ok(())
@@ -2397,12 +2587,13 @@ impl Colony {
                 self.start_patch_verification(actor, request_id, sender, *proposal, turn)
             }
             AgentBusEvent::StateSaved { actor, state_envelope } => {
+                let normalized = self.normalize_saved_state_path(&actor);
                 let raw = turn.read(&state_envelope).to_vec();
-                if self.saved_actor_states.get(&actor) == Some(&raw) {
+                if self.saved_actor_states.get(&normalized) == Some(&raw) {
                     return Ok(());
                 }
-                self.saved_actor_states.insert(actor.clone(), raw);
-                self.dirty_state_saves.insert(actor);
+                self.saved_actor_states.insert(normalized.clone(), raw);
+                self.dirty_state_saves.insert(normalized);
                 self.flush_agent_saves(turn)
             }
             AgentBusEvent::ToolsRefused { actor, reason } => {
@@ -2415,10 +2606,17 @@ impl Colony {
                 if !still_has_live_gen {
                     self.offered_by_path.remove(&actor);
                 }
-                if let Some(id) = self.roster.find_by_actor_path(&actor)
-                    && self.live_actors.get(&id).is_some_and(|live| live.concrete_path == concrete)
-                {
-                    self.live_actors.remove(&id);
+                if let Some(id) = self.roster.find_by_actor_path(&actor) {
+                    if self.live_actors.get(&id).is_some_and(|live| live.concrete_path == concrete) {
+                        self.live_actors.remove(&id);
+                    }
+                    if !still_has_live_gen && self.roster.get(id).is_some_and(AgentRecord::is_dynamic_child) {
+                        for removed_id in self.roster.remove_dynamic_child(id) {
+                            self.project_by_agent.remove(&removed_id);
+                            self.live_actors.remove(&removed_id);
+                            self.session_scopes.remove(&removed_id);
+                        }
+                    }
                 }
                 self.publish_colony_snapshot(turn)
             }
@@ -2546,14 +2744,14 @@ impl Colony {
                                     });
                                 }
                                 self.loader.pending_bundles.push(LoadedAgentBundle { key, module, agents });
-                                if self.loader.published_modules.get(&key) != Some(&module)
-                                    && let Ok(blob) = turn.put(wasm)
-                                {
-                                    self.loader.unpublished_modules.push(UnpublishedAgentModule {
-                                        key,
-                                        module,
-                                        wasm: blob,
-                                    });
+                                if self.loader.published_modules.get(&key) != Some(&module) {
+                                    if let Ok(blob) = turn.put(wasm) {
+                                        self.loader.unpublished_modules.push(UnpublishedAgentModule {
+                                            key,
+                                            module,
+                                            wasm: blob,
+                                        });
+                                    }
                                 }
                             }
                             Err(error) => {
@@ -2722,6 +2920,7 @@ impl Colony {
                 self.retry_watch = RetryWatchPhase::Idle;
                 self.ensure_view_watches(turn)
             }
+            BridgeTimer::RetryStateSave => self.flush_agent_saves(turn),
         }
     }
 
@@ -2846,33 +3045,47 @@ impl Colony {
         let AppendingAgentState::AgentState { append_id } = ctx else {
             return self.handle_agent_spawn_appended(answered, turn);
         };
-        let StateSaveAppendPhase::InFlight { append_id: active_id, batch, pauses } = &self.state_save_append else {
+        let matches_active = matches!(
+            self.state_save_append,
+            StateSaveAppendPhase::InFlight { append_id: active_id, .. } if active_id == append_id
+        );
+        if !matches_active {
+            return Ok(());
+        }
+        let phase = core::mem::replace(&mut self.state_save_append, StateSaveAppendPhase::Idle);
+        let StateSaveAppendPhase::InFlight { actors, pauses, .. } = phase else {
             return Ok(());
         };
-        if *active_id != append_id {
-            return Ok(());
-        }
-        if let Answered::Yes(Appended::HeadMoved { actual }) = answered {
-            let retry_batch = batch.clone();
-            turn.to(path::<Journal>(())).ask(
-                &Append { expect_head: actual, batch: retry_batch },
-                &AppendingAgentState::AgentState { append_id },
-            )?;
-            return Ok(());
-        }
 
-        let pauses = pauses.clone();
-        self.state_save_append = StateSaveAppendPhase::Idle;
-        // The pauses are still to be written, so flushing again at once could go round for ever: the next change does.
-        if !matches!(answered, Answered::Yes(Appended::Committed { .. })) {
-            turn.log(Level::Warn, format_args!("agent states and pauses did not commit to the journal: {answered:?}"));
-            return Ok(());
+        match answered {
+            Answered::Yes(Appended::Committed { head, .. }) => {
+                self.state_save_head = self.state_save_head.max(head);
+                self.state_save_retry_attempts = 0;
+                for change in pauses {
+                    self.note_journaled_pause(change);
+                }
+                self.flush_agent_saves(turn)
+            }
+            Answered::Yes(Appended::HeadMoved { actual }) => {
+                self.state_save_head = self.state_save_head.max(actual);
+                for actor in actors {
+                    self.dirty_state_saves.insert(actor);
+                }
+                self.flush_agent_saves(turn)
+            }
+            other => {
+                turn.log(Level::Warn, format_args!("agent states and pauses did not commit to the journal: {other:?}"));
+                for actor in actors {
+                    self.dirty_state_saves.insert(actor);
+                }
+                if self.state_save_retry_attempts < MAX_TRANSIENT_STATE_SAVE_RETRIES {
+                    self.state_save_retry_attempts = self.state_save_retry_attempts.saturating_add(1);
+                    let until = turn.now() + Duration::from_millis(STATE_SAVE_RETRY_DELAY_MILLIS);
+                    turn.run(&Sleep { until }, &BridgeTimer::RetryStateSave)?;
+                }
+                Ok(())
+            }
         }
-
-        for change in pauses {
-            self.note_journaled_pause(change);
-        }
-        self.flush_agent_saves(turn)
     }
 }
 
@@ -2886,6 +3099,23 @@ impl<H: Host> Bootstrap<H> for Colony {
         let colony_ref = cx.begin(&(), ColonyConfig::default())?;
         Ok((colony_ref.protocol::<ColonyControl>(),))
     }
+}
+
+/// Formats a structured [`PromptRequest`] into the text prompt delivered to an agent's ACP session.
+fn format_prompt_request(request: &PromptRequest) -> Str {
+    if request.attachments.is_empty() {
+        return request.text.clone();
+    }
+    let mut out = String::from(request.text.as_str());
+    for attachment in &request.attachments {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str("[attachment: ");
+        out.push_str(attachment.label.as_str());
+        out.push(']');
+    }
+    Str::from_owned(out)
 }
 
 fn model_selection_from_choice(choice: AgentModelChoice) -> ModelSelection {

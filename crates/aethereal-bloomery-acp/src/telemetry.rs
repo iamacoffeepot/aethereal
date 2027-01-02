@@ -84,6 +84,34 @@ pub struct AcpTurnTelemetry {
     pub observed_tools: Vec<ObservedToolCall>,
     /// Agent-reported token usage from `session/prompt`'s result, when reported.
     pub usage: Option<AcpUsage>,
+    /// Single-request context window occupancy from the final model call in the turn (`0` when the provider only
+    /// reports per-turn cumulative `usage`).
+    #[migrate(default)]
+    pub context_tokens: u64,
+    /// Model context window limit reported by the provider (for example `1_000_000` for 1M-context Claude models, or
+    /// `0` when unreported).
+    #[migrate(default)]
+    pub context_limit_tokens: u64,
+}
+
+impl AcpTurnTelemetry {
+    /// Effective context window occupancy at the end of the turn.
+    ///
+    /// Prefers the final model call's single-request [`Self::context_tokens`] when recorded (avoiding cumulative
+    /// multi-tool `cache_read_input_tokens` over-counting), falling back to per-turn [`Self::usage`] when absent.
+    #[must_use]
+    pub fn effective_context_tokens(&self) -> Option<u64> {
+        if self.context_tokens > 0 {
+            return Some(self.context_tokens);
+        }
+        let usage = self.usage?;
+        let sum = usage
+            .input_tokens
+            .saturating_add(usage.cached_read_tokens)
+            .saturating_add(usage.cached_write_tokens)
+            .saturating_add(usage.output_tokens);
+        Some(usage.total_tokens.max(sum))
+    }
 }
 
 /// Execution target metadata stamped onto [`AcpTurnTelemetry`] when a turn completes.
@@ -242,6 +270,8 @@ impl TurnTrace {
         target: TurnTarget,
         now: Time,
         usage: Option<AcpUsage>,
+        context_tokens: u64,
+        context_limit_tokens: u64,
     ) -> AcpTurnTelemetry {
         AcpTurnTelemetry {
             session,
@@ -262,6 +292,8 @@ impl TurnTrace {
             permission_denials: self.permission_denials,
             observed_tools: self.observed_tools,
             usage,
+            context_tokens,
+            context_limit_tokens,
         }
     }
 }

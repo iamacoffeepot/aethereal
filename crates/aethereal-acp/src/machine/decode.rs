@@ -187,8 +187,17 @@ fn prompted(result: JsonView<'_, '_>) -> Result<PromptOutcome, Str> {
     let named = result.field("stopReason").and_then(|value| value.text()).ok_or(text!("no stop reason"))?;
     let stop_reason = AcpStopReason::of_wire(named).ok_or_else(|| text!("an unknown stop reason, {named}"))?;
     let usage = result.field("usage").filter(|value| value.members().is_some()).map(usage_counts);
+    let context_tokens =
+        result.field("contextTokens").or_else(|| result.field("context_tokens")).and_then(whole).unwrap_or(0);
+    let context_limit_tokens = result
+        .field("contextWindow")
+        .or_else(|| result.field("context_window"))
+        .or_else(|| result.field("contextLimitTokens"))
+        .or_else(|| result.field("context_limit_tokens"))
+        .and_then(whole)
+        .unwrap_or(0);
 
-    Ok(PromptOutcome { stop_reason, usage })
+    Ok(PromptOutcome { stop_reason, usage, context_tokens, context_limit_tokens })
 }
 
 /// Token counts read from an ACP `usage` object (accepting both `camelCase` and `snake_case` keys).

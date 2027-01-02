@@ -339,6 +339,8 @@ fn verify_llm_lifecycle_kinds(ledger: &SchemaLedger, session: &SessionId, profil
             permission_denials: 0,
             observed_tools: Vec::new(),
             usage: None,
+            context_tokens: 0,
+            context_limit_tokens: 0,
         },
         &[],
     );

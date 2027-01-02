@@ -228,7 +228,12 @@ fn responses_are_correlated_by_id_in_any_order_whether_echoed_as_integers_or_str
 
     assert_eq!(
         prompted,
-        Answer::Prompt(Prompted::Done(PromptOutcome { stop_reason: AcpStopReason::MaxTokens, usage: None }))
+        Answer::Prompt(Prompted::Done(PromptOutcome {
+            stop_reason: AcpStopReason::MaxTokens,
+            usage: None,
+            context_tokens: 0,
+            context_limit_tokens: 0,
+        }))
     );
     let Answer::NewSession(SessionOpened::Ready(created)) = opened else {
         panic!("the session opened: {opened:?}");
@@ -394,7 +399,12 @@ fn a_prompt_writes_text_and_an_image_and_its_turns_updates_read_as_they_stream()
     );
     assert_eq!(
         done,
-        Answer::Prompt(Prompted::Done(PromptOutcome { stop_reason: AcpStopReason::EndTurn, usage: None }))
+        Answer::Prompt(Prompted::Done(PromptOutcome {
+            stop_reason: AcpStopReason::EndTurn,
+            usage: None,
+            context_tokens: 0,
+            context_limit_tokens: 0,
+        }))
     );
 }
 
@@ -506,7 +516,12 @@ fn what_the_client_does_not_take_is_answered_or_passed_over_and_never_ends_the_m
     );
     assert_eq!(
         still,
-        Answer::Prompt(Prompted::Done(PromptOutcome { stop_reason: AcpStopReason::Refusal, usage: None }))
+        Answer::Prompt(Prompted::Done(PromptOutcome {
+            stop_reason: AcpStopReason::Refusal,
+            usage: None,
+            context_tokens: 0,
+            context_limit_tokens: 0,
+        }))
     );
 }
 
@@ -610,6 +625,8 @@ fn prompt_outcome_decodes_optional_usage_counts() {
                 thought_tokens: 22,
                 total_tokens: 9175,
             }),
+            context_tokens: 0,
+            context_limit_tokens: 0,
         }
     );
 }

@@ -75,6 +75,12 @@ pub struct PromptOutcome {
     pub stop_reason: AcpStopReason,
     /// Token usage the agent reported for the turn, when present.
     pub usage: Option<AcpUsage>,
+    /// Single-request context window occupancy from the final model call in the turn (`0` when the provider only
+    /// reports per-turn cumulative `usage`).
+    pub context_tokens: u64,
+    /// Model context window limit reported by the provider (for example `1_000_000` for 1M-context Claude models, or
+    /// `0` when unreported).
+    pub context_limit_tokens: u64,
 }
 
 /// What `session/cancel` tells: stop the turn of the session `session_id`.

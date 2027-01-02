@@ -336,10 +336,9 @@ impl AgentsProbe {
 
     #[tell]
     fn spawn_human(&mut self, msg: SpawnHuman, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Ok(actor) = turn.spawn::<HumanActor>(
-            &(),
-            HumanActorConfig { auto_triage: msg.auto_triage, patch_policy: PatchPolicy::BounceFailuresToSender },
-        ) else {
+        let cfg = HumanActorConfig { auto_triage: msg.auto_triage, patch_policy: PatchPolicy::BounceFailuresToSender };
+        let spawned = turn.spawn::<HumanActor>(&(), cfg);
+        let Ok(actor) = spawned else {
             return Err(Fault::new(&ProbeErr(Str::from_static("spawn HumanActor failed")))?);
         };
         self.humans.push(actor);
@@ -388,8 +387,8 @@ impl AgentsProbe {
         answered: Answered<AgentToolsSnapshot>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let PendingTool::Waiting { held, call, caller } = core::mem::replace(&mut self.pending_tool, PendingTool::Idle)
-        else {
+        let pending = core::mem::replace(&mut self.pending_tool, PendingTool::Idle);
+        let PendingTool::Waiting { held, call, caller } = pending else {
             return Ok(());
         };
         let Answered::Yes(snapshot) = answered else {
@@ -412,8 +411,8 @@ impl AgentsProbe {
 
     #[answer]
     fn on_tool_called(&mut self, answered: Answered<Called>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let PendingTool::Waiting { held, call, .. } = core::mem::replace(&mut self.pending_tool, PendingTool::Idle)
-        else {
+        let pending = core::mem::replace(&mut self.pending_tool, PendingTool::Idle);
+        let PendingTool::Waiting { held, call, .. } = pending else {
             return Ok(());
         };
         let reply = match answered {
@@ -1208,13 +1207,13 @@ mod wasm_runtime {
 
         #[tell]
         fn spawn_roots(&mut self, msg: SpawnWasmRootAgents, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-            let Ok(_human) = turn.spawn_named::<AgentActor>(&HumanActor::NAME, &(), &HumanActorConfig::default())
-            else {
+            let human = turn.spawn_named::<AgentActor>(&HumanActor::NAME, &(), &HumanActorConfig::default());
+            let Ok(_human) = human else {
                 return Err(Fault::new(&ProbeErr(Str::from_static("spawn_named WASM HumanActor failed")))?);
             };
-            let Ok(_default) =
-                turn.spawn_named::<AgentActor>(&DefaultAgent::NAME, &msg.default_key, &DefaultAgentConfig::default())
-            else {
+            let default =
+                turn.spawn_named::<AgentActor>(&DefaultAgent::NAME, &msg.default_key, &DefaultAgentConfig::default());
+            let Ok(_default) = default else {
                 return Err(Fault::new(&ProbeErr(Str::from_static("spawn_named WASM DefaultAgent failed")))?);
             };
             Ok(())
@@ -1238,9 +1237,8 @@ mod wasm_runtime {
             answered: Answered<AgentToolsSnapshot>,
             turn: &mut Turn<'_, Self>,
         ) -> Result<(), Fault> {
-            let PendingTool::Waiting { held, call, caller } =
-                core::mem::replace(&mut self.pending_tool, PendingTool::Idle)
-            else {
+            let pending = core::mem::replace(&mut self.pending_tool, PendingTool::Idle);
+            let PendingTool::Waiting { held, call, caller } = pending else {
                 return Ok(());
             };
             let Answered::Yes(snapshot) = answered else {
@@ -1263,8 +1261,8 @@ mod wasm_runtime {
 
         #[answer]
         fn on_tool_called(&mut self, answered: Answered<Called>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-            let PendingTool::Waiting { held, call, .. } = core::mem::replace(&mut self.pending_tool, PendingTool::Idle)
-            else {
+            let pending = core::mem::replace(&mut self.pending_tool, PendingTool::Idle);
+            let PendingTool::Waiting { held, call, .. } = pending else {
                 return Ok(());
             };
             let reply = match answered {
@@ -1978,7 +1976,7 @@ fn default_agent_owns_compaction_and_idle_hibernation_triggers() -> Result<(), U
     let rec2: RecordedEvents = unwrap_answer(harness.answer(rec2_ask)?, "ReadRecorded");
     assert!(rec2.hibernate_actors.is_empty(), "stale idle timer must not hibernate after new mail");
 
-    // Turn crossing threshold triggers `CompactRequested` AND arms a fresh idle timer.
+    // Turn crossing threshold triggers `CompactRequested` ONCE AND arms a fresh idle timer.
     harness.tell(
         bus,
         &DeliverTurnDone {
@@ -1988,12 +1986,22 @@ fn default_agent_owns_compaction_and_idle_hibernation_triggers() -> Result<(), U
     )?;
     harness.settle();
 
+    // A second turn while compaction is still pending must NOT spam another `CompactRequested`.
+    harness.tell(
+        bus,
+        &DeliverTurnDone {
+            target: default_path.clone(),
+            done: TurnDone::completed(session, Str::from_static("Turn 2b")).with_tokens(70_000, 200_000),
+        },
+    )?;
+    harness.settle();
+
     let rec3_ask = harness.ask(probe, &ReadRecorded)?;
     harness.settle();
     let rec3: RecordedEvents = unwrap_answer(harness.answer(rec3_ask)?, "ReadRecorded");
-    assert_eq!(rec3.compact_actors, vec![default_path.clone()]);
-    assert_eq!(rec3.scheduled_timers.len(), 2);
-    let active_token = rec3.scheduled_timers[1].2;
+    assert_eq!(rec3.compact_actors, vec![default_path.clone()], "must not spam CompactRequested while pending");
+    assert_eq!(rec3.scheduled_timers.len(), 3);
+    let active_token = rec3.scheduled_timers[2].2;
 
     // Firing the active idle timer triggers `HibernateRequested`.
     harness.tell(bus, &DeliverTimer { target: default_path.clone(), token: active_token })?;
@@ -2003,6 +2011,23 @@ fn default_agent_owns_compaction_and_idle_hibernation_triggers() -> Result<(), U
     harness.settle();
     let rec4: RecordedEvents = unwrap_answer(harness.answer(rec4_ask)?, "ReadRecorded");
     assert_eq!(rec4.hibernate_actors, vec![default_path.clone()]);
+
+    // Requesting compaction alone must NOT increment `compaction_count` until compaction completes.
+    let before_compact =
+        invoke(&mut harness, probe, default_path.clone(), AgentToolCall::ReadSelfState(ReadSelfStateIn {}))?;
+    let AgentToolResult::ReadSelfState(before_compact) = before_compact else {
+        panic!("expected ReadSelfState output");
+    };
+    assert_eq!(before_compact.compaction_count, 0);
+    assert_eq!(before_compact.hibernation_count, 1);
+    assert_eq!(before_compact.policy, custom_policy);
+
+    // Once the host confirms compaction completed via `AgentCompacted`, `compaction_count` increments cleanly.
+    let compacted_event =
+        AgentEvent::from_value(Seq::new(9), &aethereal_bloomery_agent::AgentCompacted { session }).expect("event");
+    harness
+        .tell(bus, &aethereal_bloomery_agent::DeliverEvent { target: default_path.clone(), event: compacted_event })?;
+    harness.settle();
 
     let state = invoke(&mut harness, probe, default_path, AgentToolCall::ReadSelfState(ReadSelfStateIn {}))?;
     let AgentToolResult::ReadSelfState(state) = state else {
