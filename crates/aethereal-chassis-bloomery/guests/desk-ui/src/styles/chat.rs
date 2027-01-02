@@ -687,7 +687,7 @@ fn pill_ink_colour(tone: PillTone, theme: WorkbenchTheme) -> Colour {
 }
 
 /// Resolves the 7px header status dot colour for an activity burst of `tone` on `theme`.
-fn pill_indicator_colour(tone: PillTone, theme: WorkbenchTheme) -> Colour {
+pub fn pill_indicator_colour(tone: PillTone, theme: WorkbenchTheme) -> Colour {
     let palette = chrome(theme);
     match tone {
         PillTone::Neutral => palette.ink_muted,

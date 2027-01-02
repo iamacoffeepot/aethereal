@@ -8,8 +8,8 @@
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Reply, Turn, Upgrades, actor, protocol};
 use aethereal_bloomery_agent::{
     AgentControl, AgentIdentity, AgentMail, AgentStateRestore, AgentStatus, DataLink, DataLinkPatch, HeadRef,
-    HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, MailPayload, Patch, PatchProposal, PatchTestSummary,
-    PatchVerificationOutcome, PatchVerified, TurnDone, agent, colony_human_path, colony_supervisor,
+    HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, MailPayload, MergeStatus, Patch, PatchProposal,
+    PatchTestSummary, PatchVerificationOutcome, PatchVerified, TurnDone, agent, colony_human_path, colony_supervisor,
     format_relative_path, is_human_actor_path,
 };
 use aethereal_bloomery_journal::{Blob, Ref};
@@ -592,7 +592,7 @@ impl HumanActor {
                 verification_summary,
                 open_hotspots,
                 discharged_count,
-                merge_clean,
+                merge_status,
                 test_summary,
                 verified_at_millis,
                 ..
@@ -603,10 +603,10 @@ impl HumanActor {
                 } else {
                     patch.summary.clone()
                 };
-                let merge_note = if merge_clean {
-                    "Clean merge"
-                } else {
-                    "Merge overlaps"
+                let merge_note = match merge_status {
+                    MergeStatus::Clean => "Clean merge",
+                    MergeStatus::Overlaps => "Merge overlaps",
+                    MergeStatus::Unknown | MergeStatus::Checking => "Merge not checked",
                 };
                 let body = if open_hotspots > 0 || discharged_count > 0 {
                     text!(

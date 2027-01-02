@@ -5,8 +5,8 @@ use super::artifacts::{
 };
 use super::fold::extract_runtime_fault;
 use super::{
-    ArtifactContext, JournalHead, PatchRecord, PendingSteerCheck, ProfilesQuery, QueueBridge, ViewCheck, actions,
-    agents, diff, review,
+    ArtifactContext, JournalHead, MainCommitHead, PatchRecord, PendingSteerCheck, ProfilesQuery, QueueBridge,
+    ViewCheck, actions, agents, diff, review,
 };
 use crate::runtime::asked::Asked;
 use aethereal_acp::ProfileList;
@@ -60,7 +60,13 @@ impl QueueBridge {
             turn.to(path::<StageBus>(())).send(&fault)?;
         }
 
-        self.follow(turn)
+        self.follow(turn)?;
+        // `engine/main` is where the log leaves it: a commit it only passed through is not merged into.
+        if self.follower.is_rested() {
+            self.check_merges(turn)?;
+        }
+
+        Ok(())
     }
 
     pub fn handle_view_queried(
@@ -278,10 +284,10 @@ impl QueueBridge {
                 && existing.patch.branch.to_ref_name() != branch_name
         });
 
-        let merge_status = if registration.merge_clean {
-            MergeStatus::Clean
-        } else {
-            MergeStatus::Overlaps
+        // It was verified against its target as that stood then, and is merged into `engine/main` as it stands now.
+        let merge_status = match (self.main_commit, registration.base_commit.commit()) {
+            (MainCommitHead::At(main), target) if target != Some(main) => MergeStatus::Checking,
+            _ => registration.merge_status,
         };
         let review_cards = self.review_store.cards_for(&branch, Some(patch_id));
         let patch = QueuedPatch {
@@ -328,7 +334,7 @@ impl QueueBridge {
                 let mut batch = Batch::new();
                 let Ok(staged) = batch.stage(&Commit {
                     tree: registration.tree,
-                    parents: registration.parents.clone(),
+                    parents: Vec::new(),
                     message: patch.title.clone(),
                     author: None,
                 }) else {
@@ -337,17 +343,12 @@ impl QueueBridge {
                 staged
             }
         };
-        let base_commit = registration
-            .base_commit
-            .commit()
-            .or_else(|| self.main_commit.commit())
-            .or_else(|| registration.parents.first().copied());
+        let base_commit = registration.base_commit.commit().or_else(|| self.main_commit.commit());
         let patch_title = patch.title.clone();
         self.patches.push(PatchRecord {
             patch,
             crate_dir: registration.crate_dir,
             commit,
-            parents: registration.parents,
             base_commit,
             base_tree: registration.base_tree.tree(),
             tree: registration.tree,
@@ -369,7 +370,9 @@ impl QueueBridge {
             },
         });
         agents::link_patch_to_agent(self, patch_id, &patch_title, &branch, turn)?;
-        self.sync_stage_bus(turn)
+        self.sync_stage_bus(turn)?;
+
+        self.check_merges(turn)
     }
 
     /// Asks for what the follower reads next, and goes on with the calls that waited for what it folded.

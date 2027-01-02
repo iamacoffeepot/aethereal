@@ -1,7 +1,9 @@
 //! Slide-out drawer, worker and patch queue cards, X-ray readout, Sabi review cards, and file browser.
 
+use super::chat::pill_indicator_colour;
 use super::settings::{hover_tint, press_tint};
 use super::theme::{STAGE_LENS_STRIP_HEIGHT_PIXELS, WorkbenchTheme, chrome, desk_popover_surface};
+use crate::tool_group::PillTone;
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
@@ -80,12 +82,12 @@ aethereal_ui::style! {
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Wraps,
     }
-    /// Compact 6px merge compatibility dot (`Clean` vs `Overlaps`).
-    pub merge_status_dot(clean: bool, theme: WorkbenchTheme) {
+    /// Compact 6px dot of whether a patch merges, in its card's tone.
+    pub merge_status_dot(tone: PillTone, theme: WorkbenchTheme) {
         width: Length::Pixels(6.0),
         height: Length::Pixels(6.0),
         radius: 3.0,
-        background: if clean { chrome(theme).dot_ready } else { chrome(theme).dot_working },
+        background: pill_indicator_colour(tone, theme),
         shrink: 0.0,
     }
     /// Read-only headline inside an expanded patch diff card.
@@ -928,24 +930,24 @@ aethereal_ui::style! {
         colour: chrome(theme).diff_del_ink,
         text_flow: Flow::Unbroken,
     }
-    /// Quiet status pill (`Clean` / `Overlaps`) inside a patch row.
-    pub patch_status_pill(theme: WorkbenchTheme, clean: bool) {
+    /// Quiet pill of whether a patch merges inside a patch row, in its card's tone.
+    pub patch_status_pill(theme: WorkbenchTheme, tone: PillTone) {
         height: Length::Pixels(18.0),
         radius: 4.0,
         padding: pad(6.0, 6.0, 0.0, 0.0),
         background: Colour {
             alpha: 0.14,
-            ..if clean { chrome(theme).dot_ready } else { chrome(theme).dot_working }
+            ..pill_indicator_colour(tone, theme)
         },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
     /// Label inside `patch_status_pill`.
-    pub patch_status_pill_text(theme: WorkbenchTheme, clean: bool) {
+    pub patch_status_pill_text(theme: WorkbenchTheme, tone: PillTone) {
         font: Font::Sans,
         font_size: 11.0,
-        colour: if clean { chrome(theme).dot_ready } else { chrome(theme).dot_working },
+        colour: pill_indicator_colour(tone, theme),
         text_flow: Flow::Unbroken,
     }
 }

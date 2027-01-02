@@ -95,10 +95,10 @@ aethereal_ui::subview! { InboxStage for Desk, ui,
                             click => self.open_patch_stage(patch.id),
                             Column { style: queue_row_stack,
                                 Row { style: queue_card_top_row,
-                                    Column { style: merge_status_dot(patch.clean, self.theme) }
+                                    Column { style: merge_status_dot(patch.merge_tone, self.theme) }
                                     Text { style: queue_card_title(self.theme), text: patch.title }
-                                    Column { style: patch_status_pill(self.theme, patch.clean),
-                                        Text { style: patch_status_pill_text(self.theme, patch.clean), text: patch.merge_label }
+                                    Column { style: patch_status_pill(self.theme, patch.merge_tone),
+                                        Text { style: patch_status_pill_text(self.theme, patch.merge_tone), text: patch.merge_label }
                                     }
                                 }
                                 Text { style: queue_card_files(self.theme), text: patch.files_touched }

@@ -1,9 +1,9 @@
 //! Asynchronous [`SourceTools`] state machines for cross-branch Merkle link tools: `link_branch`, `sync_link`,
 //! `unlink_branch`, and `list_links` (ADR-0068).
 
-use super::{Cache, Next, Reading, SourceTools, Wanted, answered, appended, head, unstaged};
-use aethereal_actor::{Fault, Turn, path};
-use aethereal_bloomery_journal::{Batch, Cause, Head, Journal, ReadArtifact, Ref, Symbol};
+use super::{Cache, Next, SourceTools, answered, appended, ask_trees, head, unstaged};
+use aethereal_actor::{Fault, Turn};
+use aethereal_bloomery_journal::{Batch, Cause, Head, Ref, Symbol};
 use aethereal_bloomery_tree::{
     BranchLink, Commit, Node, Tree, TreePath, TreeRead, list_links, lookup_raw, put_link, remove_link,
     resolve_link_target,
@@ -523,24 +523,6 @@ fn collect_own_dir_reads(cache: &Cache, root: Ref<Tree>, needed: &mut BTreeSet<R
             }
         }
     }
-}
-
-/// Asks `Journal` for every tree in `needed`, returning `true` when the call must wait for answers.
-fn ask_trees(
-    cache: &mut Cache,
-    needed: BTreeSet<Ref<Tree>>,
-    call: u64,
-    turn: &mut Turn<'_, SourceTools>,
-) -> Result<bool, Fault> {
-    for tree in needed {
-        if !cache.has_tree(tree) {
-            let reading = Reading { call, wanted: Wanted::Tree(tree) };
-            turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: tree.digest() }, &reading)?;
-            cache.asked();
-        }
-    }
-
-    Ok(!cache.is_settled())
 }
 
 /// Stages all newly written trees in `cache`, a child commit parented on `branch.commit`, and the head move for

@@ -12,6 +12,7 @@ pub(crate) mod artifacts;
 mod diff;
 mod fold;
 mod journal;
+mod merges;
 mod review;
 pub(crate) mod sabi;
 
@@ -29,6 +30,7 @@ pub use sabi::AttentionVerdictRecorded;
 use actions::{ActionState, ActionStep, ListingTools, PreviewState};
 use artifacts::SabiOutputSlot;
 use diff::FileDiffLoader;
+use merges::{CheckMergesDone, CheckingMerges, MergeChecks};
 use review::{REVIEW_CARD_INPUT_BYTES, ReviewCardStore};
 use sabi::SabiEvaluator;
 
@@ -271,7 +273,6 @@ pub struct PatchRecord {
     pub patch: QueuedPatch,
     pub crate_dir: Str,
     pub commit: Ref<Commit>,
-    pub parents: Vec<Ref<Commit>>,
     pub base_commit: Option<Ref<Commit>>,
     pub base_tree: Option<Ref<Tree>>,
     pub tree: Ref<Tree>,
@@ -293,6 +294,7 @@ pub struct QueueBridge {
     main_commit: MainCommitHead,
     /// The cancels whose prompt may still be recorded behind them.
     early_cancels: EarlyCancels,
+    merge_checks: MergeChecks,
     pub workers: Vec<WorkerRecord>,
     patches: Vec<PatchRecord>,
     preview_state: PreviewState,
@@ -328,6 +330,7 @@ impl QueueBridge {
             analyses_awaited: Vec::new(),
             main_commit: MainCommitHead::Unknown,
             early_cancels: EarlyCancels::default(),
+            merge_checks: MergeChecks::Idle,
             workers: Vec::new(),
             patches: Vec::new(),
             preview_state: PreviewState::Inactive,
@@ -454,6 +457,15 @@ impl QueueBridge {
     fn schema_read(&mut self, answered: Answered<SchemaRead>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let read = self.follower.schema_read(answered);
         self.handle_read(read, turn)
+    }
+
+    #[answer]
+    fn merges_checked(
+        &mut self,
+        answered: (Answered<CheckMergesDone>, CheckingMerges),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_merges_checked(answered, turn)
     }
 
     #[answer]

@@ -25,7 +25,7 @@ use aethereal_bloomery_stage::{
     PatchPinLayer, PatchTreeRef, StageAgentSummary, StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault,
     SteeringCadence, SubscribeObserver, TrajectoryPhase, VerifiedPatchPin, VerifiedPatchRegistration, WorkerPhase,
 };
-use aethereal_bloomery_tree::{Commit, Tree};
+use aethereal_bloomery_tree::{Commit, Name, Node, Tree};
 use aethereal_bloomery_views::{
     BranchHead, BuildDeployed, BuildQuery, BuildView, DEPLOYED_SOURCE, MAIN_SOURCE, UPSTREAM_SOURCE,
 };
@@ -231,7 +231,6 @@ fn queue_bridge_tracks_real_builds_enqueues_clean_patch_and_handles_discard() ->
         branch: aethereal_bloomery_journal::HeadRef::Branch(Str::from_static("branch/desk-1")),
         crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
         commit: PatchCommitRef::At(patch_commit),
-        parents: vec![main_commit],
         base_commit: PatchCommitRef::At(main_commit),
         base_tree: PatchTreeRef::At(tree_ref),
         tree: tree_ref,
@@ -247,7 +246,7 @@ fn queue_bridge_tracks_real_builds_enqueues_clean_patch_and_handles_discard() ->
             Str::from_static("-old"),
             Str::from_static("+new"),
         ],
-        merge_clean: true,
+        merge_status: MergeStatus::Clean,
         cost: CostSummary::default(),
         attention: AttentionSummary::default(),
         attention_report_json: Str::empty(),
@@ -523,7 +522,6 @@ fn register_sample_patch(
     branch: &'static str,
     title: &'static str,
     commit: Ref<Commit>,
-    parents: Vec<Ref<Commit>>,
     tree: Ref<Tree>,
     build: Seq,
 ) -> Result<u64, Unheard> {
@@ -537,7 +535,6 @@ fn register_sample_patch(
         branch: aethereal_bloomery_journal::HeadRef::Branch(Str::from_static(branch)),
         crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
         commit: PatchCommitRef::At(commit),
-        parents,
         base_commit: PatchCommitRef::Absent,
         base_tree: PatchTreeRef::At(tree),
         tree,
@@ -548,7 +545,7 @@ fn register_sample_patch(
         added_lines: 0,
         removed_lines: 0,
         diff_lines: vec![Str::from_static("diff --git a/lib.rs b/lib.rs"), Str::from_static("+x")],
-        merge_clean: true,
+        merge_status: MergeStatus::Clean,
         cost: CostSummary::default(),
         attention: AttentionSummary::default(),
         attention_report_json: Str::empty(),
@@ -618,7 +615,7 @@ fn queue_previewable(harness: &mut Harness<Headless>, mut seed: Batch) -> Result
     let _ = append_batch(harness, Seq::ZERO, &seed)?;
     harness.tell(host, &SetMergeOutcome { refuse: false, commit: patch, tree })?;
     harness.settle();
-    let patch_id = register_sample_patch(harness, "branch/desk-1", "Preview me", patch, vec![main], tree, Seq::new(7))?;
+    let patch_id = register_sample_patch(harness, "branch/desk-1", "Preview me", patch, tree, Seq::new(7))?;
 
     Ok(Previewable { patch_id, patch })
 }
@@ -735,58 +732,81 @@ fn a_preview_is_refused_when_what_is_deployed_does_not_read() -> Result<(), Unhe
     Ok(())
 }
 
+/// Commits the two files `a.rs` and `b.rs`, of the contents given, on `parents`.
+fn stage_files(
+    batch: &mut Batch,
+    parents: &[Ref<Commit>],
+    (a, b): (&str, &str),
+) -> Result<(Ref<Commit>, Ref<Tree>), Unheard> {
+    let mut tree = Tree::empty();
+    for (name, contents) in [("a.rs", a), ("b.rs", b)] {
+        let file = batch.stage(&Blob(contents.as_bytes().to_vec()))?;
+        let name = Name::parse(name).map_err(|why| Unheard::Program(format!("{why:?}")))?;
+        tree.entries.insert(name, Node::File(file));
+    }
+    let tree = batch.stage(&tree)?;
+    let commit = batch.stage(&Commit { tree, parents: parents.to_vec(), message: text!("{a} {b}"), author: None })?;
+
+    Ok((commit, tree))
+}
+
+/// Moves `engine/main` to `commit`, as a merge into it does.
+fn move_main(harness: &mut Harness<Headless>, commit: Ref<Commit>) -> Result<(), Unheard> {
+    let journal = harness.root::<Journal>();
+    let asked = harness.ask(journal, &GetHead)?;
+    let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
+        return Err(Unheard::Program(String::from("the journal did not answer its head")));
+    };
+    let mut batch = Batch::new();
+    batch.event(&MAIN_SOURCE.move_to(commit).into_event(), Cause::Seed)?;
+    let _ = append_batch(harness, head, &batch)?;
+
+    Ok(())
+}
+
+/// Waits until the queued patches are told to merge as `expected` says, in the order queued: the log is read, and the
+/// merges are made, on threads of the host's.
+fn assert_merges(harness: &mut Harness<Headless>, expected: &[MergeStatus]) -> Result<(), Unheard> {
+    let observer = harness.root::<Observer>();
+    let told = |snapshot: &StageHubSnapshot| -> Vec<MergeStatus> {
+        snapshot.patches.iter().map(|patch| patch.merge_status).collect()
+    };
+    wait_for_snapshot(harness, observer, |snapshot| told(snapshot) == expected)?;
+    assert_eq!(told(&harness.state(observer)?.latest), expected);
+
+    Ok(())
+}
+
 #[test]
-fn queue_bridge_deterministic_merge_deploys_and_flips_diverged_patches_to_overlaps() -> Result<(), Unheard> {
-    // Catches `CompletePatch` skipping `merge_branch` or `publish_build`, failing to re-check remaining queued patches
-    // when `engine/main` moves, or dropping a conflicted patch instead of marking it `Overlaps`.
+fn a_merge_publishes_its_patch_and_each_patch_left_is_merged_anew_to_tell_whether_it_overlaps() -> Result<(), Unheard> {
+    // Catches `CompletePatch` skipping `merge_branch` or `publish_build`; every patch left told as overlapping once
+    // `engine/main` moved on without it, or still told as it was; and a conflicted patch dropped from the queue.
     let (mut harness, _dir) = harness_with_review_tools("deterministic_merge")?;
     let observer = harness.root::<Observer>();
     let bus = harness.root::<StageBus>();
     let host = harness.root::<ReviewToolHost>();
 
     let mut seed = Batch::new();
-    let (_, tree_ref) = dummy_build_request(&mut seed, "aethereal-bloomery-pong")?;
-    let main_commit = seed
-        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let commit_1 = seed
-        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("p1"), author: None })
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let commit_2 = seed
-        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("p2"), author: None })
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let (main, _) = stage_files(&mut seed, &[], ("one", "one"))?;
+    let (merged, merged_tree) = stage_files(&mut seed, &[main], ("two", "one"))?;
+    let (beside, beside_tree) = stage_files(&mut seed, &[main], ("one", "two"))?;
+    let (across, across_tree) = stage_files(&mut seed, &[main], ("three", "one"))?;
+    seed.event(&MAIN_SOURCE.move_to(main).into_event(), Cause::Seed)?;
     let _ = append_batch(&mut harness, Seq::ZERO, &seed)?;
-    harness.tell(host, &SetMergeOutcome { refuse: false, commit: commit_1, tree: tree_ref })?;
+    harness.tell(host, &SetMergeOutcome { refuse: false, commit: merged, tree: merged_tree })?;
     harness.settle();
 
-    let p1_id = register_sample_patch(
-        &mut harness,
-        "branch/desk-1",
-        "Patch 1",
-        commit_1,
-        vec![main_commit],
-        tree_ref,
-        Seq::new(11),
-    )?;
-    let p2_id = register_sample_patch(
-        &mut harness,
-        "branch/desk-2",
-        "Patch 2",
-        commit_2,
-        vec![main_commit],
-        tree_ref,
-        Seq::new(12),
-    )?;
+    let first = register_sample_patch(&mut harness, "branch/desk-1", "Patch 1", merged, merged_tree, Seq::new(11))?;
+    let second = register_sample_patch(&mut harness, "branch/desk-2", "Patch 2", beside, beside_tree, Seq::new(12))?;
+    let third = register_sample_patch(&mut harness, "branch/desk-3", "Patch 3", across, across_tree, Seq::new(13))?;
+    assert_merges(&mut harness, &[MergeStatus::Clean; 3])?;
 
-    // Merge patch 1 -> calls merge_branch + publish_build, removes p1, and flips p2 to Overlaps!
-    harness.tell(bus, &StageBusCommand::CompletePatch(p1_id))?;
+    harness.tell(bus, &StageBusCommand::CompletePatch(first))?;
     harness.settle();
-    let snap = &harness.state(observer)?.latest;
-    assert_eq!(snap.patches.len(), 1);
-    assert_eq!(snap.patches[0].id, p2_id);
-    assert_eq!(snap.patches[0].merge_status, MergeStatus::Overlaps);
+    move_main(&mut harness, merged)?;
+    assert_merges(&mut harness, &[MergeStatus::Clean, MergeStatus::Overlaps])?;
+    let left: Vec<u64> = harness.state(observer)?.latest.patches.iter().map(|patch| patch.id).collect();
+    assert_eq!(left, [second, third]);
     assert_eq!(
         harness.state(host)?.calls,
         vec![
@@ -794,22 +814,22 @@ fn queue_bridge_deterministic_merge_deploys_and_flips_diverged_patches_to_overla
                 from: Str::from_static("branch/desk-1"),
                 into: Str::copy_str(MAIN_SOURCE.symbol().as_str()),
             },
-            RecordedCall::Publish {
-                target: DeployTarget::Commit(commit_1),
-                builds: vec![Seq::new(11)],
-                promote: false,
-            },
+            RecordedCall::Publish { target: DeployTarget::Commit(merged), builds: vec![Seq::new(11)], promote: false },
         ]
     );
 
-    // If merge_branch refuses p2 due to conflicts, p2 stays in the queue as Overlaps without publishing.
-    harness.tell(host, &SetMergeOutcome { refuse: true, commit: commit_2, tree: tree_ref })?;
+    // A merge refused for its conflicts leaves the patch queued, with the reason, and publishes nothing.
+    harness.tell(host, &SetMergeOutcome { refuse: true, commit: across, tree: across_tree })?;
+    harness.tell(bus, &StageBusCommand::CompletePatch(third))?;
     harness.settle();
-    harness.tell(bus, &StageBusCommand::CompletePatch(p2_id))?;
-    harness.settle();
-    assert_eq!(harness.state(observer)?.latest.patches.len(), 1);
-    assert_eq!(harness.state(observer)?.latest.patches[0].merge_status, MergeStatus::Overlaps);
+    let patches = &harness.state(observer)?.latest.patches;
+    assert_eq!(patches.len(), 2);
+    assert_eq!(
+        (patches[1].merge_status, patches[1].merge_error.as_str()),
+        (MergeStatus::Overlaps, "conflict in lib.rs")
+    );
     assert_eq!(harness.state(host)?.calls.len(), 3, "only the refused merge_branch was attempted, no publish");
+
     Ok(())
 }
 
@@ -957,7 +977,6 @@ fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_record
         branch: aethereal_bloomery_journal::HeadRef::Branch(Str::from_static("branch/desk-override")),
         crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
         commit: PatchCommitRef::At(patch_commit),
-        parents: vec![main_commit],
         base_commit: PatchCommitRef::At(main_commit),
         base_tree: PatchTreeRef::At(tree_ref),
         tree: tree_ref,
@@ -968,7 +987,7 @@ fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_record
         added_lines: 1,
         removed_lines: 0,
         diff_lines: vec![Str::from_static("+fn save_replay() {}")],
-        merge_clean: true,
+        merge_status: MergeStatus::Clean,
         cost,
         attention,
         attention_report_json: attention_json,
@@ -2075,7 +2094,6 @@ fn merge_pin_screen_refusal_emits_runtime_fault_and_keeps_patch_in_queue() -> Re
         branch: aethereal_bloomery_journal::HeadRef::Branch(Str::from_static("branch/desk-agent-1")),
         crate_dir: Str::from_static("crates/demo"),
         commit: PatchCommitRef::At(patch_commit),
-        parents: vec![main_commit],
         base_commit: PatchCommitRef::At(main_commit),
         base_tree: PatchTreeRef::At(tree_ref),
         tree: tree_ref,
@@ -2090,7 +2108,7 @@ fn merge_pin_screen_refusal_emits_runtime_fault_and_keeps_patch_in_queue() -> Re
         added_lines: 10,
         removed_lines: 0,
         diff_lines: vec![Str::from_static("+pub struct LlmDeck;")],
-        merge_clean: true,
+        merge_status: MergeStatus::Clean,
         cost: CostSummary::default(),
         attention: AttentionSummary::default(),
         attention_report_json: Str::empty(),

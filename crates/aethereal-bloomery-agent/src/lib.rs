@@ -72,8 +72,8 @@ pub use manifest::{
 };
 #[cfg(feature = "actor")]
 pub use proposal::{
-    AttentionDischarge, PatchProposal, PatchTestSummary, PatchVerificationOutcome, PatchVerified, ProposalBase,
-    ProposalBuildRef, ProposalCrateTarget, ProposalTree,
+    AttentionDischarge, MergeStatus, PatchProposal, PatchTestSummary, PatchVerificationOutcome, PatchVerified,
+    ProposalBase, ProposalBuildRef, ProposalCrateTarget, ProposalTree,
 };
 
 /// Items named by [`agents!`], `#[agent]`, `agent::handles!`, and `agent::depends!` so agent crates need not import

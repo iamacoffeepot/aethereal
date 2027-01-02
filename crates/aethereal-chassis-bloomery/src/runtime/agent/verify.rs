@@ -5,8 +5,8 @@
 //! 1. Checks `AgentBridge`'s `(tree, crate)` Sabi build index (reusing a cached build in `0`ms, failing fast on a known
 //!    `BuildFailed`, waiting for an in-flight build, or triggering `plan_crate_graph` + `request_build` via `Tools`).
 //! 2. Runs an asynchronous [`VerifyPatchJob`] over `dyn Vault` computing unified diff hunks (`diff_trees_in_vault`),
-//!    commit-ancestry merge cleanliness, and `sabi-cost` / `sabi-attention` evidence evaluation, staging the enriched
-//!    [`Patch`] and diff [`Blob`] artifacts into `Vault`.
+//!    the merge into the target ([`check_merge`]), and `sabi-cost` / `sabi-attention` evidence evaluation, staging the
+//!    enriched [`Patch`] and diff [`Blob`] artifacts into `Vault`.
 //! 3. Delivers typed [`PatchVerified`] back to the requesting actor over `AgentBus`, and when the requester is
 //!    `HumanActor`, projects [`LoadPatch`] + [`VerifiedPatchRegistration`] through [`StageBus`] so `PatchStage`
 //!    (`Apply to main`, `Live Preview`, `Dismiss`, `LoadPatchFileDiff`, `RecordAttentionVerdict`) works seamlessly.
@@ -18,6 +18,7 @@ use crate::runtime::queue::artifacts::{
     BuildAnalyseStep, BuildSabiArtifacts, SabiOutputSlot, decode_sabi_blob_text, plan_output_reads,
 };
 use crate::runtime::queue::sabi::{SabiEvaluation, SabiEvaluator, SabiPatchInput};
+use crate::runtime::source::{Cache, check_merge};
 use aethereal_actor::{Answered, Fault, Job, Level, Runner, Running, Turn, path};
 use aethereal_bloomery_agent::{
     AgentBus, AgentId, DataLinkPatch, DeliverPatchVerified, HeadRef, Patch, PatchId, PatchPreviewWasm, PatchProposal,
@@ -29,7 +30,7 @@ use aethereal_bloomery_journal::{Batch, Blob, Found, Ref, Seq, StageId, Vault, s
 use aethereal_bloomery_program::unpack;
 use aethereal_bloomery_programs::{BuildQueued, PlanCrateGraph, PlanMode, RequestBuild};
 use aethereal_bloomery_stage::{
-    AttentionSummary, CostSummary, LoadPatch, PatchCommitRef, PatchTreeRef, StageBus, VerifiedPatchPin,
+    AttentionSummary, CostSummary, LoadPatch, MergeStatus, PatchCommitRef, PatchTreeRef, StageBus, VerifiedPatchPin,
     VerifiedPatchRegistration,
 };
 use aethereal_bloomery_test::{IgnorePolicy, ListTests, RunTests, TestCaseOutcome, TestList, TestReport};
@@ -37,12 +38,9 @@ use aethereal_bloomery_tree::programs::{
     EntryKind, diff_trees_in_vault, dir_has_package_manifest_in_vault, find_edited_crate_dirs_in_vault,
     resolve_guest_crate_dir_in_vault,
 };
-use aethereal_bloomery_tree::{Commit, Tree, TreePath};
+use aethereal_bloomery_tree::{Tree, TreePath};
 use aethereal_data::{ActorPath, Budget, Kind, KindId, Plain, Str, from_bytes, text, to_bytes, verify_framed};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Tools};
-
-/// Maximum commit-parent hops walked when checking merge cleanliness against `target_branch`.
-const MAX_ANCESTRY_HOPS: u32 = 64;
 
 /// Decode budget for vault commits and tool outputs during patch verification.
 const VERIFY_DECODE_BUDGET_BYTES: usize = 2 << 20;
@@ -297,8 +295,8 @@ pub struct VerifyPatchCtx {
     pub verify_id: u64,
 }
 
-/// I/O job computing unified diff, commit-ancestry merge cleanliness, Sabi cost/attention evaluation, and staging the
-/// enriched [`Patch`] and diff [`Blob`] directly into `Vault`.
+/// I/O job computing unified diff, whether the patch merges into its target, Sabi cost/attention evaluation, and
+/// staging the enriched [`Patch`] and diff [`Blob`] directly into `Vault`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.verify_patch_job")]
 pub struct VerifyPatchJob {
@@ -330,8 +328,7 @@ pub struct VerifiedPatchJobOutput {
     pub files_changed: u32,
     pub added_lines: u32,
     pub removed_lines: u32,
-    pub merge_clean: bool,
-    pub parents: Vec<Ref<Commit>>,
+    pub merge_status: MergeStatus,
     pub cost: CostSummary,
     pub attention: AttentionSummary,
     pub attention_report_json: Str,
@@ -385,9 +382,11 @@ impl VerifyPatchJob {
         .map_err(|error| text!("the patch's diff could not be made: {error}"))?;
         let shown = ShownDiff::of(&diff.files);
 
-        let (merge_clean, parents) = match self.head_commit.commit() {
-            Some(head_commit) => check_merge_cleanliness(vault, head_commit, self.base_commit.commit()).await,
-            None => (true, Vec::new()),
+        let merge_status = match (self.head_commit.commit(), self.base_commit.commit()) {
+            (Some(head), Some(target)) => {
+                check_merge(vault, &mut Cache::default(), head, target).await.unwrap_or(MergeStatus::Unknown)
+            }
+            _ => MergeStatus::Unknown,
         };
 
         let sabi_artifacts = match &self.analyse_step {
@@ -468,8 +467,7 @@ impl VerifyPatchJob {
             removed_lines: shown.removed_lines,
             diff_text: shown.text,
             diff_lines: shown.lines,
-            merge_clean,
-            parents,
+            merge_status,
             cost,
             attention,
             attention_report_json,
@@ -478,50 +476,6 @@ impl VerifyPatchJob {
             verified_at_millis: self.verified_at_millis,
         })))
     }
-}
-
-async fn check_merge_cleanliness(
-    vault: &dyn Vault,
-    head_commit: Ref<Commit>,
-    base_commit: Option<Ref<Commit>>,
-) -> (bool, Vec<Ref<Commit>>) {
-    let Some(target) = base_commit else {
-        return (true, Vec::new());
-    };
-    if head_commit == target {
-        return (true, Vec::new());
-    }
-    let mut ancestors = Vec::new();
-    let mut frontier = vec![head_commit];
-    let mut hops_left = MAX_ANCESTRY_HOPS;
-    while hops_left > 0 {
-        let Some(current) = frontier.pop() else {
-            break;
-        };
-        hops_left = hops_left.saturating_sub(1);
-        let Ok(Found::Found(stored)) = vault.read_artifact(current.digest()).await else {
-            continue;
-        };
-        let Ok(payload) = verify_framed(&stored.framed, current.digest(), Commit::KEY, KindId::of::<Commit>()) else {
-            continue;
-        };
-        let Ok(commit) = from_bytes::<Commit>(payload, &mut Budget::new(VERIFY_DECODE_BUDGET_BYTES)) else {
-            continue;
-        };
-        for parent in commit.parents {
-            if parent == target {
-                if !ancestors.contains(&parent) {
-                    ancestors.push(parent);
-                }
-                return (true, ancestors);
-            }
-            if !ancestors.contains(&parent) {
-                ancestors.push(parent);
-                frontier.push(parent);
-            }
-        }
-    }
-    (false, ancestors)
 }
 
 async fn load_sabi_artifacts_from_vault(
@@ -1213,8 +1167,7 @@ impl AgentBridge {
                     files_changed,
                     added_lines,
                     removed_lines,
-                    merge_clean,
-                    parents,
+                    merge_status,
                     cost,
                     attention,
                     attention_report_json,
@@ -1234,7 +1187,7 @@ impl AgentBridge {
                         verification_summary,
                         open_hotspots,
                         discharged_count,
-                        merge_clean,
+                        merge_status,
                         test_summary,
                         verified_at_millis,
                     },
@@ -1261,7 +1214,6 @@ impl AgentBridge {
                         branch: patch.source_branch.clone(),
                         crate_dir,
                         commit: meta.head_commit,
-                        parents,
                         base_commit: meta.base_commit,
                         base_tree: meta.base_tree,
                         tree: head_tree,
@@ -1272,7 +1224,7 @@ impl AgentBridge {
                         added_lines,
                         removed_lines,
                         diff_lines,
-                        merge_clean,
+                        merge_status,
                         cost,
                         attention,
                         attention_report_json,
