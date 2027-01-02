@@ -23,8 +23,8 @@ use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_ui::prelude::*;
 use aethereal_ui::{
-    Axis, SandboxAction, ScreenDriver, ScreenInspected, Target, Viewport, assert_disabled_inert, assert_lands,
-    assert_no_layout_shift, assert_screen_clean,
+    Axis, SandboxAction, ScreenDriver, ScreenInspected, Target, Viewport, assert_disabled_inert, assert_focus_shown,
+    assert_lands, assert_no_layout_shift, assert_screen_clean,
 };
 use aethereal_window::{InitialWindows, Mode, Opening, Surface as WinSurface, WindowFeed, WindowId, Windows};
 use core::any::Any;
@@ -687,6 +687,20 @@ fn studio_controls_interactive_contracts_via_sandbox_input() -> Result<(), Unhea
         );
     }
     assert!(!harness.state(actor)?.root_expanded);
+
+    Ok(())
+}
+
+#[test]
+fn every_studio_control_tab_reaches_shows_its_focus() -> Result<(), Unheard> {
+    // Catches a splitter, or a tree's row, chevron, or badge, that takes the arrows or Space and never says it will.
+    let (mut harness, actor) = boot_studio()?;
+    let mut driver = Driver { harness: &mut harness, actor };
+
+    let stops = assert_focus_shown(&mut driver, SandboxAction::ClickPath { path: text!("0/0/2") });
+
+    assert!(stops.iter().any(|path| path.as_str() == "0/0/2"), "Tab reaches the splitter: {stops:?}");
+    assert!(stops.iter().any(|path| path.as_str().ends_with("/#1/1")), "Tab reaches a tree's chevron: {stops:?}");
 
     Ok(())
 }

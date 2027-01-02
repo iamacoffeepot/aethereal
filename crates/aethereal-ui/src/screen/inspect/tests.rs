@@ -9,7 +9,7 @@ use crate::tree::{Node, Segment, Tree};
 use crate::widget::{Arrange, Draws, Laid, Stateless, Widget};
 use crate::widgets::{Button, Column, Popup, Scroll, Stack, Text, TextInput, Trigger};
 use aethereal_actor::Time;
-use aethereal_data::Str;
+use aethereal_data::{Str, text};
 use aethereal_math::Vec2;
 use aethereal_render::draw_list::Pointer;
 use aethereal_window::Cursor;
@@ -649,6 +649,40 @@ fn verify_interactive_hover_passes_on_button_and_catches_silent_hit_widget() {
         matches!(err, UiInvariantError::MissingHoverFeedback { ref path, .. } if path.as_str() == "0/1"),
         "expected MissingHoverFeedback on 0/1, got: {err:?}",
     );
+}
+
+/// A widget that takes the focus and draws nothing, with it or without.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SilentFocusWidget;
+
+impl Widget for SilentFocusWidget {
+    type State = Stateless;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn draw(&self, _: &Stateless, _: &Style, _: &Laid, _: &mut Draws<'_, '_>) {}
+
+    fn focusable(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn verify_focus_shown_stops_at_each_widget_once_and_catches_one_that_shows_nothing() {
+    // Catches a check that stops short of the last widget Tab reaches, or that passes one drawing no ring.
+    let mut s = screen();
+    let button = |place| Node::new(Segment::Place(place), Button::new(Ev::Click(place)), sized(80.0, 24.0), vec![]);
+    let _ = laid(&mut s, column(vec![button(0), button(1)]), &[]);
+
+    let first = || SandboxAction::ClickPath { path: text!("0/0") };
+    assert_eq!(assert_focus_shown(&mut s, first()), ["0/1", "0/0"]);
+
+    let silent = Node::new(Segment::Place(1), SilentFocusWidget, sized(80.0, 24.0), vec![]);
+    let _ = laid(&mut s, column(vec![button(0), silent]), &[]);
+    let err = check_focus_shown(&mut s, first()).expect_err("a widget that hides its focus must fail");
+    assert_eq!(err, UiInvariantError::FocusNotShown { path: text!("0/1") });
 }
 
 #[test]

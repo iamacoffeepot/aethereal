@@ -2,7 +2,7 @@
 //! controls (`ColorPicker`, `ColorSwatchPicker`, `ToastStack`, `ToastQueue`, `Combobox`, `CommandPalette`, rich
 //! `ActionMenu`/`ContextMenu`, and declarative `ShortcutMap`).
 
-use super::driving::{Screened, inspect, run_frames, send_action};
+use super::driving::{Driver, Screened, inspect, run_frames, send_action};
 use crate::controls::{
     ActionMenu, ColorPicker, ColorPickerState, ColorPresets, Combobox, ComboboxEntries, ComboboxEntry, ComboboxState,
     CommandEntries, CommandEntry, CommandPalette, CommandPaletteState, ContextMenu, MenuChosen, MenuItemSpec,
@@ -25,8 +25,8 @@ use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_ui::prelude::*;
 use aethereal_ui::{
-    LayoutFindingKind, LayoutSeverity, Outcome, SandboxAction, ScreenInspected, Shortcut, ShortcutMap, ShortcutStyle,
-    Target, Viewport, rgba,
+    InspectedNode, LayoutFindingKind, LayoutSeverity, Outcome, SandboxAction, ScreenInspected, Shortcut, ShortcutMap,
+    ShortcutStyle, Target, Viewport, assert_focus_shown, rgba,
 };
 use aethereal_window::{
     Button as MouseButton, InitialWindows, Mode, Opening, Over, Pointed, PointerEvent, Surface as WinSurface,
@@ -643,6 +643,13 @@ fn find_node_rect(report: &ScreenInspected, needle: &str) -> aethereal_math::Rec
         .rect
 }
 
+/// The `ColorPlane`: the tallest interactive node inside the `ColorPicker`, ~224x144px.
+fn find_color_plane(report: &ScreenInspected) -> &InspectedNode {
+    let plane = report.nodes.iter().find(|n| n.interactive && n.rect.width() > 180.0 && n.rect.height() > 100.0);
+
+    plane.expect("ColorPlane interactive node")
+}
+
 fn rect_center(rect: aethereal_math::Rect2) -> Vec2 {
     Vec2::new((rect.min.x + rect.max.x) * 0.5, (rect.min.y + rect.max.y) * 0.5)
 }
@@ -744,19 +751,32 @@ fn power_widgets_pass_ui_sandbox_audit_across_all_themes() -> Result<(), Unheard
 }
 
 #[test]
+fn every_power_control_tab_reaches_shows_its_focus() -> Result<(), Unheard> {
+    // Catches a colour plane, or a hue or alpha bar, whose colour the arrows change with nothing showing they will.
+    let (mut harness, actor, _) = boot_power(false)?;
+
+    let report = inspect(&mut harness, actor)?;
+    let plane = find_color_plane(&report).path.clone();
+    let Some((picker, _)) = plane.as_str().rsplit_once('/') else {
+        panic!("the plane stands in its picker: {plane}");
+    };
+
+    let start = SandboxAction::ClickPath { path: plane.clone() };
+    let stops = assert_focus_shown(&mut Driver { harness: &mut harness, actor }, start);
+    assert!(stops.contains(&plane), "Tab comes back to the plane: {stops:?}");
+    assert!(stops[..2].iter().all(|bar| bar.as_str().starts_with(picker)), "from the plane to its bars: {stops:?}");
+
+    Ok(())
+}
+
+#[test]
 fn color_picker_drag_commit_preset_and_toast_actions_work_end_to_end() -> Result<(), Unheard> {
     // Catches broken pointer drag/release change+commit lifecycle on ColorPlane/HueBar/AlphaBar, preset clicks,
     // or ToastStack inline action and dismiss u64 event payloads.
     let (mut harness, actor, window) = boot_power(false)?;
     let report = inspect(&mut harness, actor)?;
 
-    // Locate the ColorPlane (tallest interactive node inside the ColorPicker, ~224x144px).
-    let plane_node = report
-        .nodes
-        .iter()
-        .find(|n| n.interactive && n.rect.width() > 180.0 && n.rect.height() > 100.0)
-        .expect("ColorPlane interactive node")
-        .clone();
+    let plane_node = find_color_plane(&report).clone();
     let plane_entry =
         harness.state(actor)?.ui.hit_entry(&parse_key_path(&plane_node.path)).expect("ColorPlane hit entry");
     let start_pt = Vec2::new(plane_node.rect.min.x + 20.0, plane_node.rect.min.y + 20.0);
