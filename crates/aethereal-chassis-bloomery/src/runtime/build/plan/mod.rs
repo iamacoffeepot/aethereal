@@ -18,11 +18,11 @@ mod target;
 mod tests;
 
 use aethereal_bloomery_build::sabi::{SABI_EMIT_ATTENTION_ENV, SABI_EMIT_COST_ENV};
-use aethereal_bloomery_build::{BuildGraph, CrateDep, CrateNode, CrateType, DepTarget, EnvVar};
+use aethereal_bloomery_build::{BaseHealth, BuildGraph, CrateDep, CrateNode, CrateType, DepTarget, EnvVar};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_programs::PlanMode;
 use aethereal_bloomery_tree::{BlobRead, Name, Node, Tree, TreeError, TreePath, TreeRead, lookup};
-use aethereal_data::{Plain, Str, text};
+use aethereal_data::{Digest, Plain, Str, text};
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use toml::{Table, Value};
@@ -118,13 +118,46 @@ pub enum Planned {
     Refused(Str),
 }
 
+/// Fallback tree baseline for prebuilt workspace crates absent from a sidecar's per-crate digest map.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_plan.fallback_tree")]
+pub enum FallbackTree {
+    /// No fallback tree is available.
+    #[default]
+    None,
+    /// Compare unlisted prebuilt workspace crates against this tree.
+    Tree(Ref<Tree>),
+}
+
+/// How [`plan`] compares reachable workspace crates against the seeded Sabi base layer to detect dirty prebuilt crates.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_plan.baseline")]
+pub enum PlanBaseline {
+    /// No baseline available: treat every prebuilt crate in `prebuilt` as clean.
+    #[default]
+    None,
+    /// Fallback when the base layer was seeded without `.sources.toml` per-crate digests: compare each crate's Merkle
+    /// subtree against this baseline tree.
+    Tree(Ref<Tree>),
+    /// Exact per-crate Merkle subtree digests recorded in the seeded base bundle's `.sources.toml` sidecar, with an
+    /// optional fallback tree for any prebuilt workspace crate absent from the sidecar.
+    CrateDigests {
+        /// Workspace-relative crate directory -> Merkle subtree digest packed in the base bundle.
+        crates: BTreeMap<Str, Digest>,
+        /// Fallback tree when a prebuilt workspace crate is absent from `crates`.
+        fallback: FallbackTree,
+    },
+}
+
 /// Plans the graph that builds the crate at `crate_dir` of `tree` (the tree's root when none), resolving dependencies
 /// against `prebuilt`, the names of the base layer's prebuilt crates as `build_status` lists them, from what `sources`
 /// has read of the tree.
 ///
-/// When `baseline` is provided and differs from `tree`, any workspace path-dependency crate whose Merkle subtree in
-/// `tree` differs from `baseline` (along with its transitive reverse dependents in the workspace) is automatically
-/// promoted out of `prebuilt` so edits to prebuilt workspace crates are never silently masked.
+/// Any workspace path-dependency crate whose Merkle subtree in `tree` differs from `baseline` (along with its
+/// transitive reverse dependents in the workspace) is automatically promoted out of `prebuilt` so edits to prebuilt
+/// workspace crates are never silently masked. When a reachable prebuilt procedural macro crate is dirty or listed as
+/// stale in `base_health`, planning refuses with actionable `cargo xtask pack-sabi-base` guidance instead of failing
+/// downstream on host-only proc-macro dependencies.
 #[must_use]
 pub fn plan(
     sources: &Sources,
@@ -132,9 +165,10 @@ pub fn plan(
     crate_dir: Option<&TreePath>,
     mode: &PlanMode,
     prebuilt: &[Str],
-    baseline: Option<Ref<Tree>>,
+    baseline: &PlanBaseline,
+    base_health: &BaseHealth,
 ) -> Planned {
-    let planner = Planner { sources, tree, prebuilt, baseline };
+    let planner = Planner { sources, tree, prebuilt, baseline, base_health };
     match planner.graph(crate_dir, mode) {
         Ok(graph) => Planned::Graph(graph),
         Err(Halt::Read(unread)) => Planned::Read(unread),
@@ -249,7 +283,8 @@ struct Planner<'a> {
     sources: &'a Sources,
     tree: Ref<Tree>,
     prebuilt: &'a [Str],
-    baseline: Option<Ref<Tree>>,
+    baseline: &'a PlanBaseline,
+    base_health: &'a BaseHealth,
 }
 
 impl Planner<'_> {
@@ -494,10 +529,13 @@ impl Planner<'_> {
         target_crate: &Crate,
         include_dev_deps: bool,
     ) -> Result<BTreeSet<Str>, Halt> {
-        let Some(base_tree) = self.baseline else {
-            return Ok(BTreeSet::new());
+        let stale_macro_dirs = self.base_health.stale_proc_macro_dirs();
+        let can_skip = match self.baseline {
+            PlanBaseline::None => stale_macro_dirs.is_empty(),
+            PlanBaseline::Tree(base_tree) => *base_tree == self.tree && stale_macro_dirs.is_empty(),
+            PlanBaseline::CrateDigests { .. } => false,
         };
-        if base_tree == self.tree {
+        if can_skip {
             return Ok(BTreeSet::new());
         }
 
@@ -507,6 +545,7 @@ impl Planner<'_> {
             BTreeMap::from([(target.clone(), BTreeSet::from([text!("default")]))]);
         let mut reverse: BTreeMap<Dir, BTreeSet<Dir>> = BTreeMap::new();
         let mut dirty_dirs: BTreeSet<Dir> = BTreeSet::new();
+        let mut stale_proc_macros: BTreeMap<Str, Str> = BTreeMap::new();
 
         loop {
             let mut changed = false;
@@ -541,8 +580,14 @@ impl Planner<'_> {
                             continue;
                         }
                         let dep_crate = self.krate(dep_dir.as_ref(), false)?;
-                        let previous = self.dir_tree_ref(base_tree, dep_dir.as_ref())?;
-                        if Some(current) != previous {
+                        let dep_path = dep_dir.as_ref().map_or("", TreePath::as_str);
+                        let is_dirty = self.is_dep_dirty(dep_dir.as_ref(), current, &dep_crate)?;
+                        let is_prebuilt = self.is_prebuilt_crate(&dep_crate);
+                        let listed_stale_macro = stale_macro_dirs.iter().any(|entry| entry.as_str() == dep_path);
+                        if (dep_crate.proc_macro && is_prebuilt && is_dirty) || listed_stale_macro {
+                            stale_proc_macros.insert(Str::copy_str(dep_path), dep_crate.name.clone());
+                        }
+                        if is_dirty {
                             dirty_dirs.insert(dep_dir.clone());
                         }
                         manifests.insert(dep_dir.clone(), dep_crate);
@@ -572,6 +617,10 @@ impl Planner<'_> {
             }
         }
 
+        if !stale_proc_macros.is_empty() {
+            return Err(Halt::Refused(stale_proc_macro_refusal(&stale_proc_macros, self.base_health)));
+        }
+
         let mut queue: VecDeque<Dir> = dirty_dirs.iter().cloned().collect();
         while let Some(dir) = queue.pop_front() {
             let Some(parents) = reverse.get(&dir) else {
@@ -589,6 +638,48 @@ impl Planner<'_> {
             dirty_dirs.iter().filter_map(|dir| manifests.get(dir)).map(|krate| extern_name(&krate.name)).collect();
 
         Ok(names)
+    }
+
+    /// Whether `krate` matches a prebuilt crate held in the seeded base layer.
+    fn is_prebuilt_crate(&self, krate: &Crate) -> bool {
+        let rustc_name = extern_name(&krate.name);
+
+        self.prebuilt.contains(&rustc_name)
+    }
+
+    /// Whether workspace crate `krate` at `dir` (whose current Merkle subtree is `current`) differs from `baseline`.
+    fn is_dep_dirty(&self, dir: Option<&TreePath>, current: Ref<Tree>, krate: &Crate) -> Result<bool, Halt> {
+        match self.baseline {
+            PlanBaseline::None => Ok(false),
+            PlanBaseline::Tree(base_tree) => {
+                if *base_tree == self.tree {
+                    return Ok(false);
+                }
+                let previous = self.dir_tree_ref(*base_tree, dir)?;
+
+                Ok(Some(current) != previous)
+            }
+            PlanBaseline::CrateDigests { crates, fallback } => {
+                let key = dir.map_or("", TreePath::as_str);
+                if let Some(&expected) = crates.get(key) {
+                    return Ok(current.digest() != expected);
+                }
+                if !self.is_prebuilt_crate(krate) {
+                    return Ok(false);
+                }
+                match fallback {
+                    FallbackTree::None => Ok(false),
+                    FallbackTree::Tree(base_tree) => {
+                        if *base_tree == self.tree {
+                            return Ok(false);
+                        }
+                        let previous = self.dir_tree_ref(*base_tree, dir)?;
+
+                        Ok(Some(current) != previous)
+                    }
+                }
+            }
+        }
     }
 
     /// The Merkle subtree reference of `dir` inside `root`, or `None` when `dir` is absent or not a directory.
@@ -615,12 +706,22 @@ impl Planner<'_> {
         match (held, is_dirty, &dep.path) {
             (1, false, _) => Ok(Resolved::Prebuilt(rustc_name)),
             (_, _, Some(dir)) => Ok(Resolved::Tree(dir.clone())),
-            (0, _, None) | (1, true, None) => Err(Halt::Refused(text!(
-                "`{}` depends on `{}`, which is neither a prebuilt crate of the base layer (`build_status` lists them \
-                 as `prebuilt_crates`) nor a path dependency in the tree",
-                owner.name,
-                dep.package
-            ))),
+            (0, _, None) | (1, true, None) => {
+                if owner.proc_macro {
+                    return Err(Halt::Refused(proc_macro_missing_dep_refusal(
+                        owner.name.as_str(),
+                        dep.package.as_str(),
+                        self.base_health,
+                    )));
+                }
+                let base_note = degraded_base_note(self.base_health);
+                Err(Halt::Refused(text!(
+                    "`{}` depends on `{}`, which is neither a prebuilt crate of the base layer (`build_status` lists \
+                     them as `prebuilt_crates`) nor a path dependency in the tree{base_note}",
+                    owner.name,
+                    dep.package
+                )))
+            }
             (versions, _, None) => Err(Halt::Refused(text!(
                 "`{}` depends on `{}`, of which the base layer holds {versions} versions a dependency cannot tell \
                  apart: give it a path in the tree to compile it from there",
@@ -714,12 +815,12 @@ impl Planner<'_> {
         let inherits = lints.get("workspace").and_then(Value::as_bool) == Some(true);
         if inherits {
             let root = self.manifest(None)?;
-            let Some(workspace_lints) = root
+            let workspace_lints = root
                 .get("workspace")
                 .and_then(Value::as_table)
                 .and_then(|workspace| workspace.get("lints"))
-                .and_then(Value::as_table)
-            else {
+                .and_then(Value::as_table);
+            let Some(workspace_lints) = workspace_lints else {
                 return Err(Halt::Refused(text!(
                     "`{at}{MANIFEST}` inherits lints from a workspace that does not set `[workspace.lints]`"
                 )));
@@ -1184,4 +1285,61 @@ fn joined(base: Option<&TreePath>, relative: &str) -> Result<Option<TreePath>, S
     }
 
     tree_path(&segments.join("/")).map(Some)
+}
+
+/// Formats an actionable refusal naming every stale workspace procedural macro crate and instructing a full
+/// `cargo xtask pack-sabi-base`.
+fn stale_proc_macro_refusal(stale_proc_macros: &BTreeMap<Str, Str>, base_health: &BaseHealth) -> Str {
+    let listed: Vec<String> = stale_proc_macros
+        .iter()
+        .map(|(dir, name)| {
+            if dir.is_empty() {
+                format!("`{name}`")
+            } else {
+                format!("`{name}` (`{dir}`)")
+            }
+        })
+        .collect();
+    let names = listed.join(", ");
+    match base_health {
+        BaseHealth::Degraded { detail, .. } => text!(
+            "cannot build against stale procedural macro crate(s) {names}: procedural macros cannot be incrementally \
+             rebuilt by Sabi and must be prebuilt in the Sabi base bundle ({detail}). Run `cargo xtask pack-sabi-base` \
+             to rebuild the base bundle and restart Bloomery."
+        ),
+        BaseHealth::RepackFailed { detail } => text!(
+            "cannot build against modified procedural macro crate(s) {names}: procedural macros cannot be incrementally \
+             rebuilt by Sabi and must be prebuilt in the Sabi base bundle (startup self-repack also failed: {detail}). \
+             Run `cargo xtask pack-sabi-base` to rebuild the base bundle and restart Bloomery."
+        ),
+        BaseHealth::Healthy => text!(
+            "cannot build against modified procedural macro crate(s) {names}: procedural macros cannot be incrementally \
+             rebuilt by Sabi and must be prebuilt in the Sabi base bundle. Run `cargo xtask pack-sabi-base` to refresh \
+             the base bundle (or revert changes to those procedural macro crates)."
+        ),
+    }
+}
+
+/// Formats an actionable refusal when a procedural macro crate compiled from the tree hits a missing host-only
+/// dependency such as `proc-macro2`, `syn`, or `quote`.
+fn proc_macro_missing_dep_refusal(owner: &str, dep: &str, base_health: &BaseHealth) -> Str {
+    let base_note = degraded_base_note(base_health);
+
+    text!(
+        "procedural macro crate `{owner}` depends on `{dep}`, which is not prebuilt in the Sabi base layer: procedural \
+         macros with external dependencies must be prebuilt via `cargo xtask pack-sabi-base`{base_note}"
+    )
+}
+
+/// Optional suffix appended to planning refusals when startup self-repack left the base layer degraded or failed.
+fn degraded_base_note(base_health: &BaseHealth) -> Str {
+    match base_health {
+        BaseHealth::Healthy => Str::default(),
+        BaseHealth::Degraded { detail, .. } => text!(
+            "; note: the seeded Sabi base bundle is degraded ({detail}) — run `cargo xtask pack-sabi-base` to refresh"
+        ),
+        BaseHealth::RepackFailed { detail } => text!(
+            "; note: startup Sabi base self-repack failed ({detail}) — run `cargo xtask pack-sabi-base` to refresh"
+        ),
+    }
 }

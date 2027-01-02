@@ -10,7 +10,7 @@ use crate::build::{
 };
 use crate::deploy::cap_diagnostics;
 use aethereal_bloomery_build::{BuildGraph, BuildStatus as SabiBuildStatus};
-use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
+use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest, ToolCallError};
 use aethereal_bloomery_journal::{Ref, Seq, Symbol};
 use aethereal_bloomery_program::{FaultError, program};
 use aethereal_bloomery_proof::{
@@ -24,7 +24,7 @@ use aethereal_bloomery_views::{
 use aethereal_data::{Plain, Str, text};
 use alloc::vec::Vec;
 
-/// Filter selecting which tests from a compiled module are targeted by [`run_tests`].
+/// Filter selecting which tests from a compiled module are targeted by [`RunTestsProgram`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.test_program.filter")]
 pub enum TestFilter {
@@ -58,7 +58,7 @@ pub enum RunPolicy {
     ForceRerun,
 }
 
-/// Which test target of a crate [`run_tests`] compiles and executes.
+/// Which test target of a crate [`RunTestsProgram`] compiles and executes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.test_program.suite_target")]
 pub enum TestSuiteTarget {
@@ -69,7 +69,7 @@ pub enum TestSuiteTarget {
     Integration(Name),
 }
 
-/// Per-test execution timeout selection for [`run_tests`].
+/// Per-test execution timeout selection for [`RunTestsProgram`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.test_program.test_timeout")]
 pub enum TestTimeout {
@@ -80,7 +80,7 @@ pub enum TestTimeout {
     Millis(u32),
 }
 
-/// Branch handling for [`run_tests`].
+/// Branch handling for [`RunTestsProgram`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.test_program.branch")]
 pub enum TestBranch {
@@ -146,7 +146,7 @@ pub struct TestFailureDetail {
     pub message: Str,
 }
 
-/// Execution outcome returned by [`run_tests`].
+/// Execution outcome returned by [`RunTestsProgram`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.test_program.outcome")]
 pub enum RunTestsOutcome {
@@ -164,11 +164,14 @@ pub enum RunTestsOutcome {
     },
     /// Compiling the WASM test module via Sabi failed before any tests could run.
     BuildFailed { tree: Ref<Tree>, crate_dir: Str, build: Seq, failed_crate: Str, detail: Str, diagnostics: Str },
+    /// Planning or queueing the WASM test build was refused before compilation started; any inline edits remain in
+    /// `new_tree`.
+    BuildRefused { tree: Ref<Tree>, crate_dir: Str, detail: Str },
     /// Waiting for Sabi to compile the test module timed out.
     BuildTimedOut { tree: Ref<Tree>, crate_dir: Str, build: Seq },
 }
 
-/// Result of [`run_tests`]: always returns `new_tree`, `edits_applied`, resolved `crate_dir`, and [`RunTestsOutcome`].
+/// Result of [`RunTestsProgram`]: always returns `new_tree`, `edits_applied`, resolved `crate_dir`, and [`RunTestsOutcome`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.test_program.output")]
 pub struct RunTestsOutput {
@@ -194,7 +197,18 @@ pub async fn run_tests(input: &RunTestsInput, env: &mut Env<_>) -> Result<RunTes
         TestSuiteTarget::Integration(name) => PlanMode::IntegrationTest(name.clone()),
     };
     let graph: BuildGraph =
-        env.call_typed(&PlanCrateGraph { tree: target_tree, crate_dir: crate_dir.clone(), mode }).await?;
+        match env.call_typed(&PlanCrateGraph { tree: target_tree, crate_dir: crate_dir.clone(), mode }).await {
+            Ok(graph) => graph,
+            Err(ToolCallError::Refused(detail)) => {
+                return Ok(RunTestsOutput {
+                    new_tree: target_tree,
+                    edits_applied,
+                    crate_dir: crate_dir.clone(),
+                    outcome: RunTestsOutcome::BuildRefused { tree: target_tree, crate_dir, detail },
+                });
+            }
+            Err(other) => return Err(other.into()),
+        };
     let target = graph.target.clone();
 
     let wasm = match compile_or_hit_build_cache(target_tree, target, graph, input.build_timeout, env).await? {
@@ -212,6 +226,14 @@ pub async fn run_tests(input: &RunTestsInput, env: &mut Env<_>) -> Result<RunTes
                     detail,
                     diagnostics,
                 },
+            });
+        }
+        CompiledTestWasm::Refused { detail } => {
+            return Ok(RunTestsOutput {
+                new_tree: target_tree,
+                edits_applied,
+                crate_dir: crate_dir.clone(),
+                outcome: RunTestsOutcome::BuildRefused { tree: target_tree, crate_dir, detail },
             });
         }
         CompiledTestWasm::TimedOut { build } => {
@@ -410,6 +432,7 @@ enum ProofCacheState {
 enum CompiledTestWasm {
     Ready(Ref<aethereal_bloomery_journal::Blob>),
     Failed { build: Seq, failed_crate: Str, detail: Str, diagnostics: Str },
+    Refused { detail: Str },
     TimedOut { build: Seq },
 }
 
@@ -473,7 +496,11 @@ async fn compile_or_hit_build_cache(
     env: &mut aethereal_bloomery_program::Env<aethereal_bloomery_program::Sampled<(CallToolRequest,)>>,
 ) -> Result<CompiledTestWasm, FaultError> {
     let cache_query = BuildStatus { query: BuildQuery::CompletedForTree { tree, target } };
-    let cached_snapshot: BuildSnapshot = env.call_typed(&cache_query).await?;
+    let cached_snapshot: BuildSnapshot = match env.call_typed(&cache_query).await {
+        Ok(snapshot) => snapshot,
+        Err(ToolCallError::Refused(detail)) => return Ok(CompiledTestWasm::Refused { detail }),
+        Err(other) => return Err(other.into()),
+    };
     if let Some(entry) = cached_snapshot.ended.into_iter().next_back() {
         match entry.record.status {
             SabiBuildStatus::Completed { wasm, .. } => return Ok(CompiledTestWasm::Ready(wasm)),
@@ -481,12 +508,20 @@ async fn compile_or_hit_build_cache(
         }
     }
 
-    let queued: BuildQueued = env.call_typed(&RequestBuild { tree, graph }).await?;
+    let queued: BuildQueued = match env.call_typed(&RequestBuild { tree, graph }).await {
+        Ok(queued) => queued,
+        Err(ToolCallError::Refused(detail)) => return Ok(CompiledTestWasm::Refused { detail }),
+        Err(other) => return Err(other.into()),
+    };
     let timeout_millis = match timeout {
         BuildTimeout::Default => None,
         BuildTimeout::Millis(millis) => Some(millis),
     };
-    let snapshot: BuildSnapshot = env.call_typed(&WaitForBuild { build: queued.build, timeout_millis }).await?;
+    let snapshot: BuildSnapshot = match env.call_typed(&WaitForBuild { build: queued.build, timeout_millis }).await {
+        Ok(snapshot) => snapshot,
+        Err(ToolCallError::Refused(detail)) => return Ok(CompiledTestWasm::Refused { detail }),
+        Err(other) => return Err(other.into()),
+    };
     let status = snapshot
         .ended
         .into_iter()

@@ -1795,9 +1795,9 @@ fn publish_build_updates_active_stages_head_and_preserves_existing_bundles() -> 
     assert_ne!(latest_stages, initial_set_ref, "ACTIVE_STAGES must advance past the seeded StageSet");
 
     let asked_art = harness.ask(journal, &ReadArtifact { digest: latest_stages.digest() })?;
-    let Answered::Yes(aethereal_bloomery_journal::ArtifactRead::Found { payload, .. }) = harness.answer(asked_art)?
-    else {
-        panic!("updated StageSet artifact must be readable");
+    let payload = match harness.answer(asked_art)? {
+        Answered::Yes(aethereal_bloomery_journal::ArtifactRead::Found { payload, .. }) => payload,
+        _ => panic!("updated StageSet artifact must be readable"),
     };
     let payload_bytes = harness.read(&payload).expect("read StageSet payload").to_vec();
     let mut sb = Budget::new(payload_bytes.len().saturating_mul(4).max(1 << 16));
@@ -2636,4 +2636,361 @@ fn merge_branch_and_sync_branch_handle_fast_forward_dirty_workspace_conflicts_an
     assert!(forbidden.is_err(), "agent owned_branch must never merge into engine/main");
 
     Ok(())
+}
+
+#[test]
+fn plan_crate_graph_uses_base_sources_digests_when_deployed_lags_behind_main() -> Result<(), Unheard> {
+    // Catches `BuildView` + `BuildTools` falling back to a stale `engine/deployed` tree when `BASE_SOURCES` records
+    // exact per-crate sidecar digests matching a newer `engine/main` tree, which would falsely mark prebuilt crates
+    // (including proc-macros) dirty on unedited guests.
+    use aethereal_bloomery_build::{BaseCrateDigest, BaseHealth, BaseSources, DepTarget, PrebuiltLibrary, TestHarness};
+    use aethereal_bloomery_tree::{
+        BlobRead, BlobWrite, MemoryStore, Node, TreePath, TreeRead, TreeWrite, lookup, write,
+    };
+    use aethereal_bloomery_views::{BASE_LAYER, BASE_SOURCES};
+
+    let dir = Dir::new("plan-base-sources-digests");
+    let mut harness = engine(&dir, SabiSeedSettings::default())?;
+    deploy_and_stage_app(&mut harness)?;
+
+    let workspace = b"[workspace]\nmembers = [\"crates/*\", \"apps/*\"]\n";
+    let derive_toml = br#"[package]
+name = "actor-derive"
+edition = "2024"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+"#;
+    let actor_toml = br#"[package]
+name = "actor"
+edition = "2024"
+
+[dependencies]
+actor-derive = { path = "../actor-derive" }
+"#;
+    let pong_toml = br#"[package]
+name = "pong"
+edition = "2024"
+
+[dependencies]
+actor = { path = "../../crates/actor" }
+"#;
+
+    let stage_tree = |batch: &mut Batch, derive_src: &[u8], actor_src: &[u8]| -> (Ref<Tree>, Digest, Digest) {
+        let mut store = MemoryStore::new();
+        let mut root = store.write_tree(&Tree::empty()).expect("empty tree");
+        for (path, bytes) in [
+            ("Cargo.toml", workspace.as_slice()),
+            ("crates/actor-derive/Cargo.toml", derive_toml.as_slice()),
+            ("crates/actor-derive/src/lib.rs", derive_src),
+            ("crates/actor/Cargo.toml", actor_toml.as_slice()),
+            ("crates/actor/src/lib.rs", actor_src),
+            ("apps/pong/Cargo.toml", pong_toml.as_slice()),
+            ("apps/pong/src/lib.rs", b"pub fn run() { let _ = actor::v(); }".as_slice()),
+        ] {
+            let blob = store.write_blob(&Blob(bytes.to_vec())).expect("write blob");
+            let parsed = TreePath::parse(path).expect("parse path");
+            root = write(&mut store, root, &parsed, Node::File(blob)).expect("write node");
+        }
+        fn stage_recursive(store: &MemoryStore, tree_ref: Ref<Tree>, batch: &mut Batch) {
+            let tree = store.read_tree(tree_ref).expect("read tree");
+            for node in tree.entries.values() {
+                match node {
+                    Node::File(blob_ref) => {
+                        let blob = store.read_blob(*blob_ref).expect("read blob");
+                        batch.stage(&blob).expect("stage blob");
+                    }
+                    Node::Directory(sub) => stage_recursive(store, *sub, batch),
+                    Node::Executable(_) | Node::Symlink(_) | Node::Link(_) => {}
+                }
+            }
+            batch.stage(&tree).expect("stage tree");
+        }
+        stage_recursive(&store, root, batch);
+        let dir_digest = |path: &str| match lookup(&store, root, &TreePath::parse(path).expect("path")).expect("lookup")
+        {
+            Some(Node::Directory(sub)) => sub.digest(),
+            other => panic!("expected dir at {path}, got {other:?}"),
+        };
+        (root, dir_digest("crates/actor-derive"), dir_digest("crates/actor"))
+    };
+
+    let mut batch = Batch::new();
+    let (deployed_tree, _, _) = stage_tree(&mut batch, b"// genesis derive", b"pub fn v() -> u32 { 1 }");
+    let (main_tree, main_derive_digest, main_actor_digest) =
+        stage_tree(&mut batch, b"// newer derive", b"pub fn v() -> u32 { 2 }");
+    let deployed_commit = batch
+        .stage(&Commit { tree: deployed_tree, parents: Vec::new(), message: text!("genesis"), author: None })
+        .expect("stage deployed commit");
+    let main_commit = batch
+        .stage(&Commit { tree: main_tree, parents: vec![deployed_commit], message: text!("main"), author: None })
+        .expect("stage main commit");
+    let base_layer = batch
+        .stage(&BaseLayer {
+            triple: text!("wasm32-unknown-unknown"),
+            sysroot_libraries: Vec::new(),
+            libraries: vec![
+                PrebuiltLibrary { crate_name: text!("actor"), set: Digest::of(b"actor-set") },
+                PrebuiltLibrary { crate_name: text!("actor_derive"), set: Digest::of(b"actor-derive-set") },
+            ],
+            test_harness: TestHarness::Absent,
+            artifacts: Vec::new(),
+        })
+        .expect("stage base layer");
+    let base_sources = batch
+        .stage(&BaseSources {
+            base: base_layer,
+            crates: vec![
+                BaseCrateDigest { path: text!("crates/actor"), tree: main_actor_digest },
+                BaseCrateDigest { path: text!("crates/actor-derive"), tree: main_derive_digest },
+            ],
+            proc_macros: Vec::new(),
+            health: BaseHealth::Healthy,
+        })
+        .expect("stage base sources");
+
+    batch.event(&DEPLOYED_SOURCE.move_to(deployed_commit).into_event(), Cause::Seed).expect("move deployed");
+    batch.event(&MAIN_SOURCE.move_to(main_commit).into_event(), Cause::Seed).expect("move main");
+    batch.event(&BASE_LAYER.move_to(base_layer).into_event(), Cause::Seed).expect("move base");
+    batch.event(&BASE_SOURCES.move_to(base_sources).into_event(), Cause::Seed).expect("move base sources");
+    commit(&mut harness, &batch)?;
+
+    let status =
+        overview(&mut harness, |snapshot| snapshot.base == Some(base_layer) && snapshot.base_crate_digests.len() == 2)?;
+    assert_eq!(status.base_health, BaseHealth::Healthy);
+    assert_eq!(status.base_tree, Some(deployed_tree), "legacy base_tree still points at lagging engine/deployed");
+
+    let graph =
+        call(&mut harness, &PlanCrateGraph { tree: main_tree, crate_dir: text!("apps/pong"), mode: PlanMode::Guest })?
+            .expect("plan_crate_graph succeeds using BASE_SOURCES digests despite lagging engine/deployed");
+    let names: Vec<&str> = graph.crates.iter().map(|node| node.name.as_str()).collect();
+    assert_eq!(names, ["pong"], "prebuilt crates matching BASE_SOURCES digests stay Prebuilt");
+    assert_eq!(
+        graph.crates[0].deps.iter().map(|dep| (dep.extern_name.as_str(), &dep.target)).collect::<Vec<_>>(),
+        [("actor", &DepTarget::Prebuilt(text!("actor")))]
+    );
+
+    // Now move BASE_SOURCES to a degraded proc-macro state and verify both build_status and plan_crate_graph surface
+    // actionable `cargo xtask pack-sabi-base` guidance instead of a cryptic `proc-macro2` error.
+    let degraded_health = BaseHealth::Degraded {
+        refusal: aethereal_bloomery_build::repack::RepackRefusal::ProcMacroChanged {
+            crates: vec![text!("crates/actor-derive")],
+        },
+        detail: text!("procedural macro crate(s) changed (crates/actor-derive); run `cargo xtask pack-sabi-base`"),
+    };
+    let mut degraded_batch = Batch::new();
+    let degraded_sources = degraded_batch
+        .stage(&BaseSources {
+            base: base_layer,
+            crates: vec![
+                BaseCrateDigest { path: text!("crates/actor"), tree: main_actor_digest },
+                BaseCrateDigest { path: text!("crates/actor-derive"), tree: main_derive_digest },
+            ],
+            proc_macros: Vec::new(),
+            health: degraded_health.clone(),
+        })
+        .expect("stage degraded base sources");
+    degraded_batch
+        .event(&BASE_SOURCES.move_to(degraded_sources).into_event(), Cause::Seed)
+        .expect("move degraded base sources");
+    commit(&mut harness, &degraded_batch)?;
+
+    let degraded_status = overview(&mut harness, |snapshot| snapshot.base_health == degraded_health)?;
+    assert_eq!(degraded_status.base_health, degraded_health);
+
+    let refused =
+        call(&mut harness, &PlanCrateGraph { tree: main_tree, crate_dir: text!("apps/pong"), mode: PlanMode::Guest })?
+            .expect_err("degraded proc-macro base must refuse plan_crate_graph");
+    assert!(refused.as_str().contains("actor-derive"), "refusal names proc-macro crate: {refused}");
+    assert!(refused.as_str().contains("cargo xtask pack-sabi-base"), "refusal names pack-sabi-base: {refused}");
+    assert!(!refused.as_str().contains("proc-macro2"), "refusal must not mention proc-macro2: {refused}");
+
+    Ok(())
+}
+
+#[test]
+fn build_and_run_tests_programs_preserve_inline_edits_when_planning_is_refused() {
+    // Catches `BuildProgram` and `RunTestsProgram` faulting on `PlanCrateGraph` refusal via `?`, which skipped their
+    // `new_tree` output binding and caused subsequent tool calls and turn checkpointing to overwrite the workspace
+    // with the pre-edit tree.
+    use aethereal_bloomery_effects::tools::{CallToolRequest, ToolOutcome};
+    use aethereal_bloomery_program::{EffectResult, ResumeInput, Run, Step};
+    use aethereal_bloomery_programs::{
+        ApplyTreeEdits, BuildBranch, BuildCrate, BuildCrateOutcome, BuildCrateOutput, BuildCrateTarget, BuildProgram,
+        BuildTimeout, FilePatch, RunPolicy, RunTestsInput, RunTestsOutcome, RunTestsOutput, RunTestsProgram,
+        TestBranch, TestFilter, TestSuiteTarget, TestTimeout, TreeEditsApplied,
+    };
+    use aethereal_bloomery_test::IgnorePolicy;
+    use aethereal_bloomery_tree::programs::FileEdit;
+    use aethereal_bloomery_views::OwnedBranch;
+    use aethereal_data::KindId;
+
+    fn stage_ref<T: aethereal_data::Kind + aethereal_data::Encode<aethereal_bloomery_journal::Journaled>>(
+        value: &T,
+    ) -> Ref<T> {
+        let mut batch = Batch::new();
+        batch.stage(value).expect("stage")
+    }
+
+    let initial_tree = stage_ref(&Tree::empty());
+    let edited_blob = stage_ref(&Blob(b"pub fn edited() -> u32 { 42 }\n".to_vec()));
+    let edited_tree =
+        stage_ref(&Tree::new(BTreeMap::from([(Name::parse("lib.rs").expect("name"), Node::File(edited_blob))])));
+    assert_ne!(initial_tree, edited_tree);
+
+    let owned = OwnedBranch::new(Symbol::new("branch/desk-agent-4"), Symbol::new("engine/main"));
+    let owned_ref = stage_ref(&owned);
+    let commit_ref =
+        stage_ref(&Commit { tree: edited_tree, parents: Vec::new(), message: text!("build"), author: None });
+    let refusal =
+        text!("cannot build against stale procedural macro crate(s) `actor-derive`: run `cargo xtask pack-sabi-base`");
+
+    let edit = FilePatch {
+        path: TreePath::parse("apps/pong/src/lib.rs").expect("path"),
+        edit: FileEdit::Write { content: text!("pub fn edited() -> u32 {{ 42 }}\n") },
+    };
+
+    // 1. BuildProgram with inline edits when plan_crate_graph refuses must return Ok(BuildCrateOutput { new_tree:
+    //    edited_tree, outcome: Refused { .. } }) instead of faulting.
+    let build_input = BuildCrate {
+        tree: initial_tree,
+        owned_branch: owned_ref,
+        branch: BuildBranch::Owned,
+        crate_dir: BuildCrateTarget::CrateDir(text!("apps/pong")),
+        edits: vec![edit.clone()],
+        timeout: BuildTimeout::Default,
+    };
+    let input_bytes = to_bytes(&build_input).expect("encode BuildCrate");
+    let mut run = Run::new();
+    let mut step = run.start::<BuildProgram>(stage_ref(&build_input).erase(), &input_bytes);
+    let build_output = loop {
+        match step {
+            Step::Read(refs) => {
+                assert_eq!(refs.len(), 1);
+                assert_eq!(refs[0].digest(), owned_ref.digest());
+                step = run.resume(ResumeInput::Artifacts(vec![Some(to_bytes(&owned).expect("encode owned"))]));
+            }
+            Step::Effect(request) => {
+                let req: CallToolRequest =
+                    from_bytes(&request.payload, &mut Budget::new(1 << 20)).expect("decode CallToolRequest");
+                let outcome = match req.tool.as_str() {
+                    "apply_tree_edits" => {
+                        let applied: ApplyTreeEdits =
+                            from_bytes(&req.input, &mut Budget::new(1 << 20)).expect("decode ApplyTreeEdits");
+                        assert_eq!(applied.tree, initial_tree);
+                        assert_eq!(applied.edits.len(), 1);
+                        ToolOutcome::Output(
+                            to_bytes(&TreeEditsApplied {
+                                new_tree: edited_tree,
+                                edits_applied: 1,
+                                inferred_crate_dir: Some(text!("apps/pong")),
+                            })
+                            .expect("encode TreeEditsApplied"),
+                        )
+                    }
+                    "commit_workspace" => {
+                        let committed: CommitWorkspace =
+                            from_bytes(&req.input, &mut Budget::new(1 << 20)).expect("decode CommitWorkspace");
+                        assert_eq!(committed.tree, edited_tree);
+                        ToolOutcome::Output(
+                            to_bytes(&WorkspaceCommitted {
+                                head: owned.branch,
+                                commit: commit_ref,
+                                tree: edited_tree,
+                                changed: true,
+                            })
+                            .expect("encode WorkspaceCommitted"),
+                        )
+                    }
+                    "plan_crate_graph" => ToolOutcome::Refused(refusal.clone()),
+                    other => panic!("unexpected tool called by BuildProgram: {other}"),
+                };
+                step = run.resume(ResumeInput::EffectReply(EffectResult {
+                    kind_key: ToolOutcome::KEY,
+                    kind_id: KindId::of::<ToolOutcome>(),
+                    payload: to_bytes(&outcome).expect("encode ToolOutcome"),
+                }));
+            }
+            Step::Done { result, batch } => {
+                let bytes = batch
+                    .artifacts()
+                    .iter()
+                    .find(|artifact| artifact.reference().digest() == result.digest())
+                    .expect("result staged")
+                    .payload();
+                break from_bytes::<BuildCrateOutput>(bytes, &mut Budget::new(1 << 20))
+                    .expect("decode BuildCrateOutput");
+            }
+            Step::Fault(fault) => panic!("BuildProgram must preserve edits via Refused outcome, not fault: {fault}"),
+        }
+    };
+    assert_eq!(build_output.new_tree, edited_tree, "new_tree must preserve inline edits on planning refusal");
+    assert_eq!(build_output.edits_applied, 1);
+    assert_eq!(build_output.crate_dir.as_str(), "apps/pong");
+    assert_eq!(build_output.outcome, BuildCrateOutcome::Refused { detail: refusal.clone() });
+
+    // 2. RunTestsProgram with inline edits when plan_crate_graph refuses also returns BuildRefused preserving new_tree.
+    let test_input = RunTestsInput {
+        tree: initial_tree,
+        owned_branch: owned_ref,
+        branch: TestBranch::TreeOnly,
+        crate_dir: BuildCrateTarget::CrateDir(text!("apps/pong")),
+        suite: TestSuiteTarget::Unit,
+        filter: TestFilter::All,
+        ignore_policy: IgnorePolicy::SkipIgnored,
+        run_policy: RunPolicy::UseCachedPass,
+        edits: vec![edit],
+        build_timeout: BuildTimeout::Default,
+        test_timeout: TestTimeout::Default,
+    };
+    let test_bytes = to_bytes(&test_input).expect("encode RunTestsInput");
+    let mut test_run = Run::new();
+    let mut test_step = test_run.start::<RunTestsProgram>(stage_ref(&test_input).erase(), &test_bytes);
+    let test_output = loop {
+        match test_step {
+            Step::Effect(request) => {
+                let req: CallToolRequest =
+                    from_bytes(&request.payload, &mut Budget::new(1 << 20)).expect("decode CallToolRequest");
+                let outcome = match req.tool.as_str() {
+                    "apply_tree_edits" => ToolOutcome::Output(
+                        to_bytes(&TreeEditsApplied {
+                            new_tree: edited_tree,
+                            edits_applied: 1,
+                            inferred_crate_dir: Some(text!("apps/pong")),
+                        })
+                        .expect("encode TreeEditsApplied"),
+                    ),
+                    "plan_crate_graph" => ToolOutcome::Refused(refusal.clone()),
+                    other => panic!("unexpected tool called by RunTestsProgram: {other}"),
+                };
+                test_step = test_run.resume(ResumeInput::EffectReply(EffectResult {
+                    kind_key: ToolOutcome::KEY,
+                    kind_id: KindId::of::<ToolOutcome>(),
+                    payload: to_bytes(&outcome).expect("encode ToolOutcome"),
+                }));
+            }
+            Step::Done { result, batch } => {
+                let bytes = batch
+                    .artifacts()
+                    .iter()
+                    .find(|artifact| artifact.reference().digest() == result.digest())
+                    .expect("result staged")
+                    .payload();
+                break from_bytes::<RunTestsOutput>(bytes, &mut Budget::new(1 << 20)).expect("decode RunTestsOutput");
+            }
+            Step::Read(refs) => panic!("unexpected artifact read: {refs:?}"),
+            Step::Fault(fault) => {
+                panic!("RunTestsProgram must preserve edits via BuildRefused outcome, not fault: {fault}")
+            }
+        }
+    };
+    assert_eq!(test_output.new_tree, edited_tree, "RunTestsOutput::new_tree must preserve inline edits");
+    assert_eq!(test_output.edits_applied, 1);
+    assert_eq!(
+        test_output.outcome,
+        RunTestsOutcome::BuildRefused { tree: edited_tree, crate_dir: text!("apps/pong"), detail: refusal }
+    );
 }

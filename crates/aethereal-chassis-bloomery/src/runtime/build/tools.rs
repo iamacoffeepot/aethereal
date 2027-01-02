@@ -20,10 +20,10 @@
 //! Journal ─ BuildRequested ─> BuildDriver
 //! ```
 
-use super::plan::{Planned, Sources, Unread, directory, plan};
+use super::plan::{FallbackTree, PlanBaseline, Planned, Sources, Unread, directory, plan};
 use crate::runtime::asked::Asked;
 use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Held, JobId, Reply, Sleep, Slept, Turn, actor, path};
-use aethereal_bloomery_build::{BuildRequested, SabiEvaluator, SabiOutputSlot};
+use aethereal_bloomery_build::{BaseHealth, BuildRequested, SabiEvaluator, SabiOutputSlot};
 use aethereal_bloomery_journal::{
     Advanced, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Follower, GetHead, HeadIs, Journal, Landed,
     Lane, Listen, ProjectId, ReadArtifact, Ref, SchemaRead, Seq,
@@ -145,7 +145,8 @@ pub struct Gathering {
     crate_dir: Option<TreePath>,
     mode: PlanMode,
     prebuilt: Vec<Str>,
-    baseline: Option<Ref<Tree>>,
+    baseline: PlanBaseline,
+    base_health: BaseHealth,
     sources: Sources,
 }
 
@@ -253,10 +254,19 @@ impl BuildTools {
                 self.pump(turn)?;
             }
             Pending::Planning { held, tree, crate_dir, mode } => {
-                let (prebuilt, baseline) = match snapshot {
+                let (prebuilt, baseline, base_health) = match snapshot {
                     Ok(snapshot) => {
-                        let baseline = snapshot.base_tree.or_else(|| snapshot.deployed.map(|deployed| deployed.tree));
-                        (snapshot.prebuilt_crates, baseline)
+                        let fallback_tree =
+                            snapshot.base_tree.or_else(|| snapshot.deployed.map(|deployed| deployed.tree));
+                        let baseline = if snapshot.base_crate_digests.is_empty() {
+                            fallback_tree.map_or(PlanBaseline::None, PlanBaseline::Tree)
+                        } else {
+                            let crates =
+                                snapshot.base_crate_digests.into_iter().map(|entry| (entry.path, entry.tree)).collect();
+                            let fallback = fallback_tree.map_or(FallbackTree::None, FallbackTree::Tree);
+                            PlanBaseline::CrateDigests { crates, fallback }
+                        };
+                        (snapshot.prebuilt_crates, baseline, snapshot.base_health)
                     }
                     Err(why) => {
                         turn.answer(held, &Called::Refused(why))?;
@@ -270,6 +280,7 @@ impl BuildTools {
                     mode,
                     prebuilt,
                     baseline,
+                    base_health,
                     sources: Sources::default(),
                 });
                 self.plan(call, gathering, turn)?;
@@ -434,7 +445,8 @@ impl BuildTools {
             gathering.crate_dir.as_ref(),
             &gathering.mode,
             &gathering.prebuilt,
-            gathering.baseline,
+            &gathering.baseline,
+            &gathering.base_health,
         );
         match planned {
             Planned::Graph(graph) => {

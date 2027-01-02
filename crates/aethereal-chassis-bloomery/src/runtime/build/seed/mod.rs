@@ -28,20 +28,21 @@ pub use abi::{AbiDifference, AbiStamp, HOST_ABI};
 pub use freshness::{BaseFreshness, FreshnessSource, check_base_freshness};
 pub use repack::{BaseRepackOutcome, BaseRepackProgress, BaseRepacker, BaseRepackerConfig, RunBaseRepack};
 pub use source::{
-    BaseSource, Bundle, MOST_UNPACKED_BYTES, Programs, ProgramsFile, SeedSource, Seeded, SetSource, ToolchainSource,
-    gunzip, load, seeded,
+    BaseSource, BaseSourcesRef, Bundle, MOST_UNPACKED_BYTES, Programs, ProgramsFile, SeedBaseMetadata, SeedSource,
+    Seeded, SetSource, ToolchainSource, gunzip, load, load_with_health, seeded, seeded_with_metadata,
 };
 
 use crate::splash::{self, UpdateBootSplash};
 use aethereal_actor::{
     Answered, Beginning, BlockingTurn, Bytes, Fault, Held, Level, Reply, Spawn, Top, Turn, actor, path,
 };
-use aethereal_bloomery_build::{BaseLayer, SabiToolchain};
+use aethereal_bloomery_build::repack::RepackRefusal;
+use aethereal_bloomery_build::{BaseHealth, BaseLayer, BaseSources, SabiToolchain};
 use aethereal_bloomery_journal::{
     Append, Appended, EntriesRead, Entry, HeadMoved, Journal, ReadEntries, Ref, Seq, Stage as Keep, StagePayload,
     Staged,
 };
-use aethereal_bloomery_views::{BASE_LAYER, SABI_TOOLCHAIN};
+use aethereal_bloomery_views::{BASE_LAYER, BASE_SOURCES, SABI_TOOLCHAIN};
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_wasi::Wasi;
@@ -176,6 +177,8 @@ pub struct Laid {
     pub toolchain: Option<Ref<SabiToolchain>>,
     /// The base layer it seeds, when it seeds one.
     pub base: Option<Ref<BaseLayer>>,
+    /// The base layer source metadata it seeds, when present.
+    pub base_sources: BaseSourcesRef,
 }
 
 /// Reads and lays out a seed from the disk, on the compute runner.
@@ -184,6 +187,8 @@ pub struct Laid {
 pub struct PrepareSabiSeed {
     /// What to seed.
     pub source: SeedSource,
+    /// Startup health of the base layer to record alongside sidecar crate digests.
+    pub base_health: BaseHealth,
 }
 
 /// What [`PrepareSabiSeed`] came to.
@@ -328,13 +333,14 @@ impl SabiSeedPreparer {
                 });
             }
         }
-        let Seeded { blobs, batch, toolchain, base } = match load(&req.source) {
-            Ok(seeded) => seeded,
-            Err(detail) => {
-                turn.close();
-                return Ok(SabiSeedPrepared::Failed { detail });
-            }
-        };
+        let Seeded { blobs, batch, toolchain, base, base_sources } =
+            match load_with_health(&req.source, req.base_health) {
+                Ok(seeded) => seeded,
+                Err(detail) => {
+                    turn.close();
+                    return Ok(SabiSeedPrepared::Failed { detail });
+                }
+            };
         let batch_bytes = match to_bytes(&batch) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -356,7 +362,7 @@ impl SabiSeedPreparer {
         }
         turn.close();
 
-        Ok(SabiSeedPrepared::Ready(Laid { blobs: laid_blobs, batch, toolchain, base }))
+        Ok(SabiSeedPrepared::Ready(Laid { blobs: laid_blobs, batch, toolchain, base, base_sources }))
     }
 }
 
@@ -402,6 +408,8 @@ pub enum SeedStage {
         toolchain_current: bool,
         /// Whether [`BASE_LAYER`] points at the seed's base layer.
         base_current: bool,
+        /// Whether [`BASE_SOURCES`] points at the seed's source metadata (or none is seeded).
+        base_sources_current: bool,
     },
     /// The seed's blobs are kept, a bounded number at once, before its batch is appended at `head`.
     Keeping {
@@ -468,6 +476,8 @@ pub struct SabiSeedReady {
     pub toolchain: Option<Ref<SabiToolchain>>,
     /// Target base layer reference laid down by the seed, if any.
     pub base: Option<Ref<BaseLayer>>,
+    /// Startup health of the seeded base layer.
+    pub base_health: BaseHealth,
 }
 
 /// Target toolchain and base layer references recorded once startup seeding settles.
@@ -525,6 +535,7 @@ pub struct SabiSeed {
     stage: SeedStage,
     source: ConfiguredSource,
     settled: SettledRefs,
+    base_health: BaseHealth,
     waiters: Vec<Held<SabiSeedReady>>,
     repack_waiters: Vec<Held<BaseRepackOutcome>>,
     libraries_bundle: LibrariesBundle,
@@ -537,6 +548,12 @@ impl SabiSeed {
     #[must_use]
     pub const fn stage(&self) -> &SeedStage {
         &self.stage
+    }
+
+    /// Startup health of the seeded base layer.
+    #[must_use]
+    pub const fn base_health(&self) -> &BaseHealth {
+        &self.base_health
     }
 }
 
@@ -566,6 +583,7 @@ impl SabiSeed {
                 stage: SeedStage::Done(SeedOutcome::Unconfigured),
                 source: ConfiguredSource::Unconfigured,
                 settled: SettledRefs::Unset,
+                base_health: BaseHealth::Healthy,
                 waiters: Vec::new(),
                 repack_waiters: Vec::new(),
                 libraries_bundle: LibrariesBundle::Unconfigured,
@@ -578,11 +596,11 @@ impl SabiSeed {
             Some(SetSource::Sabi(_)) | None => LibrariesBundle::Unconfigured,
         };
 
-        if let (FreshnessSource::Directory(dir), LibrariesBundle::Path(bundle_path)) =
-            (&config.source_dir, &libraries_bundle)
-            && source.toolchain.is_some()
+        if let (FreshnessSource::Directory(dir), LibrariesBundle::Path(bundle_path), true) =
+            (&config.source_dir, &libraries_bundle, source.toolchain.is_some())
         {
-            if let Ok(repacker) = turn.spawn::<BaseRepacker>(&1, BaseRepackerConfig) {
+            let spawned = turn.spawn::<BaseRepacker>(&1, BaseRepackerConfig);
+            if let Ok(repacker) = spawned {
                 splash::notify_beginning(
                     turn,
                     &UpdateBootSplash::seeding_sabi(
@@ -602,6 +620,7 @@ impl SabiSeed {
                     stage: SeedStage::Repacking { source_dir: dir.clone() },
                     source: ConfiguredSource::Configured(source),
                     settled: SettledRefs::Unset,
+                    base_health: BaseHealth::Healthy,
                     waiters: Vec::new(),
                     repack_waiters: Vec::new(),
                     libraries_bundle,
@@ -616,6 +635,7 @@ impl SabiSeed {
                 stage: SeedStage::Done(SeedOutcome::Failed { detail: text!("the seed preparer could not start") }),
                 source: ConfiguredSource::Configured(source),
                 settled: SettledRefs::Unset,
+                base_health: BaseHealth::Healthy,
                 waiters: Vec::new(),
                 repack_waiters: Vec::new(),
                 libraries_bundle,
@@ -627,12 +647,16 @@ impl SabiSeed {
             turn,
             &UpdateBootSplash::seeding_sabi(Str::from_static("Checking compiler toolchain and libraries"), None),
         )?;
-        turn.to(preparer).ask(&PrepareSabiSeed { source: source.clone() }, &Preparing { generation: 1 })?;
+        turn.to(preparer).ask(
+            &PrepareSabiSeed { source: source.clone(), base_health: BaseHealth::Healthy },
+            &Preparing { generation: 1 },
+        )?;
 
         Ok(Self {
             stage: SeedStage::Preparing,
             source: ConfiguredSource::Configured(source),
             settled: SettledRefs::Unset,
+            base_health: BaseHealth::Healthy,
             waiters: Vec::new(),
             repack_waiters: Vec::new(),
             libraries_bundle,
@@ -648,16 +672,18 @@ impl SabiSeed {
         let LibrariesBundle::Path(bundle_path) = self.libraries_bundle.clone() else {
             return Ok(());
         };
-        if let FreshnessSource::Directory(dir) = &check.source
-            && let ConfiguredSource::Configured(seed_source) = &self.source
-            && seed_source.toolchain.is_some()
+        if let (FreshnessSource::Directory(dir), ConfiguredSource::Configured(seed_source)) =
+            (&check.source, &self.source)
         {
-            if matches!(&self.repacked_for, RepackHistory::Attempted(prev) if prev == dir) {
-                return Ok(());
+            let has_toolchain = seed_source.toolchain.is_some();
+            if has_toolchain {
+                if matches!(&self.repacked_for, RepackHistory::Attempted(prev) if prev == dir) {
+                    return Ok(());
+                }
+                let seed_source = seed_source.clone();
+                self.repacked_for = RepackHistory::Attempted(dir.clone());
+                return self.start_repack(seed_source, bundle_path, dir.clone(), turn);
             }
-            let seed_source = seed_source.clone();
-            self.repacked_for = RepackHistory::Attempted(dir.clone());
-            return self.start_repack(seed_source, bundle_path, dir.clone(), turn);
         }
 
         let config = BaseFreshnessCheckerConfig { bundle_path, source: check.source };
@@ -675,13 +701,16 @@ impl SabiSeed {
         request: RepackSabiBase,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<BaseRepackOutcome>, Fault> {
-        let (ConfiguredSource::Configured(seed_source), LibrariesBundle::Path(bundle_path)) =
-            (self.source.clone(), self.libraries_bundle.clone())
-        else {
-            return Ok(Reply::Now(BaseRepackOutcome::Failed {
-                abi_mismatch: false,
-                detail: text!("cannot self-repack: no prebuilt Sabi libraries bundle is configured"),
-            }));
+        let (seed_source, bundle_path) = match (self.source.clone(), self.libraries_bundle.clone()) {
+            (ConfiguredSource::Configured(seed_source), LibrariesBundle::Path(bundle_path)) => {
+                (seed_source, bundle_path)
+            }
+            _ => {
+                return Ok(Reply::Now(BaseRepackOutcome::Failed {
+                    abi_mismatch: false,
+                    detail: text!("cannot self-repack: no prebuilt Sabi libraries bundle is configured"),
+                }));
+            }
         };
         if seed_source.toolchain.is_none() {
             return Ok(Reply::Now(BaseRepackOutcome::Failed {
@@ -714,7 +743,12 @@ impl SabiSeed {
     fn wait_ready(&mut self, _: WaitSabiSeed, turn: &mut Turn<'_, Self>) -> Result<Reply<SabiSeedReady>, Fault> {
         if let SeedStage::Done(outcome) = &self.stage {
             let (toolchain, base) = self.settled.refs();
-            return Ok(Reply::Now(SabiSeedReady { outcome: outcome.clone(), toolchain, base }));
+            return Ok(Reply::Now(SabiSeedReady {
+                outcome: outcome.clone(),
+                toolchain,
+                base,
+                base_health: self.base_health.clone(),
+            }));
         }
         let (held, later) = turn.hold();
         self.waiters.push(held);
@@ -744,8 +778,12 @@ impl SabiSeed {
         }
 
         match outcome {
-            BaseRepackOutcome::UpToDate => self.start_prepare(turn),
+            BaseRepackOutcome::UpToDate => {
+                self.base_health = BaseHealth::Healthy;
+                self.start_prepare(turn)
+            }
             BaseRepackOutcome::Repacked { crates_rebuilt } => {
+                self.base_health = BaseHealth::Healthy;
                 turn.log(
                     Level::Info,
                     format_args!("Sabi base bundle repacked ({crates_rebuilt} crate(s)); seeding refreshed base layer"),
@@ -759,26 +797,44 @@ impl SabiSeed {
                 )?;
                 self.start_prepare(turn)
             }
-            BaseRepackOutcome::Refused { abi_mismatch, detail, .. } => {
+            BaseRepackOutcome::Refused { abi_mismatch, refusal, detail } => {
                 let bundle = match &self.libraries_bundle {
                     LibrariesBundle::Path(path) => path.as_str(),
                     LibrariesBundle::Unconfigured => "<libraries bundle>",
                 };
                 if abi_mismatch {
+                    self.base_health = BaseHealth::Degraded { refusal, detail: detail.clone() };
                     let full = text!(
                         "Sabi base bundle `{bundle}` cannot be self-repacked across a guest ABI change: {detail}"
                     );
                     self.fail(full, turn);
                     Ok(())
                 } else {
-                    turn.log(
-                        Level::Warn,
-                        format_args!("Sabi base bundle `{bundle}` skipped incremental self-repack: {detail}"),
-                    );
+                    self.base_health = BaseHealth::Degraded { refusal: refusal.clone(), detail: detail.clone() };
+                    match &refusal {
+                        RepackRefusal::ProcMacroChanged { crates } => {
+                            let names = crates.iter().map(Str::as_str).collect::<Vec<_>>().join(", ");
+                            turn.log(
+                                Level::Warn,
+                                format_args!(
+                                    "Sabi base bundle `{bundle}` is degraded because procedural macro crate(s)                                      changed ({names}); keeping startup alive with the existing bundle, but builds                                      depending on them will refuse until you run `cargo xtask pack-sabi-base`: {detail}"
+                                ),
+                            );
+                        }
+                        _ => {
+                            turn.log(
+                                Level::Warn,
+                                format_args!(
+                                    "Sabi base bundle `{bundle}` skipped incremental self-repack (base marked                                      degraded; run `cargo xtask pack-sabi-base` to refresh): {detail}"
+                                ),
+                            );
+                        }
+                    }
                     self.start_prepare(turn)
                 }
             }
             BaseRepackOutcome::Failed { abi_mismatch, detail } => {
+                self.base_health = BaseHealth::RepackFailed { detail: detail.clone() };
                 if abi_mismatch {
                     self.fail(detail, turn);
                     Ok(())
@@ -849,8 +905,11 @@ impl SabiSeed {
                 return Ok(());
             }
         };
-        let SeedStage::Checking { laid, since, toolchain_current, base_current } = &mut self.stage else {
-            return Ok(());
+        let (laid, since, toolchain_current, base_current, base_sources_current) = match &mut self.stage {
+            SeedStage::Checking { laid, since, toolchain_current, base_current, base_sources_current } => {
+                (laid, since, toolchain_current, base_current, base_sources_current)
+            }
+            _ => return Ok(()),
         };
         for moved in page.iter().filter_map(head_move) {
             if moved.symbol == SABI_TOOLCHAIN.symbol() {
@@ -860,6 +919,10 @@ impl SabiSeed {
             } else if moved.symbol == BASE_LAYER.symbol() {
                 if let Some(base) = laid.base {
                     *base_current = moved.to.typed::<BaseLayer>() == Some(base);
+                }
+            } else if moved.symbol == BASE_SOURCES.symbol() {
+                if let BaseSourcesRef::Present(base_sources) = laid.base_sources {
+                    *base_sources_current = moved.to.typed::<BaseSources>() == Some(base_sources);
                 }
             }
         }
@@ -871,7 +934,7 @@ impl SabiSeed {
             return Ok(());
         }
 
-        let is_in_place = *toolchain_current && *base_current;
+        let is_in_place = *toolchain_current && *base_current && *base_sources_current;
         let laid = laid.clone();
 
         if is_in_place {
@@ -974,7 +1037,8 @@ impl SabiSeed {
             return Ok(());
         };
         self.stage = SeedStage::Preparing;
-        turn.to(preparer).ask(&PrepareSabiSeed { source }, &Preparing { generation })?;
+        turn.to(preparer)
+            .ask(&PrepareSabiSeed { source, base_health: self.base_health.clone() }, &Preparing { generation })?;
 
         Ok(())
     }
@@ -984,7 +1048,9 @@ impl SabiSeed {
         turn.to(path::<Journal>(())).ask(&ReadEntries { since: Seq::ZERO, limit: PAGE_ENTRIES }, &Paging)?;
         let toolchain_current = laid.toolchain.is_none();
         let base_current = laid.base.is_none();
-        self.stage = SeedStage::Checking { laid, since: Seq::ZERO, toolchain_current, base_current };
+        let base_sources_current = matches!(laid.base_sources, BaseSourcesRef::Absent);
+        self.stage =
+            SeedStage::Checking { laid, since: Seq::ZERO, toolchain_current, base_current, base_sources_current };
 
         Ok(())
     }
@@ -1023,7 +1089,7 @@ impl SabiSeed {
     ) -> Result<(), Fault> {
         self.settled = SettledRefs::Recorded { toolchain, base };
         self.stage = SeedStage::Done(outcome.clone());
-        let reply = SabiSeedReady { outcome, toolchain, base };
+        let reply = SabiSeedReady { outcome, toolchain, base, base_health: self.base_health.clone() };
         for held in self.waiters.drain(..) {
             turn.answer(held, &reply)?;
         }
@@ -1036,7 +1102,7 @@ impl SabiSeed {
         turn.log(Level::Error, format_args!("sabi seed failed: {detail}"));
         let outcome = SeedOutcome::Failed { detail };
         self.stage = SeedStage::Done(outcome.clone());
-        let reply = SabiSeedReady { outcome, toolchain: None, base: None };
+        let reply = SabiSeedReady { outcome, toolchain: None, base: None, base_health: self.base_health.clone() };
         for held in self.waiters.drain(..) {
             let _ = turn.answer(held, &reply);
         }

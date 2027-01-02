@@ -3,8 +3,9 @@
     reason = "the tests read this repository's own manifests from the disk, as the tree a desk edits holds them"
 )]
 
-use super::{GUEST_CFG, Planned, Sources, Unread, directory, plan};
-use aethereal_bloomery_build::{BuildGraph, CrateNode, CrateType, DepTarget};
+use super::{FallbackTree, GUEST_CFG, PlanBaseline, Planned, Sources, Unread, directory, plan};
+use aethereal_bloomery_build::repack::RepackRefusal;
+use aethereal_bloomery_build::{BaseHealth, BuildGraph, CrateNode, CrateType, DepTarget};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_programs::PlanMode;
 use aethereal_bloomery_tree::Name;
@@ -53,11 +54,25 @@ fn planned_in_mode(
     prebuilt: &[&str],
     baseline: Option<Ref<Tree>>,
 ) -> Result<BuildGraph, Str> {
+    let baseline = baseline.map_or(PlanBaseline::None, PlanBaseline::Tree);
+    planned_full(store, root, crate_dir, mode, prebuilt, &baseline, &BaseHealth::Healthy)
+}
+
+/// What planning `crate_dir` of `root` in `mode` against `prebuilt`, `baseline`, and `base_health` comes to.
+fn planned_full(
+    store: &MemoryStore,
+    root: Ref<Tree>,
+    crate_dir: &str,
+    mode: &PlanMode,
+    prebuilt: &[&str],
+    baseline: &PlanBaseline,
+    base_health: &BaseHealth,
+) -> Result<BuildGraph, Str> {
     let prebuilt: Vec<Str> = prebuilt.iter().copied().map(Str::copy_str).collect();
     let crate_dir = directory(crate_dir)?;
     let mut sources = Sources::default();
     loop {
-        match plan(&sources, root, crate_dir.as_ref(), mode, &prebuilt, baseline) {
+        match plan(&sources, root, crate_dir.as_ref(), mode, &prebuilt, baseline, base_health) {
             Planned::Graph(graph) => return Ok(graph),
             Planned::Refused(why) => return Err(why),
             Planned::Read(Unread::Tree(tree)) => {
@@ -823,4 +838,221 @@ workspace = true
         node(&graph, "clippy-only").extra_args,
         [text!("-Ccodegen-units=1"), text!("-Cdebuginfo=0"), text!("-Cstrip=symbols")]
     );
+}
+
+#[test]
+fn sidecar_crate_digests_keep_matching_prebuilt_crates_clean_even_when_deployed_tree_is_older() {
+    // Catches `dirty_prebuilt` comparing against a stale `engine/deployed` tree instead of the seeded base bundle's
+    // `.sources.toml` per-crate digests, which falsely marked current prebuilt crates (including proc-macros like
+    // `aethereal-actor-derive`) dirty and broke every build with a cryptic `proc-macro2` error.
+    use aethereal_bloomery_tree::lookup;
+    use std::collections::BTreeMap;
+
+    let workspace = b"[workspace]\nmembers = [\"crates/*\", \"apps/*\"]\n";
+    let derive_toml = br#"[package]
+name = "actor-derive"
+edition = "2024"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+"#;
+    let actor_toml = br#"[package]
+name = "actor"
+edition = "2024"
+
+[dependencies]
+actor-derive = { path = "../actor-derive" }
+"#;
+    let pong_toml = br#"[package]
+name = "pong"
+edition = "2024"
+
+[dependencies]
+actor = { path = "../../crates/actor" }
+"#;
+
+    let mut store = MemoryStore::new();
+    let deployed_tree = tree_of(
+        &mut store,
+        &[
+            ("Cargo.toml", workspace),
+            ("crates/actor-derive/Cargo.toml", derive_toml),
+            ("crates/actor-derive/src/lib.rs", b"// genesis derive"),
+            ("crates/actor/Cargo.toml", actor_toml),
+            ("crates/actor/src/lib.rs", b"pub fn v() -> u32 { 1 }"),
+            ("apps/pong/Cargo.toml", pong_toml),
+            ("apps/pong/src/lib.rs", b"pub fn run() { let _ = actor::v(); }"),
+        ],
+    );
+    let main_tree = tree_of(
+        &mut store,
+        &[
+            ("Cargo.toml", workspace),
+            ("crates/actor-derive/Cargo.toml", derive_toml),
+            ("crates/actor-derive/src/lib.rs", b"// newer derive packed in base bundle"),
+            ("crates/actor/Cargo.toml", actor_toml),
+            ("crates/actor/src/lib.rs", b"pub fn v() -> u32 { 2 }"),
+            ("apps/pong/Cargo.toml", pong_toml),
+            ("apps/pong/src/lib.rs", b"pub fn run() { let _ = actor::v(); }"),
+        ],
+    );
+    let branch_tree = tree_of(
+        &mut store,
+        &[
+            ("Cargo.toml", workspace),
+            ("crates/actor-derive/Cargo.toml", derive_toml),
+            ("crates/actor-derive/src/lib.rs", b"// newer derive packed in base bundle"),
+            ("crates/actor/Cargo.toml", actor_toml),
+            ("crates/actor/src/lib.rs", b"pub fn v() -> u32 { 3 }"),
+            ("apps/pong/Cargo.toml", pong_toml),
+            ("apps/pong/src/lib.rs", b"pub fn run() { let _ = actor::v(); }"),
+        ],
+    );
+
+    let dir_digest = |root: Ref<Tree>, path: &str| {
+        let parsed = TreePath::parse(path).expect("valid tree path");
+        match lookup(&store, root, &parsed).expect("lookup succeeds") {
+            Some(Node::Directory(sub)) => sub.digest(),
+            other => panic!("expected directory at {path}, got {other:?}"),
+        }
+    };
+
+    let sidecar_digests = BTreeMap::from([
+        (Str::from_static("crates/actor-derive"), dir_digest(main_tree, "crates/actor-derive")),
+        (Str::from_static("crates/actor"), dir_digest(main_tree, "crates/actor")),
+    ]);
+    let baseline = PlanBaseline::CrateDigests { crates: sidecar_digests, fallback: FallbackTree::Tree(deployed_tree) };
+    let prebuilt = ["actor", "actor_derive"];
+
+    // 1. Unedited `pong` on `main_tree` plans `actor` as Prebuilt even though `deployed_tree` lags behind `main_tree`.
+    let graph =
+        planned_full(&store, main_tree, "apps/pong", &PlanMode::Guest, &prebuilt, &baseline, &BaseHealth::Healthy)
+            .unwrap_or_else(|why| panic!("sidecar digests match main_tree: {why}"));
+    let names: Vec<&str> = graph.crates.iter().map(|node| node.name.as_str()).collect();
+    assert_eq!(names, ["pong"], "matching sidecar digests must keep prebuilt crates out of the graph");
+    assert_eq!(
+        node(&graph, "pong").deps.iter().map(|dep| (dep.extern_name.as_str(), &dep.target)).collect::<Vec<_>>(),
+        [("actor", &DepTarget::Prebuilt(text!("actor")))]
+    );
+
+    // 2. When `crates/actor` is actually modified relative to the sidecar, `actor` is promoted to Workspace while the
+    //    matching proc-macro `actor-derive` stays Prebuilt.
+    let edited =
+        planned_full(&store, branch_tree, "apps/pong", &PlanMode::Guest, &prebuilt, &baseline, &BaseHealth::Healthy)
+            .unwrap_or_else(|why| panic!("edited actor promotes cleanly: {why}"));
+    let edited_names: Vec<&str> = edited.crates.iter().map(|node| node.name.as_str()).collect();
+    assert_eq!(edited_names, ["pong", "actor"], "only modified regular crate promotes to Workspace");
+    assert_eq!(
+        node(&edited, "actor").deps.iter().map(|dep| (dep.extern_name.as_str(), &dep.target)).collect::<Vec<_>>(),
+        [("actor_derive", &DepTarget::Prebuilt(text!("actor_derive")))]
+    );
+}
+
+#[test]
+fn dirty_or_degraded_prebuilt_proc_macro_refuses_with_pack_sabi_base_guidance() {
+    // Catches modified or startup-degraded procedural macro crates falling through into graph resolution and failing
+    // with a cryptic `depends on proc-macro2` refusal instead of naming the stale proc-macro crate and instructing
+    // `cargo xtask pack-sabi-base`.
+    use aethereal_bloomery_tree::lookup;
+    use std::collections::BTreeMap;
+
+    let workspace = b"[workspace]\nmembers = [\"crates/*\", \"apps/*\"]\n";
+    let derive_toml = br#"[package]
+name = "actor-derive"
+edition = "2024"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+"#;
+    let actor_toml = br#"[package]
+name = "actor"
+edition = "2024"
+
+[dependencies]
+actor-derive = { path = "../actor-derive" }
+"#;
+    let pong_toml = br#"[package]
+name = "pong"
+edition = "2024"
+
+[dependencies]
+actor = { path = "../../crates/actor" }
+"#;
+
+    let mut store = MemoryStore::new();
+    let base_tree = tree_of(
+        &mut store,
+        &[
+            ("Cargo.toml", workspace),
+            ("crates/actor-derive/Cargo.toml", derive_toml),
+            ("crates/actor-derive/src/lib.rs", b"// v1"),
+            ("crates/actor/Cargo.toml", actor_toml),
+            ("crates/actor/src/lib.rs", b"pub fn v() -> u32 { 1 }"),
+            ("apps/pong/Cargo.toml", pong_toml),
+            ("apps/pong/src/lib.rs", b"pub fn run() { let _ = actor::v(); }"),
+        ],
+    );
+    let dirty_macro_tree = tree_of(
+        &mut store,
+        &[
+            ("Cargo.toml", workspace),
+            ("crates/actor-derive/Cargo.toml", derive_toml),
+            ("crates/actor-derive/src/lib.rs", b"// v2 edited proc-macro"),
+            ("crates/actor/Cargo.toml", actor_toml),
+            ("crates/actor/src/lib.rs", b"pub fn v() -> u32 { 1 }"),
+            ("apps/pong/Cargo.toml", pong_toml),
+            ("apps/pong/src/lib.rs", b"pub fn run() { let _ = actor::v(); }"),
+        ],
+    );
+
+    let dir_digest = |root: Ref<Tree>, path: &str| {
+        let parsed = TreePath::parse(path).expect("valid tree path");
+        match lookup(&store, root, &parsed).expect("lookup succeeds") {
+            Some(Node::Directory(sub)) => sub.digest(),
+            other => panic!("expected directory at {path}, got {other:?}"),
+        }
+    };
+
+    let sidecar_digests = BTreeMap::from([
+        (Str::from_static("crates/actor-derive"), dir_digest(base_tree, "crates/actor-derive")),
+        (Str::from_static("crates/actor"), dir_digest(base_tree, "crates/actor")),
+    ]);
+    let baseline = PlanBaseline::CrateDigests { crates: sidecar_digests, fallback: FallbackTree::None };
+    let prebuilt = ["actor", "actor_derive"];
+
+    // Case A: dirty prebuilt proc-macro detected via sidecar digest mismatch.
+    let err = planned_full(
+        &store,
+        dirty_macro_tree,
+        "apps/pong",
+        &PlanMode::Guest,
+        &prebuilt,
+        &baseline,
+        &BaseHealth::Healthy,
+    )
+    .expect_err("dirty prebuilt proc-macro must refuse");
+    assert!(err.as_str().contains("actor-derive"), "refusal must name proc-macro crate: {err}");
+    assert!(err.as_str().contains("cargo xtask pack-sabi-base"), "refusal must name pack-sabi-base: {err}");
+    assert!(!err.as_str().contains("proc-macro2"), "must not leak cryptic proc-macro2 error: {err}");
+
+    // Case B: degraded base health recorded at startup for `crates/actor-derive`.
+    let degraded = BaseHealth::Degraded {
+        refusal: RepackRefusal::ProcMacroChanged { crates: vec![Str::from_static("crates/actor-derive")] },
+        detail: text!("procedural macro crate(s) changed (crates/actor-derive); run `cargo xtask pack-sabi-base`"),
+    };
+    let err_degraded =
+        planned_full(&store, base_tree, "apps/pong", &PlanMode::Guest, &prebuilt, &PlanBaseline::None, &degraded)
+            .expect_err("degraded proc-macro base must refuse");
+    assert!(err_degraded.as_str().contains("actor-derive"), "refusal must name proc-macro crate: {err_degraded}");
+    assert!(
+        err_degraded.as_str().contains("cargo xtask pack-sabi-base"),
+        "refusal must name pack-sabi-base: {err_degraded}"
+    );
+    assert!(!err_degraded.as_str().contains("proc-macro2"), "must not leak cryptic proc-macro2 error: {err_degraded}");
 }

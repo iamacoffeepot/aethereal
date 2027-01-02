@@ -11,7 +11,7 @@
 use crate::branch::{CommitWorkspace, ListBranches, WorkspaceCommitted};
 use crate::deploy::cap_diagnostics;
 use aethereal_bloomery_build::{BuildGraph, BuildStatus as SabiBuildStatus};
-use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
+use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest, ToolCallError};
 use aethereal_bloomery_journal::{Blob, Ref, Seq, Symbol};
 use aethereal_bloomery_program::{Env, FaultError, Sampled, program};
 use aethereal_bloomery_tree::programs::{
@@ -301,6 +301,12 @@ pub enum BuildCrateOutcome {
         detail: Str,
         diagnostics: Str,
     },
+    /// Build target resolution, committing, planning, or queueing was refused before compilation started; any inline
+    /// edits remain in `new_tree` (bound back to the workspace slot) so the caller never loses work.
+    Refused {
+        /// Human-readable reason the build was refused.
+        detail: Str,
+    },
     /// The build did not finish within `timeout_millis`.
     TimedOut { commit: Ref<Commit>, tree: Ref<Tree>, changed: bool, build: Seq },
 }
@@ -347,9 +353,16 @@ pub async fn build_crate(input: &BuildCrate, env: &mut Env<_>) -> Result<BuildCr
         BuildCrateTarget::CrateDir(dir) => Some(dir),
         BuildCrateTarget::AutoDetect => None,
     };
-    let inline_edits = (!input.edits.is_empty()).then_some(input.edits.as_slice());
-    let (current_tree, edits_applied, crate_dir) =
-        apply_edits_and_resolve_guest_crate_dir(input.tree, inline_edits, explicit_crate_dir, owned, env).await?;
+    let pending_edits = input.edits.as_slice();
+    let (current_tree, edits_applied) = apply_inline_edits(input.tree, pending_edits, env).await?;
+
+    let crate_dir =
+        match resolve_guest_crate_dir_after_edits(current_tree, pending_edits, explicit_crate_dir, owned, env).await {
+            Ok(dir) => dir,
+            Err(error) => {
+                return Ok(refused_build_output(current_tree, edits_applied, Str::default(), error.detail().clone()));
+            }
+        };
 
     let commit_req = CommitWorkspace {
         branch: branch_str,
@@ -357,45 +370,78 @@ pub async fn build_crate(input: &BuildCrate, env: &mut Env<_>) -> Result<BuildCr
         message: text!("Build {}", crate_dir_leaf(&crate_dir)),
         owned_branch: Some(owned),
     };
-    let committed: WorkspaceCommitted = env.call_typed(&commit_req).await?;
+    let committed: WorkspaceCommitted = match env.call_typed(&commit_req).await {
+        Ok(committed) => committed,
+        Err(ToolCallError::Refused(detail)) => {
+            return Ok(refused_build_output(current_tree, edits_applied, crate_dir, detail));
+        }
+        Err(other) => return Err(other.into()),
+    };
 
     let plan_req = PlanCrateGraph { tree: committed.tree, crate_dir: crate_dir.clone(), mode: PlanMode::Guest };
-    let graph: BuildGraph = env.call_typed(&plan_req).await?;
+    let graph: BuildGraph = match env.call_typed(&plan_req).await {
+        Ok(graph) => graph,
+        Err(ToolCallError::Refused(detail)) => {
+            return Ok(refused_build_output(current_tree, edits_applied, crate_dir, detail));
+        }
+        Err(other) => return Err(other.into()),
+    };
     let target = graph.target.clone();
 
     let cache_query =
         BuildStatus { query: BuildQuery::CompletedForTree { tree: committed.tree, target: target.clone() } };
-    let cached_snapshot: BuildSnapshot = env.call_typed(&cache_query).await?;
-    if let Some(entry) = cached_snapshot.ended.into_iter().next_back()
-        && let SabiBuildStatus::Completed { wasm, cached_steps, ran_steps, diagnostics } = entry.record.status
-    {
-        return Ok(BuildCrateOutput {
-            new_tree: current_tree,
-            edits_applied,
-            crate_dir,
-            outcome: BuildCrateOutcome::Completed {
-                commit: committed.commit,
-                tree: committed.tree,
-                changed: committed.changed,
-                build: entry.build,
-                target,
-                wasm,
-                cached: true,
-                cached_steps,
-                ran_steps,
-                diagnostics: cap_diagnostics(diagnostics),
-            },
-        });
+    let cached_snapshot: BuildSnapshot = match env.call_typed(&cache_query).await {
+        Ok(snapshot) => snapshot,
+        Err(ToolCallError::Refused(detail)) => {
+            return Ok(refused_build_output(current_tree, edits_applied, crate_dir, detail));
+        }
+        Err(other) => return Err(other.into()),
+    };
+    if let Some(entry) = cached_snapshot.ended.into_iter().next_back() {
+        match entry.record.status {
+            SabiBuildStatus::Completed { wasm, cached_steps, ran_steps, diagnostics } => {
+                return Ok(BuildCrateOutput {
+                    new_tree: current_tree,
+                    edits_applied,
+                    crate_dir,
+                    outcome: BuildCrateOutcome::Completed {
+                        commit: committed.commit,
+                        tree: committed.tree,
+                        changed: committed.changed,
+                        build: entry.build,
+                        target,
+                        wasm,
+                        cached: true,
+                        cached_steps,
+                        ran_steps,
+                        diagnostics: cap_diagnostics(diagnostics),
+                    },
+                });
+            }
+            SabiBuildStatus::Running | SabiBuildStatus::Failed { .. } => {}
+        }
     }
 
     let build_req = RequestBuild { tree: committed.tree, graph };
-    let build = env.call_typed(&build_req).await?.build;
+    let build = match env.call_typed(&build_req).await {
+        Ok(queued) => queued.build,
+        Err(ToolCallError::Refused(detail)) => {
+            return Ok(refused_build_output(current_tree, edits_applied, crate_dir, detail));
+        }
+        Err(other) => return Err(other.into()),
+    };
     let timeout_millis = match input.timeout {
         BuildTimeout::Default => None,
         BuildTimeout::Millis(millis) => Some(millis),
     };
     let wait_req = WaitForBuild { build, timeout_millis };
-    let snapshot: BuildSnapshot = env.call_typed(&wait_req).await?;
+    let snapshot: BuildSnapshot = match env.call_typed(&wait_req).await {
+        Ok(snapshot) => snapshot,
+        Err(ToolCallError::Refused(detail)) => {
+            return Ok(refused_build_output(current_tree, edits_applied, crate_dir, detail));
+        }
+        Err(other) => return Err(other.into()),
+    };
 
     let status = snapshot
         .ended
@@ -478,45 +524,59 @@ pub struct TreeEditsApplied {
     pub inferred_crate_dir: Option<Str>,
 }
 
-/// Applies optional inline `edits` to `tree` and resolves the guest `cdylib` target `crate_dir` (explicit override,
-/// resolved from inline edits, or resolved from the branch diff against `owned.base` / `engine/main`).
-async fn apply_edits_and_resolve_guest_crate_dir(
+/// Builds a [`BuildCrateOutput`] carrying [`BuildCrateOutcome::Refused`] while preserving `new_tree` for the
+/// session's workspace output binding.
+const fn refused_build_output(
+    new_tree: Ref<Tree>,
+    edits_applied: u32,
+    crate_dir: Str,
+    detail: Str,
+) -> BuildCrateOutput {
+    BuildCrateOutput { new_tree, edits_applied, crate_dir, outcome: BuildCrateOutcome::Refused { detail } }
+}
+
+/// Applies optional inline `edits` to `tree`, returning `(current_tree, edits_applied)`.
+async fn apply_inline_edits(
     tree: Ref<Tree>,
-    edits: Option<&[FilePatch]>,
+    edits: &[FilePatch],
+    env: &mut Env<Sampled<(CallToolRequest,)>>,
+) -> Result<(Ref<Tree>, u32), FaultError> {
+    if edits.is_empty() {
+        return Ok((tree, 0));
+    }
+    let apply_req = ApplyTreeEdits { tree, edits: edits.to_vec() };
+    let applied: TreeEditsApplied = env.call_typed(&apply_req).await?;
+
+    Ok((applied.new_tree, applied.edits_applied))
+}
+
+/// Resolves the guest `cdylib` target `crate_dir` (explicit override, resolved from inline edits, or resolved from the
+/// branch diff against `owned.base` / `engine/main`) over `current_tree`.
+async fn resolve_guest_crate_dir_after_edits(
+    current_tree: Ref<Tree>,
+    pending_edits: &[FilePatch],
     explicit_crate_dir: Option<&Str>,
     owned: OwnedBranch,
     env: &mut Env<Sampled<(CallToolRequest,)>>,
-) -> Result<(Ref<Tree>, u32, Str), FaultError> {
-    let pending_edits = edits.unwrap_or(&[]);
-    let (current_tree, edits_applied) = if pending_edits.is_empty() {
-        (tree, 0)
-    } else {
-        let apply_req = ApplyTreeEdits { tree, edits: pending_edits.to_vec() };
-        let applied: TreeEditsApplied = env.call_typed(&apply_req).await?;
-        (applied.new_tree, applied.edits_applied)
-    };
-
+) -> Result<Str, FaultError> {
     if let Some(dir) = explicit_crate_dir.and_then(clean_non_empty) {
-        return Ok((current_tree, edits_applied, dir));
+        return Ok(dir);
     }
 
     if !pending_edits.is_empty() {
         let edit_paths = collect_edit_paths(pending_edits);
         match resolve_guest_crate_dir(env, current_tree, &edit_paths).await? {
             GuestTargetResolution::Direct(dir) | GuestTargetResolution::ResolvedDownstream { target: dir, .. } => {
-                return Ok((current_tree, edits_applied, dir));
+                return Ok(dir);
             }
             resolution @ GuestTargetResolution::NoDownstreamGuest { .. } => {
-                let dir = resolution.into_target_dir()?;
-                return Ok((current_tree, edits_applied, dir));
+                return resolution.into_target_dir();
             }
             GuestTargetResolution::Ambiguous { .. } | GuestTargetResolution::NoCrateFound => {}
         }
     }
 
-    let crate_dir = infer_guest_crate_dir_from_diff(env, current_tree, owned).await?;
-
-    Ok((current_tree, edits_applied, crate_dir))
+    infer_guest_crate_dir_from_diff(env, current_tree, owned).await
 }
 
 /// Collects every path touched by inline `edits` (including move destinations).

@@ -953,7 +953,8 @@ fn self_repack_refuses_proc_macro_edits_with_actionable_diagnostic() -> Result<(
     assert!(detail.as_str().contains("crates/sample-macro"), "detail names crate: {detail}");
     assert!(detail.as_str().contains("cargo xtask pack-sabi-base"), "detail names command: {detail}");
 
-    // Matching-ABI refusal remains non-fatal for startup seeding.
+    // Matching-ABI refusal remains non-fatal for startup seeding, but records Degraded health on SabiSeed,
+    // WaitSabiSeed, and BASE_SOURCES in the journal.
     let settled = harness.wait_until(|harness| {
         let _ = harness.pump_one_blocking();
         match harness.state(seed)?.stage() {
@@ -962,6 +963,91 @@ fn self_repack_refuses_proc_macro_edits_with_actionable_diagnostic() -> Result<(
         }
     })?;
     assert!(matches!(settled, SeedOutcome::Seeded { .. }), "matching-ABI refusal should still seed existing bundle");
+    let expected_refusal = RepackRefusal::ProcMacroChanged { crates: vec![Str::from_static("crates/sample-macro")] };
+    assert!(
+        matches!(
+            harness.state(seed)?.base_health(),
+            aethereal_bloomery_build::BaseHealth::Degraded { refusal, .. } if *refusal == expected_refusal
+        ),
+        "SabiSeed must retain structured Degraded base_health: {:?}",
+        harness.state(seed)?.base_health()
+    );
+    let ready_asked = harness.ask(seed, &WaitSabiSeed)?;
+    let Answered::Yes(ready) = harness.answer(ready_asked)? else {
+        panic!("WaitSabiSeed must answer immediately after settling");
+    };
+    assert!(
+        matches!(
+            ready.base_health,
+            aethereal_bloomery_build::BaseHealth::Degraded { refusal, .. } if refusal == expected_refusal
+        ),
+        "SabiSeedReady must expose Degraded base_health"
+    );
+
+    let journal = harness.root::<Journal>();
+    let entries_asked = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 64 })?;
+    let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(entries_asked)? else {
+        panic!("journal reads entries");
+    };
+    let bytes = harness.read(&entries).expect("entries bytes").to_vec();
+    let entries: Vec<Entry> =
+        from_bytes(&bytes, &mut Budget::new(bytes.len().saturating_mul(4).max(65_536))).expect("entries decode");
+    let empty = BTreeMap::new();
+    let base_sources_ref = entries
+        .iter()
+        .filter_map(|entry| entry.dispatch(&empty).on(|moved: HeadMoved| moved).finish().into_handled())
+        .filter(|moved| moved.symbol == aethereal_bloomery_views::BASE_SOURCES.symbol())
+        .filter_map(|moved| moved.to.typed::<aethereal_bloomery_build::BaseSources>())
+        .next_back()
+        .expect("BASE_SOURCES head must be moved when seeding a bundle with sidecar/degraded health");
+    let read_asked =
+        harness.ask(journal, &aethereal_bloomery_journal::ReadArtifact { digest: base_sources_ref.digest() })?;
+    let payload = match harness.answer(read_asked)? {
+        Answered::Yes(aethereal_bloomery_journal::ArtifactRead::Found { payload, .. }) => payload,
+        _ => panic!("BaseSources artifact must be staged in journal"),
+    };
+    let raw = harness.read(&payload).expect("BaseSources bytes").to_vec();
+    let recorded: aethereal_bloomery_build::BaseSources =
+        from_bytes(&raw, &mut Budget::new(raw.len().saturating_mul(4).max(65_536))).expect("BaseSources decodes");
+    assert_eq!(Some(recorded.base), ready.base);
+    assert!(
+        recorded.crates.iter().any(|entry| entry.path.as_str() == "crates/sample-macro"),
+        "BaseSources must carry sidecar per-crate digests: {:?}",
+        recorded.crates
+    );
+    assert!(
+        matches!(
+            &recorded.health,
+            aethereal_bloomery_build::BaseHealth::Degraded { refusal, .. } if *refusal == expected_refusal
+        ),
+        "BaseSources must persist Degraded base health: {:?}",
+        recorded.health
+    );
+
+    Ok(())
+}
+
+#[test]
+fn seed_with_sidecar_records_base_sources_and_stays_idempotent_across_restarts() -> Result<(), Unheard> {
+    // Catches seeding a libraries bundle with a `.sources.toml` sidecar either dropping `BASE_SOURCES` or failing to
+    // recognize `BASE_SOURCES` as already in place on a second launch.
+    let fixture = RepackFixture::new("seed-sidecar-idempotent", HOST_ABI);
+    let run_once = || -> Result<SeedOutcome, Unheard> {
+        let mut harness = start_repack_harness(&fixture.scratch, fixture.settings(false))?;
+        let seed = harness.root::<SabiSeed>();
+        harness.wait_until(|harness| {
+            let _ = harness.pump_one_blocking();
+            match harness.state(seed)?.stage() {
+                SeedStage::Done(outcome) => Ok(Some(outcome.clone())),
+                _ => Ok(None),
+            }
+        })
+    };
+
+    let first = run_once()?;
+    assert!(matches!(first, SeedOutcome::Seeded { .. }), "first boot seeds bundle + sidecar: {first:?}");
+    let second = run_once()?;
+    assert_eq!(second, SeedOutcome::InPlace, "second boot with unchanged bundle + sidecar must stay InPlace");
 
     Ok(())
 }
