@@ -3184,3 +3184,302 @@ fn desk_reactor_refreshes_existing_session_tools_on_bundle_upgrade_and_boot_idem
         "steady-state Booted must emit zero SessionToolsUpdated events: {on_boot_steady:?}"
     );
 }
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "verifies slot backfill, stale program upgrade, partial fallback, and idempotency"
+)]
+fn desk_reactor_backfills_missing_owned_branch_slot_and_upgrades_stale_programs() {
+    // Catches pre-#1365 sessions (opened without `owned_branch` and with deleted program names like
+    // `bloomery.sandbox.test_screen`) being skipped by `refresh_active_session_tools` instead of having
+    // `owned_branch` backfilled via `SessionSlotsAdded` and their tools upgraded via `SessionToolsUpdated`, and
+    // catches an unbackfillable slot (like missing `baseline`) blocking upgrades of compatible tools.
+    use aethereal_bloomery_effects::lifecycle::Booted;
+    use aethereal_bloomery_journal::ProjectId;
+    use aethereal_bloomery_llm::{
+        AcpDriver, AgentProfileName, ProgramBundleUpgraded, SessionAnswer, SessionDriver, SessionId, SessionQuery,
+        SessionSlotsAdded, SessionState, SessionToolsUpdated, SlotDecl, ToolName, ToolOffer,
+    };
+    use aethereal_bloomery_program::{ProgramName, ProgramRef};
+    use aethereal_bloomery_programs::{SyncBranchProgram, TestScreenProgram};
+    use aethereal_bloomery_views::{
+        AgentAnswer, AgentConfig, AgentId, AgentModelChoice, AgentPhase, AgentRole, AgentRosterSnapshot,
+        AgentRosterState, AgentScope, AgentSummary, AgentThoughtLevel, BASELINE_SLOT, BranchHead, BranchSnapshot,
+        HeadRef, OWNED_BRANCH_SLOT, OwnedBranch,
+    };
+
+    let old_programs = staged(&Blob(b"programs-pre-1400".to_vec()));
+    let new_programs = staged(&Blob(b"programs-post-1400".to_vec()));
+    let main = Commit { tree: tree("main"), parents: Vec::new(), message: text!("genesis"), author: None };
+    let main_ref = staged(&main);
+    let project_commit =
+        Commit { tree: tree("project-7"), parents: vec![main_ref], message: text!("p7"), author: None };
+    let project_ref = staged(&project_commit);
+    let release_v2 = Release {
+        version: ReleaseVersion::parse("0.2.0").expect("version"),
+        source: main_ref,
+        programs: BTreeMap::from([(FixedStr::try_from(TREE_PROGRAMS_KEY).expect("key"), new_programs)]),
+        screens: BTreeMap::new(),
+        reactors: staged(&ReactorSet::default()),
+    };
+    let genesis_v2 = GenesisSnapshot {
+        release: Some(staged(&release_v2)),
+        main_source: Some(main_ref),
+        active_agents: ActiveAgentsHead::Unset,
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
+        desk: None,
+    };
+    let branch_snapshot = BranchSnapshot {
+        heads: vec![
+            BranchHead { head: Symbol::new("engine/main"), commit: main_ref, tree: main.tree },
+            BranchHead { head: Symbol::new("project/7"), commit: project_ref, tree: project_commit.tree },
+        ],
+    };
+
+    let ws_slot = SlotName::parse(WORKSPACE_SLOT).expect("workspace slot");
+    let base_slot = SlotName::parse(BASELINE_SLOT).expect("baseline slot");
+    let owned_slot = SlotName::parse(OWNED_BRANCH_SLOT).expect("owned_branch slot");
+    let profile = AgentProfileName::parse("agy").expect("profile");
+
+    let stale_test_screen = ToolOffer {
+        tool_name: ToolName::parse("test_screen").expect("tool name"),
+        description: None,
+        program: ProgramRef { bundle: old_programs, name: ProgramName::new("bloomery.sandbox.test_screen") },
+        input_bindings: BTreeMap::new(),
+        output_binding: None,
+    };
+
+    let make_legacy_agent = |raw_id: u32, scope: AgentScope, branch_name: &str, include_baseline: bool| {
+        let sid = SessionId::parse(&format!("a{raw_id}-g1")).expect("session id");
+        let branch = HeadRef::Branch(Str::copy_str(branch_name));
+        let summary = AgentSummary {
+            agent_id: AgentId::new(raw_id),
+            role: AgentRole::Agent,
+            scope,
+            title: text!("Legacy {raw_id}"),
+            session: sid.clone(),
+            generation: 1,
+            branch,
+            base_commit: Some(main_ref),
+            phase: AgentPhase::Idle,
+            pinned: false,
+            sticky: false,
+            roster_state: AgentRosterState::Active,
+            effective_bucket: AgentRosterState::Active,
+            config: AgentConfig {
+                profile: profile.clone(),
+                model: AgentModelChoice::ProviderDefault,
+                thought_level: AgentThoughtLevel::Medium,
+            },
+            behind_main: false,
+            open_patch_count: 0,
+            last_activity_seq: Seq::new(1),
+            created_at_seq: Seq::new(1),
+            updated_at_seq: Seq::new(1),
+            detail: Str::empty(),
+            system_prompt: Str::empty(),
+        };
+        let mut slots = BTreeMap::from([(ws_slot.clone(), SlotDecl::Filled(main.tree.erase()))]);
+        if include_baseline {
+            slots.insert(base_slot.clone(), SlotDecl::Filled(main.tree.erase()));
+        }
+        let opened = SessionOpened {
+            session: sid.clone(),
+            driver: SessionDriver::Acp(AcpDriver {
+                agent: profile.clone(),
+                model: None,
+                mode: None,
+                external_session_id: None,
+            }),
+            system: text!("stable system"),
+            tools: vec![stale_test_screen.clone()],
+            slots,
+            max_tool_result_bytes: 8_192,
+        };
+        (summary, SessionState::opened(opened))
+    };
+
+    let (general_summary, general_state) = make_legacy_agent(32, AgentScope::General, "agent/legacy-32", true);
+    let (project_summary, project_state) =
+        make_legacy_agent(33, AgentScope::Project(ProjectId::new(7)), "agent/proj-33", true);
+    let (partial_summary, partial_state) = make_legacy_agent(34, AgentScope::General, "agent/partial-34", false);
+
+    let roster = AgentAnswer::Roster(AgentRosterSnapshot {
+        agents: vec![general_summary.clone(), project_summary.clone(), partial_summary.clone()],
+    });
+
+    struct RefreshOutput {
+        event_kinds: Vec<aethereal_data::KindKey>,
+        slots_added: Vec<SessionSlotsAdded>,
+        tools_updated: Vec<SessionToolsUpdated>,
+        owned_branches: BTreeMap<aethereal_data::Digest, OwnedBranch>,
+    }
+
+    let drive_refresh = |trigger: Entry, states: &BTreeMap<SessionId, SessionState>| -> RefreshOutput {
+        let mut run = ReactorRun::new();
+        let mut step = run.start::<DeskReactor>(trigger);
+        loop {
+            match step {
+                ReactorStep::Query(queries) => {
+                    let mut replies = Vec::with_capacity(queries.len());
+                    for query in queries {
+                        if query.view.as_str() == "bloomery.agents" {
+                            replies.push(answer(&roster));
+                        } else if query.view.as_str() == "bloomery.genesis" {
+                            replies.push(answer(&genesis_v2));
+                        } else if query.view.as_str() == "bloomery.branches" {
+                            replies.push(answer(&branch_snapshot));
+                        } else if query.view.as_str() == "bloomery.llm.session" {
+                            let decoded: SessionQuery =
+                                from_bytes(&query.payload, &mut Budget::new(1 << 20)).expect("SessionQuery");
+                            let SessionQuery::BySession(sid) = decoded else {
+                                panic!("unexpected SessionQuery: {decoded:?}");
+                            };
+                            let reply =
+                                states.get(&sid).cloned().map_or(SessionAnswer::Unknown, SessionAnswer::Session);
+                            replies.push(answer(&reply));
+                        } else {
+                            panic!("unexpected view query: {}", query.view);
+                        }
+                    }
+                    step = run.resume(ReactorResume::Answers(replies));
+                }
+                ReactorStep::Read(refs) => {
+                    let found = refs
+                        .into_iter()
+                        .map(|r| {
+                            (r.digest() == genesis_v2.release.expect("release").digest()).then(|| read(&release_v2))
+                        })
+                        .collect();
+                    step = run.resume(ReactorResume::Artifacts(found));
+                }
+                ReactorStep::Done { batch } => {
+                    let (artifacts, events, _) = batch.into_parts();
+                    let event_kinds = events.iter().map(aethereal_bloomery_journal::StagedEvent::kind_key).collect();
+                    let slots_added = events
+                        .iter()
+                        .filter(|event| event.kind_key() == SessionSlotsAdded::KEY)
+                        .map(|event| decode::<SessionSlotsAdded>(event.payload()).expect("SessionSlotsAdded"))
+                        .collect();
+                    let tools_updated = events
+                        .iter()
+                        .filter(|event| event.kind_key() == SessionToolsUpdated::KEY)
+                        .map(|event| decode::<SessionToolsUpdated>(event.payload()).expect("SessionToolsUpdated"))
+                        .collect();
+                    let owned_branches = artifacts
+                        .iter()
+                        .filter(|artifact| artifact.reference().kind_key() == OwnedBranch::KEY)
+                        .map(|artifact| {
+                            (
+                                artifact.reference().digest(),
+                                decode::<OwnedBranch>(artifact.payload()).expect("staged OwnedBranch"),
+                            )
+                        })
+                        .collect();
+                    return RefreshOutput { event_kinds, slots_added, tools_updated, owned_branches };
+                }
+                ReactorStep::ReadSchema(id) => panic!("unexpected schema read: {id:?}"),
+                ReactorStep::Fault(fault) => panic!("unexpected DeskReactor fault: {fault}"),
+            }
+        }
+    };
+
+    let initial_states = BTreeMap::from([
+        (general_summary.session.clone(), general_state),
+        (project_summary.session.clone(), project_state),
+        (partial_summary.session.clone(), partial_state),
+    ]);
+
+    let on_upgrade =
+        drive_refresh(entry(10, &ProgramBundleUpgraded { from: old_programs, to: new_programs }), &initial_states);
+    assert_eq!(on_upgrade.slots_added.len(), 3, "all three legacy sessions backfill owned_branch");
+    assert_eq!(on_upgrade.tools_updated.len(), 3, "all three legacy sessions receive upgraded compatible tools");
+    assert_eq!(
+        on_upgrade.event_kinds,
+        vec![
+            SessionSlotsAdded::KEY,
+            SessionToolsUpdated::KEY,
+            SessionSlotsAdded::KEY,
+            SessionToolsUpdated::KEY,
+            SessionSlotsAdded::KEY,
+            SessionToolsUpdated::KEY,
+        ],
+        "SessionSlotsAdded must precede SessionToolsUpdated for each upgraded session"
+    );
+
+    let check_owned = |sid: &SessionId, expected_branch: &'static str, expected_base: &'static str| {
+        let added = on_upgrade.slots_added.iter().find(|s| &s.session == sid).expect("SessionSlotsAdded");
+        let SlotDecl::Filled(erased) = added.slots.get(&owned_slot).expect("owned_branch slot") else {
+            panic!("owned_branch slot must be filled");
+        };
+        let owned = on_upgrade.owned_branches.get(&erased.digest()).expect("staged OwnedBranch");
+        assert_eq!(owned.branch, Symbol::new(expected_branch));
+        assert_eq!(owned.base, Symbol::new(expected_base));
+    };
+    check_owned(&general_summary.session, "branch/agent/legacy-32", "engine/main");
+    check_owned(&project_summary.session, "branch/agent/proj-33", "project/7");
+    check_owned(&partial_summary.session, "branch/agent/partial-34", "engine/main");
+
+    let general_tools =
+        on_upgrade.tools_updated.iter().find(|u| u.session == general_summary.session).expect("general tools updated");
+    assert_eq!(general_tools.tools.len(), 12, "general legacy session upgrades to full 12-tool core");
+    let test_screen_offer = general_tools
+        .tools
+        .iter()
+        .find(|offer| offer.tool_name.as_str() == "test_screen")
+        .expect("test_screen upgraded");
+    assert_eq!(test_screen_offer.program.name, TestScreenProgram::NAME);
+    assert_eq!(test_screen_offer.program.bundle, new_programs);
+    let sync_offer = general_tools
+        .tools
+        .iter()
+        .find(|offer| offer.tool_name.as_str() == "sync_branch")
+        .expect("sync_branch added after owned_branch backfill");
+    assert_eq!(sync_offer.program.name, SyncBranchProgram::NAME);
+
+    let partial_tools = on_upgrade
+        .tools_updated
+        .iter()
+        .find(|u| u.session == partial_summary.session)
+        .expect("partial-slot session updated");
+    assert_eq!(
+        partial_tools.tools.len(),
+        11,
+        "partial-slot session skips diff_trees but upgrades all 11 compatible tools"
+    );
+    assert!(
+        partial_tools.tools.iter().all(|offer| offer.tool_name.as_str() != "diff_trees"),
+        "diff_trees requires unbackfillable baseline slot and must be filtered out"
+    );
+    assert!(
+        partial_tools
+            .tools
+            .iter()
+            .any(|offer| offer.tool_name.as_str() == "test_screen" && offer.program.name == TestScreenProgram::NAME),
+        "stale bloomery.sandbox.test_screen must still upgrade to bloomery.env.test_screen"
+    );
+    assert!(
+        partial_tools.tools.iter().any(|offer| offer.tool_name.as_str() == "sync_branch"),
+        "sync_branch must still be added once owned_branch is backfilled"
+    );
+
+    // Booted produces identical slot backfills and tool upgrades.
+    let on_boot = drive_refresh(entry(11, &Booted { started_millis: 1_000 }), &initial_states);
+    assert_eq!(on_boot.slots_added, on_upgrade.slots_added);
+    assert_eq!(on_boot.tools_updated, on_upgrade.tools_updated);
+
+    // Steady state after folding SessionSlotsAdded and SessionToolsUpdated emits zero events.
+    let mut refreshed_states = initial_states;
+    for added in on_boot.slots_added {
+        assert!(refreshed_states.get_mut(&added.session).expect("state").add_slots(added.slots));
+    }
+    for updated in on_boot.tools_updated {
+        refreshed_states.get_mut(&updated.session).expect("state").update_tools(updated.tools);
+    }
+    let on_boot_steady = drive_refresh(entry(12, &Booted { started_millis: 2_000 }), &refreshed_states);
+    assert!(
+        on_boot_steady.slots_added.is_empty() && on_boot_steady.tools_updated.is_empty(),
+        "steady-state Booted must emit zero slot or tool updates"
+    );
+}

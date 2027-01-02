@@ -1731,3 +1731,134 @@ fn session_tools_updated_refreshes_mcp_tools_permissions_and_recycles_idle_link(
 
     Ok(())
 }
+
+#[test]
+fn session_slots_added_and_tools_updated_recovers_legacy_session_with_deleted_program() -> Result<(), Unheard> {
+    // Catches an existing session opened without a newly introduced slot and pointing at a deleted program name
+    // (`bloomery.sandbox.test_screen`) faulting on the next prompt even after `SessionSlotsAdded` +
+    // `SessionToolsUpdated` are committed, or a live `AcpSession` worker failing to fold `ApplySessionSlots` before
+    // validating newly offered tools that bind the backfilled slot.
+    use aethereal_bloomery_llm::{SessionSlotsAdded, SessionToolsUpdated, SlotDecl, ToolOffer};
+    use aethereal_bloomery_program::{ProgramName, ProgramRef};
+
+    let dir = Dir::new("session-slots-added-recovery");
+    let mut harness = engine(&dir)?;
+    let deployed = deploy(&mut harness)?;
+
+    let baseline_slot = SlotName::parse("baseline").expect("baseline slot");
+
+    // 1. Legacy cold session opened with ONLY `workspace` (no `baseline` slot) and a deleted program name
+    //    `bloomery.sandbox.test_screen` that does not exist in `deployed.programs`.
+    let mut open_batch = Batch::new();
+    let ws = workspace(&mut open_batch, &[("notes.txt", "before")]);
+    let mut legacy_builder =
+        SessionBuilder::acp(session_id("legacy"), Agent::ToolsRefresh.session_profile(), Str::empty());
+    let _ws_slot = legacy_builder.slot(workspace_slot(), ws).expect("workspace slot");
+    let mut legacy_opened = legacy_builder.build();
+    legacy_opened.tools.push(ToolOffer {
+        tool_name: tool("test_screen"),
+        description: None,
+        program: ProgramRef { bundle: deployed.programs, name: ProgramName::new("bloomery.sandbox.test_screen") },
+        input_bindings: BTreeMap::new(),
+        output_binding: None,
+    });
+    open_batch.event(&legacy_opened, Cause::Seed)?;
+    commit(&mut harness, &open_batch)?;
+
+    // Upgrade batch: backfill `baseline` via `SessionSlotsAdded`, then replace deleted `test_screen` with `edit_file`
+    // + `diff_trees` (which binds `baseline` and `workspace`).
+    let mut upgrade_batch = Batch::new();
+    let base_tree = workspace(&mut upgrade_batch, &[("notes.txt", "base")]);
+    upgrade_batch.event(
+        &SessionSlotsAdded {
+            session: session_id("legacy"),
+            slots: BTreeMap::from([(baseline_slot.clone(), SlotDecl::Filled(base_tree.erase()))]),
+        },
+        Cause::Seed,
+    )?;
+    let mut upgraded_builder =
+        SessionBuilder::acp(session_id("legacy"), Agent::ToolsRefresh.session_profile(), Str::empty());
+    let up_ws = upgraded_builder.empty_slot::<Tree>(workspace_slot()).expect("workspace slot");
+    let up_base = upgraded_builder.empty_slot::<Tree>(baseline_slot.clone()).expect("baseline slot");
+    upgraded_builder
+        .offer::<EditFile>(tool("edit_file"), deployed.programs)
+        .expect("offer edit_file")
+        .bind_input(field!(EditFileInput::tree), &up_ws)
+        .expect("bind edit_file input")
+        .bind_output(field!(EditFileOutput::new_tree), &up_ws)
+        .expect("bind edit_file output");
+    upgraded_builder
+        .offer::<ReadFile>(tool("read_baseline"), deployed.programs)
+        .expect("offer read_baseline")
+        .bind_input(field!(ReadFileInput::tree), &up_base)
+        .expect("bind read_baseline tree");
+    let upgraded_tools = upgraded_builder.build().tools;
+    upgrade_batch
+        .event(&SessionToolsUpdated { session: session_id("legacy"), tools: upgraded_tools.clone() }, Cause::Seed)?;
+    commit(&mut harness, &upgrade_batch)?;
+
+    // Prompting the recovered legacy session must succeed cleanly with zero `SessionFaulted`.
+    record(&mut harness, &prompt("legacy", "refresh", Vec::new()), Cause::Seed)?;
+    let entries = completed(&mut harness, "legacy", 1)?;
+    assert_eq!(
+        of_session::<SessionFaulted>(&entries, "legacy", |faulted| &faulted.session).len(),
+        0,
+        "recovered legacy session must not fault on prompt"
+    );
+    let (_, _, turn) = only(completions(&entries, "legacy"));
+    let text = turn.assistant_text.as_str();
+    assert!(
+        text.contains(r#"tools=["edit_file", "read_baseline"]"#),
+        "recovered session must offer both edit_file and slot-backfilled read_baseline: {text}"
+    );
+    assert!(text.contains("edit_ok=true"), "edit_file must succeed on recovered legacy session: {text}");
+    assert_eq!(file_text(&mut harness, final_workspace(&turn), "notes.txt")?, "rewritten");
+
+    // 2. Live worker path: session already running Turn 1 with `read_file` on `workspace` only receives live
+    //    `SessionSlotsAdded` (adding `baseline`) + `SessionToolsUpdated` (adding `diff_trees` + `edit_file`).
+    let mut live_batch = Batch::new();
+    let live_ws = workspace(&mut live_batch, &[("notes.txt", "before")]);
+    let mut live_builder =
+        SessionBuilder::acp(session_id("live-slot"), Agent::ToolsRefresh.session_profile(), Str::empty());
+    let live_ws_slot = live_builder.slot(workspace_slot(), live_ws).expect("workspace slot");
+    live_builder
+        .offer::<ReadFile>(tool("read_file"), deployed.programs)
+        .expect("offer read_file")
+        .bind_input(field!(ReadFileInput::tree), &live_ws_slot)
+        .expect("bind read_file");
+    live_batch.event(&live_builder.build(), Cause::Seed)?;
+    commit(&mut harness, &live_batch)?;
+
+    record(&mut harness, &prompt("live-slot", "initial", Vec::new()), Cause::Seed)?;
+    let _ = completed(&mut harness, "live-slot", 1)?;
+
+    let mut live_upgrade = Batch::new();
+    let live_base = workspace(&mut live_upgrade, &[("notes.txt", "base")]);
+    live_upgrade.event(
+        &SessionSlotsAdded {
+            session: session_id("live-slot"),
+            slots: BTreeMap::from([(baseline_slot, SlotDecl::Filled(live_base.erase()))]),
+        },
+        Cause::Seed,
+    )?;
+    live_upgrade
+        .event(&SessionToolsUpdated { session: session_id("live-slot"), tools: upgraded_tools }, Cause::Seed)?;
+    commit(&mut harness, &live_upgrade)?;
+
+    record(&mut harness, &prompt("live-slot", "refresh", Vec::new()), Cause::Seed)?;
+    let live_entries = completed(&mut harness, "live-slot", 2)?;
+    assert_eq!(
+        of_session::<SessionFaulted>(&live_entries, "live-slot", |faulted| &faulted.session).len(),
+        0,
+        "live worker must fold ApplySessionSlots before validating ApplySessionTools"
+    );
+    let live_turns = completions(&live_entries, "live-slot");
+    let live_text = live_turns[1].2.assistant_text.as_str();
+    assert!(
+        live_text.contains(r#"tools=["edit_file", "read_baseline"]"#),
+        "live worker must expose both edit_file and read_baseline after slot backfill: {live_text}"
+    );
+    assert!(live_text.contains("edit_ok=true"), "live worker edit_file must succeed: {live_text}");
+
+    Ok(())
+}

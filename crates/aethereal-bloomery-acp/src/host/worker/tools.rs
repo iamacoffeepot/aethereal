@@ -8,7 +8,7 @@
 
 use super::link::{DECLARATION_BUDGET_BYTES, static_tool_sheets};
 use super::{AcpSession, Describing, Link, Offering, Toolbox, Turning};
-use crate::mail::ApplySessionTools;
+use crate::mail::{ApplySessionSlots, ApplySessionTools};
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::codec::{tool_declarations, validate_offer};
@@ -49,13 +49,22 @@ pub enum LinkRecycle {
 }
 
 impl AcpSession {
+    /// Merges newly declared slots into this worker without clobbering any slot already present.
+    pub fn apply_session_slots(&mut self, apply: ApplySessionSlots) {
+        if self.turning == Turning::Ending {
+            return;
+        }
+        for (name, decl) in apply.slots {
+            if !self.slots.contains_key(&name) {
+                self.opened.slots.entry(name.clone()).or_insert(decl);
+                self.slots.insert(name, decl);
+            }
+        }
+    }
+
     /// Replaces this worker's static offered tool list, updating `Toolbox`, `Mcp`, permission allowlist, and link
     /// freshness without disrupting an active turn.
-    pub(super) fn apply_session_tools(
-        &mut self,
-        apply: ApplySessionTools,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
+    pub fn apply_session_tools(&mut self, apply: ApplySessionTools, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.turning == Turning::Ending || self.opened.tools == apply.tools {
             return Ok(());
         }
@@ -78,7 +87,7 @@ impl AcpSession {
     }
 
     /// Re-describes bundles referenced by `self.opened.tools` and prepares a diffed `Mcp` static-tool sync.
-    pub(super) fn sync_static_tools_to_mcp(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn sync_static_tools_to_mcp(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match &mut self.static_tools_sync {
             StaticToolsSync::Offering { sheets } => {
                 let sheets = mem::take(sheets);
@@ -103,7 +112,7 @@ impl AcpSession {
     }
 
     /// Incorporates one `Driver::DescribeBundle` answer belonging to an in-flight live static-tool refresh.
-    pub(super) fn take_static_sync_manifest(
+    pub fn take_static_sync_manifest(
         &mut self,
         bundle: Ref<Blob>,
         generation: u64,
@@ -155,9 +164,8 @@ impl AcpSession {
         if !matches!(self.static_tools_sync, StaticToolsSync::Describing { left: 0, .. }) {
             return Ok(());
         }
-        let StaticToolsSync::Describing { programs: manifests, .. } =
-            mem::replace(&mut self.static_tools_sync, StaticToolsSync::Idle)
-        else {
+        let prev = mem::replace(&mut self.static_tools_sync, StaticToolsSync::Idle);
+        let StaticToolsSync::Describing { programs: manifests, .. } = prev else {
             return Ok(());
         };
 
@@ -245,7 +253,7 @@ impl AcpSession {
     }
 
     /// Completes an in-flight static tool `OfferScoped` with `Mcp` and reruns once if another update arrived in flight.
-    pub(super) fn take_static_sync_offered(
+    pub fn take_static_sync_offered(
         &mut self,
         answered: &Answered<Offered>,
         turn: &mut Turn<'_, Self>,

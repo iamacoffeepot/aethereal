@@ -421,6 +421,23 @@ impl SessionState {
         self.opened.tools = tools;
     }
 
+    /// Merges newly declared slots into an open session without clobbering any slot already present. Ended sessions
+    /// ignore slot additions. Returns `true` when at least one new slot was inserted.
+    pub fn add_slots(&mut self, slots: BTreeMap<SlotName, SlotDecl>) -> bool {
+        if self.is_ended() {
+            return false;
+        }
+        let mut changed = false;
+        for (name, decl) in slots {
+            if !self.slots.contains_key(&name) {
+                self.opened.slots.entry(name.clone()).or_insert(decl);
+                self.slots.insert(name, decl);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// What it is doing.
     #[must_use]
     pub fn status(&self) -> SessionStatus {

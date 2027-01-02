@@ -5,7 +5,7 @@ use super::early::EarlyCancels;
 use super::state::{SessionMetrics, SessionState, Terminal};
 use crate::event::control::{
     AcpSessionBound, ProgramBundleUpgraded, SessionCancelled, SessionCompacted, SessionOpened, SessionRetryRequested,
-    SessionToolsUpdated, UserPrompted,
+    SessionSlotsAdded, SessionToolsUpdated, UserPrompted,
 };
 use crate::event::progress::{
     LlmTurnDispatched, LlmTurnReceived, SessionFaulted, SessionPaused, ToolCallSettled, ToolWaveDispatched,
@@ -261,6 +261,14 @@ impl SessionView {
     }
 
     #[on]
+    fn session_slots_added(&mut self, added: SessionSlotsAdded) -> Result<(), FaultError> {
+        self.with(&added.session, |state| {
+            let _ = state.add_slots(added.slots);
+        });
+        Ok(())
+    }
+
+    #[on]
     fn session_tools_updated(&mut self, updated: SessionToolsUpdated) -> Result<(), FaultError> {
         self.with(&updated.session, |state| state.update_tools(updated.tools));
         Ok(())
@@ -377,7 +385,9 @@ const fn is_provider_turn(role: &InFlightRole) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{SessionAnswer, SessionQuery, SessionView};
-    use crate::event::control::{AcpDriver, SessionCancelled, SessionOpened, SessionToolsUpdated, UserPrompted};
+    use crate::event::control::{
+        AcpDriver, SessionCancelled, SessionOpened, SessionSlotsAdded, SessionToolsUpdated, UserPrompted,
+    };
     use crate::{AgentProfileName, OutputBinding, SessionDriver, SessionId, SlotDecl, SlotName, ToolName, ToolOffer};
     use aethereal_bloomery_journal::{Batch, Blob, Cause, Entry, Journaled, Ref, Seq};
     use aethereal_bloomery_program::{ProgramName, ProgramRef};
@@ -490,5 +500,81 @@ mod tests {
             <SessionView as View>::Subscribes::SUBSCRIPTIONS.contains(&Subscription::Event(SessionToolsUpdated::KEY))
         );
         let _ = KindId::of::<SessionToolsUpdated>();
+    }
+
+    #[test]
+    fn session_view_folds_session_slots_added_idempotently_without_clobbering_existing_or_ended() {
+        // Catches `SessionSlotsAdded` clobbering an existing slot value, failing to expose the newly added slot on both
+        // `slots()` and `config().slots`, faulting on an unknown session, or mutating a cancelled session.
+        let sid = SessionId::parse("desk-legacy").expect("session id");
+        let closed_sid = SessionId::parse("desk-closed").expect("session id");
+        let unknown_sid = SessionId::parse("desk-unknown").expect("session id");
+        let workspace = SlotName::parse("workspace").expect("slot");
+        let owned_branch = SlotName::parse("owned_branch").expect("slot");
+        let ws_initial = blob_ref(b"workspace-tree-initial");
+        let ws_overwrite_attempt = blob_ref(b"workspace-tree-clobber");
+        let branch_blob = blob_ref(b"owned-branch-v1");
+        let branch_blob_v2 = blob_ref(b"owned-branch-v2");
+        let bundle = blob_ref(b"bundle-v1");
+
+        let opened = SessionOpened {
+            session: sid.clone(),
+            driver: SessionDriver::Acp(AcpDriver {
+                agent: AgentProfileName::parse("agy").expect("profile"),
+                model: None,
+                mode: None,
+                external_session_id: None,
+            }),
+            system: text!("stable system prompt"),
+            tools: vec![offer("read_file", "bloomery.tree.read_file", bundle, &workspace)],
+            slots: BTreeMap::from([(workspace.clone(), SlotDecl::Filled(ws_initial.erase()))]),
+            max_tool_result_bytes: 8_192,
+        };
+        let closed_opened = SessionOpened { session: closed_sid.clone(), ..opened.clone() };
+
+        let first_add = BTreeMap::from([
+            (workspace.clone(), SlotDecl::Filled(ws_overwrite_attempt.erase())),
+            (owned_branch.clone(), SlotDecl::Filled(branch_blob.erase())),
+        ]);
+        let duplicate_add = BTreeMap::from([(owned_branch.clone(), SlotDecl::Filled(branch_blob_v2.erase()))]);
+
+        let mut run = ViewRun::new::<SessionView>();
+        let events: Vec<Entry> = vec![
+            entry(1, &opened),
+            entry(2, &closed_opened),
+            entry(3, &SessionCancelled { session: closed_sid.clone(), reason: text!("done") }),
+            entry(4, &SessionSlotsAdded { session: sid.clone(), slots: first_add.clone() }),
+            entry(5, &SessionSlotsAdded { session: sid.clone(), slots: duplicate_add }),
+            entry(6, &SessionSlotsAdded { session: closed_sid.clone(), slots: first_add.clone() }),
+            entry(7, &SessionSlotsAdded { session: unknown_sid.clone(), slots: first_add }),
+        ];
+        assert_eq!(run.fold_batch(events), ViewFoldStep::Done);
+
+        let SessionAnswer::Session(state) = query_session(&run, sid) else {
+            panic!("expected open session");
+        };
+        assert_eq!(
+            state.filled_slots().get(&workspace).copied(),
+            Some(ws_initial.erase()),
+            "existing workspace slot must never be clobbered"
+        );
+        assert_eq!(
+            state.filled_slots().get(&owned_branch).copied(),
+            Some(branch_blob.erase()),
+            "missing owned_branch slot must be backfilled and subsequent adds must be idempotent"
+        );
+        assert_eq!(state.config().slots.get(&workspace), Some(&SlotDecl::Filled(ws_initial.erase())));
+        assert_eq!(state.config().slots.get(&owned_branch), Some(&SlotDecl::Filled(branch_blob.erase())));
+
+        let SessionAnswer::Session(closed_state) = query_session(&run, closed_sid) else {
+            panic!("expected cancelled session");
+        };
+        assert!(!closed_state.slots().contains_key(&owned_branch));
+
+        assert!(matches!(query_session(&run, unknown_sid), SessionAnswer::Unknown));
+        assert!(
+            <SessionView as View>::Subscribes::SUBSCRIPTIONS.contains(&Subscription::Event(SessionSlotsAdded::KEY))
+        );
+        let _ = KindId::of::<SessionSlotsAdded>();
     }
 }
