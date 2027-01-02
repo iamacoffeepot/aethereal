@@ -8,6 +8,7 @@ pub mod code;
 pub mod highlight;
 pub mod marks;
 pub mod review;
+pub mod settings;
 pub mod state;
 pub mod styles;
 pub mod syntax;

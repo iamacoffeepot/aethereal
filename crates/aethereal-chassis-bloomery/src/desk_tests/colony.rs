@@ -15,12 +15,13 @@
 //!   `PopupSurfaceBlend` findings in `Screen::inspect` across `1024x700` and `1440x900` viewports and all 4 themes.
 
 use super::driving::{
-    THEMES, click, click_at, click_button_containing, click_desk_node, enter, inspect, press_escape, right_click,
-    send_sandbox, type_into_node, type_text, wear,
+    THEMES, click, click_at, click_button_containing, click_desk_node, click_settings_node, click_settings_path,
+    close_settings, enter, inspect, press_escape, right_click, send_sandbox, send_sandbox_settings, type_into_node,
+    type_text, wear,
 };
 use super::{deploy_desk_views, program, program_with_profiles, report_demo_stages, run, seed_desk_review_and_agents};
 use crate::Desk;
-use crate::tests::{Bench, desk_of};
+use crate::tests::{Bench, desk_of, settings_of};
 use aethereal_actor::ActorRef;
 use aethereal_bloomery_agent::{
     ColonyAgent, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride, ColonyKnownGoodWasm, ColonyParent,
@@ -30,9 +31,9 @@ use aethereal_bloomery_desk::styles::STAGE_LENS_STRIP_HEIGHT_PIXELS;
 use aethereal_bloomery_desk::{
     ActiveAgent, AgentLifecycleState, AttentionLevel, ChatPaneNode, ChatPatchRef, ColonyCommand, ColonyNodeId,
     CompactionThreshold, ComposerNode, DeskNode, DrawerTab, EphemeralAutoArchive, IdleCacheTtl, InboxPaneNode,
-    InboxStageNode, LensStripNode, MoveOutcome, ProjectsSidebarNode, RightPanelNode, SettingsModalNode, StageLens,
-    TitlebarNode,
+    InboxStageNode, LensStripNode, MoveOutcome, ProjectsSidebarNode, RightPanelNode, StageLens, TitlebarNode,
 };
+use aethereal_bloomery_settings::SettingsNode;
 use aethereal_bloomery_stage::{
     AgentId, AgentLifetime, AgentStatus, CostSummary, DEFAULT_AGENT_KIND_NAME, HeadRef, InboxEntry, InboxEntryId,
     InboxEntryKind, MergeStatus, ProjectId, QueuedPatch, ReviewAction, StageAgentPhase, StageAgentRole,
@@ -83,7 +84,7 @@ fn audit_four_themes_at_viewport(
     resize_viewport(harness, desk, width, height)?;
     for theme in THEMES {
         wear(harness, desk, theme)?;
-        click_desk_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+        close_settings(harness, desk)?;
         let report = inspect(harness, desk)?;
         assert_zero_layout_errors(&report, &format!("{label} [{theme:?} {width}x{height}]"));
     }
@@ -588,41 +589,44 @@ fn right_panel_inbox_back_bar_hierarchy_trail_code_source_slash_tools_and_four_t
 
     // 9. Verify Settings -> Agents colony controls (Ephemeral auto-archive, per-(provider, model) TTL, guardrails).
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabAgentsBtn))?;
+    click_settings_node(&mut harness, desk, SettingsNode::SettingsTabAgentsBtn)?;
+    let settings = settings_of(&mut harness, desk)?;
     let scroll_center = harness
-        .state(desk)?
+        .state(settings)?
         .ui
-        .laid(&DeskNode::settings(SettingsModalNode::SettingsContentScroll).path())
+        .laid(&SettingsNode::SettingsContentScroll.path())
         .expect("settings scroll laid out")
         .rect
         .center();
-    send_sandbox(
+    send_sandbox_settings(
         &mut harness,
         desk,
         SandboxAction::WheelAt { at: scroll_center, delta: aethereal_math::Vec2::new(0.0, 500.0) },
     )?;
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::EphemeralArchive1hBtn))?;
-    send_sandbox(
+    click_settings_node(&mut harness, desk, SettingsNode::EphemeralArchive1hBtn)?;
+    send_sandbox_settings(
         &mut harness,
         desk,
         SandboxAction::WheelAt { at: scroll_center, delta: aethereal_math::Vec2::new(0.0, 600.0) },
     )?;
+    run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.colony_settings().ephemeral_auto_archive, EphemeralAutoArchive::Hour1);
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::ColonyDepth6Btn))?;
+    click_settings_node(&mut harness, desk, SettingsNode::ColonyDepth6Btn)?;
+    run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.colony_settings().max_depth, 6);
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::ColonyCap32Btn))?;
+    click_settings_node(&mut harness, desk, SettingsNode::ColonyCap32Btn)?;
+    run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.colony_settings().autonomous_turn_cap, 32);
 
-    let ttl_row =
-        DeskNode::settings(SettingsModalNode::SettingsModelTtlList).path().child(Segment::Item(ItemKey::new(1)));
+    let ttl_row = SettingsNode::SettingsModelTtlList.path().child(Segment::Item(ItemKey::new(1)));
     let compact_btn: KeyPath = ttl_row.child(Segment::Place(2));
     let idle_btn: KeyPath = ttl_row.child(Segment::Place(3));
-    click(&mut harness, &compact_btn)?;
-    click(&mut harness, &idle_btn)?;
+    click_settings_path(&mut harness, desk, &compact_btn)?;
+    click_settings_path(&mut harness, desk, &idle_btn)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.colony_settings().model_ttl_rules[0].compaction, CompactionThreshold::Percent85);
     assert_eq!(harness.state(desk)?.colony_settings().model_ttl_rules[0].idle_cache_ttl, IdleCacheTtl::Minutes15);
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+    close_settings(&mut harness, desk)?;
 
     Ok(())
 }
@@ -739,18 +743,18 @@ fn fresh_launch_clean_empty_state_escape_cancels_new_project_and_popover_stays_o
         for item in &items {
             let title = item.name.as_str();
             let desc = item.description.as_str();
-            let Some(title_node) = report
+            let found_title = report
                 .nodes
                 .iter()
-                .find(|node| node.path.starts_with(create_prefix.as_str()) && node.text.as_str() == title)
-            else {
+                .find(|node| node.path.starts_with(create_prefix.as_str()) && node.text.as_str() == title);
+            let Some(title_node) = found_title else {
                 return Err(Unheard::Program(format!("expected `{title}` text inside `{create_prefix}`")));
             };
-            let Some(desc_node) = report
+            let found_desc = report
                 .nodes
                 .iter()
-                .find(|node| node.path.starts_with(create_prefix.as_str()) && node.text.as_str() == desc)
-            else {
+                .find(|node| node.path.starts_with(create_prefix.as_str()) && node.text.as_str() == desc);
+            let Some(desc_node) = found_desc else {
                 return Err(Unheard::Program(format!("expected `{desc}` text inside `{create_prefix}`")));
             };
             assert!(

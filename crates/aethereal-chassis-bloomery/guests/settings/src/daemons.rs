@@ -1,20 +1,20 @@
 //! Direct `DaemonsQuery` subscription, capability-gated `DaemonsControl` dispatch, and `Settings -> Daemons`
-//! view-model projection for [`Desk`].
+//! view-model projection for `Desk`.
 
-use crate::Desk;
-use crate::desk_state::SettingsTab;
+use crate::Settings;
 use crate::styles::DaemonBadgeTone;
-use aethereal_actor::{Answered, Fault, ProtocolRef, Turn, path_as};
+use aethereal_actor::{Answered, Fault, Turn};
+use aethereal_bloomery_desk_ui::settings::{DaemonsControlBinding, SettingsTab};
 use aethereal_daemons::{
-    CodeStatus, DaemonEntry, DaemonEvent, DaemonId, DaemonList, DaemonState, Daemons, DaemonsControl, DaemonsQuery,
-    DependencyRestart, HolderSummary, ListDaemons, RestartDaemon, RestartPolicy, RestartRefused, RestartResult,
-    StartRefused, StopDaemon, StopMode, StopRefused, StopResult, SubscribeDaemons, UnsubscribeDaemons,
+    CodeStatus, DaemonEntry, DaemonEvent, DaemonId, DaemonList, DaemonState, DependencyRestart, HolderSummary,
+    ListDaemons, RestartDaemon, RestartPolicy, RestartRefused, RestartResult, StartRefused, StopDaemon, StopMode,
+    StopRefused, StopResult, SubscribeDaemons, UnsubscribeDaemons,
 };
-use aethereal_data::{Bound, Digest, Plain, Str, text};
+use aethereal_data::{Digest, Plain, Str, text};
 
-/// Connection status of [`Desk`]'s direct [`DaemonsQuery`] subscription.
+/// Connection status of `Desk`'s direct `DaemonsQuery` subscription.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.daemons_availability")]
+#[kind(name = "bloomery.settings.daemons_availability")]
 pub enum DaemonsAvailability {
     /// No initial `DaemonEvent::Snapshot` or `DaemonList` has arrived yet for the current subscription.
     #[default]
@@ -25,7 +25,7 @@ pub enum DaemonsAvailability {
 
 /// Pending or idle control operation state for one tracked daemon row.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.daemon_control_phase")]
+#[kind(name = "bloomery.settings.daemon_control_phase")]
 pub enum DaemonControlPhase {
     #[default]
     Idle,
@@ -35,7 +35,7 @@ pub enum DaemonControlPhase {
 
 /// Last refusal or operational notice surfaced for a daemon control request.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.daemon_notice")]
+#[kind(name = "bloomery.settings.daemon_notice")]
 pub enum DaemonNotice {
     #[default]
     None,
@@ -63,51 +63,16 @@ impl DaemonNotice {
 
 /// One supervised daemon tracked by `Daemons`, paired with live Studio control phase and refusal feedback.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.daemon_record")]
+#[kind(name = "bloomery.settings.daemon_record")]
 pub struct DaemonRecord {
     pub entry: DaemonEntry,
     pub control_phase: DaemonControlPhase,
     pub notice: DaemonNotice,
 }
 
-/// Capability-gated binding to [`DaemonsControl`] granted directly to [`Desk`] by the host chassis.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Bound)]
-#[kind(name = "bloomery.desk.daemons_control_binding")]
-pub enum DaemonsControlBinding {
-    /// Host has not granted `ProtocolRef<DaemonsControl>` (for example in sandboxed or read-only sessions).
-    #[default]
-    ReadOnly,
-    /// Host granted the unforgeable `ProtocolRef<DaemonsControl>` token pointing to `Daemons`'s private controller.
-    Control(ProtocolRef<DaemonsControl>),
-}
-
-impl DaemonsControlBinding {
-    /// Whether this desk holds live daemon control authority.
-    #[must_use]
-    pub const fn has_control(&self) -> bool {
-        matches!(self, Self::Control(_))
-    }
-
-    /// Returns the granted [`ProtocolRef<DaemonsControl>`] when present.
-    #[must_use]
-    pub const fn control(&self) -> Option<ProtocolRef<DaemonsControl>> {
-        match self {
-            Self::ReadOnly => None,
-            Self::Control(control) => Some(*control),
-        }
-    }
-}
-
-/// Host-to-[`Desk`] capability grant handing over `Daemons`'s unforgeable [`ProtocolRef<DaemonsControl>`] token.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
-#[kind(name = "bloomery.desk.grant_daemons_control")]
-pub struct GrantDaemonsControl {
-    pub control: ProtocolRef<DaemonsControl>,
-}
-
-/// Lifecycle phase of [`Desk`]'s on-demand subscription to [`Daemons`].
+/// Lifecycle phase of `Desk`'s on-demand subscription to `Daemons`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.daemons_watch_phase")]
+#[kind(name = "bloomery.settings.daemons_watch_phase")]
 pub enum DaemonsWatchPhase {
     /// Settings modal is closed: zero subscription, zero `ListDaemons` calls, zero idle traffic.
     #[default]
@@ -118,7 +83,7 @@ pub enum DaemonsWatchPhase {
 
 /// Coalesced `ListDaemons` refresh state so bursts of `DaemonEvent` updates never flood `Daemons` with concurrent asks.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.daemons_list_sync_phase")]
+#[kind(name = "bloomery.settings.daemons_list_sync_phase")]
 pub enum ListSyncPhase {
     #[default]
     Idle,
@@ -126,21 +91,21 @@ pub enum ListSyncPhase {
     InFlightAndDirty,
 }
 
-/// Ask context for direct [`ListDaemons`] queries sent to [`Daemons`].
+/// Ask context for direct [`ListDaemons`] queries sent to `Daemons`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.reading_daemons_list")]
 pub struct DeskDaemonsList;
 
 /// Ask context correlating an in-flight [`RestartDaemon`] request with its target [`DaemonId`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.restarting_daemon")]
+#[kind(name = "bloomery.settings.restarting_daemon")]
 pub struct DeskRestartingDaemon {
     pub id: DaemonId,
 }
 
 /// Ask context correlating an in-flight [`StopDaemon`] request with its target [`DaemonId`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.stopping_daemon")]
+#[kind(name = "bloomery.settings.stopping_daemon")]
 pub struct DeskStoppingDaemon {
     pub id: DaemonId,
 }
@@ -153,9 +118,9 @@ enum ListSyncNeeded {
     Refresh,
 }
 
-/// Reactive daemon supervision state owned directly by [`Desk`] while Settings is open.
+/// Reactive daemon supervision state owned directly by `Desk` while Settings is open.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.daemons_state")]
+#[kind(name = "bloomery.settings.daemons_state")]
 pub struct DaemonsState {
     pub watch: DaemonsWatchPhase,
     pub list_sync: ListSyncPhase,
@@ -711,17 +676,17 @@ fn project_daemon_row(index: usize, record: &DaemonRecord, has_control: bool) ->
     }
 }
 
-impl Desk {
-    /// Whether this desk currently holds the host-granted [`ProtocolRef<DaemonsControl>`] capability.
+impl Settings {
+    /// Whether this desk currently holds the host-granted `ProtocolRef<DaemonsControl>` capability.
     #[must_use]
     pub const fn can_control_daemons(&self) -> bool {
-        self.daemons_control.has_control()
+        self.services.daemons_control.has_control()
     }
 
     /// Current direct [`DaemonsControlBinding`] (`ReadOnly` vs `Control`).
     #[must_use]
     pub const fn daemons_control_binding(&self) -> DaemonsControlBinding {
-        self.daemons_control
+        self.services.daemons_control
     }
 
     /// Current on-demand [`DaemonsWatchPhase`] (`Unsubscribed` while Settings is closed, `Subscribed` while open).
@@ -730,30 +695,49 @@ impl Desk {
         self.daemons.watch
     }
 
-    /// Current connection status of [`Desk`]'s direct [`DaemonsQuery`] subscription.
+    /// Current connection status of `Desk`'s direct `DaemonsQuery` subscription.
     #[must_use]
     pub const fn daemons_availability(&self) -> DaemonsAvailability {
         self.daemons.availability
     }
 
-    /// Stores the host-granted [`ProtocolRef<DaemonsControl>`] capability token on [`Desk`].
-    pub fn on_grant_daemons_control(&mut self, grant: GrantDaemonsControl) {
-        self.daemons_control = DaemonsControlBinding::Control(grant.control);
+    /// Updates the host-granted [`DaemonsControlBinding`] capability token.
+    pub fn set_daemons_control(&mut self, binding: DaemonsControlBinding) {
+        self.services.daemons_control = binding;
     }
 
-    /// Starts [`Desk`]'s direct [`DaemonsQuery`] subscription and initial coalesced `ListDaemons` read when Settings opens.
+    /// Starts `Desk`'s direct `DaemonsQuery` subscription and initial coalesced `ListDaemons` read when Settings opens.
     pub fn open_daemons_subscription(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_sandbox() || self.daemons.watch == DaemonsWatchPhase::Subscribed {
             return Ok(());
         }
         self.daemons.watch = DaemonsWatchPhase::Subscribed;
         self.daemons.availability = DaemonsAvailability::Pending;
-        turn.to(path_as::<Daemons, DaemonsQuery>(())).send(&SubscribeDaemons)?;
+        if let Some(target) = self.services.daemons_query.target() {
+            turn.to(target).send(&SubscribeDaemons)?;
+        }
 
         self.request_daemons_list_sync(turn)
     }
 
-    /// Ends [`Desk`]'s direct [`DaemonsQuery`] subscription immediately when Settings closes.
+    /// Starts the direct `DaemonsQuery` subscription immediately inside `Settings::begin`.
+    pub fn start_daemons_subscription(&mut self, turn: &mut aethereal_actor::Beginning<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() || self.daemons.watch == DaemonsWatchPhase::Subscribed {
+            return Ok(());
+        }
+        let Some(target) = self.services.daemons_query.target() else {
+            return Ok(());
+        };
+        self.daemons.watch = DaemonsWatchPhase::Subscribed;
+        self.daemons.availability = DaemonsAvailability::Pending;
+        turn.to(target).send(&SubscribeDaemons)?;
+        self.daemons.list_sync = ListSyncPhase::InFlight;
+        turn.to(target).ask(&ListDaemons, &DeskDaemonsList)?;
+
+        Ok(())
+    }
+
+    /// Ends `Desk`'s direct `DaemonsQuery` subscription immediately when Settings closes.
     pub fn close_daemons_subscription(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.daemons.watch == DaemonsWatchPhase::Unsubscribed {
             return Ok(());
@@ -761,7 +745,9 @@ impl Desk {
         self.daemons.watch = DaemonsWatchPhase::Unsubscribed;
         self.daemons.list_sync = ListSyncPhase::Idle;
         if !self.is_sandbox() {
-            turn.to(path_as::<Daemons, DaemonsQuery>(())).send(&UnsubscribeDaemons)?;
+            if let Some(target) = self.services.daemons_query.target() {
+                turn.to(target).send(&UnsubscribeDaemons)?;
+            }
         }
 
         Ok(())
@@ -774,7 +760,11 @@ impl Desk {
         match self.daemons.list_sync {
             ListSyncPhase::Idle => {
                 self.daemons.list_sync = ListSyncPhase::InFlight;
-                turn.to(path_as::<Daemons, DaemonsQuery>(())).ask(&ListDaemons, &DeskDaemonsList)?;
+                if let Some(target) = self.services.daemons_query.target() {
+                    turn.to(target).ask(&ListDaemons, &DeskDaemonsList)?;
+                } else {
+                    self.daemons.list_sync = ListSyncPhase::Idle;
+                }
             }
             ListSyncPhase::InFlight => {
                 self.daemons.list_sync = ListSyncPhase::InFlightAndDirty;
@@ -785,11 +775,13 @@ impl Desk {
         Ok(())
     }
 
-    /// Handles a live [`DaemonEvent`] delivered directly by [`Daemons`].
+    /// Handles a live [`DaemonEvent`] delivered directly by `Daemons`.
     pub fn on_daemon_event(&mut self, event: DaemonEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.daemons.watch == DaemonsWatchPhase::Unsubscribed {
             if !self.is_sandbox() {
-                turn.to(path_as::<Daemons, DaemonsQuery>(())).send(&UnsubscribeDaemons)?;
+                if let Some(target) = self.services.daemons_query.target() {
+                    turn.to(target).send(&UnsubscribeDaemons)?;
+                }
             }
             return Ok(());
         }
@@ -801,7 +793,7 @@ impl Desk {
         Ok(())
     }
 
-    /// Handles a direct [`ListDaemons`] reply from [`Daemons`], dispatching one coalesced follow-up if dirty.
+    /// Handles a direct [`ListDaemons`] reply from `Daemons`, dispatching one coalesced follow-up if dirty.
     pub fn on_daemons_list_answered(
         &mut self,
         answered: Answered<DaemonList>,
@@ -858,17 +850,17 @@ impl Desk {
 }
 
 #[aethereal_ui::events]
-impl Desk {
+impl Settings {
     /// Whether `Settings -> Daemons` is the active Settings tab.
     #[must_use]
     pub const fn is_settings_tab_daemons(&self) -> bool {
-        matches!(self.settings_tab, SettingsTab::Daemons)
+        matches!(self.tab, SettingsTab::Daemons)
     }
 
     /// Helper description shown below the `Settings -> Daemons` heading, noting read-only mode when control is absent.
     #[must_use]
     pub const fn settings_daemons_helper_copy(&self) -> &'static str {
-        match self.daemons_control {
+        match self.services.daemons_control {
             DaemonsControlBinding::Control(_) => {
                 "Supervised user-space WASM daemons shared across projects. Lifecycle state, code freshness, and live holders update reactively."
             }
@@ -957,9 +949,9 @@ impl Desk {
             .collect()
     }
 
-    /// Switches to `Settings -> Daemons`, ensuring the live [`DaemonsQuery`] subscription is active.
+    /// Switches to `Settings -> Daemons`, ensuring the live `DaemonsQuery` subscription is active.
     pub fn select_settings_tab_daemons(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.settings_tab = SettingsTab::Daemons;
+        self.tab = SettingsTab::Daemons;
         if self.daemons.watch == DaemonsWatchPhase::Unsubscribed {
             return self.open_daemons_subscription(turn);
         }
@@ -970,16 +962,16 @@ impl Desk {
         Ok(())
     }
 
-    /// Clears transient refusal notices and triggers a direct `ListDaemons` refresh against [`Daemons`].
+    /// Clears transient refusal notices and triggers a direct `ListDaemons` refresh against `Daemons`.
     pub fn refresh_daemons(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.daemons.clear_notices_for_refresh();
 
         self.request_daemons_list_sync(turn)
     }
 
-    /// Requests a direct `RestartDaemon` through [`Desk`]'s granted `ProtocolRef<DaemonsControl>` when enabled.
+    /// Requests a direct `RestartDaemon` through `Desk`'s granted `ProtocolRef<DaemonsControl>` when enabled.
     pub fn restart_daemon_row(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        let Some(control) = self.daemons_control.control() else {
+        let Some(control) = self.services.daemons_control.control() else {
             return Ok(());
         };
         let Ok(idx) = usize::try_from(index) else {
@@ -1002,9 +994,9 @@ impl Desk {
         Ok(())
     }
 
-    /// Requests a direct `StopDaemon` through [`Desk`]'s granted `ProtocolRef<DaemonsControl>` when enabled.
+    /// Requests a direct `StopDaemon` through `Desk`'s granted `ProtocolRef<DaemonsControl>` when enabled.
     pub fn stop_daemon_row(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        let Some(control) = self.daemons_control.control() else {
+        let Some(control) = self.services.daemons_control.control() else {
             return Ok(());
         };
         let Ok(idx) = usize::try_from(index) else {

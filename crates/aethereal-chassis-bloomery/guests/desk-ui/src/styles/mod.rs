@@ -8,7 +8,6 @@ mod composer;
 mod drawer;
 mod git;
 mod sabi;
-mod settings;
 mod stage;
 mod theme;
 
@@ -20,13 +19,13 @@ pub use composer::*;
 pub use drawer::*;
 pub use git::*;
 pub use sabi::*;
-pub use settings::*;
 pub use stage::*;
 pub use theme::{
     CHEVRON_SIDE, ChromePalette, EDGE_HANDLE_HEIGHT_PIXELS, EDGE_HANDLE_WIDTH_PIXELS, HANKO_VERMILION, HERO_STAMP,
     MINI_STAMP, PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS, PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS, PROJECTS_SIDEBAR_WIDTH_PIXELS,
-    SAKURA_ROSE, SIDEBAR_WIDTH_PIXELS, STAGE_LENS_STRIP_HEIGHT_PIXELS, STAGE_WELL_PADDING, STAMP_PLUM, THINKING_BUBBLE,
-    THINKING_DOT, THINKING_STAMP, TITLEBAR_HEIGHT_PIXELS, VOID_CARD_WIDTH_PIXELS, VOID_HERO_STAMP,
-    WINDOW_RESIZE_CORNER_PIXELS, WINDOW_RESIZE_EDGE_PIXELS, WorkbenchTheme, bloom_prose, chrome, desk_modal_surface,
-    desk_popover_surface, desk_popup_shadow, rgb,
+    SAKURA_ROSE, SETTINGS_MODAL_HEIGHT_PIXELS, SETTINGS_MODAL_WIDTH_PIXELS, SIDEBAR_WIDTH_PIXELS,
+    STAGE_LENS_STRIP_HEIGHT_PIXELS, STAGE_WELL_PADDING, STAMP_PLUM, THINKING_BUBBLE, THINKING_DOT, THINKING_STAMP,
+    TITLEBAR_HEIGHT_PIXELS, VOID_CARD_WIDTH_PIXELS, VOID_HERO_STAMP, WINDOW_RESIZE_CORNER_PIXELS,
+    WINDOW_RESIZE_EDGE_PIXELS, WorkbenchTheme, bloom_prose, chrome, desk_modal_surface, desk_popover_surface,
+    desk_popup_shadow, hover_tint, press_tint, rgb,
 };

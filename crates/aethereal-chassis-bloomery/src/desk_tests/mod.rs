@@ -11,6 +11,7 @@ mod git;
 mod interactions;
 mod invariants;
 mod marks;
+mod panel;
 mod pins;
 mod review;
 mod settings;
@@ -19,19 +20,20 @@ mod upgrade;
 mod viewer;
 
 use self::driving::{
-    THEMES, assert_clean_audit, click, click_at, enter, hover, key, key_on, send_sandbox, type_text, wear,
+    THEMES, assert_clean_audit, click, click_at, click_desk_node, click_settings_node, close_settings, enter, hover,
+    key, key_on, send_sandbox, type_text, wear,
 };
 use crate::Desk;
-use crate::tests::{Bench, desk_of, pin_desk, program, program_with_profiles, run, void_of, window_of};
+use crate::tests::{Bench, desk_of, pin_desk, program, program_with_profiles, run, settings_of, void_of, window_of};
 use aethereal_actor::ActorRef;
 use aethereal_bloomery_desk::styles::{FILE_STAGE_HEADER_HEIGHT_PIXELS, HERO_STAMP};
 use aethereal_bloomery_desk::tool_group::ToolCall;
 use aethereal_bloomery_desk::{
     Activity, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, FilesPaneNode, InboxPaneNode, InboxStageNode,
-    LensStripNode, Placement, ProjectsSidebarNode, RightPanelNode, SettingsModalNode, StageLens, TitlebarNode,
-    Visibility,
+    LensStripNode, Placement, ProjectsSidebarNode, RightPanelNode, StageLens, TitlebarNode, Visibility,
 };
 use aethereal_bloomery_llm::SessionId;
+use aethereal_bloomery_settings::SettingsNode;
 use aethereal_bloomery_views::{DeskId, DeskSession};
 use aethereal_data::{Str, text};
 use aethereal_render::inspect::EntryDescribed;
@@ -58,7 +60,7 @@ fn desk_session(desk: &'static str, generation: u64) -> Result<SessionId, Unhear
 }
 
 /// Explicitly attaches `desk`'s direct chat session for legacy composer/streaming/pin tests (Desk boots with no agent).
-pub(super) fn open_desk_chat_on(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<(), Unheard> {
+pub fn open_desk_chat_on(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<(), Unheard> {
     harness
         .tell(desk, &aethereal_bloomery_desk::ColonyCommand::SelectAgent(aethereal_bloomery_desk::ActiveAgent::Main))?;
     run(harness, 2);
@@ -66,7 +68,7 @@ pub(super) fn open_desk_chat_on(harness: &mut Harness<Bench>, desk: ActorRef<Des
 }
 
 /// Explicitly attaches the default Desk's direct chat session for legacy composer/streaming/pin tests.
-pub(super) fn open_desk_chat(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
+pub fn open_desk_chat(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
     let desk = desk_of(harness)?;
     open_desk_chat_on(harness, desk)
 }
@@ -953,19 +955,20 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.prefs_menu_open());
-    assert!(harness.state(desk)?.ui.laid(&DeskNode::settings(SettingsModalNode::SettingsModalCard).path()).is_some());
+    let settings = settings_of(&mut harness, desk)?;
+    assert!(harness.state(settings)?.ui.laid(&SettingsNode::SettingsModalCard.path()).is_some());
 
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::ThemeWashiBtn).path())?;
+    click_settings_node(&mut harness, desk, SettingsNode::ThemeWashiBtn)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Washi);
     assert!(!harness.state(void)?.is_dark(), "VoidBackdrop switches instantaneously to Washi Light");
 
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::ThemeSumiBtn).path())?;
+    click_settings_node(&mut harness, desk, SettingsNode::ThemeSumiBtn)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Sumi);
     assert!(harness.state(void)?.is_dark(), "VoidBackdrop switches instantaneously back to Sumi Dark");
 
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::DockLeftBtn).path())?;
+    click_settings_node(&mut harness, desk, SettingsNode::DockLeftBtn)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.rail_side(), RailSide::Left);
 
@@ -998,7 +1001,7 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
 
 /// Deploys the bundled `ReviewView`, `AgentView`, `BuildView`, and `GitView` into `ACTIVE_REACTORS` (idempotent)
 /// and waits until `ReviewView` and `AgentView` answer queries on `Bench`.
-pub(crate) fn deploy_desk_views(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
+pub fn deploy_desk_views(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
     use crate::runtime::ACTIVE_REACTORS;
     use crate::runtime::release::bundled_views_wasm;
     use aethereal_actor::Answered;
@@ -1044,7 +1047,7 @@ pub(crate) fn deploy_desk_views(harness: &mut Harness<Bench>) -> Result<(), Unhe
 
 /// Commits real `Journal` events for `patches`, `agents`, and `steering_cadence`, then waits until `Desk`'s
 /// `Watched<ReviewView>` and `Watched<AgentView>` project them into `Desk::review_state()`.
-pub(crate) fn seed_desk_review_and_agents(
+pub fn seed_desk_review_and_agents(
     harness: &mut Harness<Bench>,
     desk: ActorRef<Desk>,
     patches: &[aethereal_bloomery_stage::QueuedPatch],
@@ -1348,10 +1351,10 @@ fn dock_side_left_flip_and_queue_collapse_updates_stage_well_rect() -> Result<()
     // Flip Dock Side Left via PrefsPopover and switch back to Chat tab -> 912px Stage Well on Left rail.
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::DockLeftBtn).path())?;
+    click_settings_node(&mut harness, desk, SettingsNode::DockLeftBtn)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.rail_side(), RailSide::Left);
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::SettingsCloseBtn).path())?;
+    close_settings(&mut harness, desk)?;
     run(&mut harness, 2);
     click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabChat).path())?;
     run(&mut harness, 2);
@@ -2026,7 +2029,7 @@ fn queued_message_auto_dispatches_when_active_turn_settles() -> Result<(), Unhea
     use crate::tests::program_with_guests;
     use aethereal_actor::Answered;
     use aethereal_bloomery_desk::ChatRole;
-    use aethereal_bloomery_journal::{Advanced, EntriesRead, Entry, Journal, ReadEntries, Seq};
+    use aethereal_bloomery_journal::{EntriesRead, Entry, Journal, ReadEntries, Seq};
     use aethereal_bloomery_llm::{SessionAnswer, SessionQuery, SessionView};
     use aethereal_bloomery_program::decode;
     use aethereal_bloomery_reactor::{QueryView, Reactors, View as _, ViewQueried};
@@ -2049,7 +2052,7 @@ fn queued_message_auto_dispatches_when_active_turn_settles() -> Result<(), Unhea
     assert_eq!(harness.state(desk)?.queued_messages().len(), 1);
 
     let session = desk_session("desk", 1)?;
-    let new_head = append_completed_turn(&mut harness, session.clone(), "first prompt", "First reply done.")?;
+    let _new_head = append_completed_turn(&mut harness, session.clone(), "first prompt", "First reply done.")?;
 
     harness.wait_until(|h| {
         h.settle_blocking();
@@ -2065,9 +2068,8 @@ fn queued_message_auto_dispatches_when_active_turn_settles() -> Result<(), Unhea
         Ok((state.turns_completed() >= 1).then_some(()))
     })?;
 
-    harness.tell(desk, &Advanced { head: new_head })?;
     harness.settle_blocking();
-    run(&mut harness, 4);
+    run(&mut harness, 6);
 
     let after = harness.state(desk)?;
     assert!(after.queued_messages().is_empty(), "front queued message popped on real SessionView settle");
@@ -2141,21 +2143,21 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
     // 1. Themes (Sumi / Obsidian / Kuro / Washi) + UI Scale (100% / 115% / 130%)
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::ThemeObsidianBtn).path())?;
+    click_settings_node(&mut harness, desk, SettingsNode::ThemeObsidianBtn)?;
     run(&mut harness, 1);
     assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Obsidian);
     assert!(harness.state(desk)?.theme().is_dark());
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::ThemeKuroBtn).path())?;
+    click_settings_node(&mut harness, desk, SettingsNode::ThemeKuroBtn)?;
     run(&mut harness, 1);
     assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Kuro);
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::Scale115Btn).path())?;
+    click_settings_node(&mut harness, desk, SettingsNode::Scale115Btn)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.ui_scale_percent(), 115);
     assert!((harness.state(desk)?.ui.ui_scale() - 1.15).abs() < 0.001);
     let scaled_rect = harness.state(desk)?.computed_stage_rect().expect("stage rect at 115%");
     let scaled_y = 113.0 * 1.15;
     assert!((scaled_rect.y - scaled_y).abs() < 0.5, "stage rect y scales with ui_scale: {scaled_rect:?}");
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::Scale100Btn).path())?;
+    click_settings_node(&mut harness, desk, SettingsNode::Scale100Btn)?;
     run(&mut harness, 2);
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 1);
@@ -2331,7 +2333,7 @@ fn lens_strip_renders_only_primary_stage_tab_until_instanced_tabs_open() -> Resu
     Ok(())
 }
 
-pub(super) fn sample_sabi_review_patch() -> aethereal_bloomery_stage::QueuedPatch {
+pub fn sample_sabi_review_patch() -> aethereal_bloomery_stage::QueuedPatch {
     use aethereal_bloomery_stage::{
         AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
         CostProofTier, CostSummary, MergeStatus, PatchDiffStats, QueuedPatch, SteeringCadence, TrajectoryPhase,
@@ -2490,24 +2492,24 @@ fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), U
     // 5. Settings -> Agents Sabi Steering Cadence switches cleanly between PerEdit, PrePr, and PerCompile.
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::SettingsTabAgentsBtn).path())?;
+    click_settings_node(&mut harness, desk, SettingsNode::SettingsTabAgentsBtn)?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::CadencePerEditBtn).path())?;
+    click_settings_node(&mut harness, desk, SettingsNode::CadencePerEditBtn)?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.review_state().steering_cadence, SteeringCadence::PerEdit);
 
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::CadencePrePrBtn).path())?;
+    click_settings_node(&mut harness, desk, SettingsNode::CadencePrePrBtn)?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.review_state().steering_cadence, SteeringCadence::PrePr);
 
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::CadencePerCompileBtn).path())?;
+    click_settings_node(&mut harness, desk, SettingsNode::CadencePerCompileBtn)?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.review_state().steering_cadence, SteeringCadence::PerCompile);
 
     Ok(())
 }
 
-pub(super) fn sample_stage_agents() -> Vec<aethereal_bloomery_stage::StageAgentSummary> {
+pub fn sample_stage_agents() -> Vec<aethereal_bloomery_stage::StageAgentSummary> {
     use aethereal_bloomery_stage::{
         AgentId, HeadRef, ProjectId, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope,
         StageAgentSummary, StageThoughtLevel,
@@ -2748,17 +2750,17 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
 
     // Settings -> Agents runtime controls: Idle Hibernation 15m, Auto-compact On, Active Bar LRU Cap 12.
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::SettingsTabAgentsBtn).path())?;
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::Hibernate15mBtn).path())?;
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::AutoCompactBtn).path())?;
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::LruCap12Btn).path())?;
+    click_settings_node(&mut harness, desk, SettingsNode::SettingsTabAgentsBtn)?;
+    click_settings_node(&mut harness, desk, SettingsNode::Hibernate15mBtn)?;
+    click_settings_node(&mut harness, desk, SettingsNode::AutoCompactBtn)?;
+    click_settings_node(&mut harness, desk, SettingsNode::LruCap12Btn)?;
     let prefs = harness.state(desk)?.runtime_settings();
     assert_eq!(prefs.idle_hibernation, StageHibernationPolicy::AfterSeconds(900));
     assert!(prefs.auto_compact_on_hibernate);
     assert_eq!(prefs.active_lru_cap, 12);
 
     // Dismiss Settings modal and open lightweight `⏱` History popover inside Chat (never hijacks Stage!).
-    click(&mut harness, &DeskNode::settings(SettingsModalNode::SettingsCloseBtn).path())?;
+    close_settings(&mut harness, desk)?;
     click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentHistoryBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.agent_history_popover_open());
@@ -3767,7 +3769,7 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
     // 3. Strict 4-theme audit with the runnable App tab + 42px header active.
     for theme in THEMES {
         wear(&mut harness, desk, theme)?;
-        click(&mut harness, &DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn).path())?;
+        close_settings(&mut harness, desk)?;
         run(&mut harness, 2);
         let report = harness.state(desk)?.ui.inspect(&InspectScreen::default());
         assert_clean_audit(&report, &format!("AppStage 42px header ({theme:?})"));
@@ -3789,7 +3791,7 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
     // 5. Strict 4-theme audit with empty center showing live Void backdrop.
     for theme in THEMES {
         wear(&mut harness, desk, theme)?;
-        click(&mut harness, &DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn).path())?;
+        close_settings(&mut harness, desk)?;
         run(&mut harness, 2);
         let report = harness.state(desk)?.ui.inspect(&InspectScreen::default());
         assert_clean_audit(&report, &format!("EmptyCenterVoidBackdrop ({theme:?})"));
@@ -3856,11 +3858,15 @@ fn provider_picker_and_create_chips_format_antigravity_and_claude_cleanly() -> R
     let chips: Vec<&str> = chip_items.iter().map(|chip| chip.label.as_str()).collect();
     assert_eq!(chips, vec!["Antigravity", "Claude"]);
 
-    let ttl_labels: Vec<Str> = state.settings_model_ttl_items().into_iter().map(|item| item.target_label).collect();
+    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    let settings = settings_of(&mut harness, desk)?;
+    let ttl_labels: Vec<Str> =
+        harness.state(settings)?.settings_model_ttl_items().into_iter().map(|item| item.target_label).collect();
     assert!(
         ttl_labels.iter().any(|label| label.as_str().starts_with("Claude · ")),
         "expected friendly Claude label in Settings -> Agents TTL rules: {ttl_labels:?}"
     );
+    close_settings(&mut harness, desk)?;
 
     Ok(())
 }

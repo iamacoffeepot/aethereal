@@ -1,5 +1,5 @@
-//! Live runtime wiring for [`Desk`]: appends [`DeskRequested`] and [`SessionCancelled`](aethereal_bloomery_llm::SessionCancelled) into `Journal`, listens for
-//! journal advances, queries [`GenesisView`] and [`SessionView`](aethereal_bloomery_llm::SessionView) through `Reactors`, subscribes to live
+//! Live runtime wiring for [`Desk`]: appends [`DeskRequested`] and [`SessionCancelled`](aethereal_bloomery_llm::SessionCancelled) into `Journal`, watches
+//! `GenesisView` and [`SessionView`](aethereal_bloomery_llm::SessionView) reactively through `Reactors`, subscribes to live
 //! [`AcpStreamEvent`](aethereal_bloomery_acp::AcpStreamEvent)s from `AcpSessions`, and captures viewport/stage snapshots for annotated prompts and interactive
 //! step-recording frames.
 //!
@@ -7,7 +7,7 @@
 //! unanswered ask degrades gracefully without faulting so pure UI tests keep working unchanged.
 
 mod capture;
-pub(crate) mod files;
+pub mod files;
 mod journal;
 mod session;
 mod stream;
@@ -17,15 +17,15 @@ use crate::{Desk, Moment};
 use aethereal_actor::{Beginning, Bytes, Fault, Portability, Portable, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, QueryProfileModels};
 use aethereal_bloomery_git::{GitBridge, GitQuery, SubscribeGitActivity};
-use aethereal_bloomery_journal::{Journal, Lane, Listen, Ref};
+use aethereal_bloomery_journal::{Lane, Ref};
 use aethereal_bloomery_llm::{AgentProfileName, MediaRef, SessionId};
-use aethereal_bloomery_reactor::{QueryView, Reactors, View, WatchTicket};
+use aethereal_bloomery_reactor::WatchTicket;
 use aethereal_bloomery_stage::{
     AgentId, PaneId, StageBus, StageBusCommand, StagePlayback, StageRect, SubscribeColonyDirectives, SubscribeObserver,
     SubscribeViewers, ViewerAction, ViewerViewport, Viewers,
 };
 use aethereal_bloomery_tree::Tree;
-use aethereal_bloomery_views::{DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery, GenesisView};
+use aethereal_bloomery_views::{DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery};
 use aethereal_data::{Bound, Digest, Plain, Str, to_bytes};
 use aethereal_render::Capture;
 use aethereal_tools::{Sheets, Subscribe as SubscribeTools, ToolSpec as _, Tools};
@@ -69,6 +69,10 @@ pub struct DeskAppend;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.watch")]
 pub enum DeskWatch {
+    /// Watching `GenesisView`(aethereal_bloomery_views::GenesisView) for this desk's active sessions.
+    Genesis(WatchTicket),
+    /// Watching [`SessionView`](aethereal_bloomery_llm::SessionView) for Main's followed session.
+    Session(WatchTicket),
     /// Watching [`GitView`](aethereal_bloomery_views::GitView) for all configured Git remotes.
     Git(WatchTicket),
     /// Watching [`ReviewView`](aethereal_bloomery_views::ReviewView) for patches, cadence, and project roster.
@@ -83,8 +87,6 @@ pub enum DeskWatch {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.query")]
 pub enum DeskQuery {
-    /// Querying [`GenesisView`] for the desk's sessions.
-    Genesis,
     /// Querying [`SessionView`](aethereal_bloomery_llm::SessionView) for `session`'s folded state and conversation turns.
     Session { session: SessionId },
     /// Querying [`BranchView`](aethereal_bloomery_views::BranchView) to populate the generalized Drawer File Viewer.
@@ -141,7 +143,7 @@ pub enum PendingPromptSubmission {
 }
 
 impl PendingPromptSubmission {
-    pub(super) const fn has_markup(&self) -> bool {
+    pub const fn has_markup(&self) -> bool {
         match self {
             Self::Desk(requested) => !requested.strokes.is_empty() || !requested.pins.is_empty(),
             Self::Agent { stroke_count, pin_count, .. }
@@ -150,7 +152,7 @@ impl PendingPromptSubmission {
         }
     }
 
-    pub(super) const fn is_queued(&self) -> bool {
+    pub const fn is_queued(&self) -> bool {
         matches!(self, Self::Queued { .. })
     }
 }
@@ -172,14 +174,14 @@ pub enum CapturePhase {
 }
 
 impl CapturePhase {
-    pub(super) const fn is_idle_or_queued(&self) -> bool {
+    pub const fn is_idle_or_queued(&self) -> bool {
         match self {
             Self::Idle => true,
             Self::Capturing { submission, .. } | Self::Staging { submission, .. } => submission.is_queued(),
         }
     }
 
-    pub(super) fn mark_queued_dispatch(&mut self, id: u64) -> bool {
+    pub fn mark_queued_dispatch(&mut self, id: u64) -> bool {
         match self {
             Self::Capturing {
                 submission: PendingPromptSubmission::Queued { queued_id, dispatch_when_ready, .. },
@@ -201,7 +203,7 @@ impl CapturePhase {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Plain)]
 #[kind(name = "bloomery.desk.session_link")]
 enum SessionLink {
-    /// [`GenesisView`] has not yet said what sessions the desk has.
+    /// `GenesisView` has not yet said what sessions the desk has.
     #[default]
     Asking,
     /// The desk has asked for no session yet.
@@ -229,7 +231,7 @@ impl SessionLink {
         }
     }
 
-    /// Whether [`GenesisView`]'s `told` names a later session than the one the desk follows.
+    /// Whether `GenesisView`'s `told` names a later session than the one the desk follows.
     fn is_behind(&self, told: &DeskSessions) -> bool {
         match self {
             Self::Asking | Self::Unopened => true,
@@ -301,14 +303,13 @@ impl DeskLink {
 }
 
 impl Desk {
-    /// Subscribes to `Journal` advances, `Tools`, and `StageBus`, and asks [`GenesisView`] for `desk`'s sessions.
+    /// Subscribes to `Journal` advances, `Tools`, and `StageBus`, and asks `GenesisView` for `desk`'s sessions.
     pub fn connect_runtime(
         &mut self,
         initial_stage_rect: Option<StageRect>,
         theme_dark: bool,
         turn: &mut Beginning<'_, Self>,
     ) -> Result<(), Fault> {
-        turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<Tools>(())).send(&SubscribeTools)?;
         turn.to(path::<StageBus>(())).send(&SubscribeObserver)?;
         turn.to(path::<StageBus>(())).send(&SubscribeColonyDirectives)?;
@@ -323,12 +324,8 @@ impl Desk {
         turn.to(path::<GitBridge>(())).send(&SubscribeGitActivity)?;
         self.drawer_cache.git_state.activity_subscribed = true;
         self.connect_review_runtime(turn)?;
-        if let Ok(query_bytes) = to_bytes(&GenesisQuery::ForDesk(self.id.clone())) {
-            if let Ok(query) = turn.put(query_bytes) {
-                turn.to(path::<Reactors>(()))
-                    .ask(&QueryView { view: GenesisView::NAME, query }, &DeskQuery::Genesis)?;
-            }
-        }
+        let _ =
+            self.runtime_sync.genesis_watch.watch(GenesisQuery::ForDesk(self.id.clone()), turn, DeskWatch::Genesis)?;
         if let Ok(profile) = AgentProfileName::parse("agy") {
             turn.to(path::<AcpSessions>(()))
                 .ask(&QueryProfileModels { profile }, &DeskModelQuery { profile: Str::from_static("agy") })?;
@@ -341,20 +338,6 @@ impl Desk {
     pub fn on_tools_sheets(&mut self, sheets: &Sheets) {
         self.link.tools_revision = sheets.revision;
         self.link.has_capture_tool = sheets.tools.iter().any(|sheet| sheet.name.as_str() == Capture::NAME);
-    }
-
-    /// Asks `Reactors` for the desk's latest [`GenesisSnapshot`], coalescing overlapping requests.
-    fn query_genesis(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.runtime_sync.genesis_in_flight {
-            self.runtime_sync.genesis_dirty = true;
-            return Ok(());
-        }
-        if let Some(query) = Self::put_encoded(&GenesisQuery::ForDesk(self.id.clone()), turn) {
-            self.runtime_sync.genesis_in_flight = true;
-            turn.to(path::<Reactors>(())).ask(&QueryView { view: GenesisView::NAME, query }, &DeskQuery::Genesis)?;
-        }
-
-        Ok(())
     }
 
     /// Ends the turn being worked on, the agent's whole reply `committed`.

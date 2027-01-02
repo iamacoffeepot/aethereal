@@ -20,8 +20,8 @@ impl DefaultSpec {
     }
 }
 
-/// A type-level list of bundled default guest screens that [`Screens`](super::Screens) submits to [`Library`] as
-/// [`Defaults`] and pins on startup: `()` for none, one [`DefaultPin`], or a tuple of up to eight.
+/// A type-level list of bundled default guest screens that [`Screens`](super::Screens) submits to `Library` as
+/// `Defaults` and pins on startup: `()` for none, one [`DefaultPin`], or a tuple of up to eight.
 pub trait DefaultPins: 'static {
     /// The default screens to pin on startup, in declaration order.
     #[must_use]

@@ -44,6 +44,10 @@ pub const COLONY_PANEL_SCREEN: &str = "colony";
 /// [`Release`].
 pub const HISTORY_PANEL_SCREEN: &str = "history";
 
+/// The screen map key under which Bloomery's bundled Studio Settings child panel (`Settings`) is recorded in
+/// [`Release`].
+pub const SETTINGS_PANEL_SCREEN: &str = "settings";
+
 /// The program map key under which Bloomery's bundled tree tools (`list_tree`, `read_file`, `edit_file`, `diff_trees`)
 /// are recorded in [`Release::programs`].
 pub const TREE_PROGRAMS_KEY: &str = "tree";

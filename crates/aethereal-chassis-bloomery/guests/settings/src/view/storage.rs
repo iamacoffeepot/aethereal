@@ -1,22 +1,22 @@
 //! `Settings -> Storage` right-pane subview showing Bloomery disk footprint, proportional breakdown bar, journal
 //! snapshot, blob categories, and folder paths.
 
-use crate::Desk;
+use crate::Settings;
 use crate::styles::{
-    dropdown_caption, settings_empty_card, settings_helper_text, settings_outline_btn, settings_outline_btn_text,
-    settings_section, settings_section_header_row, settings_section_heading, settings_storage_bar_segment,
-    settings_storage_bar_track, settings_storage_card, settings_storage_folder_path, settings_storage_folder_row,
-    settings_storage_legend_dot, settings_storage_legend_item, settings_storage_legend_row,
-    settings_storage_legend_text, settings_storage_metric_label, settings_storage_metric_strip,
-    settings_storage_metric_sub, settings_storage_metric_tile, settings_storage_metric_value,
-    settings_storage_mini_bar_fill, settings_storage_mini_bar_rest, settings_storage_mini_bar_track,
-    settings_storage_row, settings_storage_row_header, settings_storage_row_meta, settings_storage_row_title,
-    settings_storage_rows, settings_storage_summary_left, settings_storage_summary_meta,
-    settings_storage_summary_top_row, settings_storage_total_value, settings_tab_pane, spacer,
+    settings_empty_card, settings_helper_text, settings_outline_btn, settings_outline_btn_text, settings_section,
+    settings_section_header_row, settings_section_heading, settings_storage_bar_segment, settings_storage_bar_track,
+    settings_storage_card, settings_storage_folder_path, settings_storage_folder_row, settings_storage_legend_dot,
+    settings_storage_legend_item, settings_storage_legend_row, settings_storage_legend_text,
+    settings_storage_metric_label, settings_storage_metric_strip, settings_storage_metric_sub,
+    settings_storage_metric_tile, settings_storage_metric_value, settings_storage_mini_bar_fill,
+    settings_storage_mini_bar_rest, settings_storage_mini_bar_track, settings_storage_row, settings_storage_row_header,
+    settings_storage_row_meta, settings_storage_row_title, settings_storage_rows, settings_storage_summary_left,
+    settings_storage_summary_meta, settings_storage_summary_top_row, settings_storage_total_value, settings_tab_pane,
 };
+use aethereal_bloomery_desk_ui::styles::{dropdown_caption, spacer};
 use aethereal_ui::prelude::*;
 
-aethereal_ui::subview! { SettingsStoragePane for Desk, ui,
+aethereal_ui::subview! { SettingsStoragePane for Settings, ui,
     Column {
         name: settings_storage_pane,
         style: settings_tab_pane,

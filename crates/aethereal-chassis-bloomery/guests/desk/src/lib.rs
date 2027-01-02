@@ -9,10 +9,8 @@
 
 mod agent_config;
 mod agents;
-mod audio;
 mod colony;
 mod composer;
-mod daemons;
 mod desk_state;
 mod diff;
 mod drawer;
@@ -28,62 +26,53 @@ mod panel;
 pub mod pins;
 mod review;
 mod sabi_view;
+mod settings;
 mod stage;
-mod storage;
 mod upgrade;
 mod view;
 pub use items::pin_chip_preview;
 pub mod viewer;
 mod xray;
 
+pub use aethereal_bloomery_desk_ui::settings::{
+    AUDIO_PREFS_FORMAT_VERSION, AUDIO_PREFS_PATH, AudioPrefsDocument, DaemonsControlBinding, GrantDaemonsControl,
+    RailSide, SettingsTab, decode_audio_prefs, encode_audio_prefs,
+};
+use aethereal_bloomery_desk_ui::settings::{SettingsPanel, SettingsParentEvent};
 pub use aethereal_bloomery_desk_ui::{DiffLineKind, code, marks, styles, syntax, tool_group};
 use aethereal_bloomery_desk_ui::{canvas, state, thread};
-use aethereal_bloomery_views::ListedLink;
+use aethereal_bloomery_llm::SessionView;
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
-pub use audio::{
-    AUDIO_PREFS_FORMAT_VERSION, AUDIO_PREFS_PATH, AudioDeviceRowItem, AudioPrefsDocument, AudioPrefsLoadPhase,
-    AudioPrefsWritePhase, AudioWatchPhase, DeskAudioState, ReadingAudioPrefs, WritingAudioPrefs, decode_audio_prefs,
-    encode_audio_prefs,
-};
+use aethereal_bloomery_views::{GenesisView, ListedLink};
 pub use canvas::{DockAnchor, ToolMode};
 pub use colony::{
     AgentCode, AgentLifecycleState, AttentionLevel, CodeSourceState, ColonyCommand, ColonyMoveTargetItem, ColonyNodeId,
     ColonySettings, ColonyTreeChildItem, CompactionThreshold, EphemeralAutoArchive, IdleCacheTtl, MoveOutcome,
 };
 pub use composer::BUILTIN_SLASH_COMMANDS;
-pub use daemons::{
-    DaemonControlPhase, DaemonNotice, DaemonRecord, DaemonRowItem, DaemonsAvailability, DaemonsControlBinding,
-    DaemonsState, DaemonsWatchPhase, DeskDaemonsList, DeskRestartingDaemon, DeskStoppingDaemon, GrantDaemonsControl,
-    ListSyncPhase, format_restart_refused, format_start_refused, format_stop_refused,
-};
 pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, ComposerDraft, ComposerDraftKey, DraftAgentTab, FilesPanelMode, HistoryFilter,
     LastUsedAgentConfig, MarkupBufferKey, MarkupHistoryEntry, MarkupSurfaceKey, MarkupUndoEntry, OpenAgentStage,
     OpenFileDiffMode, OpenFileTab, OpenFileTabId, PendingAgentConfig, PlayModeSavedRails, ProjectOpenFiles,
-    ProjectRenameState, SessionCapabilities, SessionModelChoice, SettingsTab, StageMarkup,
+    ProjectRenameState, SessionCapabilities, SessionModelChoice, StageMarkup,
 };
 use desk_state::{
     DeskWindow, DockDrag, FileIndexRoot, FollowedAgentSession, InlineAgentRename, OpenFile, PenPreview,
     PendingDraftBind, ProjectClickTracker, StageRectSync, StepPending,
 };
 pub use environment::{DeskStageSnapshot, DeskViewerSnapshot};
-pub use git::{GitEditorMode, GitHeadOptionItem, GitRemoteCardItem, GitTargetSelection};
 pub use inbox::{InboxAlertItem, InboxEntry, InboxEntryKind, InboxReturnBar};
 pub use items::{
     ArchivedProjectItem, AttachmentChipItem, ChatItem, ChatSegmentItem, DrawerTab, EffortLevel, FileEntry,
     FileLineItem, FileTreeRow, HistoryPopoverItem, ModelSubmenuItem, OpenFileTabItem, PatchItem,
-    ProjectSearchResultRow, ProjectSidebarItem, QueueFilter, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame,
+    ProjectSearchResultRow, ProjectSidebarItem, QueueFilter, QueuedMessage, QueuedMessageItem, RecordedFrame,
     RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem,
 };
 pub use live::{DeskAppend, DeskArtifactRead, DeskLink, DeskModelQuery, DeskQuery, DeskStageMedia, DeskToolCall};
 pub use pins::HeldPin;
 pub use review::ReviewWorkbenchState;
+pub use settings::{ReadingAudioPrefs, SettingsPanelSlot};
 pub use state::{Activity, DeskState, Placement, Visibility};
-pub use storage::{
-    BlobCategory, BlobCategoryStat, JournalStorageStats, ReadingStorageJournalStats, StatingStorageUsage,
-    StorageLocationKind, StorageLocationStat, StorageLocationStatus, StorageRefreshPhase, StorageSnapshot,
-    StorageState, StorageTelemetry, build_storage_snapshot, classify_blob_category, summarize_blob_categories,
-};
 pub use styles::WorkbenchTheme;
 pub use thread::{ChatMessage, ChatPatchRef, ChatRole, MessageSource, Moment, Thread};
 pub use tool_group::{ActivityPill, ActivitySummary, PillTone, Reported, ToolGroup, ToolStatus};
@@ -93,8 +82,7 @@ pub use upgrade::{
 };
 pub use view::{
     AppStageNode, ChatPaneNode, ComposerNode, DeskNode, FileStageNode, FilesPaneNode, InboxPaneNode, InboxStageNode,
-    LensStripNode, ProjectsSidebarNode, RightPanelNode, SettingsAudioPaneNode, SettingsDaemonsPaneNode,
-    SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
+    LensStripNode, ProjectsSidebarNode, RightPanelNode, TitlebarNode,
 };
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
@@ -102,24 +90,24 @@ use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
 use crate::live::DeskWatch;
 use aethereal_acp::{Acp, AcpProfiles, ProfileList};
 use aethereal_actor::{
-    Answered, Anywhere, Beginning, Fault, JobId, Portability, Sleep, Slept, Tick, Turn, Upgrades, actor, path,
+    Answered, Anywhere, Beginning, Ended, Fault, JobId, Portability, Sleep, Slept, Tick, Turn, Upgrades, actor, path,
 };
-use aethereal_audio::{Audio, AudioSettingsSnapshot};
+use aethereal_audio::Audio;
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, ProfileModels};
 pub use aethereal_bloomery_agent::{ColonyBinding, GrantColony};
 use aethereal_bloomery_agent::{ColonySnapshot, ColonyToolResult};
 use aethereal_bloomery_git::{GitActivitySnapshot, GitBridge};
-use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, Journal, Ref, Staged, StatsRead};
-use aethereal_bloomery_reactor::{Reactors, ViewAvailable, ViewQueried, ViewUpdated, ViewWatched};
+use aethereal_bloomery_journal::{Appended, ArtifactRead, Journal, Ref, Staged};
+use aethereal_bloomery_reactor::{Reactors, ViewAvailable, ViewQueried, ViewUpdated, ViewWatched, Watched};
 use aethereal_bloomery_stage::{
     ColonyPanelEvent, ColonyPanelProtocol, HistoryPanelEvent, HistoryPanelProtocol, ProbePinReply, ProjectId,
     ReviewActivitySnapshot, ReviewQueue, StageBus, StageBusCommand, StageHubSnapshot, StageId, StageRuntimeFault,
     StageUpgradeNotice, ViewerSnapshot, Viewers,
 };
 use aethereal_bloomery_tree::Tree;
-use aethereal_daemons::{DaemonEvent, DaemonList, Daemons, DaemonsQuery, RestartResult, StopResult};
+use aethereal_daemons::{Daemons, DaemonsQuery};
 use aethereal_data::{Bound, Ephemeral};
-use aethereal_files::{FileRead, FileWritten, Files, UsageStat};
+use aethereal_files::{FileRead, Files};
 use aethereal_math::Vec2;
 use aethereal_render::frame::Frame;
 use aethereal_render::inspect::{EntryDescribed, Inspected};
@@ -185,7 +173,6 @@ struct DrawerViewCache {
     project_rename: ProjectRenameState,
     project_clicks: ProjectClickTracker,
     project_open_files: ProjectOpenFiles,
-    git_editor: git::GitRemoteEditor,
     git_state: git::GitWorkbenchState,
     pub review: review::ReviewWorkbenchState,
     expanded_code_blocks: Vec<(u64, u32)>,
@@ -199,8 +186,6 @@ struct DrawerViewCache {
     pub inbox: inbox::InboxWorkbenchState,
 }
 
-/// Ephemeral in-flight guard that coalesces bursts of `Journal::Advanced` notifications into at most one
-/// concurrent `GenesisView` query so heavy tool/build bursts do not flood synchronous view runners.
 /// Live ACP model-catalog discovery state for one provider profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ModelProbeStatus {
@@ -214,8 +199,8 @@ enum ModelProbeStatus {
 
 #[derive(Debug, Default)]
 struct RuntimeSync {
-    genesis_in_flight: bool,
-    genesis_dirty: bool,
+    genesis_watch: Watched<GenesisView>,
+    session_watch: Watched<SessionView>,
     model_probes: Vec<(Str, ModelProbeStatus)>,
     chat_clock_timer: ChatClockTimer,
     next_chat_clock_generation: u64,
@@ -359,21 +344,15 @@ pub struct Desk {
     next_draft_agent_id: u64,
     pub last_used_agent_config: LastUsedAgentConfig,
     pending_draft_bind: PendingDraftBind,
-    #[upgrade(reset = false)]
-    pub settings_open: bool,
-    #[upgrade(reset = SettingsTab::Appearance)]
-    pub settings_tab: SettingsTab,
-    #[upgrade(reset)]
-    pub storage: StorageState,
+    #[upgrade(reset = SettingsPanelSlot::Closed)]
+    settings_panel: SettingsPanelSlot,
+    #[upgrade(default = 0)]
+    settings_generation: u64,
     #[upgrade(default = DaemonsControlBinding::ReadOnly)]
     daemons_control: DaemonsControlBinding,
     #[upgrade(default = ColonyBinding::Unbound)]
     colony_binding: ColonyBinding,
     panel_slots: panel::PanelSlots,
-    #[upgrade(reset)]
-    pub daemons: DaemonsState,
-    #[upgrade(reset)]
-    pub audio: DeskAudioState,
 }
 
 #[aethereal_ui::events]
@@ -472,36 +451,6 @@ impl Desk {
         &self.deleted_stages
     }
 
-    /// Whether the centered Studio Settings modal (`Appearance | Agents | Git Remotes`) is open.
-    #[must_use]
-    pub const fn settings_modal_open(&self) -> bool {
-        self.settings_open
-    }
-
-    /// Active tab inside the centered Studio Settings modal.
-    #[must_use]
-    pub const fn settings_tab(&self) -> SettingsTab {
-        self.settings_tab
-    }
-
-    /// Whether the Settings modal is showing the `Appearance` tab.
-    #[must_use]
-    pub const fn is_settings_tab_appearance(&self) -> bool {
-        matches!(self.settings_tab, SettingsTab::Appearance)
-    }
-
-    /// Whether the Settings modal is showing the `Agents` tab.
-    #[must_use]
-    pub const fn is_settings_tab_agents(&self) -> bool {
-        matches!(self.settings_tab, SettingsTab::Agents)
-    }
-
-    /// Whether the Settings modal is showing the `Git Remotes` tab.
-    #[must_use]
-    pub const fn is_settings_tab_git_remotes(&self) -> bool {
-        matches!(self.settings_tab, SettingsTab::GitRemotes)
-    }
-
     /// Logical width of the centered Settings modal, clamped cleanly to fit narrower or scaled viewports.
     #[must_use]
     pub fn settings_modal_width_pixels(&self) -> f32 {
@@ -528,39 +477,6 @@ impl Desk {
     pub fn is_hibernation_1h(&self) -> bool {
         self.drawer_cache.review.runtime_settings.idle_hibernation
             == aethereal_bloomery_stage::StageHibernationPolicy::AfterSeconds(3600)
-    }
-
-    /// Toggles the centered Studio Settings modal from the titlebar gear icon.
-    pub fn toggle_settings_modal(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.settings_open {
-            self.close_settings_modal(turn)?;
-        } else {
-            self.close_popovers();
-            self.settings_open = true;
-            self.settings_tab = SettingsTab::Appearance;
-            self.drawer_cache.git_editor.reset_to_list();
-            self.open_daemons_subscription(turn)?;
-            self.settle_focus();
-        }
-
-        Ok(())
-    }
-
-    /// Closes the centered Studio Settings modal, unsubscribing from `Daemons`, and resets any open Git remote form.
-    pub fn close_settings_modal(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.settings_open = false;
-        self.drawer_cache.git_editor.reset_to_list();
-        self.close_daemons_subscription(turn)?;
-        self.close_audio_subscription(turn)?;
-        self.settle_focus();
-
-        Ok(())
-    }
-
-    /// Whether the Studio Settings modal (`Theme`, `UI Scale`, `Dock Side`, etc.) is open.
-    #[must_use]
-    pub const fn prefs_menu_open(&self) -> bool {
-        self.settings_open
     }
 
     /// Whether the lightweight Chat History (`⏱`) popup is open.
@@ -717,7 +633,7 @@ impl Controls for Desk {
     fn key(&mut self, turn: &mut Turn<'_, Self>, key: Key) -> Result<(), Fault> {
         match key.key_code() {
             Some(KeyCode::Escape) => {
-                if self.settings_open {
+                if self.settings_modal_open() {
                     self.close_settings_modal(turn)?;
                 } else if self.tool.captures() {
                     self.cancel_active_tool();
@@ -835,7 +751,7 @@ impl Desk {
     /// Toggles true full-bleed `F1` Play Mode (collapsing and restoring both sidebars) or dismisses popovers/tools.
     fn toggle_desk_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.pen_preview.clear();
-        if self.settings_open {
+        if self.settings_modal_open() {
             self.close_settings_modal(turn)?;
         } else if self.any_popover_open() {
             self.close_popovers();
@@ -866,7 +782,7 @@ impl Desk {
         Daemons as DaemonsQuery,
         Viewers,
     ),
-    spawns(ColonyPanelProtocol, HistoryPanelProtocol),
+    spawns(ColonyPanelProtocol, HistoryPanelProtocol, SettingsPanel),
     with(aethereal_ui::screen)
 )]
 impl Desk {
@@ -970,14 +886,11 @@ impl Desk {
             next_draft_agent_id: 1,
             last_used_agent_config: LastUsedAgentConfig::default(),
             pending_draft_bind: PendingDraftBind::None,
-            settings_open: false,
-            settings_tab: SettingsTab::Appearance,
-            storage: StorageState::default(),
+            settings_panel: SettingsPanelSlot::Closed,
+            settings_generation: 0,
             daemons_control: DaemonsControlBinding::ReadOnly,
             colony_binding: ColonyBinding::Unbound,
             panel_slots: panel::PanelSlots::new(config.frame, config.mode),
-            daemons: DaemonsState::default(),
-            audio: DeskAudioState::default(),
         };
         let initial_rect = desk.computed_stage_rect();
         desk.stage_rect_sync = StageRectSync::from_rect(initial_rect);
@@ -991,7 +904,6 @@ impl Desk {
             }
             desk.connect_runtime(initial_rect, theme.is_dark(), turn)?;
             desk.start_audio_prefs_load(turn)?;
-            desk.runtime_sync.genesis_in_flight = true;
             desk.runtime_sync.model_probes.push((Str::from_static("agy"), ModelProbeStatus::Loading));
         }
 
@@ -1138,11 +1050,6 @@ impl Desk {
     }
 
     #[tell]
-    fn journal_advanced(&mut self, advanced: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.on_journal_advanced(advanced, turn)
-    }
-
-    #[tell]
     fn stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.on_stream_event(event, turn)
     }
@@ -1224,6 +1131,8 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match context {
+            DeskWatch::Genesis(ticket) => self.on_genesis_view_watched(ticket, answered, turn),
+            DeskWatch::Session(ticket) => self.on_session_view_watched(ticket, answered, turn),
             DeskWatch::Git(ticket) => self.on_git_view_watched(ticket, answered, turn),
             DeskWatch::Review(ticket) => self.on_review_view_watched(ticket, answered, turn),
             DeskWatch::Agents(ticket) => self.on_agent_view_watched(ticket, answered, turn),
@@ -1242,6 +1151,7 @@ impl Desk {
 
     #[tell]
     fn view_updated(&mut self, updated: ViewUpdated, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_genesis_session_views_updated(&updated, turn)?;
         self.on_git_view_updated(&updated, turn)?;
         self.on_review_views_updated(&updated, turn)
     }
@@ -1318,24 +1228,6 @@ impl Desk {
     }
 
     #[answer]
-    fn storage_journal_stats_read(
-        &mut self,
-        (answered, context): (Answered<StatsRead>, ReadingStorageJournalStats),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.handle_storage_journal_stats(answered, context, turn)
-    }
-
-    #[answer]
-    fn storage_usage_stated(
-        &mut self,
-        (answered, context): (Answered<UsageStat>, StatingStorageUsage),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.handle_storage_usage_stat(answered, context, turn)
-    }
-
-    #[answer]
     fn inspected_pixel(
         &mut self,
         (answered, ctx): (Answered<Inspected>, DeskInspectPixel),
@@ -1354,12 +1246,13 @@ impl Desk {
     }
 
     #[tell]
-    fn grant_daemons_control(&mut self, grant: GrantDaemonsControl) {
-        self.on_grant_daemons_control(grant);
+    fn grant_daemons_control(&mut self, grant: GrantDaemonsControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_grant_daemons_control(grant, turn)
     }
 
     #[tell]
     fn grant_colony(&mut self, grant: GrantColony, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.forward_colony_to_settings(grant.colony, turn)?;
         self.on_grant_colony(grant, turn)
     }
 
@@ -1374,40 +1267,13 @@ impl Desk {
     }
 
     #[tell]
-    fn daemon_event(&mut self, event: DaemonEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.on_daemon_event(event, turn)
+    fn settings_parent_event(&mut self, event: SettingsParentEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_settings_parent_event(event, turn)
     }
 
-    #[answer]
-    fn daemons_list_read(
-        &mut self,
-        (answered, _): (Answered<DaemonList>, DeskDaemonsList),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.on_daemons_list_answered(answered, turn)
-    }
-
-    #[answer]
-    fn daemon_restarted(
-        &mut self,
-        (answered, DeskRestartingDaemon { id }): (Answered<RestartResult>, DeskRestartingDaemon),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.on_daemon_restarted(id, answered, turn)
-    }
-
-    #[answer]
-    fn daemon_stopped(
-        &mut self,
-        (answered, DeskStoppingDaemon { id }): (Answered<StopResult>, DeskStoppingDaemon),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.on_daemon_stopped(id, answered, turn)
-    }
-
-    #[tell]
-    fn audio_settings_snapshot(&mut self, snapshot: AudioSettingsSnapshot) {
-        self.on_audio_settings_snapshot(snapshot);
+    #[ended]
+    fn child_ended(&mut self, ended: Ended) {
+        self.on_settings_child_ended(&ended);
     }
 
     #[answer]
@@ -1417,15 +1283,6 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.on_audio_prefs_read(answered, turn)
-    }
-
-    #[answer]
-    fn audio_prefs_written(
-        &mut self,
-        (answered, _): (Answered<FileWritten>, WritingAudioPrefs),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.on_audio_prefs_written(answered, turn)
     }
 }
 

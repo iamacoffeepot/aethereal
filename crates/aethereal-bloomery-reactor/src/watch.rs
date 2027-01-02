@@ -11,7 +11,7 @@ use crate::mail::{UnwatchView, ViewQueried, ViewUpdated, ViewWatched, WatchId, W
 use crate::{Reactors, View, from_bare, to_bare};
 use aethereal_actor::guard::Guard;
 use aethereal_actor::{
-    Answered, Askable, Beginning, Bytes, Fault, Mailing, Path, Reaches, Refused, Turn, Within, path,
+    Answered, Askable, Beginning, Bytes, Fault, Mailing, Path, Reachable, Reaches, Refused, Seated, Turn, Within, path,
 };
 use aethereal_bloomery_journal::Seq;
 use aethereal_data::{Decode, Encode, Kind, KindId, Plain};
@@ -242,6 +242,27 @@ impl<V: View> Watched<V> {
         Path<Reactors>: Askable<Me, WatchView, C, I1> + Reaches<Me, UnwatchView, I2>,
         C: Kind + Encode<Within> + Decode<Within>,
     {
+        self.watch_at(path::<Reactors>(()), query, turn, context)
+    }
+
+    /// Subscribes to `query` on `V` through an explicit `target` (for example a `ProtocolRef` handed to a child UI
+    /// panel), returning `true` if a new [`WatchView`] ask was sent.
+    pub fn watch_at<'a, Me, T, R, C, I1, I2>(
+        &mut self,
+        target: R,
+        query: V::Query,
+        turn: &mut T,
+        context: impl FnOnce(WatchTicket) -> C,
+    ) -> Result<bool, Fault>
+    where
+        V::Query: PartialEq,
+        T: WatchTurn<'a, Me>,
+        R: Clone
+            + Reachable<Me, At = Seated, Through = R>
+            + Askable<Me, WatchView, C, I1>
+            + Reaches<Me, UnwatchView, I2>,
+        C: Kind + Encode<Within> + Decode<Within>,
+    {
         if self.is_already_watching(&query) {
             return Ok(false);
         }
@@ -252,12 +273,12 @@ impl<V: View> Watched<V> {
         };
 
         if let Some(old_watch) = self.watch_id() {
-            turn.toward(path::<Reactors>(())).send(&UnwatchView { view: V::NAME, watch: old_watch })?;
+            turn.toward(target.clone()).send(&UnwatchView { view: V::NAME, watch: old_watch })?;
         }
 
         let ticket = self.begin_subscribing(query);
         let ctx = context(ticket);
-        turn.toward(path::<Reactors>(())).ask(&WatchView { view: V::NAME, query: staged }, &ctx)?;
+        turn.toward(target).ask(&WatchView { view: V::NAME, query: staged }, &ctx)?;
 
         Ok(true)
     }
@@ -269,9 +290,18 @@ impl<V: View> Watched<V> {
         T: Mailing<'a, Me>,
         Path<Reactors>: Reaches<Me, UnwatchView, I>,
     {
+        self.unwatch_at(path::<Reactors>(()), turn)
+    }
+
+    /// Cancels any active watch through an explicit `target` and resets to [`WatchState::Idle`].
+    pub fn unwatch_at<'a, Me, T, R, I>(&mut self, target: R, turn: &mut T) -> Result<bool, Fault>
+    where
+        T: Mailing<'a, Me>,
+        R: Reachable<Me, At = Seated, Through = R> + Reaches<Me, UnwatchView, I>,
+    {
         let (cleared, old_watch) = self.clear_binding();
         if let Some(watch) = old_watch {
-            turn.toward(path::<Reactors>(())).send(&UnwatchView { view: V::NAME, watch })?;
+            turn.toward(target).send(&UnwatchView { view: V::NAME, watch })?;
         }
 
         Ok(cleared)
@@ -294,9 +324,25 @@ impl<V: View> Watched<V> {
         T: Mailing<'a, Me>,
         Path<Reactors>: Reaches<Me, UnwatchView, I>,
     {
+        self.on_watched_at(path::<Reactors>(()), ticket, answered, turn)
+    }
+
+    /// Processes the [`ViewWatched`] answer paired with `ticket` against an explicit `target`.
+    pub fn on_watched_at<'a, Me, T, R, I>(
+        &mut self,
+        target: R,
+        ticket: WatchTicket,
+        answered: Answered<ViewWatched>,
+        turn: &mut T,
+    ) -> Result<bool, Fault>
+    where
+        V::Answer: PartialEq,
+        T: Mailing<'a, Me>,
+        R: Reachable<Me, At = Seated, Through = R> + Reaches<Me, UnwatchView, I>,
+    {
         let (changed, stale_watch) = self.apply_watched(ticket, answered);
         if let Some(watch) = stale_watch {
-            turn.toward(path::<Reactors>(())).send(&UnwatchView { view: V::NAME, watch })?;
+            turn.toward(target).send(&UnwatchView { view: V::NAME, watch })?;
         }
 
         Ok(changed)

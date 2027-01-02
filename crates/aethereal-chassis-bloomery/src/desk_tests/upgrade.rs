@@ -1,13 +1,13 @@
 //! Headless state, layout-audit, and Tier 3 agent-port prompt dispatch tests for Bloomery's stage upgrade UX.
 
-use super::driving::{assert_clean_audit, click_desk_node, inspect, send_sandbox, wear};
+use super::driving::{assert_clean_audit, click_desk_node, close_settings, inspect, send_sandbox, wear};
 use super::{program, run};
 use crate::Desk;
 use crate::tests::{desk_of, program_with_guests};
 use aethereal_bloomery_desk::styles::WorkbenchTheme;
 use aethereal_bloomery_desk::{
     ActiveAgent, AgentConnectionNotice, ChatPaneNode, ChatRole, DeskNode, LensStripNode, ProjectsSidebarNode,
-    STAGE_UPGRADE_FAILED_PROMPT, SettingsModalNode, TitlebarNode,
+    STAGE_UPGRADE_FAILED_PROMPT, TitlebarNode,
 };
 use aethereal_bloomery_stage::{
     HeadRef, ProjectId, ProjectRosterChanged, ProjectRosterState, StageAgentScope, StageBus, StageId,
@@ -152,7 +152,7 @@ fn stage_upgrade_rebuilding_stays_out_of_lens_strip_shows_quiet_titlebar_status_
     }
 
     wear(&mut harness, desk, WorkbenchTheme::Washi)?;
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+    close_settings(&mut harness, desk)?;
     let washi_report = inspect(&mut harness, desk)?;
     assert_clean_audit(&washi_report, "Washi Titlebar + ProjectsSidebar with 2 rebuilding stages");
     assert_lens_strip_has_no_upgrade_placeholders(
@@ -273,7 +273,7 @@ fn stage_upgrade_failed_renders_out_of_date_card_without_lens_strip_tab_and_disp
     assert_clean_audit(&inspect(&mut harness, desk)?, "Sumi Failed stage upgrade card (expanded diagnostics)");
 
     wear(&mut harness, desk, WorkbenchTheme::Washi)?;
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+    close_settings(&mut harness, desk)?;
     let washi_failed_report = inspect(&mut harness, desk)?;
     assert_clean_audit(&washi_failed_report, "Washi Failed stage upgrade card (expanded diagnostics)");
     assert_lens_strip_has_no_upgrade_placeholders(

@@ -2,19 +2,23 @@
 //! `Git` trigger button inside `FilesPane` across all 4 `WorkbenchTheme` palettes (`Sumi`, `Obsidian`, `Kuro`,
 //! `Washi`), driven end-to-end through `Journal` -> `GitView` (`Watched<GitView>`) and direct `GitBridge` activity.
 
-use super::driving::{THEMES, assert_clean_audit, click_desk_node, inspect, press_escape, type_into_node, wear};
+use super::driving::{
+    THEMES, assert_clean_audit, click_desk_node, click_settings_node, close_settings, inspect, press_escape,
+    type_into_node, type_into_settings_node, wear,
+};
 use super::{program, report_demo_stages, run};
 use crate::Desk;
 use crate::runtime::release::bundled_views_wasm;
 use crate::runtime::{ACTIVE_REACTORS, GitBridge};
-use crate::tests::{Bench, desk_of};
+use crate::tests::{Bench, desk_of, settings_of};
 use aethereal_actor::{ActorRef, Answered};
-use aethereal_bloomery_desk::{DeskNode, FilesPaneNode, RightPanelNode, SettingsModalNode, SettingsTab};
+use aethereal_bloomery_desk::{DeskNode, FilesPaneNode, RightPanelNode, SettingsTab};
 use aethereal_bloomery_git::{
     GitAction, GitLinkPolicy, GitQuery, GitRemoteConfig, GitRemoteConfigured, GitSyncDirection, GitSynced, SyncedNames,
 };
 use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, Symbol};
 use aethereal_bloomery_reactor::{QueryView, ReactorSet, Reactors, View as _, ViewQueried, ViewRef, to_bare};
+use aethereal_bloomery_settings::SettingsNode;
 use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::GitView;
@@ -90,32 +94,31 @@ fn audit_all_four_themes(
 fn verify_configure_jump_and_validation(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<(), Unheard> {
     click_desk_node(harness, desk, DeskNode::files(FilesPaneNode::GitConfigureBtn))?;
     assert!(harness.state(desk)?.settings_modal_open(), "Configure must open centered Settings modal");
-    assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::GitRemotes);
-    assert!(harness.state(desk)?.settings_git_editor_open(), "Configure must open Git remote editor for active branch");
+    let settings = settings_of(harness, desk)?;
+    assert_eq!(harness.state(settings)?.settings_tab(), SettingsTab::GitRemotes);
+    assert!(
+        harness.state(settings)?.settings_git_editor_open(),
+        "Configure must open Git remote editor for active branch"
+    );
 
-    type_into_node(
+    type_into_settings_node(
         harness,
         desk,
-        DeskNode::settings(SettingsModalNode::SettingsGitUrlInput),
+        SettingsNode::SettingsGitUrlInput,
         "https://user:ghp_bad@github.com/org/repo.git",
     )?;
-    type_into_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitAuthorNameInput), "Ada Lovelace")?;
-    type_into_node(
-        harness,
-        desk,
-        DeskNode::settings(SettingsModalNode::SettingsGitAuthorEmailInput),
-        "ada@example.com",
-    )?;
-    click_desk_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitSaveBtn))?;
+    type_into_settings_node(harness, desk, SettingsNode::SettingsGitAuthorNameInput, "Ada Lovelace")?;
+    type_into_settings_node(harness, desk, SettingsNode::SettingsGitAuthorEmailInput, "ada@example.com")?;
+    click_settings_node(harness, desk, SettingsNode::SettingsGitSaveBtn)?;
     assert!(
-        harness.state(desk)?.settings_git_has_form_error(),
+        harness.state(settings)?.settings_git_has_form_error(),
         "embedded credentials must trigger inline validation alert in Settings modal",
     );
     assert!(!harness.state(desk)?.git_is_configured(), "invalid remote must not be saved");
 
-    click_desk_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitCancelBtn))?;
-    assert!(!harness.state(desk)?.settings_git_editor_open(), "Cancel must return to remotes list");
-    click_desk_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+    click_settings_node(harness, desk, SettingsNode::SettingsGitCancelBtn)?;
+    assert!(!harness.state(settings)?.settings_git_editor_open(), "Cancel must return to remotes list");
+    close_settings(harness, desk)?;
     assert!(!harness.state(desk)?.settings_modal_open(), "Close button must dismiss Settings modal");
     Ok(())
 }

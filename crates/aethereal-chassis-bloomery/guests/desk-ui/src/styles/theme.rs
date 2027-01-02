@@ -23,6 +23,35 @@ pub const SIDEBAR_WIDTH_PIXELS: f32 = 368.0;
 pub const VOID_CARD_WIDTH_PIXELS: f32 = 580.0;
 /// Logical pixel height of the unified custom Studio window titlebar.
 pub const TITLEBAR_HEIGHT_PIXELS: f32 = 36.0;
+
+/// Default logical width of the centered Studio Settings modal slot.
+pub const SETTINGS_MODAL_WIDTH_PIXELS: f32 = 720.0;
+
+/// Default logical height of the centered Studio Settings modal slot.
+pub const SETTINGS_MODAL_HEIGHT_PIXELS: f32 = 560.0;
+
+/// Quiet hover wash tint over neutral surfaces in `theme`.
+#[must_use]
+pub fn hover_tint(theme: WorkbenchTheme) -> Colour {
+    let ink = chrome(theme).ink_primary;
+    if matches!(theme, WorkbenchTheme::Washi) {
+        Colour { alpha: 0.06, ..ink }
+    } else {
+        Colour { alpha: 0.018, ..ink }
+    }
+}
+
+/// Quiet press wash tint over neutral surfaces in `theme`.
+#[must_use]
+pub fn press_tint(theme: WorkbenchTheme) -> Colour {
+    let ink = chrome(theme).ink_primary;
+    if matches!(theme, WorkbenchTheme::Washi) {
+        Colour { alpha: 0.11, ..ink }
+    } else {
+        Colour { alpha: 0.036, ..ink }
+    }
+}
+
 /// Logical pixel thickness of the borderless window resize strips.
 pub const WINDOW_RESIZE_EDGE_PIXELS: f32 = 6.0;
 /// Logical pixel width of the borderless window corner resize hit zones.
@@ -957,9 +986,8 @@ mod tests {
     fn all_desk_popovers_and_modals_share_lattice_radii_and_popup_shadow() {
         use super::desk_popup_shadow;
         use crate::styles::{
-            SETTINGS_MODAL_HEIGHT_PIXELS, SETTINGS_MODAL_WIDTH_PIXELS, agent_dropdown_panel,
-            agent_history_popover_panel, agent_switcher_panel, delete_project_modal_card, effort_popover_panel,
-            effort_submenu_panel, file_branch_panel, settings_modal_card, tree_create_popover,
+            agent_dropdown_panel, agent_history_popover_panel, agent_switcher_panel, delete_project_modal_card,
+            effort_popover_panel, effort_submenu_panel, file_branch_panel, tree_create_popover,
         };
         use aethereal_lattice::styles::{RADIUS_MODAL_PIXELS, RADIUS_POPOVER_PIXELS};
         use aethereal_ui::Shadow;
@@ -988,17 +1016,10 @@ mod tests {
                 assert_eq!(style.radius, RADIUS_POPOVER_PIXELS, "{theme:?} {name}: must use RADIUS_POPOVER_PIXELS");
                 assert_eq!(style.shadow, Some(expected_shadow), "{theme:?} {name}: must carry theme popup shadow");
             }
-            for (name, modal) in [
-                (
-                    "settings_modal_card",
-                    settings_modal_card(theme, SETTINGS_MODAL_WIDTH_PIXELS, SETTINGS_MODAL_HEIGHT_PIXELS),
-                ),
-                ("delete_project_modal_card", delete_project_modal_card(theme)),
-            ] {
-                assert_eq!(modal.background, p.popup_bg, "{theme:?} {name}: must use popup_bg");
-                assert_eq!(modal.radius, RADIUS_MODAL_PIXELS, "{theme:?} {name}: must use RADIUS_MODAL_PIXELS");
-                assert_eq!(modal.shadow, Some(expected_shadow), "{theme:?} {name}: must carry theme popup shadow");
-            }
+            let (name, modal) = ("delete_project_modal_card", delete_project_modal_card(theme));
+            assert_eq!(modal.background, p.popup_bg, "{theme:?} {name}: must use popup_bg");
+            assert_eq!(modal.radius, RADIUS_MODAL_PIXELS, "{theme:?} {name}: must use RADIUS_MODAL_PIXELS");
+            assert_eq!(modal.shadow, Some(expected_shadow), "{theme:?} {name}: must carry theme popup shadow");
         }
     }
 

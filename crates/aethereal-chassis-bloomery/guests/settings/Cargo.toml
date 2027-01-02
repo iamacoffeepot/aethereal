@@ -1,0 +1,42 @@
+[package]
+name = "aethereal-bloomery-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bloomery Studio Settings child UI panel actor: standalone hot-reloadable WASM guest spawned on open and terminated on close (ADR-0054, ADR-0056, ADR-0071)"
+
+[lib]
+# A cdylib for the module it bundles and Bloomery's live build links, and an rlib so Bloomery and panel tests name its types.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Compiles and embeds Settings as a WASM guest module of its own (`SETTINGS_WASM`), apart from Desk and Backdrop,
+# so editing Settings styles or tabs never rebuilds Desk (ADR-0054, ADR-0071).
+bundled = []
+
+[build-dependencies]
+aethereal-guest-build = { path = "../../../aethereal-guest-build" }
+
+# Guest-compatible dependencies alone: each capability without its host side, and ZERO dependency on `guests/desk`.
+[dependencies]
+aethereal-acp = { path = "../../../aethereal-acp", default-features = false, features = ["mail"] }
+aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-audio = { path = "../../../aethereal-audio", default-features = false }
+aethereal-bloomery-agent = { path = "../../../aethereal-bloomery-agent", default-features = false, features = ["mail"] }
+aethereal-bloomery-desk-ui = { path = "../desk-ui" }
+aethereal-bloomery-git = { path = "../../../aethereal-bloomery-git", default-features = false, features = ["mail"] }
+aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal" }
+aethereal-bloomery-reactor = { path = "../../../aethereal-bloomery-reactor", default-features = false, features = ["mail"] }
+aethereal-bloomery-stage = { path = "../stage", default-features = false }
+aethereal-bloomery-views = { path = "../views", default-features = false }
+aethereal-daemons = { path = "../../../aethereal-daemons", default-features = false }
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-files = { path = "../../../aethereal-files" }
+aethereal-lattice = { path = "../../../aethereal-lattice" }
+aethereal-render = { path = "../../../aethereal-render", default-features = false }
+aethereal-ui = { path = "../../../aethereal-ui" }
+aethereal-window = { path = "../../../aethereal-window", default-features = false }
+
+[lints]
+workspace = true

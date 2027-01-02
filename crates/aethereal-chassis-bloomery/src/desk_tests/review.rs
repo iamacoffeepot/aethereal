@@ -6,7 +6,7 @@
 //!   `ColonyDeskDirective` handling (`FocusAgentChat`, `FocusAgentCode`, `OpenHumanCode`)
 //! - Strict 4-theme (`Sumi`, `Obsidian`, `Kuro`, `Washi`) `Screen::inspect` audits at `1024x700` and `1440x900`
 
-use super::driving::{THEMES, assert_clean_audit, click_desk_node, click_path, inspect, wear};
+use super::driving::{THEMES, assert_clean_audit, click_desk_node, click_path, close_settings, inspect, wear};
 use super::{report_demo_stages, run, sample_sabi_review_patch, sample_stage_agents};
 use crate::Desk;
 use crate::tests::{Bench, desk_of, program};
@@ -18,7 +18,7 @@ use aethereal_bloomery_agent::{
     colony_agent_path,
 };
 use aethereal_bloomery_desk::{
-    ActiveAgent, DeskNode, DrawerTab, InboxPaneNode, InboxStageNode, RightPanelNode, SettingsModalNode, StageLens,
+    ActiveAgent, DeskNode, DrawerTab, InboxPaneNode, InboxStageNode, RightPanelNode, StageLens,
 };
 use aethereal_bloomery_stage::{
     ColonyDeskDirective, DomainReviewCard, HeadRef, ProjectId, ReviewDomain, StageBus, StageBusCommand, StageId,
@@ -39,7 +39,7 @@ fn audit_four_themes(
     run(harness, 2);
     for theme in THEMES {
         wear(harness, desk, theme)?;
-        click_desk_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+        close_settings(harness, desk)?;
         let report = inspect(harness, desk)?;
         assert_clean_audit(&report, &format!("{label} ({theme:?} {width}x{height})"));
     }

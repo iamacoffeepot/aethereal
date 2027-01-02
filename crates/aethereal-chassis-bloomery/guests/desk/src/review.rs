@@ -25,6 +25,12 @@ use aethereal_data::{Plain, Str, text};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.await_view")]
 pub enum DeskAwaitView {
+    /// Waiting for [`GenesisView`] (`bloomery.genesis`) to deploy.
+    Genesis,
+    /// Waiting for [`SessionView`] (`bloomery.session`) to deploy.
+    Session,
+    /// Waiting for [`GitView`] (`bloomery.git`) to deploy.
+    Git,
     /// Waiting for [`ReviewView`] (`bloomery.review`) to deploy.
     Review,
     /// Waiting for [`AgentView`] (`bloomery.agent`) to deploy.
@@ -196,6 +202,15 @@ impl Desk {
             return Ok(());
         }
         match which {
+            DeskAwaitView::Genesis => {
+                self.rewatch_genesis_view(turn)?;
+            }
+            DeskAwaitView::Session => {
+                self.rewatch_main_session_view(turn)?;
+            }
+            DeskAwaitView::Git => {
+                self.ensure_git_subscriptions(turn)?;
+            }
             DeskAwaitView::Review => {
                 let _ = self.drawer_cache.review.review_watch.watch(ReviewQuery::Summary, turn, DeskWatch::Review)?;
             }

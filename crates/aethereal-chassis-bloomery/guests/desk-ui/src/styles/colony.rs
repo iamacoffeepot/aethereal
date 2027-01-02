@@ -756,28 +756,4 @@ aethereal_ui::style! {
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Ellipsis,
     }
-
-    /// Compact per-`(provider, model)` TTL row inside Settings -> Agents.
-    pub settings_ttl_row(theme: WorkbenchTheme) {
-        let palette = chrome(theme);
-        width: Length::Share(1.0),
-        padding: pad(10.0, 10.0, 8.0, 8.0),
-        gap: gap(8.0, 6.0),
-        radius: 6.0,
-        background: palette.drawer_card_bg,
-        border: Border { width: 1.0, colour: palette.drawer_card_border },
-        align_items: Alignment::Center,
-        wrap: true,
-        shrink: 0.0,
-    }
-
-    /// Monospace `(provider · model)` identifier label inside `settings_ttl_row`.
-    pub settings_ttl_label(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 11.0,
-        colour: chrome(theme).ink_primary,
-        shrink: 1.0,
-        min_width: Length::Pixels(120.0),
-        text_flow: Flow::Ellipsis,
-    }
 }

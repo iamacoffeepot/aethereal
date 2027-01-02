@@ -42,6 +42,7 @@ pub use aethereal_bloomery_desk::{
 pub use aethereal_bloomery_pong::Pong;
 #[cfg(not(target_arch = "wasm32"))]
 pub use aethereal_bloomery_sandbox::Sandbox;
+pub use aethereal_bloomery_settings::Settings;
 pub use aethereal_bloomery_stage::{
     AllocateProjectId, BackdropControl, BindStageActor, MergeStatus, PatchDiffStats, PlaybackStage, PublishStageState,
     QueuedPatch, Stage, StageAction, StageActor, StageActorCommand, StageBus, StageBusCommand, StageControl,

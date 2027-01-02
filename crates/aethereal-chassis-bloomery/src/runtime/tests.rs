@@ -1592,79 +1592,108 @@ pub mod booting {
         Ok(())
     }
 
+    #[aethereal_actor::protocol(
+        aethereal_ui::InspectScreen(answers = aethereal_ui::ScreenInspected),
+        aethereal_ui::SandboxInput(answers = aethereal_ui::SandboxInputApplied),
+    )]
+    struct SettingsSandbox;
+
+    fn desk_settings_child_path(harness: &mut Harness<Bench>) -> Result<aethereal_data::ActorPath, Unheard> {
+        let board = harness.root::<Screens<Board>>();
+        let ask = harness.ask(board, &aethereal_ui::ListScreens)?;
+        let Answered::Yes(aethereal_ui::ScreenList { screens, .. }) = harness.answer(ask)? else {
+            return Err(Unheard::Program(String::from("Screens did not answer ListScreens")));
+        };
+        let desk_pin = PinName::new("desk");
+        let desk = screens
+            .into_iter()
+            .find(|screen| screen.name == desk_pin)
+            .ok_or_else(|| Unheard::Program(String::from("no pinned desk screen")))?;
+        let segment = aethereal_data::PathSegment::new(<crate::Settings as aethereal_data::Kind>::NAME, &1_u64);
+        desk.actor.child(&segment).map_err(|err| Unheard::Program(format!("settings child path too deep: {err:?}")))
+    }
+
+    fn settings_sandbox_ref(
+        harness: &mut Harness<Bench>,
+        path: &aethereal_data::ActorPath,
+    ) -> Option<aethereal_actor::ProtocolRef<SettingsSandbox>> {
+        Steps::engine(harness.host()).table().resolve_concrete(path).map(aethereal_actor::ProtocolRef::found)
+    }
+
     #[test]
     fn boot_grants_daemons_control_directly_to_pinned_wasm_desk_with_zero_idle_subscription() -> Result<(), Unheard> {
-        // Catches broken `Boot::board_event` -> `GrantDaemonsControl` delivery to bundled WASM `Desk`, or `Desk`
-        // subscribing to `Daemons` before Settings opens / leaking subscriptions after Settings closes.
-        use aethereal_bloomery_desk::{DeskNode, SettingsModalNode, TitlebarNode};
+        // Catches broken `Boot::board_event` -> `GrantDaemonsControl` delivery to bundled WASM `Desk`, broken on-demand
+        // bundled WASM `Settings` child spawning / termination, or leaked `Daemons` subscriptions after close.
+        use aethereal_bloomery_desk::{DeskNode, TitlebarNode};
+        use aethereal_bloomery_settings::SettingsNode;
         use aethereal_daemons::Daemons;
-        use aethereal_ui::{BoardDriveReply, BoardInspectReply, DriveBoardScreen, InspectBoardScreen, SandboxAction};
+        use aethereal_ui::{BoardDriveReply, DriveBoardScreen, InspectScreen, SandboxAction, SandboxInput};
 
         let vault = Arc::new(Memory::default());
         let mut harness = launched(&vault, 1_000)?;
         let daemons = harness.root::<Daemons>();
         let board = harness.root::<Screens<Board>>();
 
-        // Zero Daemons subscribers while Settings is closed.
+        // Zero Daemons subscribers and zero Settings child actor while Settings is closed.
         assert_eq!(harness.state(daemons)?.subscriber_count(), 0, "bundled WASM Desk must stay unsubscribed at boot");
+        let settings_path = desk_settings_child_path(&mut harness)?;
+        assert!(settings_sandbox_ref(&mut harness, &settings_path).is_none(), "Settings child must not exist at boot");
 
         // Advance initial frames so the bundled WASM Desk lays out its titlebar before synthetic input.
         run(&mut harness, 3);
         let desk_pin = PinName::new("desk");
         let prefs_path = DeskNode::Titlebar(TitlebarNode::PrefsBtn).path().format_str();
-        let open_ask = harness.ask(
-            board,
-            &DriveBoardScreen { name: desk_pin.clone(), action: SandboxAction::ClickPath { path: prefs_path } },
-        )?;
+        let open_ask = harness
+            .ask(board, &DriveBoardScreen { name: desk_pin, action: SandboxAction::ClickPath { path: prefs_path } })?;
         let open_reply = harness.answer(open_ask)?;
         assert!(
             matches!(open_reply, Answered::Yes(BoardDriveReply::Applied(ref applied)) if applied.applied),
             "open_reply={open_reply:?}"
         );
         run(&mut harness, 4);
+        let settings = settings_sandbox_ref(&mut harness, &settings_path)
+            .expect("opening Settings must spawn bundled WASM Settings child actor");
         assert_eq!(
             harness.state(daemons)?.subscriber_count(),
             1,
-            "opening Settings on bundled WASM Desk must subscribe directly to Daemons"
+            "opening Settings on bundled WASM Desk must subscribe Settings child directly to Daemons"
         );
 
-        let tab_path = DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn).path().format_str();
-        let tab_ask = harness.ask(
-            board,
-            &DriveBoardScreen { name: desk_pin.clone(), action: SandboxAction::ClickPath { path: tab_path } },
-        )?;
+        let tab_path = SettingsNode::SettingsTabDaemonsBtn.path().format_str();
+        let tab_ask = harness.ask(settings, &SandboxInput { action: SandboxAction::ClickPath { path: tab_path } })?;
         let tab_reply = harness.answer(tab_ask)?;
-        assert!(matches!(tab_reply, Answered::Yes(BoardDriveReply::Applied(applied)) if applied.applied));
+        assert!(matches!(tab_reply, Answered::Yes(ref applied) if applied.applied), "tab_reply={tab_reply:?}");
         run(&mut harness, 3);
 
         // Inspecting Settings -> Daemons confirms Boot granted DaemonsControl (active helper copy, not read-only).
-        let inspect_ask = harness.ask(
-            board,
-            &InspectBoardScreen { name: desk_pin.clone(), focus_path: None, include_non_interactive: Some(true) },
-        )?;
-        let Answered::Yes(BoardInspectReply::Inspected(inspected)) = harness.answer(inspect_ask)? else {
-            panic!("InspectBoardScreen on bundled WASM Desk must succeed");
+        let inspect_ask = harness.ask(settings, &InspectScreen { focus_path: None, include_non_interactive: true })?;
+        let Answered::Yes(inspected) = harness.answer(inspect_ask)? else {
+            panic!("InspectScreen on bundled WASM Settings child must succeed");
         };
         assert!(
             inspected.nodes.iter().any(|node| node.text.as_str().contains("shared across projects")),
-            "Boot must grant ProtocolRef<DaemonsControl> to pinned WASM Desk (not ReadOnly)"
+            "Boot must grant ProtocolRef<DaemonsControl> to Settings child (not ReadOnly)"
         );
         assert!(
             !inspected.nodes.iter().any(|node| node.text.as_str().contains("read-only")),
-            "pinned WASM Desk must not show ReadOnly copy after Boot grants control"
+            "bundled WASM Settings child must not show ReadOnly copy after Boot grants control"
         );
 
-        // Closing Settings unsubscribes bundled WASM Desk immediately.
-        let close_path = DeskNode::settings(SettingsModalNode::SettingsCloseBtn).path().format_str();
-        let close_ask = harness
-            .ask(board, &DriveBoardScreen { name: desk_pin, action: SandboxAction::ClickPath { path: close_path } })?;
+        // Closing Settings terminates the bundled WASM child and drops Daemons subscribers back to zero.
+        let close_path = SettingsNode::SettingsCloseBtn.path().format_str();
+        let close_ask =
+            harness.ask(settings, &SandboxInput { action: SandboxAction::ClickPath { path: close_path } })?;
         let close_reply = harness.answer(close_ask)?;
-        assert!(matches!(close_reply, Answered::Yes(BoardDriveReply::Applied(applied)) if applied.applied));
+        assert!(matches!(close_reply, Answered::Yes(ref applied) if applied.applied), "close_reply={close_reply:?}");
         run(&mut harness, 4);
+        assert!(
+            settings_sandbox_ref(&mut harness, &settings_path).is_none(),
+            "closing Settings must terminate the bundled WASM Settings child actor"
+        );
         assert_eq!(
             harness.state(daemons)?.subscriber_count(),
             0,
-            "closing Settings on bundled WASM Desk must send UnsubscribeDaemons"
+            "closing Settings must drop Daemons subscriber_count back to zero"
         );
 
         Ok(())
@@ -1672,11 +1701,12 @@ pub mod booting {
 
     #[test]
     fn boot_grants_colony_control_directly_to_pinned_wasm_desk_and_viewers() -> Result<(), Unheard> {
-        // Catches broken `Colony::bootstrap` -> `Viewers` / `Boot` -> `GrantColony` delivery to bundled WASM `Desk`,
-        // or broken direct `ColonyAction` dispatch from bundled WASM `Desk` to the single `Colony` root actor.
+        // Catches broken `Colony::bootstrap` -> `Viewers` / `Boot` -> `GrantColony` delivery to bundled WASM `Desk`
+        // and its spawned bundled WASM `Settings` child, or broken direct `ColonyAction` dispatch.
         use aethereal_bloomery_agent::{ColonyArchivePolicy, ReadColonySnapshot};
-        use aethereal_bloomery_desk::{DeskNode, SettingsModalNode, TitlebarNode};
-        use aethereal_ui::{BoardDriveReply, DriveBoardScreen, SandboxAction};
+        use aethereal_bloomery_desk::{DeskNode, TitlebarNode};
+        use aethereal_bloomery_settings::SettingsNode;
+        use aethereal_ui::{BoardDriveReply, DriveBoardScreen, SandboxAction, SandboxInput};
 
         let vault = Arc::new(Memory::default());
         let mut harness = launched(&vault, 1_000)?;
@@ -1691,18 +1721,32 @@ pub mod booting {
         );
 
         let desk_pin = PinName::new("desk");
+        let open_ask = harness.ask(
+            board,
+            &DriveBoardScreen {
+                name: desk_pin,
+                action: SandboxAction::ClickPath {
+                    path: DeskNode::Titlebar(TitlebarNode::PrefsBtn).path().format_str(),
+                },
+            },
+        )?;
+        let open_reply = harness.answer(open_ask)?;
+        assert!(
+            matches!(open_reply, Answered::Yes(BoardDriveReply::Applied(ref applied)) if applied.applied),
+            "open_reply={open_reply:?}"
+        );
+        run(&mut harness, 4);
+
+        let settings_path = desk_settings_child_path(&mut harness)?;
+        let settings = settings_sandbox_ref(&mut harness, &settings_path)
+            .expect("opening Settings must spawn bundled WASM Settings child actor");
         for path in [
-            DeskNode::Titlebar(TitlebarNode::PrefsBtn).path().format_str(),
-            DeskNode::settings(SettingsModalNode::SettingsTabAgentsBtn).path().format_str(),
-            DeskNode::settings(SettingsModalNode::EphemeralArchive1hBtn).path().format_str(),
+            SettingsNode::SettingsTabAgentsBtn.path().format_str(),
+            SettingsNode::EphemeralArchive1hBtn.path().format_str(),
         ] {
-            let ask = harness
-                .ask(board, &DriveBoardScreen { name: desk_pin.clone(), action: SandboxAction::ClickPath { path } })?;
+            let ask = harness.ask(settings, &SandboxInput { action: SandboxAction::ClickPath { path } })?;
             let reply = harness.answer(ask)?;
-            assert!(
-                matches!(reply, Answered::Yes(BoardDriveReply::Applied(ref applied)) if applied.applied),
-                "reply={reply:?}"
-            );
+            assert!(matches!(reply, Answered::Yes(ref applied) if applied.applied), "reply={reply:?}");
             run(&mut harness, 4);
         }
 
@@ -1714,7 +1758,7 @@ pub mod booting {
         assert_eq!(
             snapshot.ephemeral_auto_archive,
             ColonyArchivePolicy::AfterSeconds(3_600),
-            "bundled WASM Desk Settings -> Agents click must update Colony directly over ProtocolRef<ColonyControl>"
+            "bundled WASM Settings -> Agents click must update Colony directly over ProtocolRef<ColonyControl>"
         );
 
         Ok(())

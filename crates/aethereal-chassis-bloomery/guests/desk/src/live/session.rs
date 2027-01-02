@@ -1,6 +1,6 @@
 //! Main session lifecycle, `AcpSessions` config sync, and `Reactors::QueryView` reply handling for [`Desk`].
 
-use super::{DeskQuery, SessionLink};
+use super::{DeskQuery, DeskWatch, SessionLink};
 use crate::Desk;
 use crate::desk_state::AgentConnectionNotice;
 use aethereal_actor::{Answered, Fault, Turn, path};
@@ -11,8 +11,12 @@ use aethereal_bloomery_acp::{
 use aethereal_bloomery_llm::{
     IdError, ModelId, Role, SessionAnswer, SessionId, SessionQuery, SessionState, SessionStatus, SessionView,
 };
-use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried};
-use aethereal_bloomery_views::{AgentAnswer, BranchSnapshot, DeskLife, DeskSession, DeskSessions, GenesisSnapshot};
+use aethereal_bloomery_reactor::{
+    AwaitView, Reactors, View, ViewQueried, ViewUpdated, ViewWatched, WatchState, WatchTicket,
+};
+use aethereal_bloomery_views::{
+    AgentAnswer, BranchSnapshot, DeskLife, DeskSession, DeskSessions, GenesisQuery, GenesisSnapshot, GenesisView,
+};
 use aethereal_data::{Budget, Str, from_bytes, text};
 
 impl Desk {
@@ -89,8 +93,10 @@ impl Desk {
             turn.to(path::<AcpSessions>(())).send(&UnsubscribeStream { session: prev.clone(), listener })?;
         }
         turn.to(path::<AcpSessions>(())).send(&SubscribeStream { session: id.clone(), listener })?;
+        let watched_id = id.clone();
         self.link.session = SessionLink::Following { sessions, id };
         self.link.settled_turns = 0;
+        let _ = self.runtime_sync.session_watch.watch(SessionQuery::BySession(watched_id), turn, DeskWatch::Session)?;
 
         Ok(())
     }
@@ -101,34 +107,121 @@ impl Desk {
             return Ok(());
         }
         if let SessionLink::Following { id, .. } = &self.link.session {
+            let session = id.clone();
             let listener = turn.me().protocol::<AcpStreamEvents>();
-            turn.to(path::<AcpSessions>(())).send(&SubscribeStream { session: id.clone(), listener })?;
+            turn.to(path::<AcpSessions>(())).send(&SubscribeStream { session: session.clone(), listener })?;
+            let _ =
+                self.runtime_sync.session_watch.watch(SessionQuery::BySession(session), turn, DeskWatch::Session)?;
         }
-        self.query_genesis(turn)
+        if matches!(
+            self.runtime_sync.genesis_watch.state(),
+            WatchState::Idle | WatchState::NotDeployed | WatchState::Faulted
+        ) {
+            let _ = self.runtime_sync.genesis_watch.watch(
+                GenesisQuery::ForDesk(self.id.clone()),
+                turn,
+                DeskWatch::Genesis,
+            )?;
+        }
+        Ok(())
     }
 
-    /// Handles `Reactors::QueryView` answers for [`GenesisView`](aethereal_bloomery_views::GenesisView) and [`SessionView`].
+    /// Handles the initial `WatchView` answer for `Watched<GenesisView>`.
+    pub fn on_genesis_view_watched(
+        &mut self,
+        ticket: WatchTicket,
+        answered: Answered<ViewWatched>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if self.runtime_sync.genesis_watch.on_watched(ticket, answered, turn)? {
+            if matches!(self.runtime_sync.genesis_watch.state(), WatchState::NotDeployed | WatchState::Faulted) {
+                if self.link.session == SessionLink::Asking {
+                    self.link.session = SessionLink::Unopened;
+                }
+                let _ = turn
+                    .to(path::<Reactors>(()))
+                    .ask(&AwaitView { view: GenesisView::NAME }, &crate::review::DeskAwaitView::Genesis);
+                return Ok(());
+            }
+            if let Some(snapshot) = self.runtime_sync.genesis_watch.value().cloned() {
+                self.apply_genesis_snapshot(snapshot, turn)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Handles the initial `WatchView` answer for `Watched<SessionView>` on Main's followed session.
+    pub fn on_session_view_watched(
+        &mut self,
+        ticket: WatchTicket,
+        answered: Answered<ViewWatched>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if self.runtime_sync.session_watch.on_watched(ticket, answered, turn)? {
+            if matches!(self.runtime_sync.session_watch.state(), WatchState::NotDeployed | WatchState::Faulted) {
+                let _ = turn
+                    .to(path::<Reactors>(()))
+                    .ask(&AwaitView { view: SessionView::NAME }, &crate::review::DeskAwaitView::Session);
+                return Ok(());
+            }
+            self.apply_watched_session_state(turn)?;
+        }
+        Ok(())
+    }
+
+    /// Routes pushed `ViewUpdated` notifications to `Watched<GenesisView>` and `Watched<SessionView>`.
+    pub fn on_genesis_session_views_updated(
+        &mut self,
+        updated: &ViewUpdated,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if self.runtime_sync.genesis_watch.on_updated(updated, turn) {
+            if let Some(snapshot) = self.runtime_sync.genesis_watch.value().cloned() {
+                self.apply_genesis_snapshot(snapshot, turn)?;
+            }
+        }
+        if self.runtime_sync.session_watch.on_updated(updated, turn) {
+            self.apply_watched_session_state(turn)?;
+        }
+        Ok(())
+    }
+
+    /// Re-watches `GenesisView` once `Reactors` confirms it has deployed.
+    pub fn rewatch_genesis_view(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let _ =
+            self.runtime_sync.genesis_watch.watch(GenesisQuery::ForDesk(self.id.clone()), turn, DeskWatch::Genesis)?;
+        Ok(())
+    }
+
+    /// Re-watches `SessionView` for Main's followed session once `Reactors` confirms it has deployed.
+    pub fn rewatch_main_session_view(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let SessionLink::Following { id, .. } = &self.link.session else {
+            return Ok(());
+        };
+        let session = id.clone();
+        let _ = self.runtime_sync.session_watch.watch(SessionQuery::BySession(session), turn, DeskWatch::Session)?;
+        Ok(())
+    }
+
+    fn apply_watched_session_state(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if !self.active_agent.is_main() {
+            return Ok(());
+        }
+        let Some(SessionAnswer::Session(state)) = self.runtime_sync.session_watch.value().cloned() else {
+            return Ok(());
+        };
+        self.apply_session_state(&state, turn)
+    }
+
+    /// Handles `Reactors::QueryView` answers for [`GenesisView`] and [`SessionView`].
     pub fn on_view_queried(
         &mut self,
         answered: Answered<ViewQueried>,
         querying: DeskQuery,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        if querying == DeskQuery::Genesis {
-            self.runtime_sync.genesis_in_flight = false;
-            self.ensure_git_subscriptions(turn)?;
-        }
         let Answered::Yes(ViewQueried::Answer { payload, .. }) = answered else {
             match querying {
-                DeskQuery::Genesis => {
-                    if self.link.session == SessionLink::Asking {
-                        self.link.session = SessionLink::Unopened;
-                    }
-                    if self.runtime_sync.genesis_dirty {
-                        self.runtime_sync.genesis_dirty = false;
-                        self.query_genesis(turn)?;
-                    }
-                }
                 DeskQuery::Session { session } => {
                     let matches_main = self.active_agent.is_main() && self.link.session.follows(&session);
                     let matches_agent = !self.active_agent.is_main() && self.followed_agent_session.matches(&session);
@@ -161,15 +254,6 @@ impl Desk {
         let bytes = turn.read(&payload);
 
         match querying {
-            DeskQuery::Genesis => {
-                if let Ok(snapshot) = from_bytes::<GenesisSnapshot>(bytes, &mut Budget::new(1 << 20)) {
-                    self.apply_genesis_snapshot(snapshot, turn)?;
-                }
-                if self.runtime_sync.genesis_dirty {
-                    self.runtime_sync.genesis_dirty = false;
-                    self.query_genesis(turn)?;
-                }
-            }
             DeskQuery::Session { session } => {
                 let Ok(answer) = from_bytes::<SessionAnswer>(bytes, &mut Budget::new(1 << 22)) else {
                     return Ok(());
@@ -223,10 +307,7 @@ impl Desk {
         };
         let session = id.clone();
 
-        if let Some(query) = Self::put_encoded(&SessionQuery::BySession(session.clone()), turn) {
-            turn.to(path::<Reactors>(()))
-                .ask(&QueryView { view: SessionView::NAME, query }, &DeskQuery::Session { session })?;
-        }
+        let _ = self.runtime_sync.session_watch.watch(SessionQuery::BySession(session), turn, DeskWatch::Session)?;
 
         Ok(())
     }

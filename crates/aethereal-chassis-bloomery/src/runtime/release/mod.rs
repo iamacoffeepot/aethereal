@@ -14,7 +14,7 @@ pub use aethereal_bloomery_views::{
     ACTIVE_REACTORS, AgentView, BACKDROP_SCREEN, BASE_LAYER, BranchView, BuildEntry, BuildQuery, BuildSnapshot,
     BuildView, COLONY_PANEL_SCREEN, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, GenesisQuery, GenesisSnapshot, GenesisView,
     GitView, HISTORY_PANEL_SCREEN, MAIN_SOURCE, ProofView, RELEASE_HEAD, Release, ReleaseVersion, ReviewView,
-    SABI_TOOLCHAIN, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
+    SABI_TOOLCHAIN, SETTINGS_PANEL_SCREEN, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
 
 use self::kept::{NextGuests, ShippedGuests, settle};
@@ -115,6 +115,19 @@ pub const fn bundled_history_wasm() -> Option<&'static [u8]> {
     #[cfg(feature = "bundled")]
     {
         Some(aethereal_bloomery_history::wasm())
+    }
+    #[cfg(not(feature = "bundled"))]
+    {
+        None
+    }
+}
+
+/// Returns the compiled Studio Settings child panel `.wasm` module (`Settings`), when built with `bundled`.
+#[must_use]
+pub const fn bundled_settings_wasm() -> Option<&'static [u8]> {
+    #[cfg(feature = "bundled")]
+    {
+        Some(aethereal_bloomery_settings::SETTINGS_WASM)
     }
     #[cfg(not(feature = "bundled"))]
     {
@@ -772,6 +785,7 @@ impl GenesisPreparer {
             insert_bundled(&mut screens, BACKDROP_SCREEN, bundled_backdrop_wasm());
             insert_bundled(&mut screens, COLONY_PANEL_SCREEN, bundled_colony_wasm());
             insert_bundled(&mut screens, HISTORY_PANEL_SCREEN, bundled_history_wasm());
+            insert_bundled(&mut screens, SETTINGS_PANEL_SCREEN, bundled_settings_wasm());
             stages = bundled_stages();
             insert_bundled(&mut agents, STARTER_AGENTS_KEY, bundled_agents_wasm());
             (bundled_views_wasm(), bundled_reactors_wasm())
@@ -834,6 +848,7 @@ impl GenesisPreparer {
         insert_bundled(&mut screens, BACKDROP_SCREEN, bundled_backdrop_wasm());
         insert_bundled(&mut screens, COLONY_PANEL_SCREEN, bundled_colony_wasm());
         insert_bundled(&mut screens, HISTORY_PANEL_SCREEN, bundled_history_wasm());
+        insert_bundled(&mut screens, SETTINGS_PANEL_SCREEN, bundled_settings_wasm());
         insert_bundled(&mut agents, STARTER_AGENTS_KEY, bundled_agents_wasm());
 
         let input = BundledRefreshInput {

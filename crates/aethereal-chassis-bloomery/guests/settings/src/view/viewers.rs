@@ -1,17 +1,17 @@
 //! `Settings -> File Viewers` right-pane subview listing configured Studio/project defaults and registered actor
 //! file viewers (Bloomery ADR-0004).
 
-use crate::Desk;
+use crate::Settings;
 use crate::styles::{
-    dropdown_caption, settings_empty_card, settings_helper_text, settings_outline_btn, settings_outline_btn_text,
-    settings_section, settings_section_header_row, settings_section_heading, settings_storage_card,
-    settings_storage_row, settings_storage_row_header, settings_storage_row_meta, settings_storage_row_title,
-    settings_storage_rows, settings_tab_pane, settings_viewer_badge, settings_viewer_badge_text,
-    settings_viewer_meta_row, spacer,
+    settings_empty_card, settings_helper_text, settings_outline_btn, settings_outline_btn_text, settings_section,
+    settings_section_header_row, settings_section_heading, settings_storage_card, settings_storage_row,
+    settings_storage_row_header, settings_storage_row_meta, settings_storage_row_title, settings_storage_rows,
+    settings_tab_pane, settings_viewer_badge, settings_viewer_badge_text, settings_viewer_meta_row,
 };
+use aethereal_bloomery_desk_ui::styles::{dropdown_caption, spacer};
 use aethereal_ui::prelude::*;
 
-aethereal_ui::subview! { SettingsViewersPane for Desk, ui,
+aethereal_ui::subview! { SettingsViewersPane for Settings, ui,
     Column {
         name: settings_viewers_pane,
         style: settings_tab_pane,
