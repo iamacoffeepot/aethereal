@@ -5,12 +5,12 @@ use super::artifacts::{
 };
 use super::fold::extract_runtime_fault;
 use super::{
-    ArtifactContext, JournalHead, MainCommitHead, PatchRecord, PendingSteerCheck, ProfilesQuery, QueueBridge,
-    ViewCheck, actions, agents, diff, review,
+    ArtifactContext, MainCommitHead, PatchRecord, PendingSteerCheck, ProfilesQuery, QueueBridge, ViewCheck, actions,
+    agents, diff, review,
 };
 use crate::runtime::asked::Asked;
 use aethereal_acp::ProfileList;
-use aethereal_actor::{Answered, Fault, Level, Turn, path};
+use aethereal_actor::{Answered, Fault, Level, NoContext, Turn, path};
 use aethereal_bloomery_journal::{
     ArtifactRead, Batch, Blob, DispatchOutcome, Followed, Journal, ReadArtifact, Ref, Seq, StageId, Unfollowed,
 };
@@ -378,7 +378,7 @@ impl QueueBridge {
     /// Asks for what the follower reads next, and goes on with the calls that waited for what it folded.
     pub fn follow(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Some(next) = self.follower.next_read() {
-            next.ask(&mut turn.to(path::<Journal>(())), &JournalHead::Startup)?;
+            next.ask(&mut turn.to(path::<Journal>(())), &NoContext)?;
         }
 
         self.resume_analyses(turn)

@@ -982,8 +982,7 @@ fn record_stage_pinned(
     pinned: StagePinned,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
-    bridge.pending_events.push_back(PendingJournalEvent::StagePinned(pinned));
-    bridge.pump_journal_append(turn)
+    bridge.record(PendingJournalEvent::StagePinned(pinned), turn)
 }
 
 const fn to_stage_pin_layer(layer: PinLayer) -> StagePinLayer {

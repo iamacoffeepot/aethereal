@@ -113,12 +113,9 @@ pub fn handle_spawn_agent(
         profile: Str::copy_str(config.profile.as_str()),
     };
     let (held, later) = turn.hold();
-    bridge.pending_events.push_back(PendingJournalEvent::AgentCreated {
-        event: Box::new(event),
-        held: Some(held),
-        output: Some(Box::new(output)),
-    });
-    bridge.pump_journal_append(turn)?;
+    let created =
+        PendingJournalEvent::AgentCreated { event: Box::new(event), held: Some(held), output: Some(Box::new(output)) };
+    bridge.record(created, turn)?;
     Ok(Reply::Later(later))
 }
 
@@ -273,8 +270,7 @@ pub fn handle_stage_agent_action(
     };
     if let Some(event) = pending {
         bind_pending_event_stage(bridge, &event, turn)?;
-        bridge.pending_events.push_back(event);
-        bridge.pump_journal_append(turn)?;
+        bridge.record(event, turn)?;
     }
     Ok(())
 }
@@ -296,8 +292,8 @@ fn effective_agent_state(bridge: &QueueBridge, agent_id: AgentId) -> Option<Effe
         branch: summary.branch,
         config: summary.config,
     };
-    for pending in &bridge.pending_events {
-        match pending {
+    for recording in bridge.lane.commits() {
+        match &recording.event {
             PendingJournalEvent::AgentGenerationOpened(opened) if opened.agent_id == agent_id => {
                 state.generation = opened.generation;
                 state.session = opened.session.clone();
@@ -357,28 +353,23 @@ fn handle_prompt_agent(
                     Str::from_static("Resumed after stop")
                 };
                 push_agent_session_config(&next_session, &state.config, turn)?;
-                bridge.pending_events.push_back(PendingJournalEvent::AgentGenerationOpened(Box::new(
-                    AgentGenerationOpened {
-                        agent_id: id,
-                        session: next_session,
-                        generation: next_generation,
-                        branch: state.branch,
-                        config: state.config,
-                        reason,
-                    },
-                )));
+                let opened = AgentGenerationOpened {
+                    agent_id: id,
+                    session: next_session,
+                    generation: next_generation,
+                    branch: state.branch,
+                    config: state.config,
+                    reason,
+                };
+                bridge.record(PendingJournalEvent::AgentGenerationOpened(Box::new(opened)), turn)?;
             }
         }
     }
     let element_sources =
         sources.into_iter().map(|loc| ElementSource { file: loc.file, line: loc.line, style: loc.style }).collect();
-    bridge.pending_events.push_back(PendingJournalEvent::AgentPrompted(Box::new(AgentPrompted {
-        agent_id: id,
-        content,
-        media,
-        sources: element_sources,
-    })));
-    bridge.pump_journal_append(turn)
+    let prompted = AgentPrompted { agent_id: id, content, media, sources: element_sources };
+
+    bridge.record(PendingJournalEvent::AgentPrompted(Box::new(prompted)), turn)
 }
 
 fn handle_switch_config(
@@ -391,10 +382,8 @@ fn handle_switch_config(
 ) -> Result<(), Fault> {
     let config = stage_config_to_agent_config(profile, model, thought_level);
     let existing = effective_agent_state(bridge, agent_id);
-    bridge.pending_events.push_back(PendingJournalEvent::AgentConfigChanged(Box::new(AgentConfigChanged {
-        agent_id,
-        config: config.clone(),
-    })));
+    let changed = AgentConfigChanged { agent_id, config: config.clone() };
+    bridge.record(PendingJournalEvent::AgentConfigChanged(Box::new(changed)), turn)?;
     if let Some(state) = existing {
         if state.config.profile == config.profile {
             push_agent_session_config(&state.session, &config, turn)?;
@@ -403,20 +392,20 @@ fn handle_switch_config(
             if let Ok(next_session) = agent_wire_session_id(agent_id.session(next_generation)) {
                 let reason = text!("Switched provider to {}", config.profile);
                 push_agent_session_config(&next_session, &config, turn)?;
-                bridge.pending_events.push_back(PendingJournalEvent::AgentGenerationOpened(Box::new(
-                    AgentGenerationOpened {
-                        agent_id,
-                        session: next_session,
-                        generation: next_generation,
-                        branch: state.branch,
-                        config,
-                        reason,
-                    },
-                )));
+                let opened = AgentGenerationOpened {
+                    agent_id,
+                    session: next_session,
+                    generation: next_generation,
+                    branch: state.branch,
+                    config,
+                    reason,
+                };
+                bridge.record(PendingJournalEvent::AgentGenerationOpened(Box::new(opened)), turn)?;
             }
         }
     }
-    bridge.pump_journal_append(turn)
+
+    Ok(())
 }
 
 const fn agent_thought_to_acp(level: AgentThoughtLevel) -> Option<ThoughtLevel> {
@@ -534,13 +523,9 @@ pub fn link_patch_to_agent(
     let Some(agent_id) = bridge.agent_view.agent_by_branch(branch) else {
         return Ok(());
     };
-    bridge.pending_events.push_back(PendingJournalEvent::AgentPatchLinked(AgentPatchLinked {
-        agent_id,
-        patch_id,
-        title: title.clone(),
-        branch: branch.clone(),
-    }));
-    bridge.pump_journal_append(turn)
+    let linked = AgentPatchLinked { agent_id, patch_id, title: title.clone(), branch: branch.clone() };
+
+    bridge.record(PendingJournalEvent::AgentPatchLinked(linked), turn)
 }
 
 /// Marks a merged or discarded patch closed on the agent that owns `branch`, if any.
@@ -553,8 +538,8 @@ pub fn close_agent_patch(
     let Some(agent_id) = bridge.agent_view.agent_by_branch(branch) else {
         return Ok(());
     };
-    bridge.pending_events.push_back(PendingJournalEvent::AgentPatchClosed(AgentPatchClosed { agent_id, patch_id }));
-    bridge.pump_journal_append(turn)
+
+    bridge.record(PendingJournalEvent::AgentPatchClosed(AgentPatchClosed { agent_id, patch_id }), turn)
 }
 
 fn parse_agent_config(
