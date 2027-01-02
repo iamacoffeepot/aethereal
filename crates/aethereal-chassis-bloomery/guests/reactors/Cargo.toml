@@ -21,6 +21,7 @@ aethereal-bloomery-programs = { path = "../programs", default-features = false }
 aethereal-bloomery-views = { path = "../views", default-features = false }
 aethereal-bloomery-agent = { path = "../../../aethereal-bloomery-agent", default-features = false }
 aethereal-data = { path = "../../../aethereal-data" }
+aethereal-bloomery-effects = { path = "../../../aethereal-bloomery-effects", default-features = false }
 aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal", default-features = false }
 aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
 aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", default-features = false }

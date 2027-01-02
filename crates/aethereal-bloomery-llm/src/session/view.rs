@@ -4,7 +4,7 @@
 use super::state::{SessionMetrics, SessionState, Terminal};
 use crate::event::control::{
     AcpSessionBound, ProgramBundleUpgraded, SessionCancelled, SessionCompacted, SessionOpened, SessionRetryRequested,
-    UserPrompted,
+    SessionToolsUpdated, UserPrompted,
 };
 use crate::event::progress::{
     LlmTurnDispatched, LlmTurnReceived, SessionFaulted, SessionPaused, ToolCallSettled, ToolWaveDispatched,
@@ -250,6 +250,12 @@ impl SessionView {
     }
 
     #[on]
+    fn session_tools_updated(&mut self, updated: SessionToolsUpdated) -> Result<(), FaultError> {
+        self.with(&updated.session, |state| state.update_tools(updated.tools));
+        Ok(())
+    }
+
+    #[on]
     fn user_prompted(&mut self, prompted: UserPrompted, entry: &Entry) -> Result<(), FaultError> {
         self.with(&prompted.session, |state| state.prompted(entry.seq, &prompted));
         Ok(())
@@ -350,4 +356,123 @@ impl SessionView {
 /// Whether `role` is a provider turn's.
 const fn is_provider_turn(role: &InFlightRole) -> bool {
     matches!(role, InFlightRole::ProviderTurn { .. })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SessionAnswer, SessionQuery, SessionView};
+    use crate::event::control::{AcpDriver, SessionCancelled, SessionOpened, SessionToolsUpdated, UserPrompted};
+    use crate::{AgentProfileName, OutputBinding, SessionDriver, SessionId, SlotDecl, SlotName, ToolName, ToolOffer};
+    use aethereal_bloomery_journal::{Batch, Blob, Cause, Entry, Journaled, Ref, Seq};
+    use aethereal_bloomery_program::{ProgramName, ProgramRef};
+    use aethereal_bloomery_reactor::{Subscription, SubscriptionSet, View, ViewFoldStep, ViewQueryReply, ViewRun};
+    use aethereal_data::{Budget, Encode, Kind, KindId, Str, from_bytes, text, to_bytes};
+    use alloc::collections::BTreeMap;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    fn entry<K: Kind + Encode<Journaled>>(seq: u64, event: &K) -> Entry {
+        let mut batch = Batch::new();
+        batch.event(event, Cause::Seed).expect("stage event");
+        let (_, mut events, _) = batch.into_parts();
+        events.remove(0).into_entry(Seq::new(seq), 0)
+    }
+
+    fn blob_ref(bytes: &[u8]) -> Ref<Blob> {
+        Batch::new().stage(&Blob(bytes.to_vec())).expect("stage blob")
+    }
+
+    fn offer(tool_name: &str, program_name: &'static str, bundle: Ref<Blob>, workspace: &SlotName) -> ToolOffer {
+        ToolOffer {
+            tool_name: ToolName::parse(tool_name).expect("tool name"),
+            program: ProgramRef { bundle, name: ProgramName::new(program_name) },
+            description: Some(text!("run {tool_name}")),
+            input_bindings: BTreeMap::from([(crate::FieldName::parse("tree").expect("field"), workspace.clone())]),
+            output_binding: Some(OutputBinding::Fields(BTreeMap::from([(
+                crate::FieldName::parse("tree").expect("field"),
+                workspace.clone(),
+            )]))),
+        }
+    }
+
+    fn query_session(run: &ViewRun, session: SessionId) -> SessionAnswer {
+        let reply = run.query(&to_bytes(&SessionQuery::BySession(session)).expect("encode query"));
+        let ViewQueryReply::Answer { payload, .. } = reply else {
+            panic!("expected view answer: {reply:?}");
+        };
+        from_bytes::<SessionAnswer>(&payload, &mut Budget::new(1 << 20)).expect("decode answer")
+    }
+
+    #[test]
+    fn session_view_folds_session_tools_updated_preserving_state_and_ignoring_unknown_or_ended() {
+        // Catches `SessionToolsUpdated` clobbering system prompt, slots, driver, or messages, faulting on an unknown
+        // session, or mutating a cancelled session.
+        let sid = SessionId::parse("desk-1").expect("session id");
+        let closed_sid = SessionId::parse("desk-closed").expect("session id");
+        let unknown_sid = SessionId::parse("desk-unknown").expect("session id");
+        let workspace = SlotName::parse("workspace").expect("slot");
+        let owned_branch = SlotName::parse("owned_branch").expect("slot");
+        let bundle_v1 = blob_ref(b"bundle-v1");
+        let bundle_v2 = blob_ref(b"bundle-v2");
+        let ws_blob = blob_ref(b"workspace-tree");
+        let branch_blob = blob_ref(b"branch-meta");
+
+        let slots = BTreeMap::from([
+            (workspace.clone(), SlotDecl::Filled(ws_blob.erase())),
+            (owned_branch.clone(), SlotDecl::Filled(branch_blob.erase())),
+        ]);
+        let initial_tools = vec![offer("read_file", "bloomery.tree.read_file", bundle_v1, &workspace)];
+        let upgraded_tools = vec![
+            offer("read_file", "bloomery.tree.read_file", bundle_v2, &workspace),
+            offer("sync_branch", "bloomery.sync_branch", bundle_v2, &workspace),
+        ];
+
+        let opened = SessionOpened {
+            session: sid.clone(),
+            driver: SessionDriver::Acp(AcpDriver {
+                agent: AgentProfileName::parse("agy").expect("profile"),
+                model: Some(text!("claude-opus")),
+                mode: Some(text!("code")),
+                external_session_id: None,
+            }),
+            system: text!("stable system prompt"),
+            tools: initial_tools.clone(),
+            slots: slots.clone(),
+            max_tool_result_bytes: 8_192,
+        };
+        let closed_opened = SessionOpened { session: closed_sid.clone(), ..opened.clone() };
+
+        let mut run = ViewRun::new::<SessionView>();
+        let events: Vec<Entry> = vec![
+            entry(1, &opened),
+            entry(2, &UserPrompted { session: sid.clone(), content: text!("hello"), attachments: Vec::new() }),
+            entry(3, &closed_opened),
+            entry(4, &SessionCancelled { session: closed_sid.clone(), reason: text!("done") }),
+            entry(5, &SessionToolsUpdated { session: sid.clone(), tools: upgraded_tools.clone() }),
+            entry(6, &SessionToolsUpdated { session: closed_sid.clone(), tools: upgraded_tools.clone() }),
+            entry(7, &SessionToolsUpdated { session: unknown_sid.clone(), tools: upgraded_tools.clone() }),
+        ];
+        assert_eq!(run.fold_batch(events), ViewFoldStep::Done);
+
+        let SessionAnswer::Session(state) = query_session(&run, sid) else {
+            panic!("expected open session");
+        };
+        assert_eq!(state.config().tools, upgraded_tools);
+        assert_eq!(state.config().system, Str::from_static("stable system prompt"));
+        assert_eq!(state.config().driver, opened.driver);
+        assert_eq!(state.filled_slots().get(&workspace).copied(), Some(ws_blob.erase()));
+        assert_eq!(state.filled_slots().get(&owned_branch).copied(), Some(branch_blob.erase()));
+        assert_eq!(state.messages().len(), 1);
+
+        let SessionAnswer::Session(closed_state) = query_session(&run, closed_sid) else {
+            panic!("expected cancelled session");
+        };
+        assert_eq!(closed_state.config().tools, initial_tools);
+
+        assert!(matches!(query_session(&run, unknown_sid), SessionAnswer::Unknown));
+        assert!(
+            <SessionView as View>::Subscribes::SUBSCRIPTIONS.contains(&Subscription::Event(SessionToolsUpdated::KEY))
+        );
+        let _ = KindId::of::<SessionToolsUpdated>();
+    }
 }

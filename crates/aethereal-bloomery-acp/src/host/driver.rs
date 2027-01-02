@@ -5,10 +5,11 @@
 use super::worker::{AcpSession, WorkerConfig};
 use crate::mail::{
     AgentToolsWorker, ApplyColonySnapshot, ApplySessionColony, ApplySessionConfig, ApplySessionRemote,
-    ApplySessionStage, ApplyStageTools, BindSessionColony, BindSessionRemote, BindSessionStage, ColonySessionScope,
-    ColonySnapshot, ColonyWorker, McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt, SessionColony,
-    SessionConfig, SessionKey, SessionStage, SetSessionConfig, SetThoughtLevel, StageToolSnapshot, StageToolsWorker,
-    StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked, UpdateColonySnapshot, UpdateStageTools,
+    ApplySessionStage, ApplySessionTools, ApplyStageTools, BindSessionColony, BindSessionRemote, BindSessionStage,
+    ColonySessionScope, ColonySnapshot, ColonyWorker, McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt,
+    SessionColony, SessionConfig, SessionKey, SessionStage, SetSessionConfig, SetThoughtLevel, StageToolSnapshot,
+    StageToolsWorker, StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked, UpdateColonySnapshot,
+    UpdateStageTools,
 };
 use crate::root::{
     AcpSessions, Appending, Bearer, Booting, Following, IdleCheck, Page, Paging, Port, Subscriber, Waiting, Worker,
@@ -556,6 +557,12 @@ impl AcpSessions {
                         worker.bearer = Bearer::None;
                         turn.to(worker.actor).send(&StopSession)?;
                     }
+                }
+                Ok(())
+            }
+            Folded::SessionToolsUpdated { session, tools } => {
+                if let Some(worker) = self.workers.values().find(|worker| worker.session == session) {
+                    turn.to(worker.actor).send(&ApplySessionTools { tools })?;
                 }
                 Ok(())
             }

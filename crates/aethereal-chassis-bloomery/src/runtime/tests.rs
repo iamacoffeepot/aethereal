@@ -615,16 +615,23 @@ pub mod booting {
 
     /// Appends `batch` to the launch's journal at its head, and settles what it set going.
     fn append(harness: &mut Harness<Bench>, batch: &Batch) -> Result<(), Unheard> {
+        use aethereal_bloomery_journal::Appended;
+
         let journal = harness.root::<Journal>();
         let asked = harness.ask(journal, &GetHead)?;
-        let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
+        let Answered::Yes(HeadIs { mut head }) = harness.answer(asked)? else {
             panic!("the journal answers its head");
         };
-        let bytes = harness.put(to_bytes(batch)?)?;
-        let asked = harness.ask(journal, &Append { expect_head: head, batch: bytes })?;
-        let Answered::Yes(_) = harness.answer(asked)? else {
-            panic!("the journal appends at its head");
-        };
+        let raw = to_bytes(batch)?;
+        loop {
+            let bytes = harness.put(raw.clone())?;
+            let asked = harness.ask(journal, &Append { expect_head: head, batch: bytes })?;
+            match harness.answer(asked)? {
+                Answered::Yes(Appended::Committed { .. }) => break,
+                Answered::Yes(Appended::HeadMoved { actual }) => head = actual,
+                other => panic!("the journal appends at its head: {other:?}"),
+            }
+        }
         harness.settle();
 
         Ok(())

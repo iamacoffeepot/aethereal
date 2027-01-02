@@ -7,7 +7,8 @@ use crate::mail::RunOutcome;
 use aethereal_bloomery_journal::{Cause, Entry, ErasedRef, Journaled, Seq};
 use aethereal_bloomery_llm::{
     AcpSessionBound, ExternalSessionId, ProgramBundleUpgraded, SessionCancelled, SessionDriver, SessionFaulted,
-    SessionId, SessionOpened, SlotDecl, SlotName, ToolCallSettled, TurnCompleted, UserPrompted,
+    SessionId, SessionOpened, SessionToolsUpdated, SlotDecl, SlotName, ToolCallSettled, ToolOffer, TurnCompleted,
+    UserPrompted,
 };
 use aethereal_bloomery_program::{Fault, Memoized, Requested, Transition, decode};
 use aethereal_data::{Decode, Kind, Plain};
@@ -91,6 +92,8 @@ pub enum Folded {
     RunEnded { session: SessionId, request: Seq, outcome: RunOutcome },
     /// One or more tracked sessions had a bundled tool program superseded by a host upgrade.
     BundleUpgraded { sessions: Vec<SessionId> },
+    /// A tracked session's offered tool list was replaced (for example after a host upgrade added new core tools).
+    SessionToolsUpdated { session: SessionId, tools: Vec<ToolOffer> },
 }
 
 /// Every session an agent drives, and the runs their calls requested.
@@ -134,6 +137,9 @@ impl Tracker {
         }
         if let Some(upgraded) = event::<ProgramBundleUpgraded>(entry) {
             return self.upgrade_bundle(upgraded);
+        }
+        if let Some(updated) = event::<SessionToolsUpdated>(entry) {
+            return self.update_session_tools(updated);
         }
         if let Some(prompted) = event::<UserPrompted>(entry) {
             return self.prompted(entry.seq, prompted);
@@ -209,6 +215,18 @@ impl Tracker {
     #[must_use]
     pub fn is_idle(&self, session: &SessionId) -> bool {
         self.sessions.get(session).is_some_and(|tracked| tracked.phase == Phase::Idle)
+    }
+
+    /// Replaces the static offered tool list of an open tracked session when it actually changed.
+    fn update_session_tools(&mut self, updated: SessionToolsUpdated) -> Folded {
+        let Some(tracked) = self.sessions.get_mut(&updated.session) else {
+            return Folded::Nothing;
+        };
+        if tracked.phase == Phase::Ended || tracked.opened.tools == updated.tools {
+            return Folded::Nothing;
+        }
+        tracked.opened.tools = updated.tools.clone();
+        Folded::SessionToolsUpdated { session: updated.session, tools: updated.tools }
     }
 
     /// Rewrites tool bundle references across open sessions when a host upgrade supersedes a bundled program `.wasm`.
@@ -492,5 +510,70 @@ mod tests {
         assert_eq!(folded, Folded::BundleUpgraded { sessions: vec![sid.clone()] });
         let updated = tracker.session(&sid).expect("session remains tracked");
         assert_eq!(updated.opened().tools[0].program.bundle, new_bundle);
+    }
+
+    #[test]
+    fn tracker_folds_session_tools_updated_idempotently_and_skips_ended_or_unknown() {
+        // Catches `Tracker` dropping newly introduced core tools from `SessionToolsUpdated`, emitting redundant
+        // updates when tools already match, or mutating an ended session.
+        let mut tracker = Tracker::default();
+        let bundle = staged(&Blob(b"programs-wasm".to_vec()));
+        let build_offer = aethereal_bloomery_llm::ToolOffer {
+            tool_name: ToolName::parse("build").expect("valid tool name"),
+            program: ProgramRef { bundle, name: ProgramName::new("bloomery.build.build") },
+            description: None,
+            input_bindings: BTreeMap::new(),
+            output_binding: None,
+        };
+        let sync_offer = aethereal_bloomery_llm::ToolOffer {
+            tool_name: ToolName::parse("sync_branch").expect("valid tool name"),
+            program: ProgramRef { bundle, name: ProgramName::new("bloomery.sync_branch") },
+            description: None,
+            input_bindings: BTreeMap::new(),
+            output_binding: None,
+        };
+        let mut opened = agent_session("peer");
+        opened.tools = vec![build_offer.clone()];
+        let sid = opened.session.clone();
+        let mut ended = agent_session("ended");
+        ended.tools = vec![build_offer.clone()];
+        let ended_sid = ended.session.clone();
+
+        tracker.fold(&entry(1, &opened, Cause::Seed));
+        tracker.fold(&entry(2, &ended, Cause::Seed));
+        tracker.fold(&entry(3, &SessionCancelled { session: ended_sid.clone(), reason: Str::empty() }, Cause::Seed));
+
+        let upgraded = vec![build_offer, sync_offer];
+        assert_eq!(
+            tracker.fold(&entry(
+                4,
+                &SessionToolsUpdated { session: sid.clone(), tools: upgraded.clone() },
+                Cause::Seed
+            )),
+            Folded::SessionToolsUpdated { session: sid.clone(), tools: upgraded.clone() }
+        );
+        assert_eq!(tracker.session(&sid).expect("tracked").opened().tools, upgraded);
+
+        assert_eq!(
+            tracker.fold(&entry(
+                5,
+                &SessionToolsUpdated { session: sid.clone(), tools: upgraded.clone() },
+                Cause::Seed
+            )),
+            Folded::Nothing
+        );
+        assert_eq!(
+            tracker.fold(&entry(
+                6,
+                &SessionToolsUpdated { session: ended_sid.clone(), tools: upgraded.clone() },
+                Cause::Seed
+            )),
+            Folded::Nothing
+        );
+        assert_eq!(tracker.session(&ended_sid).expect("ended tracked").opened().tools.len(), 1);
+        assert_eq!(
+            tracker.fold(&entry(7, &SessionToolsUpdated { session: session("unknown"), tools: upgraded }, Cause::Seed)),
+            Folded::Nothing
+        );
     }
 }

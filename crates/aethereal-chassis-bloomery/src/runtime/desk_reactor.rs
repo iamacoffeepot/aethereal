@@ -2952,3 +2952,210 @@ fn sync_branch_program_binds_workspace_and_owned_branch_and_handles_sync_lifecyc
     assert!(resolved.conflicts.is_empty());
     assert!(resolved.guidance.is_empty());
 }
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "verifies ProgramBundleUpgraded, Booted, and steady-state idempotency")]
+fn desk_reactor_refreshes_existing_session_tools_on_bundle_upgrade_and_boot_idempotently() {
+    // Catches existing Desk sessions staying frozen on stale pre-upgrade `SessionOpened.tools` (missing newly added
+    // core tools like `sync_branch`), archived agents receiving spurious tool refreshes, or steady-state `Booted`
+    // events emitting redundant `SessionToolsUpdated` records.
+    use aethereal_bloomery_effects::lifecycle::Booted;
+    use aethereal_bloomery_llm::{
+        AcpDriver, AgentProfileName, OutputBinding, ProgramBundleUpgraded, SessionAnswer, SessionDriver, SessionId,
+        SessionQuery, SessionState, SessionToolsUpdated, SlotDecl,
+    };
+    use aethereal_bloomery_programs::SyncBranchProgram;
+    use aethereal_bloomery_views::{
+        AgentAnswer, AgentConfig, AgentId, AgentModelChoice, AgentPhase, AgentRole, AgentRosterSnapshot,
+        AgentRosterState, AgentScope, AgentSummary, AgentThoughtLevel, BASELINE_SLOT, HeadRef, OWNED_BRANCH_SLOT,
+        OwnedBranch,
+    };
+
+    let old_programs = staged(&Blob(b"programs-v1".to_vec()));
+    let new_programs = staged(&Blob(b"programs-v2".to_vec()));
+    let main = Commit { tree: tree("main"), parents: Vec::new(), message: text!("genesis"), author: None };
+    let main_ref = staged(&main);
+    let release_v2 = Release {
+        version: ReleaseVersion::parse("0.2.0").expect("version"),
+        source: main_ref,
+        programs: BTreeMap::from([(FixedStr::try_from(TREE_PROGRAMS_KEY).expect("key"), new_programs)]),
+        screens: BTreeMap::new(),
+        reactors: staged(&ReactorSet::default()),
+    };
+    let genesis_v2 = GenesisSnapshot {
+        release: Some(staged(&release_v2)),
+        main_source: Some(main_ref),
+        active_agents: ActiveAgentsHead::Unset,
+        desk: None,
+    };
+
+    let ws_slot = SlotName::parse(WORKSPACE_SLOT).expect("workspace slot");
+    let base_slot = SlotName::parse(BASELINE_SLOT).expect("baseline slot");
+    let owned_slot = SlotName::parse(OWNED_BRANCH_SLOT).expect("owned_branch slot");
+    let profile = AgentProfileName::parse("agy").expect("profile");
+
+    let make_agent = |raw_id: u32, role: AgentRole, roster_state: AgentRosterState, branch_name: &str| {
+        let sid = SessionId::parse(&format!("agent-{raw_id}-g1")).expect("session id");
+        let branch = HeadRef::Branch(Str::copy_str(branch_name));
+        let summary = AgentSummary {
+            agent_id: AgentId::new(raw_id),
+            role,
+            scope: AgentScope::General,
+            title: text!("Agent {raw_id}"),
+            session: sid.clone(),
+            generation: 1,
+            branch: branch.clone(),
+            base_commit: Some(main_ref),
+            phase: AgentPhase::Idle,
+            pinned: false,
+            sticky: false,
+            roster_state,
+            effective_bucket: roster_state,
+            config: AgentConfig {
+                profile: profile.clone(),
+                model: AgentModelChoice::ProviderDefault,
+                thought_level: AgentThoughtLevel::Medium,
+            },
+            behind_main: false,
+            open_patch_count: 0,
+            last_activity_seq: Seq::new(1),
+            created_at_seq: Seq::new(1),
+            updated_at_seq: Seq::new(1),
+            detail: Str::empty(),
+            system_prompt: Str::empty(),
+        };
+        let owned_ref = staged(&OwnedBranch {
+            branch: branch.to_symbol().expect("branch symbol"),
+            base: Symbol::new("engine/main"),
+        });
+        let slots = BTreeMap::from([
+            (ws_slot.clone(), SlotDecl::Filled(main.tree.erase())),
+            (base_slot.clone(), SlotDecl::Filled(main.tree.erase())),
+            (owned_slot.clone(), SlotDecl::Filled(owned_ref.erase())),
+        ]);
+        // Pre-upgrade session missing `sync_branch` (empty tool list).
+        let opened = SessionOpened {
+            session: sid.clone(),
+            driver: SessionDriver::Acp(AcpDriver {
+                agent: profile.clone(),
+                model: None,
+                mode: None,
+                external_session_id: None,
+            }),
+            system: text!("stable system"),
+            tools: Vec::new(),
+            slots,
+            max_tool_result_bytes: 8_192,
+        };
+        (summary, SessionState::opened(opened))
+    };
+
+    let (main_summary, main_state_old) = make_agent(1, AgentRole::Main, AgentRosterState::Active, "agent/main-1");
+    let (worker_summary, worker_state_old) =
+        make_agent(2, AgentRole::Agent, AgentRosterState::Active, "agent/worker-2");
+    let (archived_summary, archived_state_old) =
+        make_agent(3, AgentRole::Agent, AgentRosterState::Archived, "agent/archived-3");
+
+    let roster = AgentAnswer::Roster(AgentRosterSnapshot {
+        agents: vec![main_summary.clone(), worker_summary.clone(), archived_summary.clone()],
+    });
+
+    let drive_refresh = |trigger: Entry, states: &BTreeMap<SessionId, SessionState>| -> Vec<SessionToolsUpdated> {
+        let mut run = ReactorRun::new();
+        let mut step = run.start::<DeskReactor>(trigger);
+        loop {
+            match step {
+                ReactorStep::Query(queries) => {
+                    let mut replies = Vec::with_capacity(queries.len());
+                    for query in queries {
+                        if query.view.as_str() == "bloomery.agents" {
+                            replies.push(answer(&roster));
+                        } else if query.view.as_str() == "bloomery.genesis" {
+                            replies.push(answer(&genesis_v2));
+                        } else if query.view.as_str() == "bloomery.llm.session" {
+                            let decoded: SessionQuery =
+                                from_bytes(&query.payload, &mut Budget::new(1 << 20)).expect("SessionQuery");
+                            let SessionQuery::BySession(sid) = decoded else {
+                                panic!("unexpected SessionQuery: {decoded:?}");
+                            };
+                            let reply =
+                                states.get(&sid).cloned().map_or(SessionAnswer::Unknown, SessionAnswer::Session);
+                            replies.push(answer(&reply));
+                        } else {
+                            panic!("unexpected view query: {}", query.view);
+                        }
+                    }
+                    step = run.resume(ReactorResume::Answers(replies));
+                }
+                ReactorStep::Read(refs) => {
+                    let found = refs
+                        .into_iter()
+                        .map(|r| {
+                            (r.digest() == genesis_v2.release.expect("release").digest()).then(|| read(&release_v2))
+                        })
+                        .collect();
+                    step = run.resume(ReactorResume::Artifacts(found));
+                }
+                ReactorStep::Done { .. } => return emitted::<SessionToolsUpdated>(step),
+                ReactorStep::ReadSchema(id) => panic!("unexpected schema read: {id:?}"),
+                ReactorStep::Fault(fault) => panic!("unexpected DeskReactor fault: {fault}"),
+            }
+        }
+    };
+
+    let initial_states = BTreeMap::from([
+        (main_summary.session.clone(), main_state_old),
+        (worker_summary.session.clone(), worker_state_old),
+        (archived_summary.session.clone(), archived_state_old),
+    ]);
+
+    // 1. ProgramBundleUpgraded upgrades both active sessions (Main=15 tools, Agent=12 tools) and skips Archived.
+    let on_upgrade =
+        drive_refresh(entry(10, &ProgramBundleUpgraded { from: old_programs, to: new_programs }), &initial_states);
+    assert_eq!(on_upgrade.len(), 2, "only active (non-archived) agents receive SessionToolsUpdated");
+    assert!(
+        on_upgrade.iter().all(|u| u.session != archived_summary.session),
+        "archived agent must not receive SessionToolsUpdated"
+    );
+    let main_updated = on_upgrade.iter().find(|u| u.session == main_summary.session).expect("main updated");
+    let worker_updated = on_upgrade.iter().find(|u| u.session == worker_summary.session).expect("worker updated");
+    assert_eq!(main_updated.tools.len(), 15, "Main receives 12 core + 3 orchestrator tools");
+    assert_eq!(worker_updated.tools.len(), 12, "Agent receives 12 core tools");
+
+    let sync_offer = worker_updated
+        .tools
+        .iter()
+        .find(|t| t.tool_name.as_str() == "sync_branch")
+        .expect("sync_branch offered after upgrade");
+    assert_eq!(sync_offer.program.bundle, new_programs);
+    assert_eq!(sync_offer.program.name, SyncBranchProgram::NAME);
+    assert_eq!(sync_offer.input_bindings.iter().find(|(f, _)| f.as_str() == "tree").map(|(_, s)| s), Some(&ws_slot));
+    assert_eq!(
+        sync_offer.input_bindings.iter().find(|(f, _)| f.as_str() == "owned_branch").map(|(_, s)| s),
+        Some(&owned_slot)
+    );
+    assert!(
+        matches!(
+            &sync_offer.output_binding,
+            Some(OutputBinding::Fields(fields))
+                if fields.iter().any(|(f, s)| f.as_str() == "tree" && s == &ws_slot)
+        ),
+        "sync_branch must bind output `tree` back to `workspace`: {:?}",
+        sync_offer.output_binding
+    );
+
+    // 2. Separately, Booted against pre-upgrade sessions also emits the exact same SessionToolsUpdated events.
+    let on_boot_stale = drive_refresh(entry(11, &Booted { started_millis: 1_000 }), &initial_states);
+    assert_eq!(on_boot_stale, on_upgrade);
+
+    // 3. After folding SessionToolsUpdated into SessionView, a second Booted emits ZERO SessionToolsUpdated events.
+    let mut refreshed_states = initial_states;
+    for update in on_boot_stale {
+        refreshed_states.get_mut(&update.session).expect("state").update_tools(update.tools);
+    }
+    let on_boot_steady = drive_refresh(entry(12, &Booted { started_millis: 2_000 }), &refreshed_states);
+    assert!(
+        on_boot_steady.is_empty(),
+        "steady-state Booted must emit zero SessionToolsUpdated events: {on_boot_steady:?}"
+    );
+}

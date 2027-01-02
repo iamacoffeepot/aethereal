@@ -21,10 +21,12 @@ mod snippet;
 use aethereal_bloomery_agent::{
     AgentManifest, DEFAULT_AGENT_KIND_NAME, HUMAN_ACTOR_KIND_NAME, read_agent_bundle_manifest,
 };
+use aethereal_bloomery_effects::lifecycle::Booted;
 use aethereal_bloomery_journal::{Blob, Head, HeadMoved, Ref, Symbol};
 use aethereal_bloomery_llm::{
-    AcpDriver, AgentProfileName, SessionAnswer, SessionBuilder, SessionCancelled, SessionFaulted, SessionId,
-    SessionOpened, SessionQuery, SessionView, Slot, SlotName, ToolName, ToolOffer, TurnCompleted, UserPrompted, field,
+    AcpDriver, AgentProfileName, ProgramBundleUpgraded, SessionAnswer, SessionBuilder, SessionCancelled,
+    SessionFaulted, SessionId, SessionOpened, SessionQuery, SessionToolsUpdated, SessionView, Slot, SlotName, ToolName,
+    ToolOffer, TurnCompleted, UserPrompted, field,
 };
 use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
@@ -40,9 +42,9 @@ use aethereal_bloomery_tree::programs::{
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     ActiveAgentsHead, AgentAnswer, AgentCreated, AgentGenerationOpened, AgentId, AgentPrompted, AgentQuery, AgentRole,
-    AgentScope, AgentView, BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskPrewarm, DeskRequested,
-    ElementSource, GenesisQuery, GenesisView, HeadRef, OWNED_BRANCH_SLOT, OwnedBranch, PinTarget, ScreenOf, StageId,
-    TREE_PROGRAMS_KEY, WORKSPACE_SLOT, desk_branch, format_desk_prompt_with_snippets,
+    AgentRosterState, AgentScope, AgentView, BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskPrewarm,
+    DeskRequested, ElementSource, GenesisQuery, GenesisView, HeadRef, OWNED_BRANCH_SLOT, OwnedBranch, PinTarget,
+    ScreenOf, StageId, TREE_PROGRAMS_KEY, WORKSPACE_SLOT, desk_branch, format_desk_prompt_with_snippets,
 };
 use aethereal_data::{FixedStr, Str, text};
 use alloc::string::String;
@@ -596,7 +598,7 @@ async fn enrich_agent_prompt(
     name = "bloomery.desk",
     doc = "Opens and prompts Bloomery's ACP desk and multi-agent sessions and checkpoints workspace edits to branches.",
     reads = (SessionView, GenesisView, BranchView, AgentView),
-    emits = (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>),
+    emits = (Event<SessionOpened>, Event<SessionToolsUpdated>, Event<UserPrompted>, Event<HeadMoved>),
 )]
 impl DeskReactor {
     #[on]
@@ -773,13 +775,112 @@ impl DeskReactor {
     ) -> Result<(), FaultError> {
         checkpoint_session_workspace(&faulted.session, None, "desk checkpoint (faulted)", env).await
     }
+
+    #[on]
+    async fn program_bundle_upgraded(
+        &self,
+        upgraded: ProgramBundleUpgraded,
+        env: &mut ReactorEnv<Reads, Emits>,
+    ) -> Result<(), FaultError> {
+        refresh_active_session_tools(ProgramBundleOverride::Upgrade { from: upgraded.from, to: upgraded.to }, env).await
+    }
+
+    #[on]
+    async fn booted(&self, _booted: Booted, env: &mut ReactorEnv<Reads, Emits>) -> Result<(), FaultError> {
+        refresh_active_session_tools(ProgramBundleOverride::None, env).await
+    }
 }
 
 /// What [`DeskReactor`] reads.
 type Reads = (SessionView, GenesisView, BranchView, AgentView);
 
 /// What [`DeskReactor`] emits.
-type Emits = (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>);
+type Emits = (Event<SessionOpened>, Event<SessionToolsUpdated>, Event<UserPrompted>, Event<HeadMoved>);
+
+/// Optional replacement bundle from a [`ProgramBundleUpgraded`] event if `GenesisView` still points at `from`.
+enum ProgramBundleOverride {
+    None,
+    Upgrade { from: Ref<Blob>, to: Ref<Blob> },
+}
+
+/// Refreshes the offered tool list of every active (non-archived, non-ended) Desk agent session whose current
+/// `SessionView` tools differ from [`build_session_tools`]. Emits zero events on steady-state boots.
+async fn refresh_active_session_tools(
+    bundle_override: ProgramBundleOverride,
+    env: &mut ReactorEnv<Reads, Emits>,
+) -> Result<(), FaultError> {
+    let AgentAnswer::Roster(roster) = env
+        .query::<AgentView>(&AgentQuery::Roster { active_lru_cap: u32::MAX, include_deleted: false })
+        .await
+        .map_err(|error| FaultError::new(text!("agent view query failed: {error:?}")))?
+    else {
+        return Ok(());
+    };
+    let active_agents: Vec<_> = roster
+        .agents
+        .into_iter()
+        .filter(|agent| !matches!(agent.roster_state, AgentRosterState::Archived | AgentRosterState::Deleted))
+        .collect();
+    if active_agents.is_empty() {
+        return Ok(());
+    }
+
+    let genesis = env
+        .query::<GenesisView>(&GenesisQuery::Current)
+        .await
+        .map_err(|error| FaultError::new(text!("genesis view query failed: {error:?}")))?;
+    let Some(release_ref) = genesis.release else {
+        return Ok(());
+    };
+    let release = env
+        .read(release_ref)
+        .await
+        .map_err(|error| FaultError::new(text!("failed to read release artifact: {error:?}")))?;
+    let key = FixedStr::<64>::try_from(TREE_PROGRAMS_KEY)
+        .map_err(|_| FaultError::new(Str::from_static("invalid tree programs key")))?;
+    let Some(release_programs) = release.programs.get(&key).copied() else {
+        return Ok(());
+    };
+    let programs = match bundle_override {
+        ProgramBundleOverride::Upgrade { from, to } if release_programs == from => to,
+        ProgramBundleOverride::Upgrade { .. } | ProgramBundleOverride::None => release_programs,
+    };
+
+    for agent in active_agents {
+        let Ok(SessionAnswer::Session(state)) =
+            env.query::<SessionView>(&SessionQuery::BySession(agent.session.clone())).await
+        else {
+            continue;
+        };
+        if state.is_ended() {
+            continue;
+        }
+        let Ok(branch_symbol) = agent.branch.to_symbol() else {
+            continue;
+        };
+        let mode = match agent.role {
+            AgentRole::Main => SessionTools::Main,
+            AgentRole::Agent => SessionTools::Agent,
+        };
+        let desired = build_session_tools(agent.session.clone(), programs, branch_symbol, mode)?;
+        let slots = &state.config().slots;
+        let slots_compatible = desired.iter().all(|offer| {
+            offer.input_bindings.values().all(|slot| slots.contains_key(slot))
+                && offer
+                    .output_binding
+                    .as_ref()
+                    .is_none_or(|binding| binding.slots().iter().all(|slot| slots.contains_key(*slot)))
+        });
+        if !slots_compatible {
+            continue;
+        }
+        if state.config().tools != desired {
+            env.emit(&SessionToolsUpdated { session: agent.session, tools: desired })?;
+        }
+    }
+
+    Ok(())
+}
 
 /// The tool name `name`.
 fn tool(name: &'static str) -> Result<ToolName, FaultError> {
@@ -832,55 +933,106 @@ fn build_acp_session(params: AcpSessionParams) -> Result<SessionOpened, FaultErr
         .slot(owned_slot, owned_branch)
         .map_err(|error| FaultError::new(text!("failed to declare owned branch slot: {error:?}")))?;
 
+    offer_session_tools(&mut builder, programs, &workspace, &baseline, &owned_branch_slot, branch, mode)?;
+
+    let mut opened = builder.build();
+    opened.system = assemble_system_prompt(&opened.tools, mode, &branch_ref, &dynamic_suffix);
+    Ok(opened)
+}
+
+/// Computes the current canonical [`ToolOffer`] list for a Desk session on `branch` using `programs` and `mode`.
+/// Shares [`offer_session_tools`] with [`build_acp_session`] so newly opened and upgraded sessions offer identical
+/// tool definitions and slot bindings.
+fn build_session_tools(
+    session: SessionId,
+    programs: Ref<Blob>,
+    branch: Symbol,
+    mode: SessionTools,
+) -> Result<Vec<ToolOffer>, FaultError> {
+    let workspace_slot = SlotName::parse(WORKSPACE_SLOT)
+        .map_err(|error| FaultError::new(text!("invalid workspace slot name: {error:?}")))?;
+    let baseline_slot = SlotName::parse(BASELINE_SLOT)
+        .map_err(|error| FaultError::new(text!("invalid baseline slot name: {error:?}")))?;
+    let owned_slot = SlotName::parse(OWNED_BRANCH_SLOT)
+        .map_err(|error| FaultError::new(text!("invalid owned branch slot name: {error:?}")))?;
+    let profile = AgentProfileName::parse(DEFAULT_ACP_PROFILE)
+        .map_err(|error| FaultError::new(text!("invalid ACP profile name: {error:?}")))?;
+
+    let mut builder = SessionBuilder::acp(session, profile, Str::empty());
+    let workspace = builder
+        .empty_slot::<Tree>(workspace_slot)
+        .map_err(|error| FaultError::new(text!("failed to declare workspace slot: {error:?}")))?;
+    let baseline = builder
+        .empty_slot::<Tree>(baseline_slot)
+        .map_err(|error| FaultError::new(text!("failed to declare baseline slot: {error:?}")))?;
+    let owned_branch_slot = builder
+        .empty_slot::<OwnedBranch>(owned_slot)
+        .map_err(|error| FaultError::new(text!("failed to declare owned branch slot: {error:?}")))?;
+
+    offer_session_tools(&mut builder, programs, &workspace, &baseline, &owned_branch_slot, branch, mode)?;
+    Ok(builder.build().tools)
+}
+
+/// Offers the consolidated 12-tool verb-first core (plus the 3 Studio orchestrator tools for [`SessionTools::Main`])
+/// onto `builder`, binding every input and output slot uniformly.
+fn offer_session_tools(
+    builder: &mut SessionBuilder<AcpDriver>,
+    programs: Ref<Blob>,
+    workspace: &Slot<Tree>,
+    baseline: &Slot<Tree>,
+    owned_branch_slot: &Slot<OwnedBranch>,
+    branch: Symbol,
+    mode: SessionTools,
+) -> Result<(), FaultError> {
     // Shared 12-tool verb-first core (offered to both `Agent` and `Main` sessions).
     builder
         .offer::<ListTree>(tool("list_tree")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer list_tree: {error:?}")))?
-        .bind_input(field!(ListTreeInput::tree), &workspace)
+        .bind_input(field!(ListTreeInput::tree), workspace)
         .map_err(|error| FaultError::new(text!("failed to bind list_tree input: {error:?}")))?;
     builder
         .offer::<SearchTreeProgram>(tool("search_tree")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer search_tree: {error:?}")))?
-        .bind_input(field!(SearchTreeInput::tree), &workspace)
+        .bind_input(field!(SearchTreeInput::tree), workspace)
         .map_err(|error| FaultError::new(text!("failed to bind search_tree input: {error:?}")))?;
     builder
         .offer::<ReadFile>(tool("read_file")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer read_file: {error:?}")))?
-        .bind_input(field!(ReadFileInput::tree), &workspace)
+        .bind_input(field!(ReadFileInput::tree), workspace)
         .map_err(|error| FaultError::new(text!("failed to bind read_file input: {error:?}")))?;
     builder
         .offer::<SteeredEditFileProgram>(tool("edit_file")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer edit_file: {error:?}")))?
-        .bind_input(field!(EditFileInput::tree), &workspace)
+        .bind_input(field!(EditFileInput::tree), workspace)
         .map_err(|error| FaultError::new(text!("failed to bind edit_file input: {error:?}")))?
-        .bind_output(field!(SteeredEditFileOutput::new_tree), &workspace)
+        .bind_output(field!(SteeredEditFileOutput::new_tree), workspace)
         .map_err(|error| FaultError::new(text!("failed to bind edit_file output: {error:?}")))?;
     builder
         .offer::<DiffTrees>(tool("diff_trees")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer diff_trees: {error:?}")))?
-        .bind_input(field!(DiffTreesInput::base), &baseline)
+        .bind_input(field!(DiffTreesInput::base), baseline)
         .map_err(|error| FaultError::new(text!("failed to bind diff_trees base: {error:?}")))?
-        .bind_input(field!(DiffTreesInput::target), &workspace)
+        .bind_input(field!(DiffTreesInput::target), workspace)
         .map_err(|error| FaultError::new(text!("failed to bind diff_trees head: {error:?}")))?;
     builder
         .offer::<SyncBranchProgram>(tool("sync_branch")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer sync_branch: {error:?}")))?
         .description(text!("{} Branch: `{branch}`.", SyncBranchProgram::DOC))
-        .bind_input(field!(SyncBranchInput::tree), &workspace)
+        .bind_input(field!(SyncBranchInput::tree), workspace)
         .map_err(|error| FaultError::new(text!("failed to bind sync_branch input: {error:?}")))?
-        .bind_input(field!(SyncBranchInput::owned_branch), &owned_branch_slot)
+        .bind_input(field!(SyncBranchInput::owned_branch), owned_branch_slot)
         .map_err(|error| FaultError::new(text!("failed to bind sync_branch owned_branch: {error:?}")))?
-        .bind_output(field!(SyncBranchOutput::tree), &workspace)
+        .bind_output(field!(SyncBranchOutput::tree), workspace)
         .map_err(|error| FaultError::new(text!("failed to bind sync_branch output: {error:?}")))?;
     builder
         .offer::<BuildProgram>(tool("build")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer build: {error:?}")))?
         .description(text!("{} Branch: `{branch}`.", BuildProgram::DOC))
-        .bind_input(field!(BuildCrate::tree), &workspace)
+        .bind_input(field!(BuildCrate::tree), workspace)
         .map_err(|error| FaultError::new(text!("failed to bind build input: {error:?}")))?
-        .bind_input(field!(BuildCrate::owned_branch), &owned_branch_slot)
+        .bind_input(field!(BuildCrate::owned_branch), owned_branch_slot)
         .map_err(|error| FaultError::new(text!("failed to bind build owned_branch: {error:?}")))?
-        .bind_output(field!(BuildCrateOutput::new_tree), &workspace)
+        .bind_output(field!(BuildCrateOutput::new_tree), workspace)
         .map_err(|error| FaultError::new(text!("failed to bind build output: {error:?}")))?;
     builder
         .offer::<InspectScreenProgram>(tool("inspect_screen")?, programs)
@@ -897,16 +1049,14 @@ fn build_acp_session(params: AcpSessionParams) -> Result<SessionOpened, FaultErr
     builder
         .offer::<DescribeSabiBaseProgram>(tool("describe_sabi_base")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer describe_sabi_base: {error:?}")))?
-        .bind_input(field!(DescribeSabiBaseInput::tree), &workspace)
+        .bind_input(field!(DescribeSabiBaseInput::tree), workspace)
         .map_err(|error| FaultError::new(text!("failed to bind describe_sabi_base input: {error:?}")))?;
 
     if mode == SessionTools::Main {
-        offer_studio_main_tools(&mut builder, programs, &workspace, &owned_branch_slot, branch)?;
+        offer_studio_main_tools(builder, programs, workspace, owned_branch_slot, branch)?;
     }
 
-    let mut opened = builder.build();
-    opened.system = assemble_system_prompt(&opened.tools, mode, &branch_ref, &dynamic_suffix);
-    Ok(opened)
+    Ok(())
 }
 
 /// Offers the 3 Studio orchestrator tools exclusively to `Main` sessions (`manage_board`, `manage_agents`,

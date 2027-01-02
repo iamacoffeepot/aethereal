@@ -2,6 +2,7 @@
 //! permission requests answered, and its end recorded once its calls have settled (ADR-0069 §6, ADR-0070).
 
 use super::Commit;
+use super::tools::LinkRecycle;
 use super::{AcpSession, Attachment, Fetching, Link, Linking, Turning};
 use crate::Verdict;
 use crate::mail::RunPrompt;
@@ -212,6 +213,10 @@ impl AcpSession {
         reason: &aethereal_acp::DisconnectReason,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        if *reason == aethereal_acp::DisconnectReason::Closed && self.closing_links > 0 {
+            self.closing_links -= 1;
+            return Ok(());
+        }
         self.link = Link::Closed;
         match self.turning {
             Turning::Ending => Ok(()),
@@ -278,6 +283,9 @@ impl AcpSession {
         else {
             return Ok(());
         };
+        if self.link_recycle == LinkRecycle::PendingOnIdle {
+            self.recycle_idle_link_for_tool_change(turn)?;
+        }
         let stop_reason = match stop {
             AcpStopReason::MaxTokens => TurnStopReason::MaxTokens,
             AcpStopReason::MaxTurnRequests => TurnStopReason::MaxTurns,

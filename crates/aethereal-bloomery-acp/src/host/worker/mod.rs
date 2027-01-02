@@ -8,13 +8,14 @@ mod colony;
 mod link;
 mod prompt;
 mod stage_tools;
+mod tools;
 
 use crate::host::locks::SlotLocks;
 use crate::mail::{
     AgentToolsWorker, ApplyColonySnapshot, ApplySessionColony, ApplySessionConfig, ApplySessionRemote,
-    ApplySessionStage, ApplyStageTools, ColonySnapshot, Prewarm, Registered, RemoteEndpointTarget, RunEnded,
-    RunOutcome, RunPrompt, SessionColony, SessionConfig, SessionKey, SessionStage, StageToolSnapshot, StopSession,
-    Undriven,
+    ApplySessionStage, ApplySessionTools, ApplyStageTools, ColonySnapshot, Prewarm, Registered, RemoteEndpointTarget,
+    RunEnded, RunOutcome, RunPrompt, SessionColony, SessionConfig, SessionKey, SessionStage, StageToolSnapshot,
+    StopSession, Undriven,
 };
 use crate::root::Appending;
 use crate::telemetry::TurnTrace;
@@ -40,6 +41,7 @@ use colony::{ColonySyncState, ColonyToolsState, LocalAgentSyncState, PendingColo
 use core::mem;
 use stage_tools::{BridgeToolsState, PendingStageCall, StageSyncState};
 use std::collections::BTreeMap;
+use tools::{LinkRecycle, StaticToolsSync};
 
 /// What a session's worker is made from: its key beneath the root, the root, the scope the root minted for its tools,
 /// the session as it was opened and its slots as they stand, and the peer driver's settings.
@@ -102,7 +104,7 @@ enum Toolbox {
     /// Not yet asked for.
     Unread,
     /// Each bundle's manifest asked of the driver: those read so far, and how many are still out.
-    Reading { programs: BTreeMap<ProgramRef, ProgramManifest>, left: u32 },
+    Reading { generation: u64, programs: BTreeMap<ProgramRef, ProgramManifest>, left: u32 },
     /// Every offer checked against its program's manifest, and declared.
     Ready { manifests: BTreeMap<ProgramRef, ProgramManifest>, declarations: Vec<ToolDeclaration> },
 }
@@ -227,6 +229,7 @@ impl Turning {
 #[kind(name = "bloomery.acp.describing")]
 pub struct Describing {
     bundle: Ref<Blob>,
+    generation: u64,
 }
 
 /// What the worker keeps for its bearer's draw: nothing.
@@ -243,7 +246,8 @@ pub struct Registering;
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.acp.offering")]
 pub enum Offering {
-    Initial { stage_names: Vec<Str>, offered_bridge: bool, offered_colony: bool },
+    Initial { static_sheets: Vec<ToolSheet>, stage_names: Vec<Str>, offered_bridge: bool, offered_colony: bool },
+    StaticSync,
     StageSync { names: Vec<Str>, offered_bridge: bool },
     ColonySync,
     LocalAgentSync { names: Vec<Str> },
@@ -305,6 +309,11 @@ pub struct AcpSession {
     desired_mode: DesiredMode,
     prewarming: bool,
     tools_offered: bool,
+    describe_generation: u64,
+    offered_static_sheets: BTreeMap<Str, ToolSheet>,
+    static_tools_sync: StaticToolsSync,
+    link_recycle: LinkRecycle,
+    closing_links: u32,
     stage_scope: SessionStage,
     stage_tools: StageToolSnapshot,
     offered_stage_tools: Vec<Str>,
@@ -368,6 +377,11 @@ impl AcpSession {
             desired_mode,
             prewarming: false,
             tools_offered: false,
+            describe_generation: 0,
+            offered_static_sheets: BTreeMap::new(),
+            static_tools_sync: StaticToolsSync::Idle,
+            link_recycle: LinkRecycle::Current,
+            closing_links: 0,
             stage_scope: config.stage,
             stage_tools: config.stage_tools,
             offered_stage_tools: Vec::new(),
@@ -405,6 +419,12 @@ impl AcpSession {
     #[tell]
     fn apply_session_config(&mut self, apply: ApplySessionConfig, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.apply_config(&apply.config, turn)
+    }
+
+    /// Replaces this worker's static offered tool list after `SessionToolsUpdated`.
+    #[tell]
+    fn apply_session_tools_msg(&mut self, apply: ApplySessionTools, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.apply_session_tools(apply, turn)
     }
 
     /// Updates this worker's bound stage and live stage tool snapshot.
@@ -476,10 +496,10 @@ impl AcpSession {
     #[answer]
     fn described(
         &mut self,
-        (answered, Describing { bundle }): (Answered<BundleDescribed>, Describing),
+        (answered, Describing { bundle, generation }): (Answered<BundleDescribed>, Describing),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.take_manifest(bundle, answered, turn)
+        self.take_manifest(bundle, generation, answered, turn)
     }
 
     /// The bearer drawn.
@@ -510,9 +530,10 @@ impl AcpSession {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match offering {
-            Offering::Initial { stage_names, offered_bridge, offered_colony } => {
-                self.take_offered(&answered, stage_names, offered_bridge, offered_colony, turn)
+            Offering::Initial { static_sheets, stage_names, offered_bridge, offered_colony } => {
+                self.take_offered(&answered, static_sheets, stage_names, offered_bridge, offered_colony, turn)
             }
+            Offering::StaticSync => self.take_static_sync_offered(&answered, turn),
             Offering::StageSync { names, offered_bridge } => {
                 self.take_stage_sync_offered(&answered, names, offered_bridge, turn)
             }

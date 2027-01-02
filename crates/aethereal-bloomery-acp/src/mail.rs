@@ -4,7 +4,7 @@ use crate::Token;
 use aethereal_actor::{ProtocolRef, protocol};
 use aethereal_bloomery_agent::{AgentLifetime, AgentStatus, CodeSource, SessionScope};
 use aethereal_bloomery_journal::{AgentId, ErasedRef, ProjectId, Seq};
-use aethereal_bloomery_llm::{AgentProfileName, ModeId, ModelId, SessionId, UserPrompted};
+use aethereal_bloomery_llm::{AgentProfileName, ModeId, ModelId, SessionId, ToolOffer, UserPrompted};
 use aethereal_data::{ActorPath, Bound, FixedStr, Key, KindName, Migrate, Plain, Str, text};
 use aethereal_tools::{ToolSheet, Tooling};
 
@@ -216,6 +216,13 @@ pub struct SetSessionConfig {
 #[kind(name = "bloomery.acp.apply_session_config")]
 pub struct ApplySessionConfig {
     pub config: SessionConfig,
+}
+
+/// Internal worker command replacing a running `AcpSession`'s static offered tool list after `SessionToolsUpdated`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.apply_session_tools")]
+pub struct ApplySessionTools {
+    pub tools: Vec<ToolOffer>,
 }
 
 /// Requests that [`AcpSessions`](crate::AcpSessions) hibernate `session`'s idle ACP subprocess without cancelling the
