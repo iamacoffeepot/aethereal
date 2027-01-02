@@ -48,7 +48,9 @@ use aethereal_bloomery_journal::{
     Followed, Follower, GetHead, HeadIs, HeadMoved, HeadRef, Journal, Listen, ReadArtifact, Ref, SchemaRead, Seq,
     Symbol, Unfollowed,
 };
-use aethereal_bloomery_llm::{AgentProfileName, ModelId, SessionId, TurnCompleted, TurnStopReason};
+use aethereal_bloomery_llm::{
+    AgentProfileName, ModelId, SessionCancelled, SessionFaulted, SessionId, TurnCompleted, TurnStopReason, UserPrompted,
+};
 use aethereal_bloomery_stage::{
     ColonyDeskDirective, LoadPatch, StageBus, StageBusCommand, StageColonyAction, StageColonyAgent,
     StageColonySnapshot, StageColonySync, StageColonyTool, StageColonyToolResult, StageDeployedAgent, StageId,
@@ -56,8 +58,8 @@ use aethereal_bloomery_stage::{
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
-    AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentModelChoice, AgentRenamed, AgentRescoped,
-    AgentRosterChanged, AgentRosterState, AgentScope, AgentThoughtLevel, agent_wire_session_id,
+    AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentModelChoice, AgentPrompted, AgentRenamed,
+    AgentRescoped, AgentRosterChanged, AgentRosterState, AgentScope, AgentThoughtLevel, agent_wire_session_id,
 };
 use aethereal_data::{
     ActorId, ActorPath, Bound, Budget, FixedStr, Kind, KindId, KindKey, KindName, Plain, SchemaNodes, Str, from_bytes,
@@ -1098,6 +1100,7 @@ impl AgentBridge {
                 }
             })
             .on(|created: AgentCreated| {
+                let has_initial_prompt = created.initial_prompt.is_some();
                 self.roster.sync_desk_agent(DeskAgentSpec {
                     agent_id: created.agent_id,
                     label: created.title,
@@ -1107,9 +1110,17 @@ impl AgentBridge {
                     app_branch: created.branch,
                     session: created.session,
                 });
+                if is_live && has_initial_prompt {
+                    self.roster.mark_turn_started(created.agent_id);
+                }
                 self.project_by_agent.insert(created.agent_id, stage_id_from_scope(created.scope));
                 self.pending_sync.reconcile = true;
                 self.pending_sync.snapshot = true;
+            })
+            .on(|prompted: AgentPrompted| {
+                if is_live && self.roster.mark_turn_started(prompted.agent_id) {
+                    self.pending_sync.snapshot = true;
+                }
             })
             .on(|opened: AgentGenerationOpened| {
                 self.roster.sync_desk_generation(
@@ -1203,9 +1214,49 @@ impl AgentBridge {
                 self.pending_sync.builds = true;
                 self.pending_sync.reconcile = true;
             })
+            .on(|prompted: UserPrompted| {
+                if is_live
+                    && let Some(agent_id) = self.roster.find_by_session(&prompted.session)
+                    && self.roster.mark_turn_started(agent_id)
+                {
+                    self.pending_sync.snapshot = true;
+                }
+            })
             .on(|completed: TurnCompleted| {
+                if let Some(agent_id) = self.roster.find_by_session(&completed.session) {
+                    let (status, detail) = match completed.stop_reason {
+                        TurnStopReason::EndTurn | TurnStopReason::MaxTokens | TurnStopReason::MaxTurns => {
+                            (AgentStatus::Resting, Str::empty())
+                        }
+                        TurnStopReason::Refusal => {
+                            let detail = if completed.assistant_text.as_str().trim().is_empty() {
+                                Str::from_static("Turn refused")
+                            } else {
+                                completed.assistant_text.clone()
+                            };
+                            (AgentStatus::Error, detail)
+                        }
+                    };
+                    if self.roster.finish_turn(agent_id, status, detail) {
+                        self.pending_sync.snapshot = true;
+                    }
+                }
                 if is_live {
                     live_turns.push(completed);
+                }
+            })
+            .on(|faulted: SessionFaulted| {
+                if let Some(agent_id) = self.roster.find_by_session(&faulted.session)
+                    && self.roster.finish_turn(agent_id, AgentStatus::Error, faulted.detail)
+                {
+                    self.pending_sync.snapshot = true;
+                }
+            })
+            .on(|cancelled: SessionCancelled| {
+                if let Some(agent_id) = self.roster.find_by_session(&cancelled.session)
+                    && self.roster.clear_thinking(agent_id)
+                {
+                    self.pending_sync.snapshot = true;
                 }
             })
             .on(|telemetry: AcpTurnTelemetry| {
@@ -1487,6 +1538,7 @@ impl AgentBridge {
                 if let InitialPrompt::Text(prompt_text) = initial_prompt {
                     self.cortex_requests
                         .push(CortexRequest::Prompt { agent_id, request: PromptRequest::new(prompt_text) });
+                    self.roster.mark_turn_started(agent_id);
                 }
                 if let Ok(session) = agent_wire_session_id(agent_id.session(1)) {
                     let _ = self.roster.bind_session(agent_id, session);
@@ -2349,12 +2401,18 @@ impl AgentBridge {
             AgentBusEvent::PromptRequested { actor, request } => {
                 if let Some(id) = self.roster.find_by_actor_path(&actor) {
                     self.cortex_requests.push(CortexRequest::Prompt { agent_id: id, request });
+                    if self.roster.mark_turn_started(id) {
+                        self.publish_colony_snapshot(turn)?;
+                    }
                 }
                 Ok(())
             }
             AgentBusEvent::InterruptRequested { actor } => {
                 if let Some(id) = self.roster.find_by_actor_path(&actor) {
                     self.cortex_requests.push(CortexRequest::Interrupt { agent_id: id });
+                    if self.roster.clear_thinking(id) {
+                        self.publish_colony_snapshot(turn)?;
+                    }
                 }
                 Ok(())
             }
@@ -2367,6 +2425,9 @@ impl AgentBridge {
             AgentBusEvent::HibernateRequested { actor } => {
                 if let Some(id) = self.roster.find_by_actor_path(&actor) {
                     self.cortex_requests.push(CortexRequest::Hibernate { agent_id: id });
+                    if self.roster.clear_thinking(id) {
+                        self.publish_colony_snapshot(turn)?;
+                    }
                 }
                 Ok(())
             }
