@@ -30,13 +30,15 @@ use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_daemons::{Daemons, DaemonsTools};
 use aethereal_data::{ActorPath, Bound, Kind, KindName, PathSegment, Plain, Str, to_framed_bytes};
 use aethereal_files::{Files, Mount};
-use aethereal_library::Library;
+use aethereal_library::{BytesPublished, Library, PublishBytes};
 use aethereal_math::Vec2;
 use aethereal_render::Renderer;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Inline, InlineBlocking};
 use aethereal_tools::{Toolbox, Tools};
-use aethereal_ui::{Screens, ScreensTools, Unpin};
+use aethereal_ui::{
+    BoardInspectReply, BoardReply, InspectBoardScreen, PinName, PinScreen, Screens, ScreensTools, Unpin,
+};
 use aethereal_window::Windows;
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1354,6 +1356,61 @@ fn bundled_pong_and_sandbox_wasm_modules_embed_validated_bloomery_stages_section
         sandbox_manifest.stages[0].supports_playback,
         "Particle Sandbox handles StagePlayback in aethereal.declared"
     );
+}
+
+/// Publishes `module` as its own group, and runs the cycles that compile it and move what runs its kinds.
+fn publish_module(harness: &mut Harness<Bench>, module: Vec<u8>) -> Result<(), Unheard> {
+    let library = harness.root::<Library>();
+    let module = harness.put(module)?;
+    let asked = harness.ask(library, &PublishBytes { modules: vec![module] })?;
+    run(harness, 16);
+    let answered = harness.answer(asked)?;
+    assert!(matches!(answered, Answered::Yes(BytesPublished::Published { .. })), "{answered:?}");
+
+    Ok(())
+}
+
+/// The path and text of each node the last layout of the screen pinned as `name` shows.
+fn shown_on(harness: &mut Harness<Bench>, name: PinName) -> Result<Vec<(Str, Str)>, Unheard> {
+    let board = harness.root::<Screens>();
+    let asked =
+        harness.ask(board, &InspectBoardScreen { name, focus_path: None, include_non_interactive: Some(true) })?;
+    let answered = harness.answer(asked)?;
+    let Answered::Yes(BoardInspectReply::Inspected(inspected)) = answered else {
+        panic!("the board inspects a pinned screen: {answered:?}");
+    };
+
+    Ok(inspected.nodes.into_iter().map(|node| (node.path, node.text)).collect())
+}
+
+#[test]
+fn a_screen_nothing_happened_to_shows_on_its_new_code_what_it_showed_on_its_old() -> Result<(), Unheard> {
+    // Catches a screen that builds no view with its new code until something else happens to it: a move runs no turn of
+    // the screen, and a stage not shown handles no `Tick` (ADR-0054, ADR-0056).
+    use aethereal_bloomery_sandbox::Sandbox;
+    use aethereal_ui::DefaultPin;
+
+    let mut harness = bridged()?;
+    let first = <Sandbox as DefaultPin>::WASM.to_vec();
+    // A custom section, named `rev` and holding `2`, makes another module of the same actors.
+    let second = [first.as_slice(), &[0x00, 0x05, 0x03, b'r', b'e', b'v', b'2']].concat();
+    publish_module(&mut harness, first)?;
+    let board = harness.root::<Screens>();
+    let pin = PinScreen { name: Sandbox::PIN, kind: Sandbox::NAME, layer: None, at: None };
+    let pinning = harness.ask(board, &pin)?;
+    run(&mut harness, 16);
+    let pinned = harness.answer(pinning)?;
+    assert!(matches!(pinned, Answered::Yes(BoardReply::Pinned(_))), "{pinned:?}");
+    let before = shown_on(&mut harness, Sandbox::PIN)?;
+    assert!(!before.is_empty(), "the screen shows something before it moves");
+
+    publish_module(&mut harness, second)?;
+
+    let moves = Steps::engine(harness.host()).moves();
+    assert_eq!(moves.head(&Sandbox::NAME).map(|head| head.moved), Some(1), "the screen moved in place");
+    assert_eq!(shown_on(&mut harness, Sandbox::PIN)?, before);
+
+    Ok(())
 }
 
 #[test]

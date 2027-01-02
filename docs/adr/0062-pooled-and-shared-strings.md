@@ -136,7 +136,7 @@ Measured in `aethereal-ui`'s `rope_strings` example (x86-64 Linux, release, best
 1. **Stage 1 (`aethereal-data`):** `FixedStr<N>` and `Str` (with `Str::INLINE_MAX`) with `Plain` codecs, zero-alloc chains, and unit tests.
 2. **Stage 2 (`aethereal-actor`):** `Utf8Buffer<'a>`, `Utf8BufferGroup<'a, N>`, `Utf8`, `Blobs` `Stored::Text(String)`, `Pool::utf8`, `Doing::put_utf8` / `Doing::read_utf8`, `Utf8Buffer::into_str`, and guest local `Spares`.
 3. **Stage 3 (`aethereal-render`, `aethereal-ui`, `aethereal-ui-macros`):** migrate `Run`, `Text`, `Markdown` (including zero-alloc syntax-highlight slicing), `CreateMark { svg: Utf8 }`, and `view!` macro lowering.
-4. **Stage 4 (`aethereal-lattice`, `aethereal-overlay`, `aethereal-chassis-bloomery`):** update callers to `Str`.
+4. **Stage 4 (`aethereal-lattice`, `aethereal-chassis-bloomery`):** update callers to `Str`.
 5. **Stage 5 (actor mail boundary lock):** migrate remaining inter-actor `String` mail fields to `FixedStr<N>`, `Str` / `BoundedStr<N>`, or `Utf8` per subsystem, as §5's table says, then remove `String` from `Actors` codecs. `aethereal-http` and `aethereal-tcp` are migrated: none of their kinds holds a `String` or a `FixedStr` past 32 bytes.
 
 All five stages are complete: every inter-actor kind is migrated, and `String` is locked off `Actors` mail as §5 states, held there by `compile_fail` doctests beside those of `Vec<u8>`. The Bloomery crates followed: their events and artifacts (`Text`, `Fault`, `ViewFault`, `ReactorFault`, the manifests' `doc`) and the faults their modules yield hold `Str`, and `String` is locked off `Journaled` as §5 states.
@@ -148,7 +148,7 @@ All five stages are complete: every inter-actor kind is migrated, and `String` i
 - **Agents cannot silently slip back into `String` churn:** `Text::new(&s)` and `String` in `Actors` mail become compile errors rather than style-review nits.
 - **Small `#![forbid(unsafe_code)]` cost on `Inline` reads:** `Inline::as_str()` validates at most 30 bytes via `core::str::from_utf8` (~5 ns, branch-predicted, no `unsafe`).
 - **Two `Arc` string allocations still exist at the UI boundary:** retained UI text longer than 30 bytes that originates outside `Str` is allocated once into `Arc<str>` (and never re-allocated when cloned or sliced).
-- **Stage 5 migration touches existing mail kinds** across `overlay`, `link`, `hub`, `tools`, `render`, `http`, and `ui`, so it is explicitly deferred until Stages 1–4 prove the ergonomics.
+- **Stage 5 migration touches existing mail kinds** across `link`, `hub`, `tools`, `render`, `http`, and `ui`, so it is explicitly deferred until Stages 1–4 prove the ergonomics.
 
 ## Alternatives considered
 

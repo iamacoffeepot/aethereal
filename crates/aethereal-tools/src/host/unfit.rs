@@ -1,7 +1,7 @@
 //! Checks the sheets of a set of tools, for the test each crate that writes tools keeps of its own (ADR-0037).
 
 use super::list_bound::{ListBoundFault, list_bound};
-use crate::{CommandLine, FlagsFault, ToolSheet};
+use crate::{FlagsFault, ToolSheet};
 use aethereal_data::Str;
 
 /// A tool whose sheet is not fit to be offered, and why.
@@ -23,7 +23,7 @@ pub fn unfit_sheets(sheets: &[ToolSheet], fixed: &[&str]) -> Vec<UnfitSheet> {
         .flat_map(|sheet| {
             let tool = &sheet.name;
             let is_fixed = fixed.contains(&tool.as_str());
-            let flags = CommandLine::of(sheet).err().map(|fault| UnfitSheet::Flags { tool: tool.clone(), fault });
+            let flags = sheet.check_flags().err().map(|fault| UnfitSheet::Flags { tool: tool.clone(), fault });
             let unbounded = list_bound(sheet).err().map(|fault| UnfitSheet::Unbounded { tool: tool.clone(), fault });
 
             flags.into_iter().chain(unbounded.filter(|_| !is_fixed))

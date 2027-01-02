@@ -5,7 +5,7 @@
 
 ## Context
 
-No program can draw text. ichor's console uses an 8×8 bitmap font and a pass written by hand. The dev overlay, labels, nameplates, damage numbers, menus, and chat will all need text, so text is used by nearly every program, and it belongs where everything drawn is made.
+No program can draw text. ichor's console uses an 8×8 bitmap font and a pass written by hand. Labels, nameplates, damage numbers, menus, and chat will all need text, so text is used by nearly every program, and it belongs where everything drawn is made.
 
 Drawing text takes five steps:
 
@@ -168,7 +168,7 @@ struct Stop { at: usize, x: f32 }
 
 ## Consequences
 
-- **Any program draws text in one ask and one placement,** ordered with its own drawing, on desktop and in the browser alike. ichor drops its bitmap console pass, and the dev overlay draws with this.
+- **Any program draws text in one ask and one placement,** ordered with its own drawing, on desktop and in the browser alike. ichor drops its bitmap console pass.
 - **Text stays sharp at every size and under scaling,** and an outline costs nothing, so a damage number over the painted world is readable.
 - **Emoji draw in colour in every text in the renderer's own fonts.** Every engine's binary carries the emoji font, some 10 MB, in the browser too, and the render root holds its PNGs, as much again, from its start. A colour glyph is soft at sizes far past 48 pixels to the em, as its picture is shrunk to that size once.
 - **The renderer grows a font reader and an MSDF generator.** They are pure functions, tested on their own, and the render root only keeps their results.

@@ -102,7 +102,7 @@ impl<K, R> Benched for Desk<K, R> {
 /// [`Harness`](super::Harness), to the end the test chooses (ADR-0036). It derefs to its [`Desk`].
 ///
 /// The host is the test's own type, not the [`Desk`] it holds, so that the test may write a bootstrap on it for a
-/// root of another crate, as the overlay's does for the window root and the renderer: a `Bootstrap<Desk<Kept>>` for
+/// root of another crate, as a screen's does for the window root and the renderer: a `Bootstrap<Desk<Kept>>` for
 /// a root it does not own is a foreign trait for foreign types, which the orphan rule refuses. Which ends the desk
 /// serves, the test says as a host does, `impl Serves<Lit> for Name`.
 ///

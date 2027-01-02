@@ -11,7 +11,7 @@ use aethereal_tools::ToolSpec;
 #[tool(
     name = "render_stats",
     output = RenderStats,
-    doc = "Reads the renderer's statistics of the next frame it draws. They are as the dev overlay's meters show them: \
+    doc = "Reads the renderer's statistics of the next frame it draws: \
            the cycle's elapsed_nanos, which lines it up with Tick; the frame budget, a Limit the frames are paced to \
            (capped:N, or fifo at the display's refresh) or a Reference they are drawn against (uncapped, at the \
            display's refresh); the draws, triangles, and bytes written to the GPU since the frame before; the GPU \

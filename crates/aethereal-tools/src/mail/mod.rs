@@ -1,8 +1,8 @@
 //! What runs over the actor runtime alone, the `mail` feature's: [`Tooling`] and its kinds, the [`Holder`]s'
 //! [`Table`] and its scopes, the [`ToolResponse`] a tool's method returns, the [`ForwardedCall`] a worker keeps while
-//! another actor answers, the [`CommandLine`] a tool's input is read by, and [`Tools`], the engine's root of them.
+//! another actor answers, the check that a sheet's flags fit its input, and [`Tools`], the engine's root of them.
 
-mod command;
+mod flags;
 mod forwarded;
 mod holder;
 mod input;
@@ -14,9 +14,7 @@ mod table;
 mod tooling;
 mod tools;
 
-pub use command::{
-    CommandError, CommandLine, FlagsFault, Usage, first_sentence, help_listing, print_image, print_value, split_words,
-};
+pub use flags::FlagsFault;
 pub use forwarded::ForwardedCall;
 pub use holder::Holder;
 pub use input::ToolInput;

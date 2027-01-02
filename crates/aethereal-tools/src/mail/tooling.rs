@@ -26,7 +26,7 @@ pub struct Call {
 #[kind(name = "aether.tools.caller")]
 pub enum Caller {
     /// The holder's own side: a call on the hub's own port, which stays on the loopback, or one an engine's `Tools`
-    /// forwards from its console or its link.
+    /// forwards from its link or an actor of its own.
     Owner,
     /// The session numbered `session`, as a stack's layer names it by the credential it bears. It is not the owner, so
     /// a tool kept to the owner refuses it.

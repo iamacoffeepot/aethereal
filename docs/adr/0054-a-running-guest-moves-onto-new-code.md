@@ -201,7 +201,7 @@ A step's turns read what the engine holds as the step began, and its changes are
     publish 13 · parked   ichor.ui.hud:party is relied on for ichor.ui.set_items by ichor.game.party; 5d07… does not handle it
     ```
 
-- **Each move and each failure is in each guest's log,** tagged with the publish number, so `actor_logs` and the dev overlay's console show them as they happen (ADR-0044, ADR-0053).
+- **Each move and each failure is in each guest's log,** tagged with the publish number, so `actor_logs` and `read_recent` show them as they happen (ADR-0044, ADR-0053).
 
 ## Consequences
 
