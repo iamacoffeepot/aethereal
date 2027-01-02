@@ -5,7 +5,6 @@
 //! and worker/patch queue visibility routed through the Main orchestrator.
 
 mod agent;
-mod audio;
 mod branch;
 mod diff;
 pub mod manifest;
@@ -30,11 +29,6 @@ pub use agent::{
     StageAgentAction, StageAgentApplyOutcome, StageAgentPhase, StageAgentRole, StageAgentRoster,
     StageAgentRuntimeSettings, StageAgentScope, StageAgentSummary, StageHibernationPolicy, StageThoughtLevel,
     apply_stage_agent_action,
-};
-pub use audio::{
-    AudioDeviceSelection, AudioInactiveReason, AudioOutputCommand, AudioOutputDevice, AudioOutputNotice,
-    AudioOutputStatus, AudioSettingsSnapshot, StageAudioAction, StageAudioSync, SubscribeAudioBridge,
-    sanitize_master_gain,
 };
 pub use branch::{BranchDiff, BranchDiffFile, BranchDiffStatus, DiffBranch};
 pub use diff::{LoadPatchFileDiff, PatchFileDiffLoaded, StagePatchFileDiffResult};
@@ -452,7 +446,6 @@ pub struct StageHubSnapshot {
     pub steering_cadence: SteeringCadence,
     pub available_profiles: Vec<Str>,
     pub runtime_settings: StageAgentRuntimeSettings,
-    pub audio: AudioSettingsSnapshot,
     /// Each project moved between active, archived, and deleted, as it stands now.
     pub project_roster: Vec<ProjectRosterChanged>,
 }
@@ -468,7 +461,6 @@ impl Default for StageHubSnapshot {
             steering_cadence: SteeringCadence::default(),
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
-            audio: AudioSettingsSnapshot::default(),
             project_roster: Vec::new(),
         }
     }
@@ -589,7 +581,6 @@ pub enum StageBusCommand {
     Agent(StageAgentAction),
     /// Marks whether an active viewer or standalone stage tab covers the bound project stage viewport.
     SetStageCovered(bool),
-    Audio(StageAudioAction),
     /// Dismisses a failed stage-upgrade notice for `stage` so it stays hidden across Desk reloads.
     DismissStageUpgrade(ProjectId),
     /// Moves a project between active, archived, and deleted, journaled so it stays there across launches.
@@ -846,7 +837,6 @@ type ObserverHearing = (StageHubSnapshot, StageRuntimeFault, StageUpgradeNotice)
 type ColonyDirectiveHearing = (ColonyDeskDirective,);
 type FrameBridgeHearing = (StageFrameUpdate,);
 type QueueBridgeHearing = (StageQueueAction,);
-type AudioBridgeHearing = (StageAudioAction,);
 type RosterHearing = (ProjectRosterChanged,);
 
 /// Current stage viewport rectangle tracked by [`StageBus`].
@@ -966,7 +956,6 @@ pub struct StageBus {
     observers: Subscribers<ObserverHearing>,
     frame_bridges: Subscribers<FrameBridgeHearing>,
     queue_bridges: Subscribers<QueueBridgeHearing>,
-    audio_bridges: Subscribers<AudioBridgeHearing>,
     roster_listeners: Subscribers<RosterHearing>,
     colony_directive_listeners: Subscribers<ColonyDirectiveHearing>,
     stage_tools: tools::StageToolsRegistry,
@@ -979,7 +968,6 @@ pub struct StageBus {
     steering_cadence: SteeringCadence,
     available_profiles: Vec<Str>,
     runtime_settings: StageAgentRuntimeSettings,
-    audio: AudioSettingsSnapshot,
     title_overrides: Vec<(ProjectId, Str)>,
     next_blank_stage: ProjectId,
     theme_dark: bool,
@@ -1019,7 +1007,6 @@ impl StageBus {
             steering_cadence: self.steering_cadence,
             available_profiles: self.available_profiles.clone(),
             runtime_settings: self.runtime_settings,
-            audio: self.audio.clone(),
             project_roster: self
                 .project_roster
                 .iter()
@@ -1489,7 +1476,6 @@ impl StageBus {
             observers: Subscribers::new(),
             frame_bridges: Subscribers::new(),
             queue_bridges: Subscribers::new(),
-            audio_bridges: Subscribers::new(),
             roster_listeners: Subscribers::new(),
             colony_directive_listeners: Subscribers::new(),
             stage_tools: tools::StageToolsRegistry::new(),
@@ -1502,7 +1488,6 @@ impl StageBus {
             steering_cadence: SteeringCadence::default(),
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
-            audio: AudioSettingsSnapshot::default(),
             title_overrides: Vec::new(),
             next_blank_stage: ProjectId::new(1),
             theme_dark: true,
@@ -1812,23 +1797,6 @@ impl StageBus {
     }
 
     #[tell]
-    fn subscribe_audio_bridge(
-        &mut self,
-        _: SubscribeAudioBridge,
-        turn: &mut Turn<'_, Self, Speaks<AudioBridgeHearing>>,
-    ) -> Result<(), Fault> {
-        let who = *turn.from();
-        let _ = self.audio_bridges.subscribe(turn, who);
-        Ok(())
-    }
-
-    #[tell]
-    fn sync_audio(&mut self, sync: StageAudioSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.audio = sync.snapshot;
-        self.broadcast_snapshot(turn)
-    }
-
-    #[tell]
     fn report_runtime_fault(&mut self, fault: StageRuntimeFault, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.to(&self.observers).send(&fault)?;
         Ok(())
@@ -1987,11 +1955,6 @@ impl StageBus {
                     turn.to(&self.colony_directive_listeners).send(&directive)?;
                 }
             }
-            StageBusCommand::Audio(action) => {
-                if !self.audio_bridges.references().is_empty() {
-                    turn.to(&self.audio_bridges).send(&action)?;
-                }
-            }
             StageBusCommand::DismissStageUpgrade(stage) => {
                 self.stage_upgrades.remove(&stage);
             }
@@ -2142,7 +2105,6 @@ impl StageBus {
                 turn.answer(item.held, &result)?;
             }
         }
-        self.audio_bridges.ended(&ended);
         self.roster_listeners.ended(&ended);
         self.colony_directive_listeners.ended(&ended);
         self.stage_tools.ended(&ended, turn)

@@ -805,8 +805,8 @@ impl<A: Actor, W: Watches<A>, L: HandledList<A>> HandledList<A> for Watched<W, L
 /// library's handlers beside its own (ADR-0059).
 pub struct Both<L, R>(PhantomData<fn() -> (L, R)>);
 
-/// The most handlers a joined list holds, matching the 64-entry tuple limit of [`HandledList`].
-const MOST_HANDLERS: usize = 64;
+/// The most handlers a joined list holds across combined libraries and an actor's own handlers.
+const MOST_HANDLERS: usize = 128;
 
 /// Static joined handler slice built at compile time for [`Both`].
 struct JoinedHandlers {
@@ -821,7 +821,7 @@ impl JoinedHandlers {
 
         let mut at = 0;
         while at < left.len() {
-            assert!(len < MOST_HANDLERS, "a handler list holds at most 64 entries across all libraries");
+            assert!(len < MOST_HANDLERS, "a handler list holds at most 128 entries across all libraries");
             let prev = mem::replace(&mut entries[len], left[at].copy_static());
             mem::forget(prev);
             len += 1;
@@ -830,7 +830,7 @@ impl JoinedHandlers {
 
         let mut at = 0;
         while at < right.len() {
-            assert!(len < MOST_HANDLERS, "a handler list holds at most 64 entries across all libraries");
+            assert!(len < MOST_HANDLERS, "a handler list holds at most 128 entries across all libraries");
             let prev = mem::replace(&mut entries[len], right[at].copy_static());
             mem::forget(prev);
             len += 1;

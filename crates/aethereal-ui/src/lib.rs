@@ -229,8 +229,8 @@ pub mod __private {
     pub use crate::tree::next_slot_token;
     pub use crate::view::{EventArg, assert_handed};
     pub use aethereal_actor::{
-        Answer, Answered, Anyone, Carries, Fault, Handles, On, Path, Prepare, ProtocolRef, Receives, Slept, Speaks,
-        Takes, Turn, Watched,
+        Answer, Answered, Anyone, Both, Carries, Fault, Handles, On, Path, Prepare, ProtocolRef, Receives, Slept,
+        Speaks, Takes, Turn, Watched,
     };
     pub use aethereal_math::Vec2;
     pub use aethereal_render::Renderer;
@@ -257,7 +257,7 @@ pub mod __private {
 #[macro_export]
 macro_rules! handles {
     ($($own:ty),* $(,)?) => {
-        $crate::__private::Watched<$crate::Turned, (
+        $crate::__private::Watched<$crate::Turned, $crate::__private::Both<(
             $crate::__private::On<$crate::__private::Prepare>,
             $crate::__private::Pointed,
             $crate::__private::Keyed,
@@ -283,8 +283,7 @@ macro_rules! handles {
             $crate::__private::DescribeEntry,
             $crate::InspectScreen,
             $crate::SandboxInput,
-            $($own,)*
-        )>
+        ), ($($own,)*)>>
     };
 }
 

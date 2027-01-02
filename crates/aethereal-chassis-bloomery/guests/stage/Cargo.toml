@@ -19,7 +19,6 @@ host = [
 
 [dependencies]
 aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
-aethereal-audio = { path = "../../../aethereal-audio", default-features = false }
 aethereal-bloomery-agent = { path = "../../../aethereal-bloomery-agent" }
 aethereal-bloomery-derive = { path = "../../../aethereal-bloomery-derive" }
 aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal" }

@@ -64,7 +64,6 @@
 //! stand side by side unrenamed (ADR-0028).
 
 mod asked;
-pub mod audio;
 mod boot;
 pub mod build;
 pub mod colony;
@@ -89,10 +88,6 @@ pub mod vfs;
 pub mod viewer;
 
 pub use aethereal_bloomery_agent::{Colony, ColonyConfig};
-pub use audio::{
-    AudioBridgeSettings, AudioOutputBridge, AudioOutputBridgeConfig, AudioPrefsDocument, AudioPrefsLocation,
-    AudioPrefsStore,
-};
 pub use boot::{
     Appending, Boot, BootConfig, BootSettings, DeployedScreenTried, DeploysKept, Listing, Preparing, Reading, Stage,
     Staging, TrialOutcome,

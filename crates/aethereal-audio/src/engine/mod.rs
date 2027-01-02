@@ -22,7 +22,7 @@ mod tests;
 mod timeline;
 mod wav;
 
-pub use actor::{AudioState, LoadedInstrument, LoadedReverb};
+pub use actor::{AudioSnapshotFeed, AudioState, LoadedInstrument, LoadedReverb};
 #[cfg(not(target_arch = "wasm32"))]
 pub use asset_store::FsAudioAssetStore;
 pub use asset_store::{AssetStoreError, AudioAssetStore, MemoryAudioAssetStore};

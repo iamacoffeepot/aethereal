@@ -40,8 +40,8 @@ pub use engine::FsAudioAssetStore;
 #[cfg(feature = "engine")]
 pub use engine::{
     AssetStoreError, AudioAssetStore, AudioBridge, AudioCommand, AudioOutputHost, AudioSettings, AudioSink,
-    CompiledScore, ConvolverIr, DEFAULT_MAX_BLOCK_FRAMES, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_MAX_TRACKS,
-    DEFAULT_MAX_VOICES, DEFAULT_REVERB_PARTITION_FRAMES, DEFAULT_SAMPLE_RATE_HERTZ, DecodedAudio,
+    AudioSnapshotFeed, CompiledScore, ConvolverIr, DEFAULT_MAX_BLOCK_FRAMES, DEFAULT_MAX_REVERB_PARTITIONS,
+    DEFAULT_MAX_TRACKS, DEFAULT_MAX_VOICES, DEFAULT_REVERB_PARTITION_FRAMES, DEFAULT_SAMPLE_RATE_HERTZ, DecodedAudio,
     MAX_WAV_SAMPLE_RATE_HERTZ, MasterOutputControl, MemoryAudioAssetStore, MixerConfig, MixerEngine, Mp3EncodeError,
     OfflineRender, RetiredAsset, SampleBank, SampleBuffer, SampleLoadError, SampleRegion, SampleTrigger, SfzDocument,
     SfzParseError, SfzRegionSpec, TimelineEvent, TimelineEventKind, WavDecodeError, decode_wav, encode_mp3,
@@ -58,9 +58,12 @@ pub use mail::{
 pub use mixer::{BusCompressor, EqBand, MasterBus, SetMasterBus, SetTrackStrip, ThreeBandEq, TrackStrip};
 pub use output::{
     AudioDeviceSelection, AudioInactiveReason, AudioOutputCommand, AudioOutputDevice, AudioOutputNotice,
-    AudioOutputStatus, AudioSettingsSnapshot, sanitize_master_gain,
+    AudioOutputStatus, AudioSettingsSnapshot, SubscribeAudioOutput, UnsubscribeAudioOutput, sanitize_master_gain,
 };
-pub use root::{Audio, AudioConfig, Bouncing, BouncingAudio, LoadingInstrument, LoadingReverb};
+pub use root::{
+    Audio, AudioConfig, AudioOutputFeedConfig, AudioOutputJobContext, Bouncing, BouncingAudio, LoadingInstrument,
+    LoadingReverb,
+};
 pub use score::{
     LoadScore, Score, ScoreNote, ScorePedal, ScoreTrack, ScrubMode, ScrubSlice, SetTransport, TempoPoint,
     TransportCommand,
