@@ -100,7 +100,7 @@ pub use boot::{
     Staging, TrialOutcome,
 };
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
-pub use colony::{ColonyRuntime, ColonyRuntimeConfig, ColonyRuntimeSettings};
+pub use colony::{ColonyRuntime, ColonyRuntimeConfig};
 pub use daemons::{DaemonsBridge, DaemonsBridgeConfig};
 pub use data::Platform;
 pub use environments::{

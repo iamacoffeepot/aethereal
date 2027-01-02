@@ -13,19 +13,13 @@ pub mod roster;
 mod tests;
 
 pub use bus::{
-    BindAgentActorPath, BindAgentSession, CodeBuildResult, CodeInheritance, ColonyRuntime, ColonyRuntimeConfig,
-    ColonyRuntimeSettings, ColonyStateSnapshot, ControlAgent, ControlAgentResult, CortexRequest, CreateRootAgent,
-    CreateRootResult, ForwardTurnDone, HumanActorSnapshot, KeepAgent, MarkInboxEntryRead, OpenCodeBranch,
-    OpenCodeBranchResult, PromoteCodeBranch, PromoteCodeBranchResult, PromotionPatchRef, QueryCodeInheritance,
-    QueryColonyState, ReadColonyInbox, RecordCodeBuild, RecordCodeBuildResult, ResolveInboxEntry, RestoreAgent,
-    RestoreAgentResult, SelectAgent, SendHumanMail, SetHumanAutoTriage, SetHumanCodeSource, SpawnChildAgent,
-    SpawnChildResult, SweepEphemeralArchives, UpdateAgentModel, UpdateAgentModelResult,
+    BindAgentActorPath, BindAgentSession, CodeBuildResult, ColonyRuntime, ColonyRuntimeConfig, CortexRequest,
+    ForwardTurnDone, LiveHumanActor, RecordCodeBuild, RecordCodeBuildResult, UpdateAgentModel, UpdateAgentModelResult,
 };
 pub use code::{
-    AgentSelfIdentity, CodeError, CompileFailureReport, DiagnosticAttachment, PromotionPlan, PromotionTarget,
-    PromotionTargetRequest, ResolvedCodeSource, agent_self_identity, complete_code_promotion, effective_code_source,
-    nearest_code_ancestor, open_code_branch, plan_code_promotion, record_compile_failure, record_good_wasm,
-    reset_code_branch,
+    CodeError, CompileFailureReport, DiagnosticAttachment, PromotionPlan, PromotionTarget, PromotionTargetRequest,
+    ResolvedCodeSource, complete_code_promotion, effective_code_source, nearest_code_ancestor, open_code_branch,
+    plan_code_promotion, record_compile_failure, record_good_wasm, reset_code_branch,
 };
 pub use loader::{AGENT_JOURNAL_DECODE_BUDGET_BYTES, AgentBundleLoader, AgentPublishing, AgentSetRef, DeployedAgent};
 pub use policy::{

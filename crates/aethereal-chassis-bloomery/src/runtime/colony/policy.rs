@@ -117,12 +117,6 @@ impl CompactionTable {
 
         self.default_policy
     }
-
-    /// Convenience check returning whether `context_tokens` triggers compaction for `(provider, model)`.
-    #[must_use]
-    pub fn should_compact(&self, provider: &AgentProfileName, model: &ModelSelection, context_tokens: u64) -> bool {
-        self.policy_for(provider, model).should_compact(context_tokens)
-    }
 }
 
 /// Outcome of recording one autonomous agent-to-agent hop in [`CircuitBreaker`].
