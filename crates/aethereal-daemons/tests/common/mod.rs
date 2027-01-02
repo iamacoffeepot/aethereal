@@ -249,13 +249,16 @@ impl Env {
     }
 
     /// Boots a fresh engine with fast manual-control test settings (`autostart: false`) and `SAMPLE_WASM` published.
+    ///
+    /// The crash window never lapses: this engine runs on real time, so a bounded one would ask each daemon to crash as
+    /// often as the test says before a busy machine lets the window pass.
     pub fn new(test_name: &str) -> Result<Self, Unheard> {
         Self::with_settings(
             test_name,
             DaemonsSettings {
                 base_backoff_nanos: 10_000_000,
                 max_backoff_nanos: 40_000_000,
-                crash_window_nanos: 2_000_000_000,
+                crash_window_nanos: u64::MAX,
                 most_crashes_in_window: 3,
                 autostart: false,
                 presets: Default::default(),
