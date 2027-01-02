@@ -203,7 +203,7 @@ pub struct MountCapabilities {
     /// The paths of its files are listed, by a [`ListFiles`](crate::ListFiles).
     pub listable: bool,
     /// Its files are listed beneath a prefix, each with its size and when it was last written, by a
-    /// [`ListEntries`](crate::ListEntries).
+    /// [`ListEntries`](crate::ListEntries), and measured in aggregate by a [`StatUsage`](crate::StatUsage).
     pub list_entries: bool,
 }
 

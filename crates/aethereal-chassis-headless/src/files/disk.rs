@@ -5,7 +5,8 @@ use crate::clock::wall_time_of;
 use crate::whole_file;
 use aethereal_actor::{Pool, WallTime};
 use aethereal_data::FilePath;
-use aethereal_files::{ByteRange, Code, FileEntry, FileStat};
+use aethereal_files::{ByteRange, Code, FileEntry, FileStat, UsageStat};
+use std::ffi::OsStr;
 use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
@@ -267,4 +268,63 @@ pub fn list_entries(root: &Path, prefix: Option<FilePath>) -> Result<Vec<FileEnt
     }
 
     Ok(FileEntry::in_order(entries))
+}
+
+/// How many regular files and total bytes lie beneath `prefix` of the mount whose directory is `root`, or beneath
+/// `root` with none, however deep, walked with an explicit directory stack rather than recursion. Unlike
+/// [`list_entries`], every regular file is counted, including hidden names, raw cache files such as `.cwasm`, and names
+/// no [`FilePath`] spells, while in-flight temporary siblings (`.saving` and `.staging`) created by [`sibling`] are
+/// ignored. A symlink is neither counted nor followed, and a file or directory removed mid-walk is skipped. A prefix
+/// naming nothing, a file, or a symlink is missing.
+pub fn stat_usage(root: &Path, prefix: Option<FilePath>) -> Result<UsageStat, Refused> {
+    let start = prefix.as_ref().map_or_else(|| root.to_path_buf(), |prefix| root.join(prefix.as_str()));
+    // Asked of the path itself, so a link at the prefix is no directory, as a link beneath it is not walked.
+    let found = fs::symlink_metadata(&start)?;
+    if !found.is_dir() {
+        return Err(Refused::Missing);
+    }
+
+    let mut files = 0_u64;
+    let mut bytes = 0_u64;
+    let mut directories = vec![start];
+    while let Some(directory) = directories.pop() {
+        let read = match fs::read_dir(&directory) {
+            Ok(read) => read,
+            // Removed since it was found: nothing beneath it is there to count.
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return Err(Refused::Failed),
+        };
+        for entry in read {
+            let entry = entry.map_err(|_| Refused::Failed)?;
+            if is_in_flight_sibling(&entry.file_name()) {
+                continue;
+            }
+            // Asked of the entry itself, not what a link there points at.
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(_) => return Err(Refused::Failed),
+            };
+            if metadata.is_dir() {
+                directories.push(entry.path());
+            } else if metadata.is_file() {
+                files = files.saturating_add(1);
+                bytes = bytes.saturating_add(metadata.len());
+            }
+        }
+    }
+
+    Ok(UsageStat::Found { files, bytes })
+}
+
+/// Whether `name` is an in-flight temporary sibling written by [`sibling`] (a whole write's `.saving` or a staged
+/// write's `.staging` file).
+fn is_in_flight_sibling(name: &OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    let is_dot = name.starts_with('.');
+    let is_temp = name.ends_with(".saving") || name.ends_with(".staging");
+
+    is_dot && is_temp
 }

@@ -21,8 +21,8 @@ use aethereal_files::{
     CommitStaged, DiscardStaged, EntriesListed, FileContents, FileEncoding, FileEntry, FileRead, FileRemoved, FileStat,
     FileWritten, FileWrittenOutput, Files, FilesListed, ListEntries, ListFiles, ListMounts, ListMountsTool, Mount,
     MountCapabilities, MountInput, MountListOutput, OpenStaged, RangeRead, ReadFile, ReadFileInput, ReadRange,
-    ReadTool, RemoveFile, Staged, StagedOpened, StatFile, WriteContent, WriteFile, WriteFileInput, WritePart,
-    WriteTool, WriteToolConfig, Writes,
+    ReadTool, RemoveFile, Staged, StagedOpened, StatFile, StatUsage, UsageStat, WriteContent, WriteFile,
+    WriteFileInput, WritePart, WriteTool, WriteToolConfig, Writes,
 };
 use aethereal_substrate::harness::{Askable, Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Host, Inline, InlineBlocking};
@@ -614,6 +614,45 @@ fn a_listing_of_more_files_than_one_batch_measures_lists_them_all() -> Result<()
     };
     let sizes: Vec<u64> = entries.iter().map(|entry| entry.bytes).collect();
     assert_eq!(sizes, (0..=MOST_MEASURED as u64).collect::<Vec<u64>>());
+
+    let expected_files = (MOST_MEASURED + 1) as u64;
+    let expected_bytes = (0..=MOST_MEASURED as u64).sum();
+    let measured = files(&mut harness, &StatUsage { mount: branch("branch/many"), prefix: None })?;
+    assert_eq!(measured, UsageStat::Found { files: expected_files, bytes: expected_bytes });
+
+    Ok(())
+}
+
+#[test]
+fn stat_usage_measures_a_branch_beneath_a_prefix_including_dotfiles_and_shared_blobs() -> Result<(), Unheard> {
+    // Catches a branch usage query that drops prefixes, skips hidden files as `ListEntries` does, collapses duplicate
+    // content-addressed blobs into one file, or treats an unset branch or file path as empty instead of missing.
+    let mut harness = mounted()?;
+    let mount = branch("branch/usage");
+    assert_eq!(files(&mut harness, &StatUsage { mount: mount.clone(), prefix: None })?, UsageStat::Missing);
+
+    for (at, bytes) in [
+        ("src/a.rs", &b"hello"[..]),
+        ("src/twin.rs", b"hello"),
+        ("src/.hidden", b"dot"),
+        ("srcs/other.rs", b"ninebytes"),
+    ] {
+        assert_eq!(put(&mut harness, &mount, at, bytes)?, FileWritten::Written);
+    }
+
+    assert_eq!(
+        files(&mut harness, &StatUsage { mount: mount.clone(), prefix: None })?,
+        UsageStat::Found { files: 4, bytes: 22 }
+    );
+    assert_eq!(
+        files(&mut harness, &StatUsage { mount: mount.clone(), prefix: Some(path("src")) })?,
+        UsageStat::Found { files: 3, bytes: 13 }
+    );
+    assert_eq!(
+        files(&mut harness, &StatUsage { mount: mount.clone(), prefix: Some(path("src/a.rs")) })?,
+        UsageStat::Missing
+    );
+    assert_eq!(files(&mut harness, &StatUsage { mount, prefix: Some(path("absent")) })?, UsageStat::Missing);
 
     Ok(())
 }

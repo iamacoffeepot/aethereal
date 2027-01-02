@@ -7,6 +7,7 @@ mod entries;
 mod memory;
 mod mounts;
 mod staged;
+mod usage;
 
 use super::*;
 use crate::{FileEntry, MemoryFile, MemoryMount, MemoryMountConfig, MountCapabilities};
@@ -312,6 +313,7 @@ fn a_mount_nothing_is_registered_for_is_unavailable_to_every_request() -> Result
     let staged = harness.ask(files, &OpenStaged { mount: Mount::save(), path: checked("slot1") })?;
     let listed = harness.ask(files, &ListFiles { mount: Mount::code() })?;
     let entries = harness.ask(files, &ListEntries { mount: Mount::save(), prefix: None })?;
+    let usage = harness.ask(files, &StatUsage { mount: Mount::save(), prefix: None })?;
     let read = harness.ask(files, &ReadFile { mount: Mount::assets(), path: checked("tile") })?;
 
     assert_eq!(stat(&mut harness, Mount::code(), "guest.wasm")?, Answered::Yes(FileStat::Unavailable));
@@ -320,6 +322,7 @@ fn a_mount_nothing_is_registered_for_is_unavailable_to_every_request() -> Result
     assert_eq!(harness.answer(staged)?, Answered::Yes(StagedOpened::Unavailable));
     assert_eq!(harness.answer(listed)?, Answered::Yes(FilesListed::Unavailable));
     assert_eq!(harness.answer(entries)?, Answered::Yes(EntriesListed::Unavailable));
+    assert_eq!(harness.answer(usage)?, Answered::Yes(UsageStat::Unavailable));
     assert!(matches!(harness.answer(read)?, Answered::Yes(FileRead::Unavailable)), "a read has nowhere to look");
 
     Ok(())

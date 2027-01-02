@@ -7,7 +7,7 @@ use super::fetching::{Fetching, Refused};
 use aethereal_actor::{Bytes, Fault, Fills, Job, Runner, Running};
 use aethereal_data::{Bound, FilePath, Plain};
 use aethereal_files::{
-    ByteRange, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, Mount, RangeRead,
+    ByteRange, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, Mount, RangeRead, UsageStat,
 };
 use js_sys::Uint8Array;
 
@@ -73,6 +73,14 @@ pub struct List {
 #[derive(Debug, Plain)]
 #[kind(name = "aether.files.page_list_entries")]
 pub struct ListEntries {
+    pub mount: Mount,
+    pub prefix: Option<FilePath>,
+}
+
+/// Measures how many files and bytes `mount` holds beneath `prefix`, or in all of it with none.
+#[derive(Debug, Plain)]
+#[kind(name = "aether.files.page_stat_usage")]
+pub struct StatUsage {
     pub mount: Mount,
     pub prefix: Option<FilePath>,
 }
@@ -219,6 +227,25 @@ impl Job for ListEntries {
             Err(Refused::Missing) => EntriesListed::Missing,
             Err(Refused::Unavailable) => EntriesListed::Unavailable,
             Err(Refused::Failed) => EntriesListed::Failed,
+        };
+
+        Ok(answer)
+    }
+}
+
+impl Job for StatUsage {
+    type Done = UsageStat;
+    const RUNNER: Runner = Runner::Io;
+
+    async fn run(self, job: &mut Running) -> Result<UsageStat, Fault> {
+        let Some(page) = job.service::<Fetching>() else {
+            return Ok(UsageStat::Unavailable);
+        };
+        let answer = match page.stat_usage(&self.mount, self.prefix.as_ref()).await {
+            Ok(usage) => usage,
+            Err(Refused::Missing) => UsageStat::Missing,
+            Err(Refused::Unavailable) => UsageStat::Unavailable,
+            Err(Refused::Failed) => UsageStat::Failed,
         };
 
         Ok(answer)

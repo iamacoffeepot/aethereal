@@ -11,7 +11,7 @@ use aethereal_data::{Bound, Encode, Kind};
 use aethereal_files::{
     EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries, ListFiles,
     MountCapabilities, MountCommitStaged, MountDiscardStaged, MountOpenStaged, MountWriteStaged, RangeRead, ReadFile,
-    ReadRange, RemoveFile, StatFile, WriteFile,
+    ReadRange, RemoveFile, StatFile, StatUsage, UsageStat, WriteFile,
 };
 use std::collections::{BTreeSet, VecDeque};
 
@@ -80,6 +80,10 @@ enum Work {
         held: Held<EntriesListed>,
         list: ListEntries,
     },
+    StatUsage {
+        held: Held<UsageStat>,
+        stat: StatUsage,
+    },
     /// Opens a staged write.
     Open {
         held: Held<FileWritten>,
@@ -105,7 +109,8 @@ impl Work {
             | Self::Write { .. }
             | Self::Remove { .. }
             | Self::List { .. }
-            | Self::ListEntries { .. } => None,
+            | Self::ListEntries { .. }
+            | Self::StatUsage { .. } => None,
         }
     }
 }
@@ -242,6 +247,17 @@ impl DirectoriesMount {
     }
 
     #[request]
+    fn stat_usage(&mut self, stat: StatUsage, turn: &mut Turn<'_, Self>) -> Result<Reply<UsageStat>, Fault> {
+        if !MountCapabilities::of(&stat.mount).list_entries {
+            return Ok(Reply::Now(UsageStat::NotListed));
+        }
+        let (held, later) = turn.hold();
+        self.enlist(Work::StatUsage { held, stat }, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    #[request]
     fn open_staged(&mut self, open: MountOpenStaged, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
         let MountOpenStaged { number, mount, path } = open;
         if !MountCapabilities::of(&mount).writable {
@@ -280,7 +296,7 @@ impl DirectoriesMount {
 
     /// A worker has answered: its request is answered as it did. A listing larger than the engine's `read_limit` reaches
     /// here unreadable, and is answered as one that failed.
-    #[answer(FileRead, RangeRead, FileStat, FileRemoved, FilesListed, EntriesListed)]
+    #[answer(FileRead, RangeRead, FileStat, FileRemoved, FilesListed, EntriesListed, UsageStat)]
     fn was_done<A: Kind + Encode<Actors>>(
         &mut self,
         (answered, forwarded): (Answered<A>, Forwarded<A, ActorRef<DiskWorker>>),
@@ -408,6 +424,9 @@ impl DirectoriesMount {
             }
             Work::ListEntries { held, list } => {
                 turn.to(worker).within(Due::Never).ask(&list, &Forwarded::new(held, EntriesListed::Failed, worker))?;
+            }
+            Work::StatUsage { held, stat } => {
+                turn.to(worker).within(Due::Never).ask(&stat, &Forwarded::new(held, UsageStat::Failed, worker))?;
             }
             Work::Open { held, staging } => {
                 turn.open(&mut self.stagings)?.insert(staging.clone());

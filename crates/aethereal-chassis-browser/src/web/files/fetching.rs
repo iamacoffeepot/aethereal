@@ -5,7 +5,7 @@
 use super::FileUrls;
 use aethereal_actor::WallTime;
 use aethereal_data::FilePath;
-use aethereal_files::{ByteRange, FileEntry, FileStat, Manifest, Mount};
+use aethereal_files::{ByteRange, FileEntry, FileStat, Manifest, Mount, UsageStat};
 use js_sys::{AsyncIterator, Date, IteratorNext, Promise, Reflect, Uint8Array};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -267,6 +267,11 @@ impl Fetching {
     /// Every file of `mount` beneath `prefix`, or all of them with none.
     pub async fn list_entries(&self, mount: &Mount, prefix: Option<&FilePath>) -> Result<Vec<FileEntry>, Refused> {
         list_saved(self.written_in(mount)?, prefix).await
+    }
+
+    /// How many files and bytes `mount` holds beneath `prefix`, or in all of it with none.
+    pub async fn stat_usage(&self, mount: &Mount, prefix: Option<&FilePath>) -> Result<UsageStat, Refused> {
+        stat_usage_saved(self.written_in(mount)?, prefix).await
     }
 }
 
@@ -729,6 +734,66 @@ async fn entry_of(handle: &FileSystemFileHandle, path: FilePath) -> Result<FileE
     let (bytes, millis) = (file.size() as u64, file.last_modified() as u64);
 
     Ok(FileEntry { path, bytes, modified: WallTime::from_millis(millis) })
+}
+
+/// How many files and total bytes lie beneath `prefix` in the origin private file system directory `root`, or beneath
+/// `root` with none, walked with an explicit stack rather than recursion. Unlike [`list_saved`], every file handle is
+/// counted (including hidden names and names no [`FilePath`] spells) and no entry vector is allocated.
+async fn stat_usage_saved(root: &str, prefix: Option<&FilePath>) -> Result<UsageStat, Refused> {
+    let folders = prefix.map(FilePath::as_str).into_iter().flat_map(|prefix| prefix.split('/'));
+    let mut start = storage_root().await?;
+    for folder in iter::once(root).chain(folders) {
+        start = resolved(start.get_directory_handle(folder)).await?;
+    }
+
+    let mut files = 0_u64;
+    let mut bytes = 0_u64;
+    let mut directories = vec![start];
+    while let Some(directory) = directories.pop() {
+        let handles = directory.values();
+        loop {
+            let next = match next_of(&handles).await {
+                Ok(next) => next,
+                // Removed since it was found: nothing beneath it is there to count.
+                Err(Refused::Missing) => break,
+                Err(refused) => return Err(refused),
+            };
+            if next.done() {
+                break;
+            }
+            let Ok(handle) = next.value().dyn_into::<FileSystemHandle>() else {
+                continue;
+            };
+            if let Some(found) = handle.dyn_ref::<FileSystemDirectoryHandle>() {
+                directories.push(found.clone());
+                continue;
+            }
+            let Some(found) = handle.dyn_ref::<FileSystemFileHandle>() else {
+                continue;
+            };
+            match file_bytes(found).await {
+                Ok(size) => {
+                    files = files.saturating_add(1);
+                    bytes = bytes.saturating_add(size);
+                }
+                // Removed since it was found.
+                Err(Refused::Missing) => {}
+                Err(refused) => return Err(refused),
+            }
+        }
+    }
+
+    Ok(UsageStat::Found { files, bytes })
+}
+
+/// How many bytes the file `handle` holds.
+async fn file_bytes(handle: &FileSystemFileHandle) -> Result<u64, Refused> {
+    let file: File = resolved(handle.get_file()).await?;
+    // A file's size is a whole number of bytes, far below where an `f64` stops counting each one.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a size is a whole, positive number")]
+    let bytes = file.size() as u64;
+
+    Ok(bytes)
 }
 
 /// Waits for `step`, a promise of `stream`'s; one that fails aborts the stream, which leaves its file as it was.

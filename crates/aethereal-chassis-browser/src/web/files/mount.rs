@@ -6,7 +6,7 @@ use aethereal_data::{Encode, Kind, Plain};
 use aethereal_files::{
     EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries, ListFiles,
     MountCapabilities, MountCommitStaged, MountDiscardStaged, MountOpenStaged, MountWriteStaged, RangeRead, ReadFile,
-    ReadRange, RemoveFile, StatFile, WriteFile, Writes,
+    ReadRange, RemoveFile, StatFile, StatUsage, UsageStat, WriteFile, Writes,
 };
 
 /// What a [`BrowserMount`] is made from: nothing, as its jobs reach the page through the service its bootstrap serves.
@@ -98,6 +98,16 @@ impl BrowserMount {
     }
 
     #[request]
+    fn stat_usage(&mut self, stat: StatUsage, turn: &mut Turn<'_, Self>) -> Result<Reply<UsageStat>, Fault> {
+        if !MountCapabilities::of(&stat.mount).list_entries {
+            return Ok(Reply::Now(UsageStat::NotListed));
+        }
+        let job = jobs::StatUsage { mount: stat.mount, prefix: stat.prefix };
+
+        Ok(Reply::Later(turn.forward_to_job(&job, UsageStat::Failed)?))
+    }
+
+    #[request]
     fn open_staged(&mut self, open: MountOpenStaged, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
         if !MountCapabilities::of(&open.mount).writable {
             return Ok(Reply::Now(FileWritten::ReadOnly));
@@ -136,7 +146,7 @@ impl BrowserMount {
         Ok(Reply::Later(turn.forward_to_job(&job, FileWritten::Failed)?))
     }
 
-    #[answer(FileRead, RangeRead, FileStat, FileWritten, FileRemoved, FilesListed, EntriesListed)]
+    #[answer(FileRead, RangeRead, FileStat, FileWritten, FileRemoved, FilesListed, EntriesListed, UsageStat)]
     fn was_done<A: Kind + Encode<Actors>>(
         &mut self,
         (answered, forwarded): (Answered<A>, Forwarded<A>),

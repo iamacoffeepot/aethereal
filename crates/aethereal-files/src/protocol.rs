@@ -3,7 +3,7 @@
 use crate::{
     Assets, Cache, Code, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries,
     ListFiles, Mount, MountCapabilities, MountInfo, RangeRead, ReadFile, ReadRange, RemoveFile, Save, StatFile,
-    WriteFile,
+    StatUsage, UsageStat, WriteFile,
 };
 use aethereal_actor::{Bytes, ProtocolRef, protocol};
 use aethereal_data::{Bound, FilePath, Json, Kind, KindKey, KindName, Plain, SchemaNodes, Str};
@@ -22,6 +22,7 @@ use aethereal_data::{Bound, FilePath, Json, Kind, KindKey, KindName, Plain, Sche
     RemoveFile(answers = FileRemoved),
     ListFiles(answers = FilesListed),
     ListEntries(answers = EntriesListed),
+    StatUsage(answers = UsageStat),
     MountOpenStaged(answers = FileWritten),
     MountWriteStaged(answers = FileWritten),
     MountCommitStaged(answers = FileWritten),

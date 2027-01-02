@@ -8,7 +8,7 @@ use aethereal_actor::{Beginning, BlockingTurn, Bytes, Ended, Fault, actor};
 use aethereal_data::{Bound, Plain};
 use aethereal_files::{
     EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries, ListFiles, RangeRead,
-    ReadFile, ReadRange, RemoveFile, StatFile, WriteFile, Writes,
+    ReadFile, ReadRange, RemoveFile, StatFile, StatUsage, UsageStat, WriteFile, Writes,
 };
 use std::io;
 
@@ -176,6 +176,20 @@ impl DiskWorker {
             Ok(entries) => EntriesListed::Listed { entries },
             Err(Refused::Missing) => EntriesListed::Missing,
             Err(Refused::Failed) => EntriesListed::Failed,
+        };
+
+        Ok(answer)
+    }
+
+    #[request]
+    fn stat_usage(&mut self, stat: StatUsage) -> Result<UsageStat, Fault> {
+        let Some(root) = self.directories.root(&stat.mount) else {
+            return Ok(UsageStat::Unavailable);
+        };
+        let answer = match disk::stat_usage(root, stat.prefix) {
+            Ok(usage) => usage,
+            Err(Refused::Missing) => UsageStat::Missing,
+            Err(Refused::Failed) => UsageStat::Failed,
         };
 
         Ok(answer)

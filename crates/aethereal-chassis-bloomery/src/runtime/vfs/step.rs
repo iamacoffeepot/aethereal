@@ -50,6 +50,8 @@ pub enum Answer {
     Paths(Vec<FilePath>),
     /// The files beneath a prefix.
     Entries(Vec<FileEntry>),
+    /// Total file count and bytes beneath a prefix.
+    Usage { files: u64, bytes: u64 },
     /// The change asked is made.
     Changed,
 }
@@ -156,6 +158,12 @@ impl Call {
                 let root = root(cache, tip)?;
                 let files = files_beneath(cache, root, prefix.as_ref())?;
                 Answer::Entries(entries(files, measured, prefix.as_ref())?)
+            }
+            Work::StatUsage { prefix, .. } => {
+                let root = root(cache, tip)?;
+                let files = files_beneath(cache, root, prefix.as_ref())?;
+                let (files, bytes) = usage(&files, measured)?;
+                Answer::Usage { files, bytes }
             }
             Work::Write { path, bytes, how, .. } => {
                 return written(cache, *branch, tip, path, bytes, *how, most_file_bytes);
@@ -289,6 +297,30 @@ fn entries(
     }
 
     Ok(FileEntry::in_order(entries))
+}
+
+/// The file count and total bytes of `files`, measured from what the journal recorded of each blob without reading any
+/// blob's bytes. Counts every file beneath the prefix, including hidden names and paths no [`FilePath`] spells.
+fn usage(files: &[(TreePath, Ref<Blob>)], measured: &BTreeMap<Ref<Blob>, Measured>) -> Result<(u64, u64), Stop> {
+    let mut count = 0_u64;
+    let mut bytes = 0_u64;
+    let mut unmeasured = Vec::new();
+    for (_, blob) in files {
+        match measured.get(blob) {
+            Some(&Measured { bytes: size, .. }) => {
+                count = count.saturating_add(1);
+                bytes = bytes.saturating_add(size);
+            }
+            None => unmeasured.push(*blob),
+        }
+    }
+    if !unmeasured.is_empty() {
+        unmeasured.sort_unstable();
+        unmeasured.dedup();
+        return Err(Stop::Unmeasured(unmeasured));
+    }
+
+    Ok((count, bytes))
 }
 
 /// The path a walk from `prefix` reaches the file at `path` by, one name at a time.

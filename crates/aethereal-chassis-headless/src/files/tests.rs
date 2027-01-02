@@ -13,7 +13,7 @@ use aethereal_data::{Bound, FilePath, Kind, PathSegment};
 use aethereal_files::{
     CommitStaged, EntriesListed, FileEntry, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries,
     ListFiles, Mount, MountCommitStaged, MountDiscardStaged, MountOpenStaged, MountWriteStaged, OpenStaged, RangeRead,
-    ReadFile, ReadRange, RemoveFile, StagedOpened, StatFile, WriteFile, WritePart, Writes,
+    ReadFile, ReadRange, RemoveFile, StagedOpened, StatFile, StatUsage, UsageStat, WriteFile, WritePart, Writes,
 };
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Engine, EngineSettings, Host, Unbuilt};
@@ -222,6 +222,13 @@ impl Disk {
     /// What was listed of the files written in `mount` beneath `prefix`, or in all of it with none.
     fn entries(&mut self, mount: Mount, prefix: Option<&str>) -> Result<EntriesListed, Unheard> {
         let asked = self.harness.ask(self.files, &ListEntries { mount, prefix: prefix.map(checked) })?;
+
+        Ok(yes(self.harness.answer(asked)?))
+    }
+
+    /// Recursive usage of `mount` beneath `prefix`, or in all of it with none.
+    fn usage(&mut self, mount: Mount, prefix: Option<&str>) -> Result<UsageStat, Unheard> {
+        let asked = self.harness.ask(self.files, &StatUsage { mount, prefix: prefix.map(checked) })?;
 
         Ok(yes(self.harness.answer(asked)?))
     }
@@ -1207,6 +1214,91 @@ fn a_prefix_lists_beneath_it_with_whole_paths_and_one_naming_no_directory_is_mis
     assert_eq!(disk.entries(Mount::save(), Some("nothing"))?, EntriesListed::Missing);
     assert_eq!(disk.entries(Mount::save(), Some("cached"))?, EntriesListed::Missing);
     assert_eq!(disk.entries(Mount::save(), Some("cached/below"))?, EntriesListed::Missing);
+
+    Ok(())
+}
+
+#[test]
+fn stat_usage_counts_nested_files_and_raw_cache_dotfiles_while_skipping_in_flight_siblings() -> Result<(), Unheard> {
+    // Catches a disk walk that drops prefixes, skips dot-files or raw non-FilePath cache files (like `.cwasm` or
+    // spaces) that `ListEntries` skips, counts in-flight `.staging`/`.saving` siblings before commit, or confuses
+    // empty directories with missing prefixes.
+    let dir = Dir::new("usage-disk", &[]);
+    let mut disk = Disk::new(dir.roots(2))?;
+    assert_eq!(disk.usage(Mount::save(), None)?, UsageStat::Missing);
+
+    dir.make(
+        &Mount::save(),
+        &[
+            ("cache/ab/deadbeef.cwasm", b"compiled-wasm"),
+            ("cache/.hidden", b"dot"),
+            ("cache/.sub/raw file.bin", b"spaced"),
+            ("cached", b"sibling"),
+        ],
+    );
+    assert!(fs::create_dir_all(dir.file(&Mount::save(), "empty")).is_ok());
+
+    assert_eq!(disk.usage(Mount::save(), None)?, UsageStat::Found { files: 4, bytes: 29 });
+    assert_eq!(disk.usage(Mount::save(), Some("cache"))?, UsageStat::Found { files: 3, bytes: 22 });
+    assert_eq!(disk.usage(Mount::save(), Some("cache/ab"))?, UsageStat::Found { files: 1, bytes: 13 });
+    assert_eq!(disk.usage(Mount::save(), Some("empty"))?, UsageStat::Found { files: 0, bytes: 0 });
+    assert_eq!(disk.usage(Mount::save(), Some("nothing"))?, UsageStat::Missing);
+    assert_eq!(disk.usage(Mount::save(), Some("cached"))?, UsageStat::Missing);
+
+    assert_eq!(disk.open_staged(11, Mount::save(), "cache/staged.bin")?, FileWritten::Written);
+    assert_eq!(disk.write_staged(11, b"in-flight")?, FileWritten::Written);
+    assert_eq!(disk.usage(Mount::save(), Some("cache"))?, UsageStat::Found { files: 3, bytes: 22 });
+    assert_eq!(disk.commit_staged(11)?, FileWritten::Written);
+    assert_eq!(disk.usage(Mount::save(), Some("cache"))?, UsageStat::Found { files: 4, bytes: 31 });
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn stat_usage_skips_symlinks_without_following_them() -> Result<(), Unheard> {
+    // Catches a usage walk that follows symlinks out of the mount, loops back on the mount root, or double-counts a
+    // linked file.
+    let dir = Dir::new("usage-links", &[("outside", b"an asset")]);
+    dir.make(&Mount::save(), &[("kept", b"kept")]);
+    let save = dir.file(&Mount::save(), "");
+    let linked = symlink(dir.0.root(), save.join("out"))
+        .and_then(|()| symlink(&save, save.join("loop")))
+        .and_then(|()| symlink(save.join("kept"), save.join("again")));
+    assert!(linked.is_ok(), "the test's links are made");
+    let mut disk = Disk::new(dir.roots(1))?;
+
+    assert_eq!(disk.usage(Mount::save(), None)?, UsageStat::Found { files: 1, bytes: 4 });
+    assert_eq!(disk.usage(Mount::save(), Some("out"))?, UsageStat::Missing);
+
+    Ok(())
+}
+
+#[test]
+fn stat_usage_refuses_unlisted_mounts_and_measures_cache_separately_from_save() -> Result<(), Unheard> {
+    // Catches `DirectoriesMount` walking `Assets` or `Code` directly, `Files` forwarding `StatUsage` for `Assets`
+    // instead of refusing in the asking turn, or `Cache` usage reading `Save`'s root.
+    let dir = Dir::new("usage-capability", &[("a.txt", b"asset")]);
+    dir.make(&Mount::code(), &[("a.wasm", b"wasm")]);
+    dir.make(&Mount::save(), &[("slot", b"save-data")]);
+    dir.make(&Mount::cache(), &[("k1", b"one"), ("sub/k2", b"three")]);
+    let mut disk = Disk::new(dir.roots(1))?;
+
+    for mount in [Mount::assets(), Mount::code()] {
+        let asked = disk.harness.ask(disk.mount, &StatUsage { mount, prefix: None })?;
+        assert_eq!(disk.harness.answer(asked)?, Answered::Yes(UsageStat::NotListed));
+    }
+    assert_eq!(disk.usage(Mount::save(), None)?, UsageStat::Found { files: 1, bytes: 9 });
+    assert_eq!(disk.usage(Mount::cache(), None)?, UsageStat::Found { files: 2, bytes: 8 });
+
+    let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root_with::<Files>(dir.roots(2)))?;
+    let files = harness.root::<Files>();
+    harness.host().engine_mut().record_turns();
+    let assets = harness.ask(files, &StatUsage { mount: Mount::assets(), prefix: None })?;
+    assert_eq!(harness.answer(assets)?, Answered::Yes(UsageStat::NotListed));
+    let turns_of_files =
+        harness.host().engine_mut().take_turned().iter().filter(|turn| turn.actor == files.seated()).count();
+    assert_eq!(turns_of_files, 1, "the asking turn alone");
 
     Ok(())
 }

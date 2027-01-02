@@ -9,7 +9,7 @@ use crate::{
     EntriesListed, FileMount, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries, ListFiles,
     ListMounts, Mount, MountDiscardStaged, MountOpenStaged, MountRegistered, MountResolved, MountUnregistered,
     MountsListed, OpenStaged, RangeRead, ReadFile, ReadRange, RegisterMount, RemoveFile, ResolveMount, Staged,
-    StagedOpened, StatFile, UnregisterMount, WriteFile, Writes,
+    StagedOpened, StatFile, StatUsage, UnregisterMount, UsageStat, WriteFile, Writes,
 };
 use aethereal_actor::{
     ActorRef, Actors, Answered, Beginning, Bytes, Due, Ended, ErasedActorRef, Fault, Forwarded, Held, How, ProtocolRef,
@@ -22,14 +22,16 @@ use std::mem;
 
 /// The file capability: reads, states, writes, removes, and lists files for every other actor, in the mounts registered
 /// with it, by path (ADR-0032, ADR-0039, ADR-0054). An actor asks it a [`ReadFile`], a [`ReadRange`], a [`StatFile`], a
-/// [`WriteFile`], a [`RemoveFile`], an [`OpenStaged`], a [`ListFiles`], or a [`ListEntries`] at its typed path,
-/// `path::<Files>(())`, and is answered a [`FileRead`], a [`RangeRead`], a [`FileStat`], a [`FileWritten`], a
-/// [`FileRemoved`], a [`StagedOpened`], a [`FilesListed`], or an [`EntriesListed`] once the work is done.
+/// [`WriteFile`], a [`RemoveFile`], an [`OpenStaged`], a [`ListFiles`], a [`ListEntries`], or a [`StatUsage`] at its
+/// typed path, `path::<Files>(())`, and is answered a [`FileRead`], a [`RangeRead`], a [`FileStat`], a [`FileWritten`],
+/// a [`FileRemoved`], a [`StagedOpened`], a [`FilesListed`], an [`EntriesListed`], or a [`UsageStat`] once the work is
+/// done.
 ///
 /// It holds each request, asks it of the actor registered for the kind of its [`Mount`] with a [`RegisterMount`], and
 /// answers it with what that came to; one that could not be done is answered `Failed`. What a mount does not allow is
 /// answered in the turn that asks, with nothing asked of its actor: a write, a removal, or a staged write `ReadOnly`, a
-/// listing [`FilesListed::NotListed`], and a listing of entries [`EntriesListed::NotListed`]. A mount nothing serves is
+/// listing [`FilesListed::NotListed`], a listing of entries [`EntriesListed::NotListed`], and a usage query
+/// [`UsageStat::NotListed`]. A mount nothing serves is
 /// `Unavailable`. It watches each actor registered, and once one ends serves none of its mounts.
 ///
 /// It runs one change of a file at a time, a write, a removal, or a staged write, which counts as one from its opening
@@ -204,7 +206,7 @@ impl Files {
     /// A read, a stat, or a listing is answered, as what it was asked of did. One too large to be put within the engine's
     /// budget for blobs, or to be read within its `read_limit`, reaches here unanswered, and is answered as one that
     /// failed.
-    #[answer(FileRead, RangeRead, FileStat, FilesListed, EntriesListed)]
+    #[answer(FileRead, RangeRead, FileStat, FilesListed, EntriesListed, UsageStat)]
     fn found<A: Kind + Encode<Actors>>(
         &mut self,
         (answered, forwarded): (Answered<A>, Forwarded<A>),
@@ -254,6 +256,16 @@ impl Files {
         };
 
         Ok(Reply::Later(turn.forward(handler, &list, EntriesListed::Failed)?))
+    }
+
+    #[request]
+    fn stat_usage(&mut self, stat: StatUsage, turn: &mut Turn<'_, Self>) -> Result<Reply<UsageStat>, Fault> {
+        let handler = match self.mounts.lists_entries(&stat.mount) {
+            Ok(handler) => handler,
+            Err(refused) => return Ok(Reply::Now(refused.into())),
+        };
+
+        Ok(Reply::Later(turn.forward(handler, &stat, UsageStat::Failed)?))
     }
 
     #[request]

@@ -45,7 +45,7 @@ use aethereal_files::{
     EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, Files, FilesListed, ListEntries, ListFiles,
     MOUNT_PARAMS_BYTES, Mount, MountCapabilities, MountCommitStaged, MountDecodeError, MountDiscardStaged,
     MountOpenStaged, MountRegistered, MountWriteStaged, RangeRead, ReadFile, ReadRange, RegisterMount, RemoveFile,
-    StatFile, WriteFile, Writes,
+    StatFile, StatUsage, UsageStat, WriteFile, Writes,
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use call::{Batched, Call, Failure, Work};
@@ -297,6 +297,20 @@ impl JournalMount {
         };
         let (held, later) = turn.hold();
         self.start(branch, Work::ListEntries { held, prefix }, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    #[request]
+    fn stat_usage(&mut self, stat: StatUsage, turn: &mut Turn<'_, Self>) -> Result<Reply<UsageStat>, Fault> {
+        let placed =
+            branch_of(&stat.mount).and_then(|branch| Ok((branch, stat.prefix.as_ref().map(tree_path).transpose()?)));
+        let (branch, prefix) = match placed {
+            Ok(placed) => placed,
+            Err(failure) => return Ok(Reply::Now(failure.into())),
+        };
+        let (held, later) = turn.hold();
+        self.start(branch, Work::StatUsage { held, prefix }, turn)?;
 
         Ok(Reply::Later(later))
     }
