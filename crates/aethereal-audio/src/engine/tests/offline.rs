@@ -1,12 +1,13 @@
 //! Deterministic offline rendering and RIFF/WAVE header/payload verification (ADR-0073 §3).
 
-use crate::engine::mixer_engine::MixerConfig;
+use crate::engine::mixer_engine::{MixerConfig, MixerEngine};
 use crate::engine::mp3::{Mp3EncodeError, encode_mp3};
 use crate::engine::offline::{encode_wav_f32, encode_wav_pcm16, render_score_offline, render_score_tracks_offline};
+use crate::engine::timeline::CompiledScore;
 use crate::ids::TrackId;
 use crate::mail::{Mp3Bitrate, PedalKind};
 use crate::mixer::{MasterBus, TrackStrip};
-use crate::score::{Score, ScoreNote, ScorePedal, ScoreTrack, TempoPoint};
+use crate::score::{Score, ScoreNote, ScorePedal, ScoreTrack, TempoPoint, TransportCommand};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -166,4 +167,83 @@ fn offline_stem_filtering_isolates_selected_tracks_and_ignores_excluded_track_so
     );
     assert_ne!(stem_a.pcm_interleaved, full_mix.pcm_interleaved, "track A stem must differ from full 2-track mix");
     assert_ne!(stem_a.pcm_interleaved, stem_b.pcm_interleaved, "track A and track B stems must differ");
+}
+
+/// `score` played live from its beginning for `frames` frames, as the transport schedules it.
+fn played(score: &Score, config: MixerConfig, frames: usize) -> Vec<f32> {
+    let mut engine = MixerEngine::new(config);
+    for track in &score.tracks {
+        let _ = engine.create_track(track.track, None);
+    }
+    engine.set_score(CompiledScore::from_score(score), &mut |_| {});
+    engine.set_transport(TransportCommand::Play);
+    let mut heard = vec![0.0; frames * 2];
+    for block in heard.chunks_mut(512) {
+        engine.render_block(block);
+    }
+
+    heard
+}
+
+#[test]
+fn a_bounce_is_what_playback_sounds() {
+    // Catches the bounce ordering one beat's events by a rule of its own: a pedal pressed as a note ends is heard before
+    // the release, so the note rings on in the file and not in the room. And a note of no length, which playback leaves
+    // out, struck for a frame as a click.
+    let track = TrackId::new(1);
+    let score = Score {
+        tempo_map: Vec::new(),
+        tracks: vec![ScoreTrack {
+            track,
+            notes: vec![
+                ScoreNote { start_beat_micros: 0, duration_beat_micros: 250_000, pitch_midi: 60, velocity: 0.85 },
+                ScoreNote { start_beat_micros: 750_000, duration_beat_micros: 0, pitch_midi: 72, velocity: 0.85 },
+            ],
+            pedals: vec![ScorePedal { beat_micros: 250_000, kind: PedalKind::Sustain, amount: 1.0 }],
+        }],
+    };
+    let config = MixerConfig { sample_rate_hertz: 48_000, ..MixerConfig::default() };
+
+    let bounced = render_score_offline(&score, config, 0, 1_000_000, 0, MasterBus::default(), &[], None);
+
+    assert!(bounced.peak_decibels > -40.0, "the first note is heard, got {} dBFS", bounced.peak_decibels);
+    let played = played(&score, config, bounced.pcm_interleaved.len() / 2);
+    let differs = played.iter().zip(&bounced.pcm_interleaved).position(|(played, bounced)| played != bounced);
+    assert_eq!(differs, None, "the first sample of the bounce that playback does not sound");
+}
+
+#[test]
+fn a_bounced_note_is_let_go_by_the_last_beat_ahead_of_its_pedal_and_a_frame_after_it_is_struck() {
+    // Catches a note cut by the end of the bounce never released, so it holds at full level through the tail, or released
+    // only after a pedal pressed on the last beat, which would hold it there; and one shorter than a frame let go on the
+    // frame it is struck on.
+    let track = TrackId::new(1);
+    let note = |duration_beat_micros| ScoreNote {
+        start_beat_micros: 250_000,
+        duration_beat_micros,
+        pitch_midi: 60,
+        velocity: 0.85,
+    };
+    let score = |note| Score {
+        tempo_map: Vec::new(),
+        tracks: vec![ScoreTrack {
+            track,
+            notes: vec![note],
+            pedals: vec![ScorePedal { beat_micros: 500_000, kind: PedalKind::Sustain, amount: 1.0 }],
+        }],
+    };
+    let bounce = |score: &Score| {
+        let config = MixerConfig { sample_rate_hertz: 48_000, ..MixerConfig::default() };
+        render_score_offline(score, config, 0, 500_000, 500, MasterBus::default(), &[], None).pcm_interleaved
+    };
+
+    let held_past = bounce(&score(note(4_000_000)));
+    let ended_there = bounce(&score(note(250_000)));
+
+    assert!(held_past == ended_there, "a note held past the end sounds as one that ends there");
+
+    // A frame is 41.7 micro-beats at 120 beats a minute, so a note of 42 is let go on the next.
+    let shortest = bounce(&score(note(1)));
+    let one_frame = bounce(&score(note(42)));
+    assert!(shortest == one_frame, "a note shorter than a frame sounds as one of a frame");
 }
