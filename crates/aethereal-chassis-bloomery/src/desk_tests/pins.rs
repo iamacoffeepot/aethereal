@@ -2,7 +2,7 @@
 //! composer, its highlight following the element as the conversation scrolls, and let go as the token is deleted or
 //! the draft is sent.
 
-use super::stress::click_node;
+use super::driving::{click_node, key};
 use crate::tests::{Bench, desk_of, desk_path, program_gpu, run, window_of};
 use aethereal_acp::protocol::SessionUpdate;
 use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
@@ -13,17 +13,7 @@ use aethereal_data::{Str, text};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{ItemKey, KeyPath, Segment};
-use aethereal_window::{Button, KeyEvent, Keyed, Pointed, PointerEvent};
-
-/// Sends the desk `event` through the first keys its screen declares, and settles what it set going.
-fn key(harness: &mut Harness<Bench>, event: KeyEvent) -> Result<(), Unheard> {
-    let window = window_of(harness)?;
-    let desk = desk_of(harness)?;
-    harness.tell(desk, &Keyed { window, entry: 0, event })?;
-    harness.settle();
-
-    Ok(())
-}
+use aethereal_window::{Button, KeyEvent, Pointed, PointerEvent};
 
 /// Types `request` into the line and sends it, then answers and stops the turn so the next sends immediately.
 fn ask_and_answer(harness: &mut Harness<Bench>, request: Str) -> Result<(), Unheard> {

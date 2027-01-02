@@ -2,8 +2,8 @@
 //! deduplicated scrollable model picker & locked provider chip, scrollable chat tabs & draft menu,
 //! true `F1` Play Mode with symmetric reopen tabs & 1024px clamping, and inline queued-patch chat CTAs.
 
-use super::stress::click_node;
-use super::{click, click_at, hover, report_demo_stages, sample_pr4_agents, sample_sabi_review_patch, type_text};
+use super::driving::{click, click_at, click_node, hover, type_text};
+use super::{report_demo_stages, sample_pr4_agents, sample_sabi_review_patch};
 use crate::tests::{Bench, desk_of, program, run, window_of};
 use aethereal_acp::protocol::SessionUpdate;
 use aethereal_bloomery_acp::{AcpStreamEvent, ReportedModels, ReportedModes, StreamEvent};

@@ -78,8 +78,9 @@ pub use inspect::{
     AuditLevel, DEFAULT_LAYOUT_SHIFT_TOLERANCE_PIXELS, InspectScreen, InspectedNode, LayoutFinding, LayoutFindingKind,
     LayoutSeverity, LayoutShift, LayoutShiftKind, NodeVisibility, PopupDismiss, SandboxAction, SandboxInput,
     SandboxInputApplied, Sandboxable, ScreenDriver, ScreenInspected, UiInvariantError, assert_disabled_inert,
-    assert_interactive_hover, assert_no_layout_shift, assert_popup_dismisses, assert_screen_clean,
-    check_disabled_inert, check_interactive_hover, check_no_layout_shift, check_popup_dismisses, check_screen_clean,
+    assert_interactive_hover, assert_lands, assert_no_layout_shift, assert_popup_dismisses, assert_screen_clean,
+    check_disabled_inert, check_interactive_hover, check_lands, check_no_layout_shift, check_popup_dismisses,
+    check_screen_clean,
 };
 pub use layers::{DORMANT_TTL, DrawKey, Instancing, MAX_DORMANT_LAYERS, Placing, TextPlacing, Texting};
 pub use orders::{Ordering, Orders};

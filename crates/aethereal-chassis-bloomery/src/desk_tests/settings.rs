@@ -1,7 +1,11 @@
 //! End-to-end `UiSandbox` and 4-theme strict `Screen::inspect` tests for the centered Studio Settings modal
 //! (`Appearance | Agents | Git Remotes`) and multi-remote Git manager across projects and heads.
 
-use super::{key, program, report_demo_stages, run};
+use super::driving::{
+    THEMES, assert_clean_audit, click_desk_node, click_path, inspect, pick_theme, press_escape, send_sandbox,
+    type_into_node,
+};
+use super::{program, report_demo_stages, run};
 use crate::Desk;
 use crate::tests::{Bench, desk_of};
 use aethereal_actor::{ActorRef, Answered};
@@ -26,73 +30,12 @@ use aethereal_data::Str;
 use aethereal_data::{ActorId, ActorPath, Digest, KeyName, KindName};
 use aethereal_math::Vec2;
 use aethereal_substrate::harness::{Harness, Unheard};
-use aethereal_ui::{
-    InspectScreen, ItemKey, KeyPath, LayoutFindingKind, LayoutSeverity, Resize, SandboxAction, SandboxInput,
-    ScreenInspected, Segment, Viewport, assert_screen_clean,
-};
-use aethereal_window::KeyEvent;
-
-fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
-    Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
-}
-
-fn send_sandbox(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    action: SandboxAction,
-) -> Result<aethereal_ui::SandboxInputApplied, Unheard> {
-    let asked = harness.ask(desk, &SandboxInput { action })?;
-    let Answered::Yes(applied) = harness.answer(asked)? else {
-        return Err(Unheard::Program(String::from("SandboxInput unanswered")));
-    };
-    run(harness, 2);
-    Ok(applied)
-}
-
-fn click_path(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, path: &KeyPath) -> Result<(), Unheard> {
-    let formatted = path.format_str();
-    let applied = send_sandbox(harness, desk, SandboxAction::ClickPath { path: formatted.clone() })?;
-    assert!(applied.applied, "expected click on {formatted} to apply");
-    Ok(())
-}
-
-fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: DeskNode) -> Result<(), Unheard> {
-    click_path(harness, desk, &node.path())
-}
-
-fn type_into_node(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    node: DeskNode,
-    value: &str,
-) -> Result<(), Unheard> {
-    click_desk_node(harness, desk, node)?;
-    let applied = send_sandbox(harness, desk, SandboxAction::TypeText { text: Str::copy_str(value) })?;
-    assert!(applied.applied, "expected TypeText `{value}` to apply");
-    Ok(())
-}
-
-fn press_escape(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
-    key(
-        harness,
-        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
-    )?;
-    run(harness, 2);
-    Ok(())
-}
+use aethereal_ui::{ItemKey, Resize, SandboxAction, Segment, Viewport, assert_screen_clean};
 
 fn resize_window(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, width: u32, height: u32) -> Result<(), Unheard> {
     harness.tell(desk, &Resize { viewport: Viewport::window(width, height, 1.0) })?;
     run(harness, 3);
     Ok(())
-}
-
-fn assert_clean_settings_audit(report: &ScreenInspected, label: &str) {
-    let errors: Vec<_> = report.findings.iter().filter(|finding| finding.severity == LayoutSeverity::Error).collect();
-    assert!(errors.is_empty(), "{label}: expected zero Screen::inspect errors, got: {errors:?}");
-    let blends: Vec<_> =
-        report.findings.iter().filter(|finding| finding.kind == LayoutFindingKind::PopupSurfaceBlend).collect();
-    assert!(blends.is_empty(), "{label}: expected zero PopupSurfaceBlend findings, got: {blends:?}");
 }
 
 #[test]
@@ -331,55 +274,45 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
     pong_status.phase = StageGitPhase::Idle;
     pong_status.last_error = Str::from_static("git push failed: non-fast-forward update");
 
-    let themes = [
-        ("Sumi", SettingsModalNode::ThemeSumiBtn),
-        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
-        ("Kuro", SettingsModalNode::ThemeKuroBtn),
-        ("Washi", SettingsModalNode::ThemeWashiBtn),
-    ];
-
     for (viewport_label, width, height) in [("1024x700", 1024, 700), ("1440x900", 1440, 900)] {
         resize_window(&mut harness, desk, width, height)?;
 
-        for (theme_name, theme_btn) in themes {
+        for theme in THEMES {
             if !harness.state(desk)?.settings_modal_open() {
                 click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
             }
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabAppearanceBtn))?;
-            click_desk_node(&mut harness, desk, DeskNode::settings(theme_btn))?;
-            assert_clean_settings_audit(
+            pick_theme(&mut harness, desk, theme)?;
+            assert_clean_audit(
                 &inspect(&mut harness, desk)?,
-                &format!("{viewport_label} {theme_name} Settings Appearance"),
+                &format!("{viewport_label} {theme:?} Settings Appearance"),
             );
 
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabAgentsBtn))?;
-            assert_clean_settings_audit(
-                &inspect(&mut harness, desk)?,
-                &format!("{viewport_label} {theme_name} Settings Agents"),
-            );
+            assert_clean_audit(&inspect(&mut harness, desk)?, &format!("{viewport_label} {theme:?} Settings Agents"));
 
             // Empty Git Remotes state.
             harness.tell(bus, &StageGitSync { remotes: Vec::new() })?;
             run(&mut harness, 2);
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabGitBtn))?;
-            assert_clean_settings_audit(
+            assert_clean_audit(
                 &inspect(&mut harness, desk)?,
-                &format!("{viewport_label} {theme_name} Settings Git Remotes (empty)"),
+                &format!("{viewport_label} {theme:?} Settings Git Remotes (empty)"),
             );
 
             // Multi-remote list with sync status + error alert.
             harness.tell(bus, &StageGitSync { remotes: vec![main_status.clone(), pong_status.clone()] })?;
             run(&mut harness, 2);
-            assert_clean_settings_audit(
+            assert_clean_audit(
                 &inspect(&mut harness, desk)?,
-                &format!("{viewport_label} {theme_name} Settings Git Remotes (multi-remote)"),
+                &format!("{viewport_label} {theme:?} Settings Git Remotes (multi-remote)"),
             );
 
             // Add Remote form with Custom head input + validation error.
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitAddBtn))?;
-            assert_clean_settings_audit(
+            assert_clean_audit(
                 &inspect(&mut harness, desk)?,
-                &format!("{viewport_label} {theme_name} Settings Git Remotes (add form)"),
+                &format!("{viewport_label} {theme:?} Settings Git Remotes (add form)"),
             );
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitCancelBtn))?;
 
@@ -387,9 +320,9 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
             harness.tell(bus, &StageStorageSync { snapshot: StageStorageSnapshot::default() })?;
             run(&mut harness, 2);
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabStorageBtn))?;
-            assert_clean_settings_audit(
+            assert_clean_audit(
                 &inspect(&mut harness, desk)?,
-                &format!("{viewport_label} {theme_name} Settings Storage (loading)"),
+                &format!("{viewport_label} {theme:?} Settings Storage (loading)"),
             );
 
             // Daemons tab: empty connected state.
@@ -406,26 +339,26 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
             )?;
             run(&mut harness, 2);
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn))?;
-            assert_clean_settings_audit(
+            assert_clean_audit(
                 &inspect(&mut harness, desk)?,
-                &format!("{viewport_label} {theme_name} Settings Daemons (empty)"),
+                &format!("{viewport_label} {theme:?} Settings Daemons (empty)"),
             );
 
             // Daemons tab: populated multi-state list with stale code, holders, long fault text, and refusal alert.
             harness.tell(bus, &StageDaemonsSync { snapshot: sample_daemons_snapshot(2) })?;
             run(&mut harness, 2);
-            assert_clean_settings_audit(
+            assert_clean_audit(
                 &inspect(&mut harness, desk)?,
-                &format!("{viewport_label} {theme_name} Settings Daemons (populated)"),
+                &format!("{viewport_label} {theme:?} Settings Daemons (populated)"),
             );
 
             // Storage tab: populated stats + proportional breakdown bar + blob categories + folders.
             harness.tell(bus, &StageStorageSync { snapshot: sample_storage_snapshot(1) })?;
             run(&mut harness, 2);
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabStorageBtn))?;
-            assert_clean_settings_audit(
+            assert_clean_audit(
                 &inspect(&mut harness, desk)?,
-                &format!("{viewport_label} {theme_name} Settings Storage (populated)"),
+                &format!("{viewport_label} {theme:?} Settings Storage (populated)"),
             );
         }
     }
@@ -771,7 +704,7 @@ fn settings_daemons_tab_renders_live_states_controls_and_routes_actions() -> Res
     click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn))?;
     assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::Daemons);
     assert!(!harness.state(desk)?.has_any_daemons());
-    assert_clean_settings_audit(&inspect(&mut harness, desk)?, "Settings -> Daemons (pending empty)");
+    assert_clean_audit(&inspect(&mut harness, desk)?, "Settings -> Daemons (pending empty)");
 
     // Push a connected empty snapshot.
     harness.tell(
@@ -788,7 +721,7 @@ fn settings_daemons_tab_renders_live_states_controls_and_routes_actions() -> Res
     run(&mut harness, 3);
     assert!(!harness.state(desk)?.has_any_daemons());
     let empty_report = assert_screen_clean(&harness.state(desk)?.ui);
-    assert_clean_settings_audit(&empty_report, "Settings -> Daemons (connected empty)");
+    assert_clean_audit(&empty_report, "Settings -> Daemons (connected empty)");
 
     // Push populated multi-state snapshot with stale code, holders, faulted unbroken error text, and refusal alert.
     harness.tell(bus, &StageDaemonsSync { snapshot: sample_daemons_snapshot(2) })?;
@@ -831,7 +764,7 @@ fn settings_daemons_tab_renders_live_states_controls_and_routes_actions() -> Res
 
     // Strict layout audit + assert_screen_clean verify zero overflow even with long unbroken fault & refusal strings.
     let report = assert_screen_clean(&harness.state(desk)?.ui);
-    assert_clean_settings_audit(&report, "Settings -> Daemons (multi-state + long errors)");
+    assert_clean_audit(&report, "Settings -> Daemons (multi-state + long errors)");
 
     // Verify long unbroken error/refusal texts stay strictly inside the modal bounds.
     let modal_path = DeskNode::settings(SettingsModalNode::SettingsModalCard).path().format_str();
@@ -859,8 +792,7 @@ fn settings_daemons_tab_renders_live_states_controls_and_routes_actions() -> Res
         .find(|node| node.path.as_str().starts_with(&format!("{list_prefix}/#0/")) && node.text.as_str() == "Dismiss")
         .map(|node| node.path.clone());
     if let Some(dismiss_path) = first_row_dismiss {
-        let applied = send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: dismiss_path })?;
-        assert!(applied.applied, "clicking Dismiss on refusal alert must apply");
+        send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: dismiss_path })?;
         assert!(!harness.state(desk)?.daemon_rows()[0].has_notice, "dismissed notice clears immediately");
         let _ = assert_screen_clean(&harness.state(desk)?.ui);
     }

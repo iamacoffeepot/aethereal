@@ -4,42 +4,20 @@
 //! (`LowContrastText`), viewport overflow, zero-size interactive targets, overlapping interactive controls, and
 //! broken outside-click / `Escape` popup dismissal across both dark (`Sumi`) and light (`Washi`) themes.
 
-use super::{key, program, run};
+use super::driving::{
+    THEMES, assert_clean_audit, click_desk_node, enter, inspect, key, press_escape, send_sandbox, type_text, wear,
+};
+use super::{program, run};
 use crate::Desk;
 use crate::tests::{Bench, desk_of, program_with_controls};
-use aethereal_actor::{ActorRef, Answered};
+use aethereal_actor::ActorRef;
 use aethereal_bloomery_desk::{ChatPaneNode, ComposerNode, DeskNode, RightPanelNode, SettingsModalNode, TitlebarNode};
 use aethereal_bloomery_stage::{ProjectId, StageHubSnapshot, StageId, StageState, void_stage_state};
 use aethereal_data::Str;
 use aethereal_math::Vec2;
 use aethereal_substrate::harness::{Harness, Unheard};
-use aethereal_ui::{InspectScreen, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected};
+use aethereal_ui::{LayoutFindingKind, SandboxAction, ScreenInspected};
 use aethereal_window::{ControlsPlacement, KeyEvent};
-
-fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
-    Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
-}
-
-fn send_sandbox(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, action: SandboxAction) -> Result<(), Unheard> {
-    let asked = harness.ask(desk, &SandboxInput { action })?;
-    let Answered::Yes(_) = harness.answer(asked)? else {
-        return Err(Unheard::Program(String::from("SandboxInput unanswered")));
-    };
-    run(harness, 2);
-    Ok(())
-}
-
-fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: DeskNode) -> Result<(), Unheard> {
-    send_sandbox(harness, desk, SandboxAction::ClickPath { path: node.path().format_str() })
-}
-
-pub fn assert_clean_audit(report: &ScreenInspected, label: &str) {
-    let errors: Vec<_> = report.findings.iter().filter(|finding| finding.severity == LayoutSeverity::Error).collect();
-    assert!(errors.is_empty(), "{label}: expected zero Screen::inspect errors, got: {errors:?}");
-    let blends: Vec<_> =
-        report.findings.iter().filter(|finding| finding.kind == LayoutFindingKind::PopupSurfaceBlend).collect();
-    assert!(blends.is_empty(), "{label}: expected zero PopupSurfaceBlend findings, got: {blends:?}");
-}
 
 fn docked_snapshot() -> StageHubSnapshot {
     StageHubSnapshot {
@@ -93,11 +71,7 @@ fn verify_popovers_and_tabs_for_theme(
     // Re-open Settings modal and dismiss via Escape.
     click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
     assert!(harness.state(desk)?.settings_modal_open());
-    key(
-        harness,
-        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
-    )?;
-    run(harness, 2);
+    press_escape(harness)?;
     assert!(!harness.state(desk)?.settings_modal_open(), "{theme_label}: Escape must dismiss Settings modal");
 
     // 3. Queue, Files, and Chat tabs in right panel all audit cleanly.
@@ -161,11 +135,7 @@ fn desk_composer_popovers_history_popover_and_import_modal_pass_universal_audit(
         click_desk_node(&mut harness, desk, node)?;
         assert!(harness.state(desk)?.ui.popup_open(&node.path()), "{label} must open");
         assert_clean_audit(&inspect(&mut harness, desk)?, label);
-        key(
-            &mut harness,
-            KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
-        )?;
-        run(&mut harness, 2);
+        press_escape(&mut harness)?;
         assert!(!harness.state(desk)?.ui.popup_open(&node.path()), "Escape must close {label}");
     }
 
@@ -284,14 +254,8 @@ fn desk_titlebar_places_window_controls_on_left_in_macos_order_across_all_themes
     let min_path = DeskNode::Titlebar(TitlebarNode::WinMinBtn).path().format_str();
     let max_path = DeskNode::Titlebar(TitlebarNode::WinMaxBtn).path().format_str();
 
-    for (theme_label, theme_btn) in [
-        ("Sumi", SettingsModalNode::ThemeSumiBtn),
-        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
-        ("Kuro", SettingsModalNode::ThemeKuroBtn),
-        ("Washi", SettingsModalNode::ThemeWashiBtn),
-    ] {
-        click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(&mut harness, desk, DeskNode::settings(theme_btn))?;
+    for theme in THEMES {
+        wear(&mut harness, desk, theme)?;
         send_sandbox(
             &mut harness,
             desk,
@@ -301,23 +265,23 @@ fn desk_titlebar_places_window_controls_on_left_in_macos_order_across_all_themes
         let report = inspect(&mut harness, desk)?;
         assert!(
             report.findings.is_empty(),
-            "macOS left-controls titlebar ({theme_label}) must have zero Screen::inspect findings, got: {:?}",
+            "macOS left-controls titlebar ({theme:?}) must have zero Screen::inspect findings, got: {:?}",
             report.findings
         );
         assert_eq!(
             report.nodes.iter().filter(|node| node.path == close_path).count(),
             1,
-            "{theme_label}: exactly one win_close_btn"
+            "{theme:?}: exactly one win_close_btn"
         );
         assert_eq!(
             report.nodes.iter().filter(|node| node.path == min_path).count(),
             1,
-            "{theme_label}: exactly one win_min_btn"
+            "{theme:?}: exactly one win_min_btn"
         );
         assert_eq!(
             report.nodes.iter().filter(|node| node.path == max_path).count(),
             1,
-            "{theme_label}: exactly one win_max_btn"
+            "{theme:?}: exactly one win_max_btn"
         );
     }
 
@@ -429,34 +393,29 @@ fn four_theme_strict_viewport_and_scale_audit_matrix() -> Result<(), Unheard> {
     // Paint open must keep +1/+5/+30 visible and X-Ray HUD must clear the 42px stage toolbar.
     click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::PenTrigger))?;
     run(&mut harness, 2);
+    assert!(harness.state(desk)?.paint_open());
     assert!(harness.state(desk)?.show_stage_step_buttons(), "+1/+5/+30 must stay visible while Paint is open");
     assert!(
         harness.state(desk)?.xray_stage_top_pixels() >= 76.0,
         "X-Ray HUD top inset must clear both the 34px tab strip and 42px stage toolbar"
     );
-    click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::PenTrigger))?;
+    click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::PenBtn))?;
     run(&mut harness, 2);
+    assert!(!harness.state(desk)?.paint_open(), "the drawer's own pen closes it");
 
     // Bounded Inbox filter chip must stay compact ("This stage") instead of overflowing with a long title.
     assert_eq!(harness.state(desk)?.queue_current_project_label(), "This stage");
 
-    let themes = [
-        ("Sumi", SettingsModalNode::ThemeSumiBtn),
-        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
-        ("Kuro", SettingsModalNode::ThemeKuroBtn),
-        ("Washi", SettingsModalNode::ThemeWashiBtn),
-    ];
     let viewports = [
         ("1440x900@1.0", 1440_u32, 900_u32, 1.0_f32),
         ("1024x700@1.0", 1024_u32, 700_u32, 1.0_f32),
         ("1024x700@1.3", 1024_u32, 700_u32, 1.3_f32),
     ];
 
-    for (theme_name, theme_btn) in themes {
+    for theme in THEMES {
         harness.tell(desk, &Resize { viewport: Viewport::window(1440, 900, 1.0) })?;
         run(&mut harness, 2);
-        click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(&mut harness, desk, DeskNode::settings(theme_btn))?;
+        wear(&mut harness, desk, theme)?;
         send_sandbox(
             &mut harness,
             desk,
@@ -467,18 +426,18 @@ fn four_theme_strict_viewport_and_scale_audit_matrix() -> Result<(), Unheard> {
             harness.tell(desk, &Resize { viewport: Viewport::window(width, height, scale) })?;
             run(&mut harness, 3);
             let report = inspect(&mut harness, desk)?;
-            assert_strict_zero_layout_defects(&report, &format!("Pong AppStage ({theme_name} {vp_name})"));
+            assert_strict_zero_layout_defects(&report, &format!("Pong AppStage ({theme:?} {vp_name})"));
 
             // At 130% scale in 1024x700 (788px logical width), the left rail auto-collapses cleanly
             // instead of rendering at 0px width and overlapping center tabs.
             if scale > 1.2 {
                 assert!(
                     !harness.state(desk)?.projects_sidebar_visible(),
-                    "{theme_name} {vp_name}: left sidebar must auto-collapse when scaled viewport is narrow"
+                    "{theme:?} {vp_name}: left sidebar must auto-collapse when scaled viewport is narrow"
                 );
                 assert!(
                     harness.state(desk)?.right_panel_visible(),
-                    "{theme_name} {vp_name}: right panel stays visible when left rail auto-collapses"
+                    "{theme:?} {vp_name}: right panel stays visible when left rail auto-collapses"
                 );
                 // Toggling the edge handle swaps rails cleanly without overlap.
                 click_desk_node(&mut harness, desk, DeskNode::ProjectsEdgeBtn)?;
@@ -486,7 +445,7 @@ fn four_theme_strict_viewport_and_scale_audit_matrix() -> Result<(), Unheard> {
                 assert!(harness.state(desk)?.projects_sidebar_visible());
                 assert!(!harness.state(desk)?.right_panel_visible());
                 let swapped = inspect(&mut harness, desk)?;
-                assert_strict_zero_layout_defects(&swapped, &format!("Swapped Projects rail ({theme_name} {vp_name})"));
+                assert_strict_zero_layout_defects(&swapped, &format!("Swapped Projects rail ({theme:?} {vp_name})"));
                 // Restore right panel before next viewport/theme.
                 click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::RightPanelBtn))?;
                 run(&mut harness, 3);
@@ -553,7 +512,7 @@ fn slash_palette_keyboard_navigation_brand_home_and_platform_undo_tooltip() -> R
     // Slash `/` palette opens on typing `/`, navigates via ArrowDown/ArrowUp, accepts on Enter, and closes on Escape.
     super::open_desk_chat_on(&mut linux_harness, desk)?;
     click_desk_node(&mut linux_harness, desk, DeskNode::composer(ComposerNode::Prompt))?;
-    super::type_text(&mut linux_harness, "/")?;
+    type_text(&mut linux_harness, "/")?;
     run(&mut linux_harness, 2);
     assert!(
         linux_harness.state(desk)?.show_slash_tool_autocomplete(),
@@ -591,10 +550,10 @@ fn slash_palette_keyboard_navigation_brand_home_and_platform_undo_tooltip() -> R
     );
 
     // Re-open with `/c` and accept via Enter -> completes command and dismisses palette immediately.
-    super::type_text(&mut linux_harness, "c")?;
+    type_text(&mut linux_harness, "c")?;
     run(&mut linux_harness, 2);
     assert!(linux_harness.state(desk)?.show_slash_tool_autocomplete());
-    super::enter(&mut linux_harness)?;
+    enter(&mut linux_harness)?;
     run(&mut linux_harness, 2);
     assert!(
         !linux_harness.state(desk)?.show_slash_tool_autocomplete(),

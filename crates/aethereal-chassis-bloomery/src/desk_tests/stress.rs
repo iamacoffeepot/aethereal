@@ -1,6 +1,7 @@
 //! Stress tests for Bloomery's `Desk` input, virtualized chat `Scroll`, incremental Markdown streaming, and renderer
 //! layout under long replies, large code blocks/tables, heavy composer input, and deep conversation history.
 
+use super::driving::{click, click_node, enter, hover, key, right_click, type_text};
 use crate::tests::{Bench, desk_of, program, run, window_of};
 use aethereal_acp::protocol::SessionUpdate;
 use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
@@ -12,54 +13,9 @@ use aethereal_bloomery_views::{DeskId, DeskSession};
 use aethereal_data::{Str, text};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{ItemKey, Segment};
-use aethereal_window::{Button, Hearer, KeyEvent, Keyed, Over, Pointed, PointerEvent};
+use aethereal_window::{Button, Hearer, KeyEvent, Over, Pointed, PointerEvent};
 use core::fmt::Write as _;
 use std::sync::Arc;
-
-fn key(harness: &mut Harness<Bench>, event: KeyEvent) -> Result<(), Unheard> {
-    let window = window_of(harness)?;
-    let desk = desk_of(harness)?;
-    harness.tell(desk, &Keyed { window, entry: 0, event })?;
-    harness.settle();
-
-    Ok(())
-}
-
-/// Moves the pointer over `node`'s middle, presses, and releases there, as a person clicks it.
-pub fn click_node(harness: &mut Harness<Bench>, node: DeskNode) -> Result<(), Unheard> {
-    let window = window_of(harness)?;
-    let desk = desk_of(harness)?;
-    let actor = desk.protocol::<Hearer>();
-    let path = node.path();
-    let Some(laid) = harness.state(desk)?.ui.laid(&path) else {
-        return Err(Unheard::Program(format!("{node:?} was not laid out")));
-    };
-    let Some(entry) = harness.state(desk)?.ui.hit_entry(&path) else {
-        return Err(Unheard::Program(format!("no hit entry for {node:?}")));
-    };
-    let center = (laid.rect.min + laid.rect.max) * 0.5;
-    harness.tell(desk, &Pointed { window, entry, event: PointerEvent::PointerMoved { x: center.x, y: center.y } })?;
-    harness.tell(
-        desk,
-        &Pointed { window, entry, event: PointerEvent::PointerDown { x: center.x, y: center.y, button: Button::Main } },
-    )?;
-    harness.tell(
-        desk,
-        &Pointed {
-            window,
-            entry,
-            event: PointerEvent::PointerUp {
-                x: center.x,
-                y: center.y,
-                button: Button::Main,
-                over: Over::Entry { actor, entry, x: center.x, y: center.y },
-            },
-        },
-    )?;
-    run(harness, 2);
-
-    Ok(())
-}
 
 fn build_large_markdown_reply() -> String {
     let mut out = String::with_capacity(20_000);
@@ -726,9 +682,9 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     let effort_low = default_model_popup.child(Segment::Place(1)).child(Segment::Place(3));
     click_node(&mut harness, DeskNode::composer(ComposerNode::EffortBtn))?;
     run(&mut harness, 2);
-    super::hover(&mut harness, &default_model_btn)?;
+    hover(&mut harness, &default_model_btn)?;
     run(&mut harness, 1);
-    super::click(&mut harness, &effort_low)?;
+    click(&mut harness, &effort_low)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.last_used_agent_config().effort, EffortLevel::Low);
 
@@ -972,10 +928,10 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
         .child(Segment::Place(0));
     let pong_btn = pong_popup.child(Segment::Place(0)).child(Segment::Place(0)).child(Segment::Place(1));
     let pong_ctx_open_files = pong_popup.child(Segment::Place(1)).child(Segment::Place(1));
-    super::right_click(&mut harness, &pong_btn)?;
+    right_click(&mut harness, &pong_btn)?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.ui.popup_open(&pong_popup), "right-click opens project context menu");
-    super::click(&mut harness, &pong_ctx_open_files)?;
+    click(&mut harness, &pong_ctx_open_files)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.drawer_tab, DrawerTab::Files, "context menu Open Files switches Right Panel");
 
@@ -987,7 +943,7 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
     assert!(harness.state(desk)?.agent_history_popover_open(), "History popover opens inside Chat");
     let archived_row =
         DeskNode::chat(ChatPaneNode::AgentHistoryPopoverList).path().child(Segment::Item(ItemKey::new(2)));
-    super::click(&mut harness, &archived_row)?;
+    click(&mut harness, &archived_row)?;
     run(&mut harness, 2);
     let viewed = harness.state(desk)?;
     assert_eq!(
@@ -1004,13 +960,13 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
     );
 
     // 3. Switch to live Agent 1, feed reported models, hover model row -> Effort submenu pops flush right -> click Med in 1 click!
-    super::click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentSwitcherBtn).path())?;
+    click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentSwitcherBtn).path())?;
     run(&mut harness, 2);
     let agent1_row = DeskNode::chat(ChatPaneNode::AgentSwitcherList)
         .path()
         .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(1));
-    super::click(&mut harness, &agent1_row)?;
+    click(&mut harness, &agent1_row)?;
     run(&mut harness, 2);
 
     let session = SessionId::parse("agent-1-g1").expect("valid session id");
@@ -1037,7 +993,7 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
     let pro_popup = DeskNode::composer(ComposerNode::ModelPickerList).path().child(Segment::Item(ItemKey::new(2)));
     let pro_btn = pro_popup.child(Segment::Place(0));
     let pro_med = pro_popup.child(Segment::Place(1)).child(Segment::Place(2));
-    super::hover(&mut harness, &pro_btn)?;
+    hover(&mut harness, &pro_btn)?;
     run(&mut harness, 1);
     let sub_state = harness.state(desk)?;
     let pro_rect = sub_state.ui.laid(&pro_btn).expect("model row laid out").rect;
@@ -1047,7 +1003,7 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
         side_aligned && med_rect.min.x >= 0.0 && med_rect.max.x <= sub_state.viewport_width_pixels(),
         "effort submenu pops flush beside hovered model within viewport: med={med_rect:?} model={pro_rect:?}"
     );
-    super::click(&mut harness, &pro_med)?;
+    click(&mut harness, &pro_med)?;
     run(&mut harness, 2);
 
     let after = harness.state(desk)?;
@@ -1136,7 +1092,7 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(1));
-    super::click(&mut harness, &pong_btn)?;
+    click(&mut harness, &pong_btn)?;
     run(&mut harness, 2);
     let on_pong = harness.state(desk)?;
     assert_eq!(
@@ -1183,7 +1139,7 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
         .tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Void))?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::None);
-    super::click(&mut harness, &pong_btn)?;
+    click(&mut harness, &pong_btn)?;
     run(&mut harness, 2);
     assert!(
         harness.state(desk)?.chat_items().iter().any(|item| item.is_tools),
@@ -1212,7 +1168,7 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(1));
-    super::click(&mut harness, &sandbox_btn)?;
+    click(&mut harness, &sandbox_btn)?;
     run(&mut harness, 2);
     let on_sandbox = harness.state(desk)?;
     assert!(
@@ -1222,13 +1178,13 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     assert!(on_sandbox.chat_items().is_empty(), "Sandbox chat has zero bleed from Pong");
 
     // 4. Queue tab has NO workers section, and Merge shows `Merging…` + surfaces `merge_error` if failed.
-    super::click(&mut harness, &pong_btn)?;
+    click(&mut harness, &pong_btn)?;
     run(&mut harness, 2);
     click_node(&mut harness, DeskNode::RightPanel(RightPanelNode::PanelTabQueue))?;
     run(&mut harness, 2);
     let patch_card = DeskNode::inbox(InboxPaneNode::PatchesList).path().child(Segment::Item(ItemKey::new(42)));
     let patch_trigger = patch_card.child(Segment::Place(0)).child(Segment::Place(0));
-    super::click(&mut harness, &patch_trigger)?;
+    click(&mut harness, &patch_trigger)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.drawer_tab, DrawerTab::Queue);
 
@@ -1315,7 +1271,7 @@ fn stopped_peer_agent_recovers_on_followup_streams_next_gen_and_drains_queue() -
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(1));
-    super::click(&mut harness, &pong_btn)?;
+    click(&mut harness, &pong_btn)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::Agent(aethereal_bloomery_stage::AgentId::new(10)));
     assert!(harness.state(desk)?.is_waiting());
@@ -1334,8 +1290,8 @@ fn stopped_peer_agent_recovers_on_followup_streams_next_gen_and_drains_queue() -
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.is_waiting(), "Stop settles active turn cleanly");
 
-    super::type_text(&mut harness, "Follow-up after stop")?;
-    super::enter(&mut harness)?;
+    type_text(&mut harness, "Follow-up after stop")?;
+    enter(&mut harness)?;
     run(&mut harness, 2);
     let g2 = aethereal_bloomery_views::agent_wire_session_id(aethereal_bloomery_stage::AgentId::new(10).session(2))
         .expect("valid g2 session");
@@ -1348,8 +1304,8 @@ fn stopped_peer_agent_recovers_on_followup_streams_next_gen_and_drains_queue() -
     assert!(harness.state(desk)?.is_waiting());
     assert!(harness.state(desk)?.followed_agent_session.matches(&g2));
 
-    super::type_text(&mut harness, "Second queued follow-up")?;
-    super::enter(&mut harness)?;
+    type_text(&mut harness, "Second queued follow-up")?;
+    enter(&mut harness)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.queued_messages().len(), 1);
 
@@ -1386,8 +1342,8 @@ fn stopped_peer_agent_recovers_on_followup_streams_next_gen_and_drains_queue() -
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.is_waiting(), "after queued follow-up finishes Desk is cleanly idle");
 
-    super::type_text(&mut harness, "Prompt that faults")?;
-    super::enter(&mut harness)?;
+    type_text(&mut harness, "Prompt that faults")?;
+    enter(&mut harness)?;
     run(&mut harness, 2);
     agent.phase = StageAgentPhase::Faulted;
     agent.detail = Str::from_static("provider exited");

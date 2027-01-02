@@ -1,39 +1,22 @@
 //! End-to-end Desk chat tests for scannable 2-line activity pill trails, collapsible/capped oversized code & JSON
 //! blocks, widened chat scrollbar clickability, and strict 4-theme `Screen::inspect` audits.
 
-use super::{desk_of, desk_session, enter, key, program, run, streamed, type_text, window_of};
+use super::driving::{THEMES, click_desk_node, enter, inspect, press_escape, send_sandbox, type_text, wear};
+use super::{desk_of, desk_session, program, run, streamed, window_of};
 use crate::Desk;
 use crate::tests::Bench;
 use aethereal_acp::protocol::SessionUpdate;
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_acp::StreamEvent;
 use aethereal_bloomery_desk::code::{CODE_BLOCK_MAX_HEIGHT_PIXELS, unpack_code_block_key};
-use aethereal_bloomery_desk::{ChatPaneNode, ComposerNode, DeskNode, SettingsModalNode, TitlebarNode};
+use aethereal_bloomery_desk::{ChatPaneNode, ComposerNode, DeskNode};
 use aethereal_bloomery_llm::{ExternalSessionId, SessionId};
 use aethereal_data::{Budget, Json, Str, text};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::widgets::{Drag, Scroll};
-use aethereal_ui::{InspectScreen, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected, Stand};
-use aethereal_window::{Button, KeyEvent, Pointed, PointerEvent};
+use aethereal_ui::{LayoutSeverity, SandboxAction, ScreenInspected, Stand};
+use aethereal_window::{Button, Pointed, PointerEvent};
 use core::fmt::Write as _;
-
-fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
-    Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
-}
-
-fn send_sandbox(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, action: SandboxAction) -> Result<(), Unheard> {
-    let asked = harness.ask(desk, &SandboxInput { action })?;
-    let Answered::Yes(_) = harness.answer(asked)? else {
-        return Err(Unheard::Program(String::from("SandboxInput unanswered")));
-    };
-    run(harness, 2);
-
-    Ok(())
-}
-
-fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: DeskNode) -> Result<(), Unheard> {
-    send_sandbox(harness, desk, SandboxAction::ClickPath { path: node.path().format_str() })
-}
 
 fn assert_zero_findings(report: &ScreenInspected, label: &str) {
     let errors: Vec<_> = report.findings.iter().filter(|finding| finding.severity == LayoutSeverity::Error).collect();
@@ -42,23 +25,12 @@ fn assert_zero_findings(report: &ScreenInspected, label: &str) {
 }
 
 fn audit_all_four_themes(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, state_label: &str) -> Result<(), Unheard> {
-    let themes = [
-        ("Sumi", SettingsModalNode::ThemeSumiBtn),
-        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
-        ("Kuro", SettingsModalNode::ThemeKuroBtn),
-        ("Washi", SettingsModalNode::ThemeWashiBtn),
-    ];
-    for (theme_name, theme_btn) in themes {
-        click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(harness, desk, DeskNode::settings(theme_btn))?;
-        key(
-            harness,
-            KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
-        )?;
-        run(harness, 2);
+    for theme in THEMES {
+        wear(harness, desk, theme)?;
+        press_escape(harness)?;
 
         let report = inspect(harness, desk)?;
-        assert_zero_findings(&report, &format!("{theme_name} chat ({state_label})"));
+        assert_zero_findings(&report, &format!("{theme:?} chat ({state_label})"));
     }
 
     Ok(())

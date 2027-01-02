@@ -14,7 +14,11 @@
 //! - Zero `ViewportOverflow`, `ClippedContent`, `ZeroSizeInteractive`, `OverlappingInteractive`, `LowContrastText`, or
 //!   `PopupSurfaceBlend` findings in `Screen::inspect` across `1024x700` and `1440x900` viewports and all 4 themes.
 
-use super::{click, program, report_demo_stages, run, type_text};
+use super::driving::{
+    THEMES, click, click_at, click_button_containing, click_desk_node, enter, inspect, press_escape, right_click,
+    send_sandbox, type_into_node, type_text, wear,
+};
+use super::{program, report_demo_stages, run};
 use crate::Desk;
 use crate::tests::{Bench, desk_of};
 use aethereal_actor::{ActorRef, Answered};
@@ -33,36 +37,9 @@ use aethereal_bloomery_stage::{
 use aethereal_data::Str;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{
-    InspectScreen, ItemKey, KeyPath, LayoutFindingKind, LayoutSeverity, Resize, SandboxAction, SandboxInput,
-    ScreenInspected, Segment, Viewport,
+    InspectScreen, ItemKey, KeyPath, LayoutFindingKind, LayoutSeverity, Resize, SandboxAction, ScreenInspected,
+    Segment, Viewport,
 };
-
-fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
-    Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
-}
-
-fn send_sandbox(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, action: SandboxAction) -> Result<(), Unheard> {
-    let asked = harness.ask(desk, &SandboxInput { action })?;
-    let Answered::Yes(_) = harness.answer(asked)? else {
-        return Err(Unheard::Program(String::from("SandboxInput unanswered")));
-    };
-    run(harness, 2);
-    Ok(())
-}
-
-fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: DeskNode) -> Result<(), Unheard> {
-    send_sandbox(harness, desk, SandboxAction::ClickPath { path: node.path().format_str() })
-}
-
-fn type_into_node(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    node: DeskNode,
-    text: &str,
-) -> Result<(), Unheard> {
-    click_desk_node(harness, desk, node)?;
-    send_sandbox(harness, desk, SandboxAction::TypeText { text: Str::copy_str(text) })
-}
 
 fn resize_viewport(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, width: u32, height: u32) -> Result<(), Unheard> {
     harness.tell(desk, &Resize { viewport: Viewport::window(width, height, 1.0) })?;
@@ -99,17 +76,11 @@ fn audit_four_themes_at_viewport(
     label: &str,
 ) -> Result<(), Unheard> {
     resize_viewport(harness, desk, width, height)?;
-    for (theme_name, theme_btn) in [
-        ("Sumi", SettingsModalNode::ThemeSumiBtn),
-        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
-        ("Kuro", SettingsModalNode::ThemeKuroBtn),
-        ("Washi", SettingsModalNode::ThemeWashiBtn),
-    ] {
-        click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(harness, desk, DeskNode::settings(theme_btn))?;
+    for theme in THEMES {
+        wear(harness, desk, theme)?;
         click_desk_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
         let report = inspect(harness, desk)?;
-        assert_zero_layout_errors(&report, &format!("{label} [{theme_name} {width}x{height}]"));
+        assert_zero_layout_errors(&report, &format!("{label} [{theme:?} {width}x{height}]"));
     }
     Ok(())
 }
@@ -758,13 +729,13 @@ fn fresh_launch_clean_empty_state_escape_cancels_new_project_and_popover_stays_o
     assert!(harness.state(desk)?.ui.popup_open(&create_popup), "+ popover opens on click");
 
     // Click Stage tab inside + popover -> MUST stay open!
-    super::viewer::click_button_containing_in(&mut harness, desk, create_prefix.as_str(), "Stage")?;
+    click_button_containing(&mut harness, desk, create_prefix.as_str(), "Stage")?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.ui.popup_open(&create_popup), "clicking Stage tab inside + popover must NOT close it");
     assert!(harness.state(desk)?.is_project_create_stage_tab());
 
     // Click Agent tab inside + popover -> MUST stay open!
-    super::viewer::click_button_containing_in(&mut harness, desk, create_prefix.as_str(), "Agent")?;
+    click_button_containing(&mut harness, desk, create_prefix.as_str(), "Agent")?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.ui.popup_open(&create_popup), "clicking Agent tab inside + popover must NOT close it");
     assert!(harness.state(desk)?.is_project_create_agent_tab());
@@ -808,11 +779,7 @@ fn fresh_launch_clean_empty_state_escape_cancels_new_project_and_popover_stays_o
     }
 
     // Press Escape -> closes popover and clears any transient filters.
-    super::key(
-        &mut harness,
-        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
-    )?;
-    run(&mut harness, 2);
+    press_escape(&mut harness)?;
     assert!(!harness.state(desk)?.ui.popup_open(&create_popup), "Escape dismisses + popover");
     assert!(harness.state(desk)?.project_create_archetype_filter_string().is_empty());
     assert!(harness.state(desk)?.project_create_stage_filter_string().is_empty());
@@ -836,7 +803,7 @@ fn stages_stay_in_creating_project_markup_is_isolated_lifo_undo_and_play_resumes
         StageTabKind, StageViewerSnapshot, StageViewerSync,
     };
     use aethereal_data::{KindName, Str};
-    use aethereal_window::{Button, KeyEvent, Pointed, PointerEvent};
+    use aethereal_window::{Button, Pointed, PointerEvent};
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
@@ -959,7 +926,7 @@ fn stages_stay_in_creating_project_markup_is_isolated_lifo_undo_and_play_resumes
     draw_stroke(&mut harness, 320.0, 360.0)?;
     click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::PinBtn))?;
     let entry = harness.state(desk)?.ui.hit_entry(&canvas_path).expect("markup canvas hit entry");
-    super::click_at(&mut harness, entry, 380.0, 240.0)?;
+    click_at(&mut harness, entry, 380.0, 240.0)?;
     run(&mut harness, 2);
     draw_stroke(&mut harness, 400.0, 440.0)?;
     assert_eq!(harness.state(desk)?.strokes().len(), 2);
@@ -1005,11 +972,7 @@ fn stages_stay_in_creating_project_markup_is_isolated_lifo_undo_and_play_resumes
         assert!(state.is_play_mode_active());
         assert!(state.ui.laid(&DeskNode::PlayModeExitBtn.path()).is_some(), "Play Mode exposes subtle Exit Play pill");
     }
-    super::key(
-        &mut harness,
-        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
-    )?;
-    run(&mut harness, 2);
+    press_escape(&mut harness)?;
     assert!(!harness.state(desk)?.is_play_mode_active(), "Escape exits Play Mode");
 
     Ok(())
@@ -1082,8 +1045,8 @@ fn honest_commands_hotswap_promote_model_persistence_and_archive_search() -> Res
 
     // Submitting `/state Playing` on a stage without that action handles it locally instead of sending to LLM!
     click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::Prompt))?;
-    super::type_text(&mut harness, "/state Playing")?;
-    super::enter(&mut harness)?;
+    type_text(&mut harness, "/state Playing")?;
+    enter(&mut harness)?;
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.is_waiting(), "/state must NOT start an LLM turn");
     assert!(
@@ -1092,8 +1055,8 @@ fn honest_commands_hotswap_promote_model_persistence_and_archive_search() -> Res
     );
 
     // Submitting an unknown `/bogus foo` command handles it locally with a clear error instead of sending to LLM!
-    super::type_text(&mut harness, "/bogus foo")?;
-    super::enter(&mut harness)?;
+    type_text(&mut harness, "/bogus foo")?;
+    enter(&mut harness)?;
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.is_waiting(), "unknown /command must NOT start an LLM turn");
     assert!(
@@ -1208,8 +1171,8 @@ fn new_agent_screen_selects_archetype_attaches_active_project_on_first_send_and_
     assert!(harness.state(desk)?.new_agent_archetype_items()[1].selected, "clicked archetype becomes selected");
 
     // 3. Submit directly -> creates agent attached to active project (Atelier) with chosen archetype and submits message!
-    super::type_text(&mut harness, "Build a luminous wave shader")?;
-    super::enter(&mut harness)?;
+    type_text(&mut harness, "Build a luminous wave shader")?;
+    enter(&mut harness)?;
     run(&mut harness, 4);
     {
         let state = harness.state(desk)?;
@@ -1339,9 +1302,9 @@ fn general_always_visible_creates_standalone_items_and_switcher_has_unique_keys(
     let create_prefix = create_popup.format_str();
     click(&mut harness, &create_popup)?;
     run(&mut harness, 2);
-    super::viewer::click_button_containing_in(&mut harness, desk, create_prefix.as_str(), "Stage")?;
+    click_button_containing(&mut harness, desk, create_prefix.as_str(), "Stage")?;
     run(&mut harness, 2);
-    super::viewer::click_button_containing_in(&mut harness, desk, create_prefix.as_str(), "Pong")?;
+    click_button_containing(&mut harness, desk, create_prefix.as_str(), "Pong")?;
     run(&mut harness, 4);
     assert_eq!(
         harness.state(probe)?.actions.last(),
@@ -1352,9 +1315,9 @@ fn general_always_visible_creates_standalone_items_and_switcher_has_unique_keys(
     // 3. General's `+` creates a standalone Agent scoped to StageAgentScope::General.
     click(&mut harness, &create_popup)?;
     run(&mut harness, 2);
-    super::viewer::click_button_containing_in(&mut harness, desk, create_prefix.as_str(), "Agent")?;
+    click_button_containing(&mut harness, desk, create_prefix.as_str(), "Agent")?;
     run(&mut harness, 2);
-    super::viewer::click_button_containing_in(&mut harness, desk, create_prefix.as_str(), "General")?;
+    click_button_containing(&mut harness, desk, create_prefix.as_str(), "General")?;
     run(&mut harness, 4);
     assert!(
         harness.state(desk)?.stage_hub.agents.iter().any(|agent| agent.scope == StageAgentScope::General),
@@ -1493,7 +1456,7 @@ fn empty_project_deletes_immediately_while_non_empty_project_prompts_two_choices
         .child(Segment::Place(0));
     let empty_two_row = empty_two_popup.child(Segment::Place(0)).child(Segment::Place(0)).child(Segment::Place(1));
     let empty_two_ctx_delete = empty_two_popup.child(Segment::Place(1)).child(Segment::Place(4));
-    super::right_click(&mut harness, &empty_two_row)?;
+    right_click(&mut harness, &empty_two_row)?;
     run(&mut harness, 2);
     click(&mut harness, &empty_two_ctx_delete)?;
     run(&mut harness, 3);
@@ -1621,11 +1584,11 @@ fn context_menu_move_to_moves_agents_and_stages_across_three_scopes_and_clears_m
             .child(Segment::Item(ItemKey::new(child_key)))
             .child(Segment::Place(0));
         let child_label_btn = child_popup.child(Segment::Place(0)).child(Segment::Place(label_place));
-        super::right_click(harness, &child_label_btn)?;
+        right_click(harness, &child_label_btn)?;
         run(harness, 2);
         assert!(harness.state(desk)?.ui.popup_open(&child_popup), "right-click opens child context menu");
         let popup_prefix = child_popup.format_str();
-        super::viewer::click_button_containing_in(harness, desk, popup_prefix.as_str(), dest_label)?;
+        click_button_containing(harness, desk, popup_prefix.as_str(), dest_label)?;
         run(harness, 4);
         Ok(())
     };
@@ -1942,12 +1905,12 @@ fn agent_context_menu_rename_edits_inline_in_tree_and_commits_on_enter() -> Resu
         .child(Segment::Place(0));
     let scout_label_btn = scout_popup.child(Segment::Place(0)).child(Segment::Place(5));
 
-    super::right_click(&mut harness, &scout_label_btn)?;
+    right_click(&mut harness, &scout_label_btn)?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.ui.popup_open(&scout_popup), "right-click opens agent context menu");
 
     let popup_prefix = scout_popup.format_str();
-    super::viewer::click_button_containing_in(&mut harness, desk, popup_prefix.as_str(), "Rename")?;
+    click_button_containing(&mut harness, desk, popup_prefix.as_str(), "Rename")?;
     run(&mut harness, 2);
 
     let editing_state = harness.state(desk)?;
@@ -1967,7 +1930,7 @@ fn agent_context_menu_rename_edits_inline_in_tree_and_commits_on_enter() -> Resu
     assert!(editing_state.ui.laid(&tree_input).is_some(), "inline tree rename input must be laid out");
 
     type_text(&mut harness, "Navigator")?;
-    super::enter(&mut harness)?;
+    enter(&mut harness)?;
     run(&mut harness, 4);
 
     let after_rename = harness.state(desk)?;

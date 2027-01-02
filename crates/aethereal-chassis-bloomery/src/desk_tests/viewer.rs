@@ -6,10 +6,12 @@
 //! - Calm `InlineAlert` fallback banner on viewer fault + dismissal
 //! - `Settings -> File Viewers` tab rendering registered viewers, configured defaults, and `Reset` (`ClearDefault`)
 
-use super::{click_at, report_demo_stages, run};
-use crate::Desk;
-use crate::tests::{Bench, desk_of, program};
-use aethereal_actor::{ActorRef, Answered};
+use super::driving::{
+    THEMES, assert_clean_audit, click, click_at, click_button_containing, click_desk_node, inspect, pick_theme, wear,
+};
+use super::{report_demo_stages, run};
+use crate::tests::{desk_of, program};
+use aethereal_actor::Answered;
 use aethereal_bloomery_desk::pins::{Anchor, HeldPin};
 use aethereal_bloomery_desk::styles::{
     FILE_STAGE_HEADER_HEIGHT_PIXELS, STAGE_LENS_STRIP_HEIGHT_PIXELS, TITLEBAR_HEIGHT_PIXELS,
@@ -31,86 +33,7 @@ use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{Kind, KindKey, KindName, Str};
 use aethereal_math::Vec2;
 use aethereal_substrate::harness::{Harness, Unheard};
-use aethereal_ui::{
-    InspectScreen, KeyPath, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected,
-};
 use std::slice;
-
-fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
-    Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
-}
-
-fn send_sandbox(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    action: SandboxAction,
-) -> Result<aethereal_ui::SandboxInputApplied, Unheard> {
-    let asked = harness.ask(desk, &SandboxInput { action })?;
-    let Answered::Yes(applied) = harness.answer(asked)? else {
-        return Err(Unheard::Program(String::from("SandboxInput unanswered")));
-    };
-    run(harness, 2);
-    Ok(applied)
-}
-
-fn click_path(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, path: &KeyPath) -> Result<(), Unheard> {
-    let formatted = path.format_str();
-    let applied = send_sandbox(harness, desk, SandboxAction::ClickPath { path: formatted.clone() })?;
-    assert!(applied.applied, "expected click on `{formatted}` to apply");
-    Ok(())
-}
-
-fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: DeskNode) -> Result<(), Unheard> {
-    click_path(harness, desk, &node.path())
-}
-
-pub(super) fn click_button_containing_in(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    prefix: &str,
-    needle: &str,
-) -> Result<(), Unheard> {
-    click_button_containing(harness, desk, prefix, needle).map(|_| ())
-}
-
-fn click_button_containing(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    prefix: &str,
-    label_substr: &str,
-) -> Result<String, Unheard> {
-    let report = inspect(harness, desk)?;
-    let matched = report
-        .nodes
-        .iter()
-        .filter(|node| {
-            node.path.starts_with(prefix) && node.interactive && !node.is_scroll && node.text.contains(label_substr)
-        })
-        .max_by_key(|node| node.path.len())
-        .map(|node| node.path.clone());
-    let Some(text_path) = matched else {
-        let preview: Vec<_> = report
-            .nodes
-            .iter()
-            .filter(|n| n.path.starts_with(prefix) && !n.text.is_empty())
-            .map(|n| format!("{}={:?}", n.path, n.text))
-            .collect();
-        return Err(Unheard::Program(format!(
-            "no node under `{prefix}` containing `{label_substr}`; candidates: {preview:?}"
-        )));
-    };
-    let applied = send_sandbox(harness, desk, SandboxAction::ClickPath { path: text_path.clone() })?;
-    assert!(applied.applied, "click on `{text_path}` (`{label_substr}`) did not apply");
-    Ok(text_path.to_string())
-}
-
-fn assert_clean_audit(report: &ScreenInspected, label: &str) {
-    let errors: Vec<_> = report.findings.iter().filter(|finding| finding.severity == LayoutSeverity::Error).collect();
-    assert!(errors.is_empty(), "{label}: expected zero Screen::inspect errors, got: {errors:?}");
-    let blends: Vec<_> =
-        report.findings.iter().filter(|finding| finding.kind == LayoutFindingKind::PopupSurfaceBlend).collect();
-    assert!(blends.is_empty(), "{label}: expected zero PopupSurfaceBlend findings, got: {blends:?}");
-}
 
 fn sample_sculpt_spec() -> ViewerSpec {
     ViewerSpec {
@@ -325,18 +248,12 @@ fn settings_file_viewers_tab_renders_registered_viewers_clears_defaults_and_audi
     assert_eq!(registered[1].origin_label.as_str(), "Project #1");
 
     // Audit Settings -> File Viewers across all 4 themes with strict zero-error & zero-PopupSurfaceBlend gates.
-    let themes = [
-        ("Sumi", SettingsModalNode::ThemeSumiBtn),
-        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
-        ("Kuro", SettingsModalNode::ThemeKuroBtn),
-        ("Washi", SettingsModalNode::ThemeWashiBtn),
-    ];
-    for (theme_name, theme_btn) in themes {
+    for theme in THEMES {
         click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabAppearanceBtn))?;
-        click_desk_node(&mut harness, desk, DeskNode::settings(theme_btn))?;
+        pick_theme(&mut harness, desk, theme)?;
         click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabViewersBtn))?;
         let report = inspect(&mut harness, desk)?;
-        assert_clean_audit(&report, &format!("Settings -> File Viewers ({theme_name})"));
+        assert_clean_audit(&report, &format!("Settings -> File Viewers ({theme:?})"));
     }
 
     // Verify Reset button inside Settings -> File Viewers is interactive and fires ClearDefault.
@@ -765,7 +682,7 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
         ("Particle Sandbox", sandbox_kind.clone(), StageTabId(3)),
     ];
     for (choice, kind, tab_id) in expected_launches {
-        super::click(&mut harness, &create_popup_path)?;
+        click(&mut harness, &create_popup_path)?;
         run(&mut harness, 2);
         click_button_containing(&mut harness, desk, create_popup_prefix.as_str(), "Stage")?;
         run(&mut harness, 2);
@@ -828,26 +745,17 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
     );
 
     // 3. Strict 4-theme `Screen::inspect` audits at BOTH desktop `1280x720` and compact `1024x700` viewports!
-    let themes = [
-        ("Sumi", SettingsModalNode::ThemeSumiBtn),
-        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
-        ("Kuro", SettingsModalNode::ThemeKuroBtn),
-        ("Washi", SettingsModalNode::ThemeWashiBtn),
-    ];
     for (viewport_label, width, height) in [("1280x720", 1280_u32, 720_u32), ("1024x700", 1024_u32, 700_u32)] {
         harness.tell(desk, &Resize { viewport: Viewport::window(width, height, 1.0) })?;
         run(&mut harness, 3);
-        for (theme_name, theme_btn) in themes {
-            click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-            run(&mut harness, 2);
-            click_desk_node(&mut harness, desk, DeskNode::SettingsModal(theme_btn))?;
-            run(&mut harness, 2);
+        for theme in THEMES {
+            wear(&mut harness, desk, theme)?;
             click_desk_node(&mut harness, desk, DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn))?;
             run(&mut harness, 2);
             let report = inspect(&mut harness, desk)?;
             assert_clean_audit(
                 &report,
-                &format!("Stages launcher + 3 standalone stage tabs ({theme_name}, {viewport_label})"),
+                &format!("Stages launcher + 3 standalone stage tabs ({theme:?}, {viewport_label})"),
             );
         }
     }

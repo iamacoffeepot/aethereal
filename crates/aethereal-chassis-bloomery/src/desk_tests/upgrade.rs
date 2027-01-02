@@ -1,9 +1,10 @@
 //! Headless state, layout-audit, and Tier 3 agent-port prompt dispatch tests for Bloomery's stage upgrade UX.
 
+use super::driving::{assert_clean_audit, click_desk_node, inspect, send_sandbox, wear};
 use super::{program, run};
 use crate::Desk;
-use crate::tests::{Bench, desk_of, program_with_guests};
-use aethereal_actor::{ActorRef, Answered};
+use crate::tests::{desk_of, program_with_guests};
+use aethereal_bloomery_desk::styles::WorkbenchTheme;
 use aethereal_bloomery_desk::{
     ActiveAgent, AgentConnectionNotice, ChatPaneNode, ChatRole, DeskNode, LensStripNode, ProjectsSidebarNode,
     STAGE_UPGRADE_FAILED_PROMPT, SettingsModalNode, TitlebarNode,
@@ -13,27 +14,8 @@ use aethereal_bloomery_stage::{
     StageUpgradeNotice, StageUpgradeState, SyncProjectRoster,
 };
 use aethereal_data::Str;
-use aethereal_substrate::harness::{Harness, Unheard};
-use aethereal_ui::{
-    InspectScreen, ItemKey, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected, Segment,
-};
-
-fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
-    Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
-}
-
-fn send_sandbox(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, action: SandboxAction) -> Result<(), Unheard> {
-    let asked = harness.ask(desk, &SandboxInput { action })?;
-    let Answered::Yes(_) = harness.answer(asked)? else {
-        return Err(Unheard::Program(String::from("SandboxInput unanswered")));
-    };
-    run(harness, 3);
-    Ok(())
-}
-
-fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: DeskNode) -> Result<(), Unheard> {
-    send_sandbox(harness, desk, SandboxAction::ClickPath { path: node.path().format_str() })
-}
+use aethereal_substrate::harness::Unheard;
+use aethereal_ui::{ItemKey, SandboxAction, ScreenInspected, Segment};
 
 const ARCADE_PROJECT: ProjectId = ProjectId::new(10);
 const RUNNER_PROJECT: ProjectId = ProjectId::new(11);
@@ -47,14 +29,6 @@ fn rebuilding_notice(stage: ProjectId, kind: &'static str, crate_dir: &'static s
             crate_dir: Str::from_static(crate_dir),
         },
     }
-}
-
-fn assert_clean_audit(report: &ScreenInspected, label: &str) {
-    let errors: Vec<_> = report.findings.iter().filter(|finding| finding.severity == LayoutSeverity::Error).collect();
-    assert!(errors.is_empty(), "{label}: expected zero Screen::inspect errors, got: {errors:?}");
-    let blends: Vec<_> =
-        report.findings.iter().filter(|finding| finding.kind == LayoutFindingKind::PopupSurfaceBlend).collect();
-    assert!(blends.is_empty(), "{label}: expected zero PopupSurfaceBlend findings, got: {blends:?}");
 }
 
 fn assert_lens_strip_has_no_upgrade_placeholders(
@@ -177,9 +151,8 @@ fn stage_upgrade_rebuilding_stays_out_of_lens_strip_shows_quiet_titlebar_status_
         assert_eq!(row.meta.as_str(), "Rebuilding…");
     }
 
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::ThemeWashiBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    wear(&mut harness, desk, WorkbenchTheme::Washi)?;
+    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
     let washi_report = inspect(&mut harness, desk)?;
     assert_clean_audit(&washi_report, "Washi Titlebar + ProjectsSidebar with 2 rebuilding stages");
     assert_lens_strip_has_no_upgrade_placeholders(
@@ -299,9 +272,8 @@ fn stage_upgrade_failed_renders_out_of_date_card_without_lens_strip_tab_and_disp
     assert!(harness.state(desk)?.stage_upgrade_diagnostics_open());
     assert_clean_audit(&inspect(&mut harness, desk)?, "Sumi Failed stage upgrade card (expanded diagnostics)");
 
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::ThemeWashiBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    wear(&mut harness, desk, WorkbenchTheme::Washi)?;
+    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
     let washi_failed_report = inspect(&mut harness, desk)?;
     assert_clean_audit(&washi_failed_report, "Washi Failed stage upgrade card (expanded diagnostics)");
     assert_lens_strip_has_no_upgrade_placeholders(
