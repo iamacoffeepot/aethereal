@@ -1,17 +1,19 @@
 //! End-to-end deterministic integration tests for dynamic, hot-reloadable, chat-scoped stage tools across
-//! `StageBus` -> `QueueBridge` -> `AcpSessions` -> `AcpSession` -> `Mcp` -> live stage actors.
+//! `StageBus` -> `ColonyRuntime` -> `AcpSessions` -> `AcpSession` -> `Mcp` -> live stage actors.
 
-use super::QueueBridge;
-use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
+use super::bus::{ColonyRuntime, ColonyRuntimeConfig};
+use super::tests::{ReplayedColonyReactors, ensure_colony_views_deployed};
+use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal};
 use aethereal_acp::{Acp, AcpSettings};
 use aethereal_actor::{
     Actor, ActorRef, Answered, Beginning, Declared, Fault, Held, Reply, Root, Table as _, Turn, actor, path_as,
 };
 use aethereal_bloomery_acp::{
-    AcpSessions, AcpSessionsSettings, AcpStack, CallStageTool, FIXED_STAGE_TOOL_NAMES, ListStageTools, StageToolList,
-    defaults as acp_stack_defaults,
+    AcpSessions, AcpSessionsSettings, AcpStack, CallStageTool, FIXED_COLONY_TOOL_NAMES, FIXED_STAGE_TOOL_NAMES,
+    ListStageTools, StageToolList, defaults as acp_stack_defaults,
 };
-use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, Journal, JournalSettings, Seq};
+use aethereal_bloomery_agent::{AgentBus, Colony};
+use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, JournalSettings, Seq};
 use aethereal_bloomery_llm::{AcpDriver, AgentProfileName, SessionDriver, SessionId, SessionOpened};
 use aethereal_bloomery_reactor::ReactorSettings;
 use aethereal_bloomery_stage::{BindStageActor, OfferStageTools, StageBus, StageGuest, StageToolsOffered};
@@ -24,13 +26,15 @@ use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{
     ActorPath, Bound, Budget, Json, JsonView, Kind, PathSegment, Plain, Str, from_bytes, read_json, text, to_bytes,
 };
+use aethereal_files::Files;
+use aethereal_library::Library;
 use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Host as _};
 use aethereal_tcp::Tcp;
 use aethereal_tools::{
-    Call, Called, Caller, ToolAnswer, ToolError, ToolOutput as _, ToolSheet, ToolSpec, Toolbox, Tools, tools,
+    Call, Called, Caller, ToolAnswer, ToolError, ToolOutput as _, ToolSheet, ToolSpec, Tools, tools,
 };
 use core::mem;
 use std::collections::BTreeMap;
@@ -181,26 +185,41 @@ fn keyed_root<T: Actor<Key = u64> + Root>(harness: &mut Harness<Headless>, key: 
     ActorRef::found(seated)
 }
 
-fn build_stage_tools_harness(label: &str) -> Result<(Harness<Headless>, Scratch), Unheard> {
+fn current_journal_head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
+    let journal = harness.root::<Journal>();
+    let asked = harness.ask(journal, &GetHead)?;
+    harness.settle();
+    match harness.answer(asked)? {
+        Answered::Yes(HeadIs { head }) => Ok(head),
+        other @ Answered::No(_) => Err(Unheard::Program(format!("GetHead failed: {other:?}"))),
+    }
+}
+
+fn build_stage_tools_harness(label: &str) -> Result<(Harness<Headless>, Scratch, Seq), Unheard> {
     let dir = Scratch::new(label);
     let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
     let acp_sessions = AcpSessionsSettings { prewarm: true, ..AcpSessionsSettings::default() };
     let mut harness = Harness::of(
         Headless::program()
             .with_engine(EngineSettings { read_limit: 1 << 20, ..EngineSettings::default() })
+            .root::<Files>()
+            .root::<Library>()
             .root::<Tools>()
             .root::<Tcp>()
             .root_by::<NativeJournal>(journal)
             .root_by_default::<NativeDriver>()
-            .root_by::<NativeReactors>(ReactorSettings::default())
+            .root_by::<ReplayedColonyReactors>(ReactorSettings::default())
             .root::<Processes>()
             .root_with::<Acp>(AcpSettings::default())
             .root::<Mcp>()
             .root_by::<NativeAcpSessions>(acp_sessions)
             .root_with::<AcpStack>(acp_stack_defaults())
             .root::<StageBus>()
-            .root::<Toolbox<(QueueBridge,), Tools>>(),
+            .root::<AgentBus>()
+            .root::<Colony>(),
     )?;
+    ensure_colony_views_deployed(&mut harness)?;
+    harness.add_root::<ColonyRuntime>(&(), ColonyRuntimeConfig::default())?;
     harness.add_root::<LivePianoStage>(&1, LiveStageConfig { version: 1 })?;
     harness.add_root::<LivePianoStage>(&2, LiveStageConfig { version: 2 })?;
     harness.settle();
@@ -221,7 +240,8 @@ fn build_stage_tools_harness(label: &str) -> Result<(Harness<Headless>, Scratch)
         },
     )?;
     harness.settle();
-    Ok((harness, dir))
+    let head = current_journal_head(&mut harness)?;
+    Ok((harness, dir, head))
 }
 
 fn append_events(harness: &mut Harness<Headless>, expect_head: Seq, batch: &Batch) -> Result<Seq, Unheard> {
@@ -270,7 +290,7 @@ fn open_scoped_agent_session(
         .expect("stage AgentCreated");
     let head = append_events(harness, head, &batch)?;
 
-    // Allow QueueBridge to fold AgentCreated and send BindSessionStage before SessionOpened lands.
+    // Allow AgentView + ColonyRuntime to fold AgentCreated and send BindSessionStage before SessionOpened lands.
     harness.settle();
 
     let mut open_batch = Batch::new();
@@ -380,7 +400,7 @@ fn names_of(listed: &StageToolList) -> Vec<&str> {
 fn stage_tools_are_strictly_scoped_per_chat_and_callable_directly_and_via_bridge() -> Result<(), Unheard> {
     // Catches stage tools leaking across stages or into Void chats, broken `StageBus -> QueueBridge -> AcpSessions ->
     // Mcp` synchronization, or broken direct / `call_stage_tool` dispatch to live stage actors.
-    let (mut harness, _dir) = build_stage_tools_harness("isolation")?;
+    let (mut harness, _dir, head) = build_stage_tools_harness("isolation")?;
     let stage1_actor = keyed_root::<LivePianoStage>(&mut harness, 1);
 
     // 1. stage-1 offers piano_insert_note on StageBus.
@@ -391,7 +411,7 @@ fn stage_tools_are_strictly_scoped_per_chat_and_callable_directly_and_via_bridge
     // 2. Open three chat sessions: stage-1, stage-2, and void.
     let (head, stage1_session) = open_scoped_agent_session(
         &mut harness,
-        Seq::ZERO,
+        head,
         1,
         "agent-1-g1",
         AgentScope::Project(aethereal_bloomery_journal::ProjectId::new(1)),
@@ -418,9 +438,12 @@ fn stage_tools_are_strictly_scoped_per_chat_and_callable_directly_and_via_bridge
     assert!(!s2_names.contains(&Str::from_static("piano_insert_note")));
     assert!(FIXED_STAGE_TOOL_NAMES.iter().all(|name| s2_names.contains(&Str::from_static(name))), "{s2_names:?}");
 
-    // void sees ZERO stage tools in Mcp.
-    let void_names = scoped_tool_names(&mut harness, &void_session)?;
-    assert!(void_names.is_empty(), "void session must not expose stage tools: {void_names:?}");
+    // void sees ZERO stage tools in Mcp (only fixed colony tools from ColonyRuntime).
+    let void_stage_tools: Vec<_> = scoped_tool_names(&mut harness, &void_session)?
+        .into_iter()
+        .filter(|name| !FIXED_COLONY_TOOL_NAMES.contains(&name.as_str()))
+        .collect();
+    assert!(void_stage_tools.is_empty(), "void session must not expose stage tools: {void_stage_tools:?}");
 
     // stage-1 calls list_stage_tools -> sees piano_insert_note at revision 1.
     let listed = call_fixed_tool(&mut harness, &stage1_session, &ListStageTools {})?;
@@ -470,7 +493,7 @@ fn stage_tools_are_strictly_scoped_per_chat_and_callable_directly_and_via_bridge
 fn stage_tools_hot_reload_and_withdraw_mid_session_without_chat_restart() -> Result<(), Unheard> {
     // Catches mid-session hot-reload failing to withdraw old tools and offer new tools on an already-open session, or
     // ending a stage actor leaving stale tools registered in Mcp or callable through call_stage_tool.
-    let (mut harness, _dir) = build_stage_tools_harness("hot_reload_and_withdraw")?;
+    let (mut harness, _dir, head) = build_stage_tools_harness("hot_reload_and_withdraw")?;
     let sessions = harness.root::<AcpSessions>();
     let stage_v1 = keyed_root::<LivePianoStage>(&mut harness, 1);
     let stage_v2 = keyed_root::<LivePianoStage>(&mut harness, 2);
@@ -482,7 +505,7 @@ fn stage_tools_hot_reload_and_withdraw_mid_session_without_chat_restart() -> Res
 
     let (head, stage1_session) = open_scoped_agent_session(
         &mut harness,
-        Seq::ZERO,
+        head,
         1,
         "agent-1-g1",
         AgentScope::Project(aethereal_bloomery_journal::ProjectId::new(1)),
@@ -553,6 +576,13 @@ fn stage_tools_hot_reload_and_withdraw_mid_session_without_chat_restart() -> Res
         .expect("stage AgentRescoped");
     let _ = append_events(&mut harness, head, &rescope_batch)?;
     wait_until_mcp_has_tool(&mut harness, &stage1_session, "piano_insert_note", false);
-    assert!(scoped_tool_names(&mut harness, &stage1_session)?.is_empty());
+    let remaining_stage_tools: Vec<_> = scoped_tool_names(&mut harness, &stage1_session)?
+        .into_iter()
+        .filter(|name| !FIXED_COLONY_TOOL_NAMES.contains(&name.as_str()))
+        .collect();
+    assert!(
+        remaining_stage_tools.is_empty(),
+        "rescoped session must expose zero stage tools: {remaining_stage_tools:?}"
+    );
     Ok(())
 }

@@ -1,184 +1,26 @@
-//! Multi-agent orchestration handlers and projection for [`QueueBridge`].
-//!
-//! Serves `spawn_agent`, `list_agents`, and `read_agent_transcript` tools for Main, translates UI-initiated
-//! [`StageAgentAction`] commands into durable journal events, links Ready-to-Review patches to their owning agent,
-//! and projects [`AgentView`](aethereal_bloomery_views::AgentView) state onto [`StageAgentSummary`] for `StageBus`.
+//! UI-initiated [`StageAgentAction`] translation, patch-to-agent linking, and [`StageAgentSummary`] projection for
+//! [`QueueBridge`]. Engine tools (`spawn_agent`, `list_agents`, `read_agent_transcript`) live on `ColonyRuntime`.
 
-use super::{PendingJournalEvent, QueueBridge, WorkerOrigin, WorkerRecord, truncate_utf8};
-use aethereal_actor::{Fault, Reply, Turn, path};
+use super::{PendingJournalEvent, QueueBridge, truncate_utf8};
+use aethereal_actor::{Fault, Turn, path};
 use aethereal_bloomery_acp::{
     AcpSessions, BindSessionStage, HibernateSession, SessionConfig, SessionStage, SetSessionConfig, ThoughtLevel,
 };
-use aethereal_bloomery_journal::{HeadRef, StageId};
+use aethereal_bloomery_journal::HeadRef;
 use aethereal_bloomery_llm::{AgentProfileName, MediaRef, SessionId};
-use aethereal_bloomery_programs::{
-    AgentSnapshotList, AgentSpawned, AgentToolSnapshot, AgentTranscript, AgentTranscriptEntry, ListAgents,
-    ReadAgentTranscript, SpawnAgent,
-};
 use aethereal_bloomery_stage::{
     StageAgentAction, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary,
-    StageThoughtLevel, WorkerJob, WorkerPhase,
+    StageThoughtLevel,
 };
 use aethereal_bloomery_views::{
     AgentConfig, AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentModelChoice, AgentPatchClosed,
     AgentPatchLinked, AgentPhase, AgentPinned, AgentPrompted, AgentRenamed, AgentRescoped, AgentRole,
-    AgentRosterChanged, AgentRosterState, AgentScope, AgentThoughtLevel, AgentTimelineItem, ElementSource,
-    agent_wire_session_id,
+    AgentRosterChanged, AgentRosterState, AgentScope, AgentThoughtLevel, ElementSource, agent_wire_session_id,
 };
 use aethereal_data::{Str, text};
-use aethereal_tools::Called;
 
 /// Default ACP profile used when a caller omits `profile`.
 const DEFAULT_PROFILE: &str = "agy";
-
-/// How many timeline entries `read_agent_transcript` answers when no `limit` is given.
-const DEFAULT_TRANSCRIPT_LIMIT: u32 = 40;
-
-/// Handles Main's `spawn_agent` tool call: validates config, creates a branch-backed agent, and queues [`AgentCreated`].
-pub fn handle_spawn_agent(
-    bridge: &mut QueueBridge,
-    request: &SpawnAgent,
-    turn: &mut Turn<'_, QueueBridge>,
-) -> Result<Reply<Called>, Fault> {
-    let title = request.title.as_str().trim();
-    let prompt = request.prompt.as_str().trim();
-    if title.is_empty() || prompt.is_empty() {
-        return Ok(Reply::Now(Called::Refused(Str::from_static(
-            "`spawn_agent` requires non-empty `title` and `prompt`",
-        ))));
-    }
-
-    let config = match parse_agent_config(
-        request.profile.as_deref(),
-        request.model.as_deref(),
-        request.thought_level.as_deref(),
-    ) {
-        Ok(config) => config,
-        Err(reason) => return Ok(Reply::Now(Called::Refused(reason))),
-    };
-
-    let scope = request.scope.unwrap_or(AgentScope::General);
-    let agent_id = bridge.alloc_agent_id();
-    let worker_id = u64::from(agent_id.raw());
-    let session = match agent_wire_session_id(agent_id.session(1)) {
-        Ok(session) => session,
-        Err(error) => return Ok(Reply::Now(Called::Refused(text!("invalid agent session id: {error:?}")))),
-    };
-    let branch = HeadRef::DeskAgent(agent_id);
-    let title_str = truncate_utf8(title, 72);
-    let stage = match scope {
-        AgentScope::General => StageId::Void,
-        AgentScope::Project(project) => StageId::Project(project),
-    };
-
-    let started_at_millis = turn.wall_time().secs().saturating_mul(1000);
-    bridge.workers.push(WorkerRecord {
-        id: worker_id,
-        origin: WorkerOrigin::Agent { agent_id, session: session.clone(), branch: branch.clone() },
-        started_at_millis,
-        job: WorkerJob {
-            id: worker_id,
-            stage,
-            intent: title_str.clone(),
-            phase: WorkerPhase::Editing,
-            detail: text!("Starting on {branch}"),
-            recent_steps: vec![text!("Dispatched agent ({branch})")],
-            stream_preview: Str::from_static("Opening isolated ACP session"),
-            elapsed_seconds: 0,
-        },
-    });
-    bridge.sync_stage_bus(turn)?;
-
-    bind_session_stage(bridge, &session, agent_scope_to_session_stage(scope), turn)?;
-    let event = AgentCreated {
-        agent_id,
-        session: session.clone(),
-        generation: 1,
-        branch: branch.clone(),
-        role: AgentRole::Agent,
-        scope,
-        title: title_str.clone(),
-        config: config.clone(),
-        initial_prompt: Some(Str::copy_str(prompt)),
-        initial_media: Vec::new(),
-        system_prompt: Str::empty(),
-    };
-    let output = AgentSpawned {
-        agent_id: worker_id,
-        session: Str::copy_str(session.as_str()),
-        generation: 1,
-        branch: branch.to_ref_name(),
-        scope,
-        title: title_str,
-        profile: Str::copy_str(config.profile.as_str()),
-    };
-    let (held, later) = turn.hold();
-    let created =
-        PendingJournalEvent::AgentCreated { event: Box::new(event), held: Some(held), output: Some(Box::new(output)) };
-    bridge.record(created, turn)?;
-    Ok(Reply::Later(later))
-}
-
-/// Handles Main's `list_agents` tool call using the folded [`AgentView`] plus live worker step previews.
-pub fn handle_list_agents(bridge: &QueueBridge, request: &ListAgents) -> AgentSnapshotList {
-    let include_archived = request.include_archived.unwrap_or(false);
-    let roster = bridge.agent_view.roster(bridge.active_lru_cap(), false);
-    let agents = roster
-        .agents
-        .into_iter()
-        .filter(|summary| include_archived || summary.effective_bucket != AgentRosterState::Archived)
-        .map(|summary| {
-            let live = bridge.workers.iter().find(|worker| worker.origin.has_session(&summary.session));
-            let (recent_steps, stream_preview, elapsed_seconds) = live.map_or_else(
-                || (Vec::new(), summary.detail.clone(), 0),
-                |worker| {
-                    (worker.job.recent_steps.clone(), worker.job.stream_preview.clone(), worker.job.elapsed_seconds)
-                },
-            );
-            AgentToolSnapshot {
-                agent_id: u64::from(summary.agent_id.raw()),
-                role: Str::from_static(summary.role.as_str()),
-                scope: summary.scope,
-                title: summary.title,
-                session: Str::copy_str(summary.session.as_str()),
-                generation: u64::from(summary.generation),
-                branch: summary.branch.to_ref_name(),
-                phase: Str::from_static(summary.phase.as_str()),
-                roster_state: Str::from_static(summary.effective_bucket.as_str()),
-                pinned: summary.pinned,
-                open_patch_count: summary.open_patch_count,
-                detail: summary.detail,
-                stream_preview,
-                recent_steps,
-                elapsed_seconds,
-            }
-        })
-        .collect();
-    AgentSnapshotList { agents }
-}
-
-/// Handles Main's `read_agent_transcript` tool call from [`AgentView`]'s append-only timeline.
-pub fn handle_read_agent_transcript(
-    bridge: &QueueBridge,
-    request: &ReadAgentTranscript,
-) -> Result<AgentTranscript, Str> {
-    let Some(agent_id) = u32::try_from(request.agent_id).ok().map(AgentId::new) else {
-        return Err(text!("unknown agent_id `{}`", request.agent_id));
-    };
-    let Some(detail) = bridge.agent_view.detail(agent_id, 0) else {
-        return Err(text!("unknown agent_id `{}`", request.agent_id));
-    };
-    let limit = request.limit.unwrap_or(DEFAULT_TRANSCRIPT_LIMIT);
-    let (newest, omitted) = newest_before(detail.timeline, request.before, limit);
-    Ok(AgentTranscript {
-        agent_id: u64::from(detail.summary.agent_id.raw()),
-        title: detail.summary.title,
-        branch: detail.summary.branch.to_ref_name(),
-        phase: Str::from_static(detail.summary.phase.as_str()),
-        items: newest.into_iter().map(format_timeline_entry).collect(),
-        omitted,
-    })
-}
 
 /// Handles one UI-initiated [`StageAgentAction`] by queuing its durable journal event on `QueueBridge`.
 pub fn handle_stage_agent_action(
@@ -451,7 +293,7 @@ fn create_stage_agent_event(
         initial_media,
         system_prompt,
     };
-    Some(PendingJournalEvent::AgentCreated { event: Box::new(event), held: None, output: None })
+    Some(PendingJournalEvent::AgentCreated { event: Box::new(event) })
 }
 
 fn open_stage_generation_event(bridge: &QueueBridge, agent_id: AgentId, reason: Str) -> Option<PendingJournalEvent> {
@@ -542,28 +384,6 @@ pub fn close_agent_patch(
     bridge.record(PendingJournalEvent::AgentPatchClosed(AgentPatchClosed { agent_id, patch_id }), turn)
 }
 
-fn parse_agent_config(
-    profile_raw: Option<&str>,
-    model_raw: Option<&str>,
-    thought_raw: Option<&str>,
-) -> Result<AgentConfig, Str> {
-    let profile_str = profile_raw.map(str::trim).filter(|value| !value.is_empty()).unwrap_or(DEFAULT_PROFILE);
-    let profile = AgentProfileName::parse(profile_str)
-        .map_err(|error| text!("invalid ACP profile `{profile_str}`: {error:?}"))?;
-    let model = AgentModelChoice::parse(model_raw).map_err(|error| text!("invalid model id: {error:?}"))?;
-    let thought_level = match thought_raw.map(str::trim).filter(|raw| !raw.is_empty()) {
-        None => AgentThoughtLevel::ProviderDefault,
-        Some(raw) if raw.eq_ignore_ascii_case("default") => AgentThoughtLevel::ProviderDefault,
-        Some(raw) if raw.eq_ignore_ascii_case("low") => AgentThoughtLevel::Low,
-        Some(raw) if raw.eq_ignore_ascii_case("medium") || raw.eq_ignore_ascii_case("med") => AgentThoughtLevel::Medium,
-        Some(raw) if raw.eq_ignore_ascii_case("high") => AgentThoughtLevel::High,
-        Some(raw) => {
-            return Err(text!("unknown thought_level `{raw}` (expected `low`, `medium`, `high`, or `default`)"));
-        }
-    };
-    Ok(AgentConfig { profile, model, thought_level })
-}
-
 fn stage_config_to_agent_config(profile: &Str, model: &Str, thought_level: StageThoughtLevel) -> AgentConfig {
     let profile_str = profile.as_str().trim();
     let resolved_profile = AgentProfileName::parse(if profile_str.is_empty() {
@@ -577,77 +397,6 @@ fn stage_config_to_agent_config(profile: &Str, model: &Str, thought_level: Stage
         profile: resolved_profile,
         model: resolved_model,
         thought_level: from_stage_thought_level(thought_level),
-    }
-}
-
-/// The newest `limit` items of `timeline` recorded before the sequence number `before`, or of all of it when none is
-/// given, and how many older ones that leaves out.
-fn newest_before(
-    mut timeline: Vec<AgentTimelineItem>,
-    before: Option<u64>,
-    limit: u32,
-) -> (Vec<AgentTimelineItem>, u32) {
-    if let Some(before) = before {
-        timeline.truncate(timeline.partition_point(|item| item.seq().value() < before));
-    }
-    let omitted = timeline.len().saturating_sub(usize::try_from(limit).unwrap_or(usize::MAX));
-    let newest = timeline.split_off(omitted);
-
-    (newest, u32::try_from(omitted).unwrap_or(u32::MAX))
-}
-
-fn format_timeline_entry(item: AgentTimelineItem) -> AgentTranscriptEntry {
-    match item {
-        AgentTimelineItem::UserTurn { seq, generation, content, .. } => AgentTranscriptEntry {
-            seq: seq.value(),
-            generation: u64::from(generation),
-            kind: Str::from_static("user"),
-            text: content,
-        },
-        AgentTimelineItem::ToolStep { seq, generation, tool_name, summary, is_error, .. } => {
-            let status = if is_error {
-                "error"
-            } else {
-                "ok"
-            };
-            let line = if summary.is_empty() {
-                text!("{} ({status})", tool_name.as_str())
-            } else {
-                text!("{} ({status}): {summary}", tool_name.as_str())
-            };
-            AgentTranscriptEntry {
-                seq: seq.value(),
-                generation: u64::from(generation),
-                kind: Str::from_static("tool"),
-                text: line,
-            }
-        }
-        AgentTimelineItem::AssistantTurn { seq, generation, text: reply, .. } => AgentTranscriptEntry {
-            seq: seq.value(),
-            generation: u64::from(generation),
-            kind: Str::from_static("assistant"),
-            text: reply,
-        },
-        AgentTimelineItem::CompactionDivider { seq, generation, summary, .. } => AgentTranscriptEntry {
-            seq: seq.value(),
-            generation: u64::from(generation),
-            kind: Str::from_static("compaction"),
-            text: summary,
-        },
-        AgentTimelineItem::GenerationHandoff { seq, from_generation, to_generation, reason, .. } => {
-            AgentTranscriptEntry {
-                seq: seq.value(),
-                generation: u64::from(to_generation),
-                kind: Str::from_static("handoff"),
-                text: text!("gen {from_generation} -> gen {to_generation}: {reason}"),
-            }
-        }
-        AgentTimelineItem::StatusNote { seq, generation, detail, .. } => AgentTranscriptEntry {
-            seq: seq.value(),
-            generation: u64::from(generation),
-            kind: Str::from_static("status"),
-            text: detail,
-        },
     }
 }
 

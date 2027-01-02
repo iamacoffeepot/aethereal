@@ -35,7 +35,7 @@ use aethereal_bloomery_llm::{
 };
 use aethereal_bloomery_reactor::view;
 use aethereal_bloomery_tree::Commit;
-use aethereal_data::{ActorPath, KindId, SchemaNodes, Str};
+use aethereal_data::{ActorPath, KindId, SchemaNodes, Str, text};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -263,6 +263,25 @@ impl AgentView {
             .values()
             .map(|record| {
                 let effective = buckets.get(&record.agent_id).copied().unwrap_or(record.roster_state);
+                let mut recent_steps: Vec<Str> = record
+                    .timeline
+                    .iter()
+                    .rev()
+                    .filter_map(|item| match item {
+                        AgentTimelineItem::ToolStep { tool_name, is_error, .. } => Some(text!(
+                            "{} {}",
+                            if *is_error {
+                                "Failed"
+                            } else {
+                                "Ran"
+                            },
+                            tool_name.as_str()
+                        )),
+                        _ => None,
+                    })
+                    .take(12)
+                    .collect();
+                recent_steps.reverse();
                 AgentColonyEntry {
                     summary: record.summary(effective, self.main_commit, &self.branch_commits),
                     paused: self.paused.contains(&record.agent_id),
@@ -270,6 +289,7 @@ impl AgentView {
                     last_prompt_seq: record.last_prompt_seq,
                     last_settle_seq: record.last_settle_seq,
                     archive_count: record.archive_count,
+                    recent_steps,
                 }
             })
             .collect();

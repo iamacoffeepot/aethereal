@@ -6,6 +6,7 @@
 //! tools hand them.
 
 mod analyse;
+mod artifacts;
 mod diagnostics;
 mod emit;
 mod library;
@@ -18,6 +19,9 @@ mod store;
 pub use analyse::{
     Analysed, SABI_EMIT_ATTENTION_ENV, SABI_EMIT_COST_ENV, SabiOutputRefs, analyse_input, classify_sabi_outputs,
     read_analysed,
+};
+pub use artifacts::{
+    BuildAnalyseStep, BuildSabiArtifacts, PendingOutputReads, SabiOutputSlot, decode_sabi_blob_text, plan_output_reads,
 };
 pub use diagnostics::render;
 pub use emit::{Emitted, read_emitted};

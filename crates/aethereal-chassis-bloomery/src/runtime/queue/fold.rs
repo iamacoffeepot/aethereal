@@ -1,8 +1,9 @@
 //! Pure journal entry folding into [`QueueBridge`] worker/patch state and preview formatting helpers.
 
-use super::artifacts::BuildAnalyseStep;
 use super::{MAX_RECENT_STEPS, MainCommitHead, QueueBridge, WorkerOrigin, WorkerRecord, review};
-use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted, StepFailed};
+use aethereal_bloomery_build::{
+    BuildCompleted, BuildFailed, BuildRequested, SteeringCadenceChanged, StepCompleted, StepFailed,
+};
 use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, ProjectId, StageId};
 use aethereal_bloomery_llm::{
     SessionCancelled, SessionFaulted, ToolCallInput, ToolCallSettled, ToolWaveDispatched, TurnCompleted, UserPrompted,
@@ -40,6 +41,10 @@ impl QueueBridge {
             .on(|event: StagePinned| {
                 self.stage_pins.insert(event.stage, event);
                 false
+            })
+            .on(|event: SteeringCadenceChanged| {
+                self.sabi.set_steering_cadence(event.cadence);
+                true
             })
             .on(|event: DomainReviewAttached| review::apply_domain_review_attached(self, &event))
             .finish();
@@ -212,7 +217,6 @@ impl QueueBridge {
     }
 
     fn on_build_requested(&mut self, entry: &Entry, req: &BuildRequested) -> bool {
-        self.sabi.record_build_target(entry.seq, req.target.clone());
         let stage = self.stage_for_build_target(req.target.as_str()).map_or(StageId::Void, StageId::Project);
         let target_idx = self
             .workers
@@ -256,10 +260,6 @@ impl QueueBridge {
     }
 
     fn on_step_completed(&mut self, entry: &Entry, step: &StepCompleted) -> bool {
-        if step.stage == BuildStage::Analyse {
-            let output = BuildAnalyseStep { result: step.result, staged: step.staged.clone() };
-            self.sabi.record_analyse_step(step.build, step.crate_name.as_str(), output);
-        }
         let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_build(step.build)) else {
             return false;
         };

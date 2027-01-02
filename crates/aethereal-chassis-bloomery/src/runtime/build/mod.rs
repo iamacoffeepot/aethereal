@@ -14,6 +14,7 @@
 
 mod plan;
 mod seed;
+mod steering;
 #[cfg(test)]
 pub(crate) use seed::tests as seed_tests;
 #[cfg(test)]

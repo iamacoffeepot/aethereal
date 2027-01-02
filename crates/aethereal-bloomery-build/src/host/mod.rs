@@ -3,7 +3,9 @@
 //! run of its module on its input is recorded there.
 
 mod driver;
+mod evaluator;
 mod settings;
 
 pub use driver::BuildDriver;
+pub use evaluator::{SabiDischarge, SabiEvaluation, SabiEvaluator, SabiPatchInput, TrackedFrameFeatures};
 pub use settings::{BuildDriverSettings, Unfit};

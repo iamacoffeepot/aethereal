@@ -175,6 +175,7 @@ pub struct AgentColonyEntry {
     pub last_prompt_seq: Seq,
     pub last_settle_seq: Seq,
     pub archive_count: u32,
+    pub recent_steps: Vec<Str>,
 }
 
 /// Latest `AgentStateSaved` checkpoint envelope recorded for one colony actor path.

@@ -23,16 +23,19 @@
 use super::plan::{Planned, Sources, Unread, directory, plan};
 use crate::runtime::asked::Asked;
 use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Held, JobId, Reply, Sleep, Slept, Turn, actor, path};
-use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested};
+use aethereal_bloomery_build::{BuildRequested, SabiEvaluator, SabiOutputSlot};
 use aethereal_bloomery_journal::{
-    Advanced, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Journal, Landed, Lane, Listen,
-    ReadArtifact, ReadEntries, Ref, Seq,
+    Advanced, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Follower, GetHead, HeadIs, Journal, Landed,
+    Lane, Listen, ProjectId, ReadArtifact, Ref, SchemaRead, Seq,
 };
-use aethereal_bloomery_programs::{BuildQueued, BuildStatus, PlanCrateGraph, PlanMode, RequestBuild, WaitForBuild};
+use aethereal_bloomery_programs::{
+    BuildQueued, BuildStatus, CheckSteeringCadence, EvaluateBuildSteering, PlanCrateGraph, PlanMode, RequestBuild,
+    SteeringCadenceChecked, WaitForBuild,
+};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_tree::{Tree, TreePath};
-use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView};
-use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView, StagePinned};
+use aethereal_data::{Bound, Digest, Ephemeral, Plain, Str, text, to_bytes};
 use aethereal_tools::{Called, tools};
 use core::fmt::Display;
 use core::time::Duration;
@@ -50,9 +53,6 @@ const MAX_WAIT_MILLIS: u32 = 240_000;
 /// Short settle delay when the journal already holds a build's terminal entry and `BuildView` is still folding it.
 const VIEW_SETTLE_DELAY_MILLIS: u64 = 25;
 
-/// How many entries each journal scan reads while waiting for a build to end.
-const SCAN_PAGE_ENTRIES: u32 = 64;
-
 /// What the tools keep for an ask of `BuildView`: which call it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build_tools.querying")]
@@ -65,18 +65,14 @@ pub struct Querying {
 #[kind(name = "bloomery.build_tools.appending")]
 pub struct Appending;
 
-/// What the tools keep for a read of a directory or a file a plan needs: which call it answers, and what was asked.
+/// What the tools keep for a `Journal::ReadArtifact` ask: either a plan tree/blob or a Sabi steering artifact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build_tools.reading")]
-pub struct Reading {
-    call: u64,
-    wanted: Unread,
+pub enum Reading {
+    Plan { call: u64, wanted: Unread },
+    SteerAnalyse { call: u64, result: Ref<Blob> },
+    SteerOutput { call: u64, slot: SabiOutputSlot, digest: Digest },
 }
-
-/// Ask context for scanning journal entries while one or more `wait_for_build` calls are parked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.build_tools.scanning")]
-pub struct Scanning;
 
 /// Job context for a `wait_for_build` timer: either the call's timeout or a short view-settle recheck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -94,7 +90,7 @@ pub struct BuildToolsConfig;
 /// Whether a `wait_for_build` view query still has an active timeout or is the final query after timeout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.build_tools.wait_phase")]
-enum WaitPhase {
+pub enum WaitPhase {
     /// Still within the call's wait budget; `timeout` cancels if the build has settled.
     Checking { timeout: JobId },
     /// The wait budget elapsed; return whatever `BuildView` holds now.
@@ -104,7 +100,7 @@ enum WaitPhase {
 /// How a parked `wait_for_build` call is waiting to be woken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.build_tools.wait_wake")]
-enum WaitWake {
+pub enum WaitWake {
     /// Waiting for the journal to record the build's terminal event.
     Journal,
     /// The journal already recorded the build's end; waiting for a short `BuildView` settle delay.
@@ -114,7 +110,7 @@ enum WaitWake {
 /// Where a held call stands.
 #[derive(Bound)]
 #[kind(name = "bloomery.build_tools.pending")]
-enum Pending {
+pub enum Pending {
     /// `request_build`, asking `BuildView` for the seeded toolchain and base layer.
     Resolving { held: Held<Called>, request: RequestBuild },
     /// `build_status`, asking `BuildView`.
@@ -127,12 +123,23 @@ enum Pending {
     Planning { held: Held<Called>, tree: Ref<Tree>, crate_dir: Option<TreePath>, mode: PlanMode },
     /// `plan_crate_graph`, reading the tree as the plan meets it.
     Gathering(Box<Gathering>),
+    /// `evaluate_build_steering`, reading `BuildStage::Analyse` Sabi outputs from the journal.
+    LoadingSteerArtifacts { held: Held<Called>, request: EvaluateBuildSteering },
+}
+
+impl Pending {
+    pub const fn steer_build_seq(&self) -> Option<Seq> {
+        match self {
+            Self::LoadingSteerArtifacts { request, .. } => Some(request.build),
+            _ => None,
+        }
+    }
 }
 
 /// State held while `plan_crate_graph` reads tree directories and manifests from the journal.
 #[derive(Bound)]
 #[kind(name = "bloomery.build_tools.gathering")]
-struct Gathering {
+pub struct Gathering {
     held: Held<Called>,
     tree: Ref<Tree>,
     crate_dir: Option<TreePath>,
@@ -148,18 +155,22 @@ struct Gathering {
 #[kind(name = "bloomery.build_tools")]
 pub struct BuildTools {
     /// Each call held, by number.
-    calls: BTreeMap<u64, Pending>,
+    pub calls: BTreeMap<u64, Pending>,
     /// The number of the next call.
     next: u64,
     /// The requests on their way into the journal, each with the call it answers once it lands, and the log's head as
     /// the journal last told it.
     lane: Lane<Held<Called>>,
-    /// Last journal entry inspected for terminal build events while `wait_for_build` calls are parked.
-    scan_cursor: Seq,
-    /// Whether a `ReadEntries` scan is currently in flight.
-    scanning: bool,
+    /// Journal follower tracking Sabi analysis outputs, pinned stages, and workspace steering cadence.
+    pub follower: Follower,
+    /// Host Sabi Cost + Attention evaluator for `check_steering_cadence` and `evaluate_build_steering`.
+    pub sabi: Ephemeral<SabiEvaluator>,
+    /// Pinned stage kinds folded from the journal for resolving optional build stage targets.
+    pub stage_pins: Ephemeral<BTreeMap<ProjectId, StagePinned>>,
+    /// Calls waiting for `follower` to fold their build's `Analyse` step before loading artifacts.
+    pub analyses_awaited: Vec<u64>,
     /// Builds whose terminal event (`BuildCompleted` / `BuildFailed`) has already been observed in the journal.
-    ended_builds: BTreeSet<Seq>,
+    pub ended_builds: BTreeSet<Seq>,
 }
 
 #[tools(host, async)]
@@ -167,15 +178,40 @@ pub struct BuildTools {
 impl BuildTools {
     fn begin(_: BuildToolsConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
+        turn.to(path::<Journal>(())).ask_bare(&GetHead)?;
 
         Ok(Self {
             calls: BTreeMap::new(),
             next: 0,
             lane: Lane::default(),
-            scan_cursor: Seq::ZERO,
-            scanning: false,
+            follower: Follower::default(),
+            sabi: Ephemeral::default(),
+            stage_pins: Ephemeral::default(),
+            analyses_awaited: Vec::new(),
             ended_builds: BTreeSet::new(),
         })
+    }
+
+    /// Reads Bloomery's active Sabi Attention steering cadence (`per-edit`, `per-compile`, or `pre-pr`).
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn check_steering_cadence(&self, _: CheckSteeringCadence) -> SteeringCadenceChecked {
+        self.steering_cadence_checked()
+    }
+
+    /// Evaluates Sabi Cost and Attention outputs from a completed build without queuing a patch.
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn evaluate_build_steering(
+        &mut self,
+        request: EvaluateBuildSteering,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        let call = self.next;
+        self.next = self.next.wrapping_add(1);
+        let (held, later) = turn.hold();
+        let build = request.build;
+        self.begin_steer_artifact_load(call, build, Pending::LoadingSteerArtifacts { held, request }, turn)?;
+
+        Ok(Reply::Later(later))
     }
 
     /// What `BuildView` answered: `build_status`'s output, or the toolchain and base layer `request_build` appends its
@@ -239,7 +275,7 @@ impl BuildTools {
                 self.plan(call, gathering, turn)?;
             }
             // A call parked waiting or reading the tree asked nothing of the view: left as-is.
-            other @ (Pending::Waiting { .. } | Pending::Gathering(_)) => {
+            other @ (Pending::Waiting { .. } | Pending::Gathering(_) | Pending::LoadingSteerArtifacts { .. }) => {
                 self.calls.insert(call, other);
             }
         }
@@ -251,9 +287,12 @@ impl BuildTools {
     #[answer]
     fn read(
         &mut self,
-        (answered, Reading { call, wanted }): (Answered<ArtifactRead>, Reading),
+        (answered, reading): (Answered<ArtifactRead>, Reading),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        let Reading::Plan { call, wanted } = reading else {
+            return self.handle_steer_artifact_read((answered, reading), turn);
+        };
         let Some(Pending::Gathering(mut gathering)) = self.calls.remove(&call) else {
             return Ok(());
         };
@@ -304,56 +343,26 @@ impl BuildTools {
     #[tell]
     fn advanced(&mut self, Advanced { head }: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.lane.advanced(head);
-        if self.has_waiters() {
-            self.pump_scan(None, turn)?;
-        }
-
-        Ok(())
+        self.follower.advanced(head);
+        self.follow(turn)
     }
 
-    /// One page of journal entries scanned while waiting for builds to complete or fail.
     #[answer]
-    fn scanned(
-        &mut self,
-        (answered, Scanning): (Answered<EntriesRead>, Scanning),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.scanning = false;
-        let Answered::Yes(EntriesRead::Read { entries, head }) = answered else {
-            return Ok(());
-        };
-        self.lane.advanced(head);
-        let bytes = turn.read(&entries);
-        let mut budget = Budget::new(bytes.len().saturating_mul(4).max(65_536));
-        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) else {
-            return Ok(());
-        };
-        let mut newly_ended = BTreeSet::new();
-        for entry in &page {
-            self.scan_cursor = self.scan_cursor.max(entry.seq);
-            if let Some(build) = ended_build(entry) {
-                self.ended_builds.insert(build);
-                newly_ended.insert(build);
-            }
-        }
-        if !newly_ended.is_empty() {
-            let ready: Vec<u64> = self
-                .calls
-                .iter()
-                .filter_map(|(&call, pending)| match pending {
-                    Pending::Waiting { build, .. } if newly_ended.contains(build) => Some(call),
-                    _ => None,
-                })
-                .collect();
-            for call in ready {
-                self.recheck_waiter(call, false, turn)?;
-            }
-        }
-        if !page.is_empty() && self.scan_cursor < self.lane.head() && self.has_waiters() {
-            self.pump_scan(None, turn)?;
-        }
+    fn on_follow_head(&mut self, answered: Answered<HeadIs>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let read = self.follower.head_is(&answered);
+        self.handle_follow_read(read, turn)
+    }
 
-        Ok(())
+    #[answer]
+    fn on_follow_entries(&mut self, answered: Answered<EntriesRead>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let read = self.follower.entries_read(&answered, |entries| turn.read(entries));
+        self.handle_follow_read(read, turn)
+    }
+
+    #[answer]
+    fn on_follow_schema(&mut self, answered: Answered<SchemaRead>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let read = self.follower.schema_read(answered);
+        self.handle_follow_read(read, turn)
     }
 
     /// A `wait_for_build` timer elapsed: either the call's timeout or a short view-settle recheck.
@@ -438,7 +447,7 @@ impl BuildTools {
                     Unread::Tree(reference) => reference.digest(),
                     Unread::Blob(reference) => reference.digest(),
                 };
-                turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Reading { call, wanted })?;
+                turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Reading::Plan { call, wanted })?;
                 self.calls.insert(call, Pending::Gathering(gathering));
             }
         }
@@ -545,14 +554,14 @@ impl BuildTools {
         };
         self.calls.insert(call, Pending::Waiting { held, build, timeout, wake });
         if !self.ended_builds.contains(&build) {
-            self.pump_scan(Some(build), turn)?;
+            self.follow(turn)?;
         }
 
         Ok(())
     }
 
     /// Moves a parked `wait_for_build` call back to `WaitChecking` and queries `BuildView` for its latest snapshot.
-    fn recheck_waiter(&mut self, call: u64, final_check: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn recheck_waiter(&mut self, call: u64, final_check: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(Pending::Waiting { held, build, timeout, wake }) = self.calls.remove(&call) else {
             return Ok(());
         };
@@ -573,29 +582,6 @@ impl BuildTools {
             WaitPhase::Checking { timeout }
         };
         self.calls.insert(call, Pending::WaitChecking { held, build, phase });
-
-        Ok(())
-    }
-
-    /// Whether any `wait_for_build` call is currently parked waiting for a build to end.
-    fn has_waiters(&self) -> bool {
-        self.calls.values().any(|pending| matches!(pending, Pending::Waiting { .. }))
-    }
-
-    /// Starts one journal page scan from `scan_cursor` (rewinding to `min_since` when a waiter joins for an earlier
-    /// build) if no scan is already in flight.
-    fn pump_scan(&mut self, min_since: Option<Seq>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(since) = min_since {
-            if self.scan_cursor == Seq::ZERO || since < self.scan_cursor {
-                self.scan_cursor = since;
-            }
-        }
-        if self.scanning {
-            return Ok(());
-        }
-        self.scanning = true;
-        turn.to(path::<Journal>(()))
-            .ask(&ReadEntries { since: self.scan_cursor, limit: SCAN_PAGE_ENTRIES }, &Scanning)?;
 
         Ok(())
     }
@@ -624,15 +610,4 @@ fn requested(snapshot: &BuildSnapshot, request: RequestBuild) -> Result<Vec<u8>,
 /// Why a request did not stage, as text.
 fn unstaged(error: impl Display) -> Str {
     text!("the request does not stage: {error}")
-}
-
-/// The build whose terminal event (`BuildCompleted` or `BuildFailed`) `entry` records, when it records one.
-fn ended_build(entry: &Entry) -> Option<Seq> {
-    let empty = BTreeMap::new();
-    entry
-        .dispatch(&empty)
-        .on(|completed: BuildCompleted| completed.build)
-        .on(|failed: BuildFailed| failed.build)
-        .finish()
-        .into_handled()
 }

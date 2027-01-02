@@ -1,19 +1,23 @@
-//! Host-side `sabi-cost` + `sabi-attention` evaluator wired into [`super::QueueBridge`].
+//! Host-side `sabi-cost` + `sabi-attention` evaluator.
 //!
 //! Consumes compiler-emitted `.cost.ledger`, `.cost.survey`, `sabi-attention.json`, and `.sabi-attention-ledger.json`
 //! artifacts through the zero-dependency [`sabi_attention`] crate (Tier-1 `cost_bridge`, Option C `DualHeadModel`,
 //! closed-loop trajectory `compute_delta`, `SeamBudget` checks, `AttentionCard` rendering, and `< 1 ms` online
 //! `TasteHead` nudging from human Review verdicts).
 
-use super::artifacts::{BuildAnalyseStep, BuildSabiArtifacts, PendingOutputReads};
-use aethereal_bloomery_agent::AttentionDischarge;
-use aethereal_bloomery_journal::{Seq, StageId};
-use aethereal_bloomery_programs::EditSteeringOutcome;
-use aethereal_bloomery_stage::{
+use crate::sabi::{BuildAnalyseStep, BuildSabiArtifacts, PendingOutputReads};
+use crate::{
     AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
-    CostEntrySummary, CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
+    AttentionVerdictRecorded, CostEntrySummary, CostProofTier, CostSummary, EditSteeringOutcome, SteeringCadence,
+    TrajectoryPhase,
 };
-use aethereal_data::{Plain, Str, text};
+use aethereal_bloomery_journal::{Seq, StageId};
+use aethereal_data::{Str, text};
+use alloc::borrow::ToOwned;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
 use sabi_attention::card::{CardItem, render_attention_card};
 use sabi_attention::config::{AttentionConfig, BudgetViolation, SteeringCadence as SabiCadence};
 use sabi_attention::cost_bridge::{CostEvidence, CostProofMethod, apply_cost_evidence};
@@ -31,15 +35,12 @@ use sabi_attention::verdicts::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-/// Durable journal event recording one human Review verdict (👍 / 👎 / `TasteOnly` / Defer) in `verdicts.jsonl` format.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.sabi.attention_verdict_recorded")]
-pub struct AttentionVerdictRecorded {
-    pub patch_id: u64,
-    pub frame_id: AttentionFrameId,
-    pub fingerprint: Str,
-    pub verdict: AttentionVerdict,
-    pub verdict_jsonl: Str,
+/// Semantic-fingerprint discharge justification supplied when keeping a flagged `sabi-attention` frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SabiDischarge<'a> {
+    pub frame_id: &'a str,
+    pub fingerprint: &'a str,
+    pub reason: &'a str,
 }
 
 /// Cached per-frame anchor and four-scale feature snapshot retained so human verdicts can nudge `TasteHead` live.
@@ -70,7 +71,7 @@ pub struct SabiPatchInput<'a> {
     pub baseline_attention_json: Option<&'a Str>,
     pub discharge_ledger_json: Option<&'a Str>,
     pub attention_config_toml: Option<&'a Str>,
-    pub discharges: &'a [AttentionDischarge],
+    pub discharges: &'a [SabiDischarge<'a>],
 }
 
 /// Outcome of evaluating `sabi-cost` and `sabi-attention` artifacts for one patch proposal.
@@ -86,7 +87,7 @@ pub enum SabiEvaluation {
     NeedsAttention { open_defects: u32, open_hotspots: u32, findings_card: Str },
 }
 
-/// Pure-Rust `sabi-attention` + `cost_bridge` state owned by [`super::QueueBridge`].
+/// Pure-Rust `sabi-attention` + `cost_bridge` evaluator state.
 #[derive(Debug)]
 pub struct SabiEvaluator {
     model: DualHeadModel,
@@ -588,14 +589,14 @@ fn parse_cost_evidence(ledger_text: Option<&Str>, survey_text: Option<&Str>) -> 
     evidence
 }
 
-fn parse_discharge_ledger(ledger_json: Option<&Str>, discharges: &[AttentionDischarge]) -> Ledger {
+fn parse_discharge_ledger(ledger_json: Option<&Str>, discharges: &[SabiDischarge<'_>]) -> Ledger {
     let mut ledger = ledger_json.and_then(|raw| ledger_from_json(raw.as_str()).ok()).unwrap_or_default();
 
     for entry in discharges {
         ledger.record(DischargeEntry {
-            frame_id: entry.frame_id.as_str().to_owned(),
-            fingerprint: entry.fingerprint.as_str().to_owned(),
-            reason: entry.reason.as_str().to_owned(),
+            frame_id: entry.frame_id.to_owned(),
+            fingerprint: entry.fingerprint.to_owned(),
+            reason: entry.reason.to_owned(),
         });
     }
 

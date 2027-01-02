@@ -64,9 +64,11 @@ pub use error::TreeError;
 pub use history::{commit_range, commits_past, is_ancestor, merge_base};
 pub use landing::{LandedBlob, LandedHistory, Landing, LandingError, land, land_tree_and_commits};
 pub use link::{BranchLink, LinkTarget, LinksFollowed};
+#[cfg(feature = "vault")]
+pub use merge::check_merge;
 pub use merge::{
-    ConflictAction, ConflictKind, ConflictResolution, MergeConflict, MergeResolutionError, MergeStep, TreeMerge,
-    merge_trees, merge_trees_with_resolutions,
+    ConflictAction, ConflictKind, ConflictResolution, MergeCheck, MergeConflict, MergeResolutionError, MergeStep,
+    Merged, Merging, TreeMerge, crossed, merge_trees, merge_trees_with_resolutions,
 };
 pub use mount::BranchMount;
 pub use navigate::{find_enclosing_link, list, list_links, lookup, lookup_raw, resolve_link_target};

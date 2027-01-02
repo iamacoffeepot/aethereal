@@ -435,7 +435,7 @@ impl ReactorExecutor for ReplayedColonyViews {
     }
 }
 
-struct ReplayedColonyReactors;
+pub struct ReplayedColonyReactors;
 
 impl<H: aethereal_substrate::Host> aethereal_substrate::Boot<H> for ReplayedColonyReactors {
     type Root = Reactors;
@@ -457,7 +457,7 @@ impl<H: aethereal_substrate::Host> aethereal_substrate::Boot<H> for ReplayedColo
     }
 }
 
-fn ensure_colony_views_deployed(harness: &mut Harness<Headless>) -> Result<(), Unheard> {
+pub fn ensure_colony_views_deployed(harness: &mut Harness<Headless>) -> Result<(), Unheard> {
     let reactors = harness.root::<Reactors>();
     let mut deployed = false;
     waiting::until(core::time::Duration::from_millis(50), || {

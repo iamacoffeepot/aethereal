@@ -2,11 +2,11 @@
 //! made anew over the vault for every patch whenever `engine/main` moves, and [`MergeStatus::Checking`] until it is.
 
 use super::{MainCommitHead, QueueBridge};
-use crate::runtime::source::{Cache, check_merge};
 use aethereal_actor::{Answered, Fault, Job, Level, Runner, Running, Turn};
 use aethereal_bloomery_journal::{Ref, Vault};
 use aethereal_bloomery_stage::MergeStatus;
 use aethereal_bloomery_tree::Commit;
+use aethereal_bloomery_tree::{MergeCheck, TreeCache, check_merge};
 use aethereal_data::{Plain, Str, text};
 
 /// A queued patch, as the commit it would merge.
@@ -63,16 +63,19 @@ impl Job for CheckMergesJob {
 
     async fn run(self, job: &mut Running) -> Result<CheckMergesDone, Fault> {
         let vault = job.service::<dyn Vault>();
-        let mut cache = Cache::default();
+        let mut cache = TreeCache::default();
         let mut checked = Vec::with_capacity(self.patches.len());
         for tip in self.patches {
             let status = match vault {
-                Some(vault) => check_merge(vault, &mut cache, tip.commit, self.main).await,
+                Some(vault) => check_merge(vault, &mut cache, tip.commit, self.main).await.map(|check| match check {
+                    MergeCheck::Clean => MergeStatus::Clean,
+                    MergeCheck::Overlaps => MergeStatus::Overlaps,
+                }),
                 None => Err(text!("the journal's vault is unavailable")),
             };
             if status.is_err() {
                 // The next merge is worked out from whole histories, which one that failed may have left cut short.
-                cache = Cache::default();
+                cache = TreeCache::default();
             }
             checked.push(CheckedMerge { tip, status });
         }
