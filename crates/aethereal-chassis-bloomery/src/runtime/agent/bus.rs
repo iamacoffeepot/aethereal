@@ -1282,6 +1282,20 @@ impl AgentBridge {
             .finish()
     }
 
+    /// Tells the live actor at `target` what the bridge holds of `agent_id`: who it is, and that it is paused when it
+    /// is held so.
+    ///
+    /// A control sent while no actor stood at the path reached nobody, so an agent paused before its actor is live has
+    /// not been told.
+    fn introduce_agent(&self, agent_id: AgentId, target: ActorPath, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let identity = self.identity_for(agent_id);
+        turn.to(path::<AgentBus>(())).send(&DeliverIdentity { target: target.clone(), identity })?;
+        if self.roster.get(agent_id).is_some_and(AgentRecord::is_held) {
+            turn.to(path::<AgentBus>(())).send(&DeliverControl { target, control: AgentControl::Pause })?;
+        }
+        Ok(())
+    }
+
     fn push_all_live_identities(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let ids: Vec<AgentId> = self.roster.iter().filter(|r| r.is_active()).map(|r| r.agent_id).collect();
         for id in ids {
@@ -1755,9 +1769,7 @@ impl AgentBridge {
         if self.roster.bind_actor(bind.agent_id, bind.actor.clone()).is_err() {
             return Ok(());
         }
-        let identity = self.identity_for(bind.agent_id);
-        let logical = logical_actor_path(&bind.actor);
-        turn.to(path::<AgentBus>(())).send(&DeliverIdentity { target: logical, identity })?;
+        self.introduce_agent(bind.agent_id, logical_actor_path(&bind.actor), turn)?;
         self.publish_colony_snapshot(turn)
     }
 
@@ -1779,13 +1791,7 @@ impl AgentBridge {
             AgentControl::Resume => self.roster.resume_subtree(cmd.agent_id),
             AgentControl::StopTurn => self.roster.stop_turn_subtree(cmd.agent_id),
             AgentControl::Archive => self.roster.archive_subtree(cmd.agent_id),
-            AgentControl::Wake => {
-                if self.roster.get(cmd.agent_id).is_some() {
-                    Ok(vec![cmd.agent_id])
-                } else {
-                    Err(RosterError::UnknownAgent(cmd.agent_id))
-                }
-            }
+            AgentControl::Wake => self.roster.wake_agent(cmd.agent_id),
         };
 
         let affected = match affected {
@@ -2104,13 +2110,7 @@ impl AgentBridge {
                     AgentControl::Resume => self.roster.resume_subtree(agent_id),
                     AgentControl::StopTurn => self.roster.stop_turn_subtree(agent_id),
                     AgentControl::Archive => self.roster.archive_subtree(agent_id),
-                    AgentControl::Wake => {
-                        if self.roster.get(agent_id).is_some() {
-                            Ok(vec![agent_id])
-                        } else {
-                            Err(RosterError::UnknownAgent(agent_id))
-                        }
-                    }
+                    AgentControl::Wake => self.roster.wake_agent(agent_id),
                 };
                 if let Ok(ids) = affected {
                     if control == AgentControl::Archive {
@@ -2371,8 +2371,7 @@ impl AgentBridge {
                 );
                 self.confirm_generation_registered(&actor, &concrete, turn)?;
                 if let Some(agent_id) = self.roster.find_by_actor_path(&actor) {
-                    let identity = self.identity_for(agent_id);
-                    turn.to(path::<AgentBus>(())).send(&DeliverIdentity { target: actor, identity })?;
+                    self.introduce_agent(agent_id, actor, turn)?;
                 }
                 self.publish_colony_snapshot(turn)
             }
@@ -2822,7 +2821,7 @@ impl AgentBridge {
                     .roster
                     .find_by_actor_path(&target)
                     .and_then(|id| self.roster.get(id))
-                    .is_some_and(|record| !record.is_active() || record.status == AgentStatus::Paused);
+                    .is_some_and(|record| !record.is_active() || record.is_paused());
                 if !is_paused {
                     turn.to(path::<AgentBus>(())).send(&DeliverTimer { target, token })?;
                 }

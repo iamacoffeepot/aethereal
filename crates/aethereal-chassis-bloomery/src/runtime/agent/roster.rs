@@ -51,6 +51,20 @@ pub enum EphemeralTimerState {
     HeldBySelection,
 }
 
+/// Whether the colony holds an agent paused.
+///
+/// This is the roster's own word, kept apart from [`AgentStatus::Paused`], which an agent may also report of itself:
+/// an agent's reports cross the colony's pauses and resumes in the mail, so they cannot say whether a pause stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.pause_hold")]
+pub enum PauseHold {
+    /// No pause stands.
+    #[default]
+    Released,
+    /// Paused by the operator, an ancestor's cascade, or the circuit breaker, until resumed, woken, or archived.
+    Held,
+}
+
 /// Durable archival state of one agent in [`AgentRoster`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "bloomery.agent_bridge.archive_state")]
@@ -315,6 +329,8 @@ pub struct AgentRecord {
     pub status: AgentStatus,
     /// Optional concise detail explaining the current status.
     pub status_detail: Str,
+    /// Whether the colony holds this agent paused, whatever [`Self::status`] the agent last reported.
+    pub pause_hold: PauseHold,
     /// Whether this agent is active, archived directly, or archived via a parent cascade.
     pub archive_state: ArchiveState,
     /// LLM provider profile locked at creation time (cannot change without creating a new agent).
@@ -346,6 +362,18 @@ impl AgentRecord {
     #[must_use]
     pub const fn is_archived(&self) -> bool {
         self.archive_state.is_archived()
+    }
+
+    /// Returns `true` when the colony holds this agent paused.
+    #[must_use]
+    pub const fn is_held(&self) -> bool {
+        matches!(self.pause_hold, PauseHold::Held)
+    }
+
+    /// Returns `true` when the colony holds this agent paused, or it reported itself so.
+    #[must_use]
+    pub const fn is_paused(&self) -> bool {
+        self.is_held() || matches!(self.status, AgentStatus::Paused)
     }
 
     /// Returns `true` when this agent currently owns an explicit local `codeBranch` override.
@@ -586,6 +614,7 @@ impl AgentRoster {
             lifetime: spec.lifetime,
             status: AgentStatus::Resting,
             status_detail: Str::empty(),
+            pause_hold: PauseHold::Released,
             archive_state: ArchiveState::Active,
             provider: spec.provider,
             model: spec.model,
@@ -640,6 +669,7 @@ impl AgentRoster {
             lifetime: AgentLifetime::Persistent,
             status: AgentStatus::Resting,
             status_detail: Str::empty(),
+            pause_hold: PauseHold::Released,
             archive_state: ArchiveState::Active,
             provider: spec.provider,
             model: spec.model,
@@ -715,7 +745,7 @@ impl AgentRoster {
             return Err(RosterError::EmptyLabel);
         }
 
-        let (parent_path, parent_depth, parent_status, parent_archived, provider, model, effort) = {
+        let (parent_path, parent_depth, parent_status, parent_paused, parent_archived, provider, model, effort) = {
             let Some(record) = self.agents.get(&parent) else {
                 return Err(RosterError::UnknownAgent(parent));
             };
@@ -723,6 +753,7 @@ impl AgentRoster {
                 record.actor_path.clone(),
                 self.depth_of(parent),
                 record.status,
+                record.is_paused(),
                 record.is_archived(),
                 record.provider.clone(),
                 record.model.clone(),
@@ -730,7 +761,7 @@ impl AgentRoster {
             )
         };
 
-        if parent_archived || parent_status == AgentStatus::Paused {
+        if parent_archived || parent_paused {
             return Err(RosterError::ParentNotSpawnable { parent, status: parent_status, archived: parent_archived });
         }
         if parent_depth >= self.max_depth {
@@ -748,6 +779,7 @@ impl AgentRoster {
             lifetime: spec.lifetime,
             status: AgentStatus::Resting,
             status_detail: Str::empty(),
+            pause_hold: PauseHold::Released,
             archive_state: ArchiveState::Active,
             provider,
             model,
@@ -827,7 +859,11 @@ impl AgentRoster {
         Ok(())
     }
 
-    /// Records a status update for `agent_id`, starting or cancelling its ephemeral auto-archive timer as needed.
+    /// Records the status `agent_id` reports of itself, starting or cancelling its ephemeral auto-archive timer as
+    /// needed.
+    ///
+    /// An agent held paused stays so until [`Self::resume_subtree`] or [`Self::wake_agent`] releases it: what it
+    /// reports of work it did before the pause reached it is dropped, unless it is `Paused` or `Done`.
     ///
     /// Returns `Some(deadline_millis)` when an unselected ephemeral agent newly enters `Done` under a timed policy.
     pub fn report_status(
@@ -844,6 +880,13 @@ impl AgentRoster {
         };
         if record.is_archived() {
             return Err(RosterError::AgentArchived(agent_id));
+        }
+
+        // The agent's report and its pause cross in the mail, so a report made before the pause can arrive after it.
+        let is_held = record.is_held();
+        let is_at_rest = matches!(status, AgentStatus::Paused | AgentStatus::Done);
+        if is_held && !is_at_rest {
+            return Ok(None);
         }
 
         record.status = status;
@@ -878,7 +921,7 @@ impl AgentRoster {
         let Some(record) = self.agents.get_mut(&agent_id) else {
             return false;
         };
-        if record.is_archived() || record.status == AgentStatus::Paused {
+        if record.is_archived() || record.is_paused() {
             return false;
         }
         let changed = record.status != AgentStatus::Thinking
@@ -898,7 +941,7 @@ impl AgentRoster {
         let Some(record) = self.agents.get_mut(&agent_id) else {
             return false;
         };
-        if record.is_archived() || record.status == AgentStatus::Paused {
+        if record.is_archived() || record.is_paused() {
             return false;
         }
         if status == AgentStatus::Resting && record.status == AgentStatus::Done {
@@ -1019,6 +1062,7 @@ impl AgentRoster {
         let targets = self.active_subtree(root)?;
         for &id in &targets {
             if let Some(record) = self.agents.get_mut(&id) {
+                record.pause_hold = PauseHold::Held;
                 record.status = AgentStatus::Paused;
                 record.status_detail = reason.clone();
                 record.ephemeral_timer = EphemeralTimerState::Inactive;
@@ -1033,14 +1077,29 @@ impl AgentRoster {
         let mut resumed = Vec::new();
         for id in targets {
             if let Some(record) = self.agents.get_mut(&id)
-                && record.status == AgentStatus::Paused
+                && record.is_paused()
             {
+                record.pause_hold = PauseHold::Released;
                 record.status = AgentStatus::Resting;
                 record.status_detail = Str::empty();
                 resumed.push(id);
             }
         }
         Ok(resumed)
+    }
+
+    /// Resumes `agent_id` alone when it is paused, leaving its descendants as they are, and returns it as the one to
+    /// wake.
+    pub fn wake_agent(&mut self, agent_id: AgentId) -> Result<Vec<AgentId>, RosterError> {
+        let Some(record) = self.agents.get_mut(&agent_id) else {
+            return Err(RosterError::UnknownAgent(agent_id));
+        };
+        if record.is_paused() {
+            record.pause_hold = PauseHold::Released;
+            record.status = AgentStatus::Resting;
+            record.status_detail = Str::empty();
+        }
+        Ok(vec![agent_id])
     }
 
     /// Returns `root` and all active descendants that should receive `StopTurn`, transitioning any currently
@@ -1064,6 +1123,7 @@ impl AgentRoster {
                 } else {
                     ArchiveState::ArchivedWithParent(root)
                 };
+                record.pause_hold = PauseHold::Released;
                 record.status = AgentStatus::Done;
                 record.ephemeral_timer = EphemeralTimerState::Inactive;
             }

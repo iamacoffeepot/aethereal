@@ -663,6 +663,47 @@ fn ephemeral_timer_resets_and_holds_on_select_and_keep_cancels_auto_archive() {
 }
 
 #[test]
+fn a_held_pause_outlasts_the_reports_that_crossed_it_and_ends_with_resume_wake_or_archive() {
+    // Catches an agent's report of a turn it finished before its pause reached it replacing `Paused` for good, and a
+    // guard against that which refuses the agent's own reports once the pause is lifted, leaving it `Paused` for good.
+    let mut roster = AgentRoster::new(4, EphemeralArchivePolicy::AfterSeconds(60));
+    let worker = roster
+        .spawn_root(RootAgentSpec::persistent_default(Str::from_static("Worker"), profile("claude")))
+        .expect("spawn worker");
+    let report = |roster: &mut AgentRoster, status: AgentStatus| {
+        let deadline = roster.report_status(worker, status, Str::from_static("reported"), 1_000).expect("known agent");
+        assert_eq!(deadline, None);
+        roster.get(worker).expect("worker").status
+    };
+
+    // The pause stands against everything the agent had still to say, and the operator's reason with it.
+    roster.pause_subtree(worker, Str::from_static("operator pause")).expect("pause");
+    for late in [AgentStatus::Resting, AgentStatus::Error, AgentStatus::Reflex, AgentStatus::NeedsYou] {
+        assert_eq!(report(&mut roster, late), AgentStatus::Paused, "late {late:?}");
+    }
+    assert_eq!(roster.get(worker).expect("worker").status_detail, Str::from_static("operator pause"));
+    assert_eq!(report(&mut roster, AgentStatus::Paused), AgentStatus::Paused);
+
+    // Resumed before the agent's answer to the pause arrives: its `Paused` is late too, and its `Resting` settles it.
+    assert_eq!(roster.resume_subtree(worker), Ok(vec![worker]));
+    assert_eq!(roster.get(worker).expect("worker").status, AgentStatus::Resting);
+    report(&mut roster, AgentStatus::Paused);
+    assert_eq!(report(&mut roster, AgentStatus::Resting), AgentStatus::Resting);
+
+    // Waking a paused agent lifts its pause as resuming does.
+    roster.pause_subtree(worker, Str::empty()).expect("pause again");
+    assert_eq!(roster.wake_agent(worker), Ok(vec![worker]));
+    assert_eq!(report(&mut roster, AgentStatus::Reflex), AgentStatus::Reflex);
+
+    // Archiving a paused agent ends its pause, so it is not held when it is restored.
+    roster.pause_subtree(worker, Str::empty()).expect("pause a third time");
+    roster.archive_subtree(worker).expect("archive");
+    assert_eq!(roster.get(worker).expect("worker").status, AgentStatus::Done);
+    roster.restore_agent(worker, false).expect("restore");
+    assert_eq!(report(&mut roster, AgentStatus::NeedsYou), AgentStatus::NeedsYou);
+}
+
+#[test]
 fn max_depth_and_locked_provider_invariants_are_enforced_strictly() {
     // Catches runaway recursive spawning past `max_depth` or mutating an agent's locked provider after creation.
     let mut roster = AgentRoster::new(2, EphemeralArchivePolicy::Manual);
@@ -4873,6 +4914,72 @@ fn live_turn_events_update_stage_colony_and_list_agents_thinking_status() -> Res
     let _head = append_events(&mut harness, head, &late_done)?;
     harness.settle();
     wait_for_status(&mut harness, AgentStatus::Paused)?;
+
+    Ok(())
+}
+
+#[test]
+fn an_agent_paused_before_its_actor_is_live_is_told_when_it_spawns() -> Result<(), Unheard> {
+    // Catches a pause sent while no actor stands at the agent's path being dropped for good: the actor that spawns
+    // later never hears of it, and goes on taking mail and turns while the colony shows it paused.
+    let (mut harness, _dir) = build_wasm_colony_harness("paused_before_spawn")?;
+    let bridge = harness.root::<AgentBridge>();
+    let spec = RootAgentSpec::persistent_default(Str::from_static("Worker"), profile("claude"));
+    let created = harness.ask(bridge, &CreateRootAgent { spec })?;
+    harness.settle();
+    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
+        panic!("root agent was not created");
+    };
+
+    // No agent module is published yet, so the agent has a record and no actor.
+    assert!(harness.state(bridge)?.live_actor_target(agent_id).is_none());
+    let pause = ControlAgent { agent_id, control: AgentControl::Pause, reason: Str::from_static("operator pause") };
+    let paused = harness.ask(bridge, &pause)?;
+    harness.settle();
+    assert!(matches!(harness.answer(paused)?, Answered::Yes(ControlAgentResult::Applied { .. })));
+
+    let _head = publish_starter_agents_active(&mut harness, Seq::ZERO)?;
+    let mut self_state = Err(Unheard::Program("the agent's actor did not boot".into()));
+    waiting::until(BUDGET, || {
+        harness.settle();
+        self_state = call_agent_worker_directly(
+            &mut harness,
+            agent_id,
+            "read_self_state",
+            &aethereal_bloomery_agents::ReadSelfStateIn {},
+            Caller::Owner,
+        );
+        matches!(self_state, Ok(Called::Output(_)))
+    });
+    let read: aethereal_bloomery_agents::ReadSelfStateOut = output_of(&mut harness, &self_state?);
+    assert!(read.paused, "the actor must hold the pause its record shows");
+
+    Ok(())
+}
+
+#[test]
+fn an_agent_paused_before_its_actor_is_bound_is_told_when_it_is_bound() -> Result<(), Unheard> {
+    // Catches the same lost pause for an agent whose actor the bridge does not spawn itself, a nested child: the
+    // bridge first hears of that actor when it registers or is bound, and must hand it the standing pause then.
+    let (mut harness, _dir) = build_colony_harness("paused_before_bound", AgentBridgeSettings::default())?;
+    let bridge = harness.root::<AgentBridge>();
+    let spec = RootAgentSpec::persistent_default(Str::from_static("Worker"), profile("claude"));
+    let created = harness.ask(bridge, &CreateRootAgent { spec })?;
+    harness.settle();
+    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
+        panic!("root agent was not created");
+    };
+    let paused = harness.ask(bridge, &ControlAgent { agent_id, control: AgentControl::Pause, reason: Str::empty() })?;
+    harness.settle();
+    assert!(matches!(harness.answer(paused)?, Answered::Yes(ControlAgentResult::Applied { .. })));
+
+    let human_path = colony_human_path(&query_colony_state(&mut harness, bridge)?.supervisor);
+    let cfg = ProbeAgentCfg { budget: 1, relay: ProbeRelay::Inactive, human_path };
+    let (probe, actor) = spawn_test_probe(&mut harness, 0, cfg)?;
+    assert!(harness.state(probe)?.controls.is_empty());
+    harness.tell(bridge, &BindAgentActorPath { agent_id, actor })?;
+    harness.settle();
+    assert_eq!(harness.state(probe)?.controls, vec![AgentControl::Pause]);
 
     Ok(())
 }
