@@ -8,21 +8,20 @@ use super::super::pipelines::{
 use super::{blob, kept};
 use crate::compute::{ComputeId, Computed, CreateCompute};
 use crate::effect::{CreateEffect, Effected, MadeEffect};
+use crate::harness::{begin_on, gpu};
 use crate::host::Gpu;
 use crate::host::check::effect::{self, COVER};
 use crate::host::check::{compute, program};
-use crate::host::renderer::RendererConfig;
-use crate::host::surface::Front;
 use crate::mesh::{Attribute, VertexFormat, VertexLayout};
 use crate::program::{Blend, Coverage, CreateProgram, Cull, Depth, Fixed, ProgramId, Programmed};
 use crate::rendering::{Release, Renderer};
 use crate::shape::{ColourFormat, Shape};
-use crate::stats::FrameBudget;
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Render, Turn, actor, path};
 use aethereal_data::{Bound, Plain, text};
 use aethereal_substrate::harness::{Harness, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_window::{Opening, Windows};
+use aethereal_window::Windows;
+use aethereal_window::harness::open_none;
 use core::any::Any;
 
 const DRAW_WGSL: &str = "
@@ -204,9 +203,7 @@ impl Bootstrap<CacheGpuDesk> for Windows {
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, CacheGpuDesk, Self>) -> Result<(), Unbuilt> {
-        let opening = Opening::new(cx.source(), cx.controller());
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
+        let hosting = open_none(cx)?;
         cx.host().ends.push(Box::new(hosting));
 
         Ok(())
@@ -220,32 +217,8 @@ impl Bootstrap<CacheGpuDesk> for Renderer {
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, CacheGpuDesk, Self>) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device, queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        cx.host().ends.push(Box::new(fronting));
-        let (presenting, presents) = cx.controller();
-        let (mapping, mappings) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        cx.host().ends.push(Box::new(presents));
-        cx.host().ends.push(Box::new(mappings));
-        cx.host().ends.push(Box::new(mapped_feed));
-        cx.host().ends.push(Box::new(surfaced_feed));
-        cx.begin(
-            &(),
-            RendererConfig {
-                gpu,
-                front,
-                presenting,
-                windows: Vec::new(),
-                mapping,
-                mapped,
-                surfaced,
-                roots: Vec::new(),
-            },
-        )?;
+        let ends = begin_on(cx, gpu::noop(), Vec::new())?;
+        cx.host().ends.push(Box::new(ends));
 
         Ok(())
     }

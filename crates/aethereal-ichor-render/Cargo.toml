@@ -19,7 +19,7 @@ host = [
     "aethereal-window/host",
 ]
 # The desk pictures are drawn at with no window, for the tests of whoever has something to draw.
-harness = ["host", "aethereal-render/harness", "aethereal-substrate/harness", "dep:wgpu"]
+harness = ["host", "aethereal-render/harness", "aethereal-substrate/harness", "aethereal-window/harness", "dep:wgpu"]
 # Builds the guest that stands up a stage and a baker of its own on wasm32, for the test that draws it (ICDR-0001). A
 # test's alone.
 bundled = ["harness"]
@@ -52,6 +52,7 @@ aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
 aethereal-guest-ichor-stage = { path = "guests/stage" }
 aethereal-render = { path = "../aethereal-render", features = ["harness"] }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+aethereal-window = { path = "../aethereal-window", features = ["harness"] }
 png = { version = "=0.18.1" }
 wgpu = { version = "30.0.1", default-features = false, features = ["noop", "vulkan"] }
 

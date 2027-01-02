@@ -2,16 +2,12 @@
 //! vertex-only and alpha-discard fragment shaders), hardware depth bias, and `BindingKind::ComparisonSampler` /
 //! `textureSampleCompare` read back via `ReadBack` (ADR-0021, ADR-0025).
 
+use super::gpu_desk::{GpuDesk, pump_mappings};
 use crate::draw_list::{DrawList, Entry, Pointer};
 use crate::effect::{CreateEffect, EffectId, Effected, Read};
 use crate::frame::builder::{Depth16, Depth32, Effect, FrameBuilder, Onto, OntoDepth, depth, samples, scale};
 use crate::frame::{Ends, Frame, FrameId, Framed, Size};
-use crate::harness::gpu;
-use crate::host::Gpu;
-use crate::host::mapping::Mapping;
-use crate::host::renderer::{Renderer, RendererConfig};
-use crate::host::surface::Front;
-use crate::mapping::Mapped;
+use crate::host::renderer::Renderer;
 use crate::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat, VertexLayout};
 use crate::pass::Pass;
 use crate::placement::{Bind, ComparisonSampling, Drawn, Join, Place, Placed, PlacementId, Resource};
@@ -22,14 +18,12 @@ use crate::program::{
 use crate::readback::{Pixels, ReadBack, ReadRefused, Readable};
 use crate::rendering::Renderer as RenderRoot;
 use crate::shape::{ColourFormat, DepthFormat, Shape};
-use crate::stats::FrameBudget;
 use crate::texture::{TextureFormat, TextureId};
-use aethereal_actor::{Answered, Fault, Render, Requests, Turn, actor, path};
+use aethereal_actor::{Answered, Fault, Render, Turn, actor, path};
 use aethereal_data::{Plain, text};
-use aethereal_substrate::harness::{Harness, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Feed, Host, Unbuilt};
-use aethereal_window::{Opening, Windows};
-use core::any::Any;
+use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use aethereal_window::Windows;
 use core::time::Duration;
 
 /// Shadow map output dimensions (16x16 gives clean interior pixels well away from the 2x2 PCF edge).
@@ -146,79 +140,6 @@ fn fs_lit(input: Out) -> @location(0) vec4<f32> {
 }
 ";
 
-desk!(
-    struct ShadowGpuDesk(ShadowGpuKept);
-);
-
-#[derive(Default)]
-struct ShadowGpuKept {
-    skipped: bool,
-    device: Option<wgpu::Device>,
-    mappings: Option<Requests<Mapping>>,
-    mapped: Option<Feed<Mapped>>,
-    ends: Vec<Box<dyn Any>>,
-}
-
-impl Bootstrap<ShadowGpuDesk> for Windows {
-    const SECTION: &'static str = "windows";
-    type Settings = ();
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, ShadowGpuDesk, Self>) -> Result<(), Unbuilt> {
-        let opening = Opening::new(cx.source(), cx.controller());
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        cx.host().ends.push(Box::new(hosting));
-
-        Ok(())
-    }
-}
-
-impl Bootstrap<ShadowGpuDesk> for Renderer {
-    const SECTION: &'static str = "renderer";
-    type Settings = ();
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, ShadowGpuDesk, Self>) -> Result<(), Unbuilt> {
-        let (device, queue, skipped) =
-            if let Some((device, queue, _)) = gpu::primary("depth-only shadow passes and comparison sampler") {
-                (device, queue, false)
-            } else {
-                let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-                (device, queue, true)
-            };
-        cx.host().skipped = skipped;
-        let gpu = cx.hand(Gpu::new(device.clone(), queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let config = RendererConfig {
-            gpu,
-            front,
-            presenting,
-            windows: Vec::new(),
-            mapping,
-            mapped,
-            surfaced,
-            roots: Vec::new(),
-        };
-        cx.begin(&(), config)?;
-
-        let host = cx.host();
-        host.device = Some(device);
-        host.mappings = Some(mapping_requests);
-        host.mapped = Some(mapped_feed);
-        host.ends.extend([Box::new(fronting) as Box<dyn Any>, Box::new(presents), Box::new(surfaced_feed)]);
-
-        Ok(())
-    }
-}
-
 #[derive(Plain)]
 #[kind(name = "aether.test.shadow_depth.start")]
 struct Start {
@@ -313,13 +234,13 @@ struct ShadowDriver {
     phase: Phase,
 }
 
-impl Bootstrap<ShadowGpuDesk> for ShadowDriver {
+impl Bootstrap<GpuDesk> for ShadowDriver {
     const SECTION: &'static str = "shadow_driver";
     type Settings = ();
     type Needs = ();
     type Provides = ();
 
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, ShadowGpuDesk, Self>) -> Result<(), Unbuilt> {
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, GpuDesk, Self>) -> Result<(), Unbuilt> {
         cx.begin(&(), ReadResult)?;
 
         Ok(())
@@ -747,29 +668,11 @@ impl ShadowDriver {
     }
 }
 
-fn pump_mappings(harness: &mut Harness<ShadowGpuDesk>) {
-    let Some(device) = harness.host().kept().device.clone() else {
-        panic!("device kept");
-    };
-    let Some(feed) = harness.host().kept().mapped.clone() else {
-        panic!("mapped feed kept");
-    };
-    let pending = harness.host().kept().mappings.as_ref().map_or_else(Vec::new, Requests::take);
-    for mapping in pending {
-        let feed = feed.clone();
-        mapping.start(move |mapped| {
-            let _ = feed.push(mapped);
-        });
-    }
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    harness.settle();
-}
-
 fn run_scenario(scenario: Scenario) -> Result<Option<Vec<u8>>, Unheard> {
     let program =
-        ShadowGpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<ShadowDriver>();
+        GpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<ShadowDriver>();
     let mut harness = Harness::of(program)?;
-    if harness.host().kept().skipped {
+    if !harness.host().kept().draws() {
         return Ok(None);
     }
     let driver = harness.root::<ShadowDriver>();
