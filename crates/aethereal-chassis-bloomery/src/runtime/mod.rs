@@ -87,13 +87,12 @@ mod tool_inputs;
 pub mod vfs;
 pub mod viewer;
 
-pub use aethereal_bloomery_agent::{Colony, ColonyConfig};
 pub use boot::{
     Appending, Boot, BootConfig, BootSettings, DeployedScreenTried, DeploysKept, Listing, Preparing, Reading, Stage,
     Staging, TrialOutcome,
 };
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
-pub use colony::{ColonyRuntime, ColonyRuntimeConfig};
+pub use colony::{Colony, ColonyConfig};
 pub use data::Platform;
 pub use environments::{
     BLOOMERY_JOURNAL_OVERLAY_KIND, BLOOMERY_SCREENS_KIND, BLOOMERY_TREE_OVERLAY_KIND, BloomeryEnvironments,
@@ -120,7 +119,7 @@ pub use source::{SourceTools, SourceToolsConfig};
 pub use vfs::{
     BranchMount, HostWriteTool, HostWriteToolConfig, JournalMount, JournalMountConfig, JournalMountSettings,
 };
-pub use viewer::{Viewers, ViewersConfig, ViewersSettings};
+pub use viewer::{StandaloneViewers, Viewers, ViewersConfig, ViewersSettings};
 
 use aethereal_acp::protocol::AgentProfileName;
 use aethereal_acp::{AcpSettings, AgentProfile};

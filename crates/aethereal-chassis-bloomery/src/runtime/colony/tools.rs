@@ -1,7 +1,7 @@
 //! Agent orchestration engine tools (`spawn_agent`, `list_agents`, `read_agent_transcript`) and dynamic stage-tool
-//! forwarding (`StageToolsChanged` -> `AcpSessions::UpdateStageTools`, `BindSessionStage`) owned by [`ColonyRuntime`].
+//! forwarding (`StageToolsChanged` -> `AcpSessions::UpdateStageTools`, `BindSessionStage`) owned by [`Colony`].
 
-use super::{AppendingAgentState, ColonyRuntime};
+use super::{AppendingAgentState, Colony};
 use crate::runtime::asked::Asked;
 use aethereal_actor::{Answered, Fault, Held, Level, Reply, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, BindSessionStage, SessionStage, StageToolsWorker, UpdateStageTools};
@@ -20,7 +20,7 @@ use aethereal_bloomery_views::{
 use aethereal_data::{Bound, Plain, Str, text, to_bytes};
 use aethereal_tools::Called;
 
-/// Maximum input payload bytes accepted for `ColonyRuntime`'s agent orchestration tools.
+/// Maximum input payload bytes accepted for `Colony`'s agent orchestration tools.
 pub const COLONY_TOOL_INPUT_BYTES: usize = 1 << 20;
 
 /// Default ACP profile used when a `spawn_agent` caller omits `profile`.
@@ -29,7 +29,7 @@ const DEFAULT_PROFILE: &str = "agy";
 /// How many timeline entries `read_agent_transcript` answers when no `limit` is given.
 const DEFAULT_TRANSCRIPT_LIMIT: u32 = 40;
 
-/// Ask context for offering `ColonyRuntime`'s tools to `Tools`.
+/// Ask context for offering `Colony`'s tools to `Tools`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.colony.offering_tools")]
 pub struct OfferingColonyTools;
@@ -57,7 +57,7 @@ pub enum PendingAgentToolCall {
     ReadTranscript { held: Held<Called>, request: ReadAgentTranscript },
 }
 
-impl ColonyRuntime {
+impl Colony {
     /// Forwards one `StageToolsChanged` broadcast from `StageBus` directly into `AcpSessions`.
     pub fn forward_stage_tools_changed(
         &mut self,

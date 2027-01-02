@@ -102,7 +102,8 @@ use aethereal_actor::{
 };
 use aethereal_audio::{Audio, AudioSettingsSnapshot};
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, ProfileModels};
-use aethereal_bloomery_agent::{Colony, ColonySnapshot, ColonyToolResult};
+pub use aethereal_bloomery_agent::{ColonyBinding, GrantColony};
+use aethereal_bloomery_agent::{ColonySnapshot, ColonyToolResult};
 use aethereal_bloomery_git::{GitActivitySnapshot, GitBridge};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, Journal, Ref, Staged, StatsRead};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried, ViewUpdated, ViewWatched};
@@ -362,6 +363,8 @@ pub struct Desk {
     pub storage: StorageState,
     #[upgrade(default = DaemonsControlBinding::ReadOnly)]
     daemons_control: DaemonsControlBinding,
+    #[upgrade(default = ColonyBinding::Unbound)]
+    colony_binding: ColonyBinding,
     #[upgrade(reset)]
     pub daemons: DaemonsState,
     #[upgrade(reset)]
@@ -847,7 +850,6 @@ impl Desk {
         Tools,
         StageBus,
         GitBridge,
-        Colony,
         Daemons as DaemonsQuery,
         Viewers,
     ),
@@ -961,6 +963,7 @@ impl Desk {
             settings_tab: SettingsTab::Appearance,
             storage: StorageState::default(),
             daemons_control: DaemonsControlBinding::ReadOnly,
+            colony_binding: ColonyBinding::Unbound,
             daemons: DaemonsState::default(),
             audio: DeskAudioState::default(),
         };
@@ -1320,6 +1323,11 @@ impl Desk {
     #[tell]
     fn grant_daemons_control(&mut self, grant: GrantDaemonsControl) {
         self.on_grant_daemons_control(grant);
+    }
+
+    #[tell]
+    fn grant_colony(&mut self, grant: GrantColony, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_grant_colony(grant, turn)
     }
 
     #[tell]

@@ -5,5 +5,6 @@
 mod tests;
 
 pub use aethereal_bloomery_stage::{
-    AwaitStageSet, PrefsPath, StageSetSettled, Viewers, ViewersConfig, ViewersSettings, inspect, prefs, registry, watch,
+    AwaitStageSet, PrefsPath, StageSetSettled, StandaloneViewers, Viewers, ViewersConfig, ViewersSettings, inspect,
+    prefs, registry, watch,
 };

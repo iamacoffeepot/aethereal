@@ -10,17 +10,18 @@
 mod host;
 
 #[cfg(feature = "host")]
-pub use host::{inspect, prefs, registry, watch};
+pub use host::{StandaloneViewers, inspect, prefs, registry, watch};
 
 use crate::{
     PublishStageState, StageAction, StageControl, StageInputKind, StageManifest, StagePlayback, StageRect,
     SubscribeStage, SubscribesStage,
 };
 use aethereal_actor::{Bytes, Conforms, Reply, Speaks, actor, protocol};
+use aethereal_bloomery_agent::ColonyBinding;
 use aethereal_bloomery_journal::{HeadRef, JournalSettings, ProjectId, Seq, StageId};
 use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{
-    Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Envelope, Ephemeral, Field, FilePath,
+    Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Envelope, Ephemeral, Field, FilePath,
     KIND_PREFIX_BYTES, KeyName, Kind, KindId, KindKey, KindName, Plain, Reader, Schema, SchemaNode, SchemaNodes, Shape,
     Str, Writer, from_bytes, peek_envelope_kind, peek_kind, split_envelope,
 };
@@ -38,7 +39,7 @@ use {
         patch::{InboxAction, PatchAction},
     },
     aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Turn},
-    aethereal_bloomery_agent::{Colony, ColonySnapshot, ColonyToolResult},
+    aethereal_bloomery_agent::{ColonySnapshot, ColonyToolResult},
     aethereal_bloomery_journal::{ArtifactRead, Journal},
     aethereal_bloomery_reactor::{BarrierReached, Reactors, ViewAvailable, ViewQueried, ViewUpdated, ViewWatched},
     aethereal_files::{EntriesListed, Files, RangeRead},
@@ -916,16 +917,17 @@ impl ViewersSettings {
             PrefsPath::File(Str::copy_str(&self.prefs_path))
         };
 
-        ViewersConfig { prefs_path, initial_specs: Vec::new() }
+        ViewersConfig { prefs_path, initial_specs: Vec::new(), colony: ColonyBinding::Unbound }
     }
 }
 
 /// Startup configuration for [`Viewers`].
-#[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.viewers.config")]
 pub struct ViewersConfig {
     pub prefs_path: PrefsPath,
     pub initial_specs: Vec<ViewerSpec>,
+    pub colony: ColonyBinding,
 }
 
 /// What [`Viewers`] pushes to every [`SubscribeViewers`] subscriber.
@@ -968,7 +970,7 @@ impl<D, B: Boundary> Decode<B> for Viewers<D> {
 }
 
 #[actor(
-    depends(Journal, Reactors, Files, Library, StageBus, Colony, Screens<D>),
+    depends(Journal, Reactors, Files, Library, StageBus, Screens<D>),
     spawns(PrefsWriter),
     run(with = "host")
 )]

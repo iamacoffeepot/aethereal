@@ -555,9 +555,8 @@ fn boot_bench(
         .root::<AcpSessions>()
         .root::<StageBus>()
         .root::<crate::runtime::GitBridge>()
-        .root::<crate::runtime::Colony>()
         .root::<aethereal_ui::Screens<()>>()
-        .root::<crate::runtime::Viewers<()>>();
+        .root_by_default::<crate::runtime::StandaloneViewers<()>>();
     let host_settings = TestHostSettings { read_only_daemons };
     let built = if with_queue_bridge {
         builder

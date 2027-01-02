@@ -9,7 +9,7 @@ use aethereal_bloomery_agent::{
     AgentId, DataLink, HeadRef, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm,
     PatchReviewCard,
 };
-use aethereal_bloomery_agent::{Colony, DEFAULT_AGENT_KIND_NAME, colony_agent_path};
+use aethereal_bloomery_agent::{DEFAULT_AGENT_KIND_NAME, colony_agent_path};
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
 use aethereal_bloomery_journal::{Batch, Blob, Journal, JournalSettings, Seq, Vault, memory::Memory};
 use aethereal_bloomery_patch::{
@@ -21,7 +21,7 @@ use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
 use aethereal_bloomery_stage::{
     AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
     CostEntrySummary, CostProofTier, CostSummary, CritiqueVerdict, DomainReviewCard, ReviewCritique, ReviewDomain,
-    ReviewMetric, StageBus, StageControl, SteeringCadence, TrajectoryPhase, Viewers,
+    ReviewMetric, StageBus, StageControl, StandaloneViewers, SteeringCadence, TrajectoryPhase,
 };
 #[cfg(feature = "bundled")]
 use aethereal_data::Kind;
@@ -259,9 +259,8 @@ fn build_harness() -> Result<Harness<StageDesk>, Unheard> {
         .root::<Journal>()
         .root::<Reactors>()
         .root::<StageBus>()
-        .root::<Colony>()
         .root::<Screens<()>>()
-        .root::<Viewers<()>>()
+        .root_by_default::<StandaloneViewers<()>>()
         .root::<StageTestHost>();
     let built = program.build().map_err(|err| Unheard::Program(err.to_string()))?;
     let mut harness = Harness::over(built)?;

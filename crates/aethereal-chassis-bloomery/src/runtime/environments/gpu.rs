@@ -8,7 +8,6 @@ use aethereal_acp::{Acp, AcpSettings};
 use aethereal_actor::{Guests, Service, Table};
 use aethereal_audio::{Audio, AudioBridge, AudioConfig, AudioOutputFeedConfig, MixerConfig};
 use aethereal_bloomery_acp::{AcpSessions, AcpSessionsSettings};
-use aethereal_bloomery_agent::{Colony, ColonyConfig};
 use aethereal_bloomery_git::{GitBridge, GitBridgeConfig};
 use aethereal_bloomery_journal::{Journal, JournalSettings, OverlayVault, Vault};
 use aethereal_bloomery_programs::{
@@ -219,9 +218,6 @@ impl CapabilityProvider for BloomeryScreensProvider {
         builder
             .add_root::<GitBridge>(&(), GitBridgeConfig)
             .map_err(|refused| ProviderError::Failed(text!("could not start child GitBridge root: {refused:?}")))?;
-        builder
-            .add_root::<Colony>(&(), ColonyConfig)
-            .map_err(|refused| ProviderError::Failed(text!("could not start child Colony root: {refused:?}")))?;
         let files_path = ActorPath::from_root(&PathSegment::new(Files::NAME, &()));
         if Table::resolve(builder.engine_mut().table(), &files_path).is_none() {
             builder

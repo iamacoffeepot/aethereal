@@ -1,5 +1,6 @@
-//! Host colony runtime actor (`ColonyRuntime`) bridging `AgentBus`, [`Colony`], Views (`GenesisView`, `BranchView`,
-//! `BuildView`, `AgentView`), `Library`, `AcpSessions`, and `StageBus` patch verification (Bloomery ADR-0005, ADR-0006).
+//! Single host [`Colony`] root actor bridging `AgentBus`, Views (`GenesisView`, `BranchView`, `BuildView`,
+//! `AgentView`), `Library`, `AcpSessions`, and `StageBus` patch verification, serving capability-gated
+//! [`ColonyControl`] directly to subscribed UI guests and viewers (Bloomery ADR-0005, ADR-0006).
 
 #[path = "hotswap.rs"]
 mod hotswap;
@@ -23,7 +24,8 @@ use super::roster::{
     ModelUpdate, ProviderConstraint, RootAgentSpec, RosterError, SelectedAgent,
 };
 use aethereal_actor::{
-    Answered, Anywhere, Beginning, Bytes, Ended, Fault, Level, ProtocolRef, Reply, Sleep, Slept, Turn, actor, path,
+    Answered, Anywhere, Beginning, Bytes, Ended, Fault, Level, ProtocolRef, Reply, Sleep, Slept, Speaks, Subscribers,
+    Turn, actor, path,
 };
 use aethereal_bloomery_acp::{
     AcpSessions, AgentToolsWorker, BindSessionColony, ColonyAgentEntry, ColonyAgentId, ColonyDispatcher,
@@ -32,15 +34,15 @@ use aethereal_bloomery_acp::{
 };
 use aethereal_bloomery_agent::{
     ACTIVE_AGENTS, AgentActor, AgentBus, AgentBusEvent, AgentControl, AgentEvent, AgentLifetime, AgentMail,
-    AgentPauseChanged, AgentSet, AgentStateSaved, AgentStatus, BroadcastEvent, CodeSource, Colony, ColonyAction,
-    ColonyAgent, ColonyArchetypeChoice, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride,
-    ColonyCompactThreshold, ColonyDeployedAgent, ColonyIdleHibernate, ColonyKnownGoodWasm, ColonyParent,
+    AgentPauseChanged, AgentSet, AgentStateSaved, AgentStatus, BroadcastEvent, CodeSource, ColonyAction, ColonyAgent,
+    ColonyArchetypeChoice, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride, ColonyCompactThreshold,
+    ColonyControl, ColonyDeployedAgent, ColonyHearing, ColonyIdleHibernate, ColonyKnownGoodWasm, ColonyParent,
     ColonyPatchSummary, ColonySelectedAgent, ColonySnapshot, ColonyTool, ColonyToolResult, DataLinkPatch,
-    DeliverControl, DeliverIdentity, DeliverMail, DeliverTimer, DeliverTurnDone, EmitColonyToolResult, HumanInbox,
-    InboxEntry, InboxEntryId, InboxEntryKind, InitialPrompt, MAX_AGENT_TOOLS_PER_AGENT, Patch, PatchId,
-    PatchPreviewWasm, PatchReviewCard, PromptRequest, SessionScope, SpawnAgentSpec, SubscribeColonyBridge,
-    SubscribeColonyRuntime, SyncColonySnapshot, TimerToken, TurnDone, TurnOutcome, colony_human_path,
-    declared_offers_tooling, is_human_actor_path, logical_actor_path, read_agent_manifest,
+    DeliverControl, DeliverIdentity, DeliverMail, DeliverTimer, DeliverTurnDone, HumanInbox, InboxEntry, InboxEntryId,
+    InboxEntryKind, InitialPrompt, MAX_AGENT_TOOLS_PER_AGENT, Patch, PatchId, PatchPreviewWasm, PatchReviewCard,
+    PromptRequest, ReadColonySnapshot, SessionScope, SpawnAgentSpec, SubscribeColony, SubscribeColonyBridge,
+    TimerToken, TurnDone, TurnOutcome, UnsubscribeColony, colony_human_path, declared_offers_tooling,
+    is_human_actor_path, logical_actor_path, read_agent_manifest,
 };
 use aethereal_bloomery_agents::{
     HumanActor, HumanMailbox, MarkHumanInboxRead, ReadHumanActorInbox, RecordCircuitBreaker, RecordCompileError,
@@ -88,10 +90,10 @@ use verify::{
 /// Delay before retrying view watches when [`Reactors`] has not deployed `ACTIVE_REACTORS` yet.
 const WATCH_RETRY_DELAY_MILLIS: u64 = 50;
 
-/// Runtime configuration passed to [`ColonyRuntime`] at startup.
+/// Runtime configuration passed to [`Colony`] at startup.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.colony_runtime.config")]
-pub struct ColonyRuntimeConfig {
+#[kind(name = "bloomery.colony.config")]
+pub struct ColonyConfig {
     /// Maximum child depth permitted beneath root agents.
     pub max_depth: u16,
     /// Ephemeral auto-archive policy for unselected `Done` ephemeral agents.
@@ -102,7 +104,7 @@ pub struct ColonyRuntimeConfig {
     pub compaction: CompactionTable,
 }
 
-impl Default for ColonyRuntimeConfig {
+impl Default for ColonyConfig {
     fn default() -> Self {
         Self {
             max_depth: super::roster::DEFAULT_MAX_SPAWN_DEPTH,
@@ -158,7 +160,7 @@ struct SeenAgentEntry {
     last_settle_seq: Seq,
 }
 
-/// Live reactive [`Watched`] handles held by [`ColonyRuntime`].
+/// Live reactive [`Watched`] handles held by [`Colony`].
 #[derive(Default)]
 struct ColonyWatches {
     genesis: Watched<GenesisView>,
@@ -228,7 +230,7 @@ pub struct PublishingAgentModule {
 #[kind(name = "bloomery.agent_bridge.reading_human_inbox")]
 pub struct ReadingHumanInbox;
 
-/// Ask context unifying `Answered<Called>` replies on [`ColonyRuntime`] (direct `/` tool calls and patch-verification
+/// Ask context unifying `Answered<Called>` replies on [`Colony`] (direct `/` tool calls and patch-verification
 /// Sabi build tool calls).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.direct_tool_call")]
@@ -239,7 +241,7 @@ pub enum BridgeToolCallContext {
     VerifyBuild { verify_id: u64 },
 }
 
-/// Continuation for non-blocking [`Sleep`] timers managed by [`ColonyRuntime`].
+/// Continuation for non-blocking [`Sleep`] timers managed by [`Colony`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.timer")]
 pub enum BridgeTimer {
@@ -251,7 +253,7 @@ pub enum BridgeTimer {
     RetryWatches,
 }
 
-/// Live tool offer tracked for one logical [`ActorPath`] inside [`ColonyRuntime`].
+/// Live tool offer tracked for one logical [`ActorPath`] inside [`Colony`].
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.agent_bridge.offered_tools_entry")]
 pub struct OfferedToolsEntry {
@@ -289,7 +291,7 @@ pub enum CortexRequest {
     Hibernate { agent_id: AgentId },
 }
 
-/// Command to bind a live registered actor path to its durable [`AgentId`] on [`ColonyRuntime`].
+/// Command to bind a live registered actor path to its durable [`AgentId`] on [`Colony`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.bind_actor_path")]
 pub struct BindAgentActorPath {
@@ -369,11 +371,13 @@ struct RegisteredActorMeta {
     subscriptions: Vec<KindKey>,
 }
 
-/// Host colony runtime actor bridging `AgentBus`, [`Colony`], Views (`GenesisView`, `BranchView`, `BuildView`,
-/// `AgentView`), `Library`, `AcpSessions`, and `StageBus` patch verification (Bloomery ADR-0005, ADR-0006).
+/// Single host colony root actor serving capability-gated [`ColonyControl`] and bridging `AgentBus`, Views
+/// (`GenesisView`, `BranchView`, `BuildView`, `AgentView`), `Library`, `AcpSessions`, and `StageBus` patch
+/// verification (Bloomery ADR-0005, ADR-0006).
 #[derive(Bound)]
-#[kind(name = "bloomery.colony.runtime")]
-pub struct ColonyRuntime {
+#[kind(name = "bloomery.colony")]
+pub struct Colony {
+    subscribers: Subscribers<ColonyHearing>,
     roster: AgentRoster,
     compaction: CompactionTable,
     circuit_breaker: CircuitBreaker,
@@ -433,7 +437,7 @@ pub struct ColonyRuntime {
     pending_agent_tool_calls: BTreeMap<u64, PendingAgentToolCall>,
 }
 
-impl ColonyRuntime {
+impl Colony {
     /// Returns `true` while any `AgentStateSaved` checkpoint or change of an agent's pause is queued or awaiting
     /// `Journal::Append` commit.
     #[must_use]
@@ -868,11 +872,26 @@ impl ColonyRuntime {
         }
     }
 
+    /// Number of active [`ColonyControl`] subscribers currently attached to [`Colony`].
+    #[must_use]
+    pub fn subscriber_count(&self) -> usize {
+        self.subscribers.references().len()
+    }
+
+    fn emit_tool_result(&self, result: &ColonyToolResult, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if !self.subscribers.references().is_empty() {
+            turn.to(&self.subscribers).send(result)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn publish_colony_snapshot(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let acp_snapshot = self.build_acp_colony_snapshot(turn);
         turn.to(path::<AcpSessions>(())).send(&UpdateColonySnapshot { snapshot: acp_snapshot })?;
-        let colony_snapshot = self.build_colony_ui_snapshot();
-        turn.to(path::<Colony>(())).send(&SyncColonySnapshot { snapshot: colony_snapshot })?;
+        if !self.subscribers.references().is_empty() {
+            let colony_snapshot = self.build_colony_ui_snapshot();
+            turn.to(&self.subscribers).send(&colony_snapshot)?;
+        }
         self.flush_agent_saves(turn)
     }
 
@@ -1651,7 +1670,7 @@ impl ColonyRuntime {
                 succeeded: false,
                 output: text!("unknown colony agent {agent_id}"),
             };
-            turn.to(path::<Colony>(())).send(&EmitColonyToolResult(result))?;
+            self.emit_tool_result(&result, turn)?;
             return Ok(());
         };
         let Some(offered) = self.offered_by_path.get(&actor_path).cloned() else {
@@ -1661,7 +1680,7 @@ impl ColonyRuntime {
                 succeeded: false,
                 output: Str::from_static("Agent has no live offered tools."),
             };
-            turn.to(path::<Colony>(())).send(&EmitColonyToolResult(result))?;
+            self.emit_tool_result(&result, turn)?;
             return Ok(());
         };
         let Some(sheet) =
@@ -1673,7 +1692,7 @@ impl ColonyRuntime {
                 succeeded: false,
                 output: text!("Agent offers no tool `{tool_name}`."),
             };
-            turn.to(path::<Colony>(())).send(&EmitColonyToolResult(result))?;
+            self.emit_tool_result(&result, turn)?;
             return Ok(());
         };
         let args = if arguments_json.as_str().trim().is_empty() {
@@ -1690,7 +1709,7 @@ impl ColonyRuntime {
                     succeeded: false,
                     output: text!("Invalid JSON arguments: {error}"),
                 };
-                turn.to(path::<Colony>(())).send(&EmitColonyToolResult(result))?;
+                self.emit_tool_result(&result, turn)?;
                 return Ok(());
             }
         };
@@ -1701,7 +1720,7 @@ impl ColonyRuntime {
                 succeeded: false,
                 output: Str::from_static("Failed to allocate tool input bytes."),
             };
-            turn.to(path::<Colony>(())).send(&EmitColonyToolResult(result))?;
+            self.emit_tool_result(&result, turn)?;
             return Ok(());
         };
         let call = Call { tool: tool_name.clone(), input, caller: Caller::Owner };
@@ -1714,13 +1733,12 @@ impl ColonyRuntime {
 #[tools(async)]
 #[actor(
     parent = Anywhere,
-    depends(AgentBus, Colony, Journal, Reactors, Library, AcpSessions, StageBus, Tools),
+    depends(AgentBus, Journal, Reactors, Library, AcpSessions, StageBus, Tools),
     spawns(AgentActor, HumanMailbox)
 )]
-impl ColonyRuntime {
-    fn begin(config: ColonyRuntimeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+impl Colony {
+    fn begin(config: ColonyConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<AgentBus>(())).send(&SubscribeColonyBridge)?;
-        turn.to(path::<Colony>(())).send(&SubscribeColonyRuntime)?;
         turn.to(path::<StageBus>(())).send(&SubscribeAllStageTools)?;
         let offer = Offer { tools: Self::tool_sheets(), worker: turn.me().protocol() };
         turn.to(path::<Tools>(())).ask(&offer, &OfferingColonyTools)?;
@@ -1745,6 +1763,7 @@ impl ColonyRuntime {
         })?;
 
         Ok(Self {
+            subscribers: Subscribers::new(),
             roster,
             compaction: config.compaction,
             circuit_breaker: CircuitBreaker::new(config.max_autonomous_hops),
@@ -1981,6 +2000,28 @@ impl ColonyRuntime {
     }
 
     /// Handles live Desk and Viewer colony actions routed directly through [`Colony`].
+    #[tell]
+    fn subscribe(&mut self, _: SubscribeColony, turn: &mut Turn<'_, Self, Speaks<ColonyHearing>>) -> Result<(), Fault> {
+        let who = *turn.from();
+        let _ = self.subscribers.subscribe(turn, who);
+        let snapshot = self.build_colony_ui_snapshot();
+        turn.to(who).send(&snapshot)?;
+        Ok(())
+    }
+
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+    fn unsubscribe(&mut self, _: UnsubscribeColony, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.subscribers.unsubscribe(turn.sender());
+        Ok(())
+    }
+
+    #[request]
+    #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
+    fn read_snapshot(&mut self, _: ReadColonySnapshot) -> Result<ColonySnapshot, Fault> {
+        Ok(self.build_colony_ui_snapshot())
+    }
+
     #[tell]
     fn on_colony_action(&mut self, action: ColonyAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match action {
@@ -2688,6 +2729,7 @@ impl ColonyRuntime {
     /// worker terminates.
     #[ended]
     fn on_ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.subscribers.ended(&ended);
         let ended_id = ended.actor().id();
         let mut changed = false;
 
@@ -2740,7 +2782,7 @@ impl ColonyRuntime {
                     Answered::No(why) => (false, text!("Tool call did not answer: {why:?}")),
                 };
                 let result = ColonyToolResult { agent_id, tool_name, succeeded, output };
-                turn.to(path::<Colony>(())).send(&EmitColonyToolResult(result))?;
+                self.emit_tool_result(&result, turn)?;
                 Ok(())
             }
             BridgeToolCallContext::VerifyBuild { verify_id } => {
@@ -2834,15 +2876,15 @@ impl ColonyRuntime {
     }
 }
 
-impl<H: Host> Bootstrap<H> for ColonyRuntime {
-    const SECTION: &'static str = "colony_runtime";
+impl<H: Host> Bootstrap<H> for Colony {
+    const SECTION: &'static str = "colony";
     type Settings = ();
     type Needs = ();
-    type Provides = ();
+    type Provides = (ProtocolRef<ColonyControl>,);
 
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), ColonyRuntimeConfig::default())?;
-        Ok(())
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<Self::Provides, Unbuilt> {
+        let colony_ref = cx.begin(&(), ColonyConfig::default())?;
+        Ok((colony_ref.protocol::<ColonyControl>(),))
     }
 }
 

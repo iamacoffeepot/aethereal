@@ -1,5 +1,5 @@
 //! Live `#[agent]` WASM actor spawning (including replaceable singleton `HumanActor`) and native ADR-0076 same-slot
-//! reactive `(tree_hash, crate)` hot-reload with rollback for [`ColonyRuntime`] (Bloomery ADR-0005 §2.6–2.8, ADR-0006).
+//! reactive `(tree_hash, crate)` hot-reload with rollback for [`Colony`] (Bloomery ADR-0005 §2.6–2.8, ADR-0006).
 //!
 //! Spawns live `AgentActor` instances on `Origin::Head` for `CodeSource::Inherit` agents (and `HumanActor` at `&()`)
 //! once `ACTIVE_AGENTS` publishes to `Library`. For `Origin::Locked` branch swaps (and `Head <-> Locked` transitions),
@@ -10,7 +10,7 @@
 use super::super::code::{ResolvedCodeSource, effective_code_source, record_good_wasm};
 use super::super::loader::AGENT_JOURNAL_DECODE_BUDGET_BYTES;
 use super::super::roster::{AgentRecord, KnownGoodWasm};
-use super::{ColonyRuntime, OpeningAgentLibrary, ReadingAgents};
+use super::{Colony, OpeningAgentLibrary, ReadingAgents};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Origin, ProtocolRef, Refused, Spawn, Turn, path};
 use aethereal_bloomery_agent::{
     AgentActor, AgentBundleManifest, AgentBus, AgentControl, AgentIdentity, AgentStateRestore, CodeSource,
@@ -54,7 +54,7 @@ pub struct RequestedBuildRecord {
     pub target: Str,
 }
 
-/// Recorded `BuildCompleted` metadata indexed by `(tree, crate_key)` in [`ColonyRuntime`].
+/// Recorded `BuildCompleted` metadata indexed by `(tree, crate_key)` in [`Colony`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.completed_build")]
 pub struct CompletedBuildRecord {
@@ -68,7 +68,7 @@ pub struct CompletedBuildRecord {
     pub wasm: Ref<Blob>,
 }
 
-/// Recorded `BuildFailed` metadata indexed by request `Seq` in [`ColonyRuntime`].
+/// Recorded `BuildFailed` metadata indexed by request `Seq` in [`Colony`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.failed_build")]
 pub struct FailedBuildRecord {
@@ -78,7 +78,7 @@ pub struct FailedBuildRecord {
     pub diagnostics: Str,
 }
 
-/// Logical slot owned directly by [`ColonyRuntime`] for spawning and same-slot ADR-0076 respawn.
+/// Logical slot owned directly by [`Colony`] for spawning and same-slot ADR-0076 respawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Plain)]
 #[kind(name = "bloomery.agent_bridge.swap_slot")]
 pub enum SwapSlot {
@@ -100,7 +100,7 @@ pub enum ActiveActorTarget {
     Locked { branch: HeadRef, tree: Ref<Tree>, wasm: Ref<Blob> },
 }
 
-/// Live `AgentActor` instance spawned and managed directly by [`ColonyRuntime`].
+/// Live `AgentActor` instance spawned and managed directly by [`Colony`].
 #[derive(Bound)]
 #[kind(name = "bloomery.agent_bridge.live_actor")]
 pub struct LiveAgentActor {
@@ -110,7 +110,7 @@ pub struct LiveAgentActor {
     pub target: ActiveActorTarget,
 }
 
-/// Live replaceable singleton `HumanActor` managed directly by [`ColonyRuntime`].
+/// Live replaceable singleton `HumanActor` managed directly by [`Colony`].
 #[derive(Default, Bound)]
 #[kind(name = "bloomery.agent_bridge.live_human_actor")]
 pub enum LiveHumanActor {
@@ -225,7 +225,7 @@ pub struct PendingReactiveSwap {
     pub phase: ReactiveSwapPhase,
 }
 
-impl ColonyRuntime {
+impl Colony {
     /// Clears cached failed-swap markers for `root` and its descendants after an explicit code-source change or build.
     pub(super) fn clear_failed_swaps_subtree(&mut self, root: AgentId) {
         if let Ok(subtree) = self.roster.active_subtree(root) {
@@ -395,7 +395,7 @@ impl ColonyRuntime {
         if !record.is_active() {
             return Ok(());
         }
-        // Only root agents are directly spawned under ColonyRuntime; child agents are owned by their supervising actor.
+        // Only root agents are directly spawned under Colony; child agents are owned by their supervising actor.
         if self.roster.parent_path_of(agent_id).is_some() {
             return Ok(());
         }
@@ -1099,7 +1099,7 @@ fn resolve_manifest_actor_kind(archetype: &KindName, manifest: &AgentBundleManif
 /// Spawns one keyed `#[agent]` guest instance from `origin` (`Origin::Head` or `Origin::Locked`) at its stable
 /// logical key `slot_key` (`u64::from(agent_id.raw())`).
 fn spawn_keyed_agent_actor(
-    turn: &mut Turn<'_, ColonyRuntime>,
+    turn: &mut Turn<'_, Colony>,
     origin: Origin<'_>,
     actor_kind: &KindName,
     slot_key: u64,

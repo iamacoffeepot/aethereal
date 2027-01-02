@@ -31,6 +31,7 @@ use crate::splash::{self, BootError, UpdateBootSplash};
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, Fault, Guard, Level, ProtocolRef, Slept, Spawn, Turn, actor, path,
 };
+use aethereal_bloomery_agent::{ColonyBinding, ColonyControl, GrantColony};
 use aethereal_bloomery_desk::{Desk, GrantDaemonsControl};
 use aethereal_bloomery_effects::https::HttpsEffects;
 use aethereal_bloomery_effects::library::LibraryEffects;
@@ -122,6 +123,8 @@ pub struct BootConfig {
     pub prewarm_desk: bool,
     /// Host-provided [`DaemonsControl`] capability handed to pinned [`Desk`] screens via [`GrantDaemonsControl`].
     pub daemons_control: ProtocolRef<DaemonsControl>,
+    /// Host-provided [`ColonyControl`] capability handed to pinned [`Desk`] screens via [`GrantColony`].
+    pub colony: ColonyBinding,
 }
 
 /// Context kept for [`Boot`]'s ask of the engine's tools.
@@ -322,6 +325,7 @@ pub struct Boot<D = ()> {
     active_rebuild: ActiveRebuild,
     rebuild_generation: u32,
     daemons_control: ProtocolRef<DaemonsControl>,
+    colony: ColonyBinding,
     board: PhantomData<fn() -> D>,
 }
 
@@ -359,6 +363,7 @@ impl<D> Schema for Boot<D> {
             Field { name: "active_rebuild", shape: ActiveRebuild::SHAPE },
             Field { name: "rebuild_generation", shape: u32::SHAPE },
             Field { name: "daemons_control", shape: ProtocolRef::<DaemonsControl>::SHAPE },
+            Field { name: "colony", shape: ColonyBinding::SHAPE },
         ],
     };
 }
@@ -387,6 +392,7 @@ where
     BTreeSet<Str>: Encode<B>,
     ActiveRebuild: Encode<B>,
     ProtocolRef<DaemonsControl>: Encode<B>,
+    ColonyBinding: Encode<B>,
 {
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
         self.stage.encode(out)?;
@@ -410,7 +416,8 @@ where
         self.attempted_rebuilds.encode(out)?;
         self.active_rebuild.encode(out)?;
         self.rebuild_generation.encode(out)?;
-        self.daemons_control.encode(out)
+        self.daemons_control.encode(out)?;
+        self.colony.encode(out)
     }
 }
 
@@ -433,6 +440,7 @@ where
     BTreeSet<Str>: Decode<B>,
     ActiveRebuild: Decode<B>,
     ProtocolRef<DaemonsControl>: Decode<B>,
+    ColonyBinding: Decode<B>,
 {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
         Ok(Self {
@@ -458,6 +466,7 @@ where
             active_rebuild: ActiveRebuild::decode(input)?,
             rebuild_generation: u32::decode(input)?,
             daemons_control: ProtocolRef::<DaemonsControl>::decode(input)?,
+            colony: ColonyBinding::decode(input)?,
             board: PhantomData,
         })
     }
@@ -467,12 +476,12 @@ where
 impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
     const SECTION: &'static str = "boot";
     type Settings = BootSettings;
-    type Needs = (ProtocolRef<DaemonsControl>,);
+    type Needs = (ProtocolRef<DaemonsControl>, ProtocolRef<ColonyControl>);
     type Provides = ();
 
     async fn bootstrap(
         settings: BootSettings,
-        (daemons_control,): Self::Needs,
+        (daemons_control, colony): Self::Needs,
         cx: &mut Bootstrapping<'_, H, Self>,
     ) -> Result<(), Unbuilt> {
         cx.begin(
@@ -482,6 +491,7 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
                 shipped_guests: settings.shipped_guests,
                 prewarm_desk: settings.prewarm_desk,
                 daemons_control,
+                colony: ColonyBinding::Bound(colony),
             },
         )?;
 
@@ -541,6 +551,7 @@ impl<D: DefaultPins> Boot<D> {
             active_rebuild: ActiveRebuild::Idle,
             rebuild_generation: 0,
             daemons_control: config.daemons_control,
+            colony: config.colony,
             board: PhantomData,
         })
     }
@@ -561,11 +572,11 @@ impl<D: DefaultPins> Boot<D> {
         match &event {
             BoardEvent::Ready { screens } => {
                 for screen in screens {
-                    self.grant_daemons_control_if_desk(screen, turn)?;
+                    self.grant_desk_capabilities(screen, turn)?;
                 }
             }
             BoardEvent::ScreenPinned(screen) => {
-                self.grant_daemons_control_if_desk(screen, turn)?;
+                self.grant_desk_capabilities(screen, turn)?;
             }
             _ => {}
         }
@@ -1296,8 +1307,9 @@ impl<D: DefaultPins> Boot<D> {
         Ok(())
     }
 
-    /// Grants [`Desk`] its host-owned [`ProtocolRef<DaemonsControl>`] token whenever a `Desk` screen pins.
-    fn grant_daemons_control_if_desk<G: Guard<Self>>(
+    /// Grants [`Desk`] its host-owned [`ProtocolRef<DaemonsControl>`] and [`ProtocolRef<ColonyControl>`] tokens
+    /// whenever a `Desk` screen pins.
+    fn grant_desk_capabilities<G: Guard<Self>>(
         &self,
         screen: &PinnedScreen,
         turn: &mut Turn<'_, Self, G>,
@@ -1308,10 +1320,14 @@ impl<D: DefaultPins> Boot<D> {
         let Some(actor) = turn.resolve(&screen.actor) else {
             return Ok(());
         };
-        let Some(desk) = turn.cast::<(GrantDaemonsControl,)>(actor) else {
-            return Ok(());
-        };
-        turn.to(desk).send(&GrantDaemonsControl { control: self.daemons_control })?;
+        if let Some(desk) = turn.cast::<(GrantDaemonsControl,)>(actor) {
+            turn.to(desk).send(&GrantDaemonsControl { control: self.daemons_control })?;
+        }
+        if let ColonyBinding::Bound(colony) = self.colony {
+            if let Some(desk) = turn.cast::<(GrantColony,)>(actor) {
+                turn.to(desk).send(&GrantColony { colony })?;
+            }
+        }
 
         Ok(())
     }

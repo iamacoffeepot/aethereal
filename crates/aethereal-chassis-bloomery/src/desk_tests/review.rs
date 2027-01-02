@@ -12,10 +12,10 @@ use crate::Desk;
 use crate::tests::{Bench, desk_of, program};
 use aethereal_actor::ActorRef;
 use aethereal_bloomery_agent::{
-    AgentLifetime, AgentStatus, Colony, ColonyAgent, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride,
+    AgentLifetime, AgentStatus, ColonyAgent, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride,
     ColonyDeployedAgent, ColonyKnownGoodWasm, ColonyParent, ColonySelectedAgent, ColonySnapshot, ColonyTool,
-    ColonyToolResult, DEFAULT_AGENT_KIND_NAME, DataLink, EmitColonyToolResult, HumanInbox, InboxEntry, InboxEntryId,
-    InboxEntryKind, SyncColonySnapshot, colony_agent_path,
+    ColonyToolResult, DEFAULT_AGENT_KIND_NAME, DataLink, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind,
+    colony_agent_path,
 };
 use aethereal_bloomery_desk::{
     ActiveAgent, DeskNode, DrawerTab, InboxPaneNode, InboxStageNode, RightPanelNode, SettingsModalNode, StageLens,
@@ -77,99 +77,96 @@ fn desk_inbox_patch_cards_colony_directives_and_four_theme_audits() -> Result<()
             ..Default::default()
         },
     )?;
-    let colony = harness.root::<Colony>();
     harness.tell(
-        colony,
-        &SyncColonySnapshot {
-            snapshot: ColonySnapshot {
-                revision: 1,
-                agents: vec![ColonyAgent {
-                    agent_id,
-                    path: colony_agent_path(
-                        &aethereal_data::ActorPath::new("bloomery.colony.runtime"),
-                        aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
-                        u64::from(agent_id.raw()),
-                    ),
-                    crate_name: Str::from_static("aethereal-bloomery-agents"),
-                    label: Str::from_static("ShaderLeaf"),
-                    parent: ColonyParent::Root,
-                    project: StageId::Project(ProjectId::new(1)),
-                    depth: 0,
-                    lifetime: AgentLifetime::Ephemeral,
-                    status: AgentStatus::Done,
-                    status_detail: Str::from_static("Ready for review"),
-                    archived: false,
-                    provider: Str::from_static("claude"),
-                    model: Str::from_static("claude-sonnet"),
-                    code_override: ColonyCodeOverride::LocalBranch(HeadRef::Project(ProjectId::new(1))),
-                    source_file: Str::from_static("crates/aethereal-bloomery-agents/src/build_medic.rs"),
-                    tools: vec![ColonyTool {
-                        name: Str::from_static("reset_budget"),
-                        description: Str::from_static("Reset shader error budget"),
-                    }],
-                    archive_countdown: ColonyArchiveCountdown::DeadlineMillis(1_800_000),
-                    last_known_good_wasm: ColonyKnownGoodWasm::Absent,
+        desk,
+        &ColonySnapshot {
+            revision: 1,
+            agents: vec![ColonyAgent {
+                agent_id,
+                path: colony_agent_path(
+                    &aethereal_data::ActorPath::new("bloomery.colony"),
+                    aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
+                    u64::from(agent_id.raw()),
+                ),
+                crate_name: Str::from_static("aethereal-bloomery-agents"),
+                label: Str::from_static("ShaderLeaf"),
+                parent: ColonyParent::Root,
+                project: StageId::Project(ProjectId::new(1)),
+                depth: 0,
+                lifetime: AgentLifetime::Ephemeral,
+                status: AgentStatus::Done,
+                status_detail: Str::from_static("Ready for review"),
+                archived: false,
+                provider: Str::from_static("claude"),
+                model: Str::from_static("claude-sonnet"),
+                code_override: ColonyCodeOverride::LocalBranch(HeadRef::Project(ProjectId::new(1))),
+                source_file: Str::from_static("crates/aethereal-bloomery-agents/src/build_medic.rs"),
+                tools: vec![ColonyTool {
+                    name: Str::from_static("reset_budget"),
+                    description: Str::from_static("Reset shader error budget"),
                 }],
-                selected: ColonySelectedAgent::None,
-                inbox: HumanInbox {
-                    entries: vec![
-                        InboxEntry {
-                            id: InboxEntryId::new(1),
-                            sender: colony_agent_path(
-                                &aethereal_data::ActorPath::new("bloomery.colony.runtime"),
-                                aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
-                                u64::from(agent_id.raw()),
-                            ),
-                            kind: InboxEntryKind::Patch,
-                            title: Str::from_static("Refine SSS falloff curve"),
-                            body: Str::from_static("Zero-copy borrow preserves ribbon geometry"),
-                            attachments: vec![DataLink::for_kind::<aethereal_bloomery_agent::Patch>(
-                                diff_blob,
-                                Str::from_static("Patch #77"),
-                            )],
-                            created_at_millis: 2000,
-                            read: false,
-                            resolved: false,
-                        },
-                        InboxEntry {
-                            id: InboxEntryId::new(2),
-                            sender: colony_agent_path(
-                                &aethereal_data::ActorPath::new("bloomery.colony.runtime"),
-                                aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
-                                u64::from(agent_id.raw()),
-                            ),
-                            kind: InboxEntryKind::Message,
-                            title: Str::from_static("Approve Burley falloff?"),
-                            body: Str::from_static("Choose Burley or Gaussian subsurface profile."),
-                            attachments: Vec::new(),
-                            created_at_millis: 2100,
-                            read: false,
-                            resolved: false,
-                        },
-                    ],
-                },
-                patches: Vec::new(),
-                deployed_agents: vec![
-                    ColonyDeployedAgent {
-                        actor_kind: KindName::new("bloomery.agent.human"),
-                        label: Str::from_static("Human"),
-                        default_prompt: Str::empty(),
-                        offers_tooling: false,
+                archive_countdown: ColonyArchiveCountdown::DeadlineMillis(1_800_000),
+                last_known_good_wasm: ColonyKnownGoodWasm::Absent,
+            }],
+            selected: ColonySelectedAgent::None,
+            inbox: HumanInbox {
+                entries: vec![
+                    InboxEntry {
+                        id: InboxEntryId::new(1),
+                        sender: colony_agent_path(
+                            &aethereal_data::ActorPath::new("bloomery.colony"),
+                            aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
+                            u64::from(agent_id.raw()),
+                        ),
+                        kind: InboxEntryKind::Patch,
+                        title: Str::from_static("Refine SSS falloff curve"),
+                        body: Str::from_static("Zero-copy borrow preserves ribbon geometry"),
+                        attachments: vec![DataLink::for_kind::<aethereal_bloomery_agent::Patch>(
+                            diff_blob,
+                            Str::from_static("Patch #77"),
+                        )],
+                        created_at_millis: 2000,
+                        read: false,
+                        resolved: false,
                     },
-                    ColonyDeployedAgent {
-                        actor_kind: KindName::new("bloomery.agent.build_medic"),
-                        label: Str::from_static("BuildMedic"),
-                        default_prompt: Str::from_static("Watch builds and propose fixes"),
-                        offers_tooling: true,
+                    InboxEntry {
+                        id: InboxEntryId::new(2),
+                        sender: colony_agent_path(
+                            &aethereal_data::ActorPath::new("bloomery.colony"),
+                            aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
+                            u64::from(agent_id.raw()),
+                        ),
+                        kind: InboxEntryKind::Message,
+                        title: Str::from_static("Approve Burley falloff?"),
+                        body: Str::from_static("Choose Burley or Gaussian subsurface profile."),
+                        attachments: Vec::new(),
+                        created_at_millis: 2100,
+                        read: false,
+                        resolved: false,
                     },
                 ],
-                circuit_breaker_hops: 0,
-                circuit_breaker_tripped: false,
-                max_spawn_depth: 5,
-                max_autonomous_hops: 10,
-                ephemeral_auto_archive: ColonyArchivePolicy::AfterSeconds(1800),
-                human_source_path: Str::from_static(aethereal_bloomery_agents::HUMAN_ACTOR_SOURCE_PATH),
             },
+            patches: Vec::new(),
+            deployed_agents: vec![
+                ColonyDeployedAgent {
+                    actor_kind: KindName::new("bloomery.agent.human"),
+                    label: Str::from_static("Human"),
+                    default_prompt: Str::empty(),
+                    offers_tooling: false,
+                },
+                ColonyDeployedAgent {
+                    actor_kind: KindName::new("bloomery.agent.build_medic"),
+                    label: Str::from_static("BuildMedic"),
+                    default_prompt: Str::from_static("Watch builds and propose fixes"),
+                    offers_tooling: true,
+                },
+            ],
+            circuit_breaker_hops: 0,
+            circuit_breaker_tripped: false,
+            max_spawn_depth: 5,
+            max_autonomous_hops: 10,
+            ephemeral_auto_archive: ColonyArchivePolicy::AfterSeconds(1800),
+            human_source_path: Str::from_static(aethereal_bloomery_agents::HUMAN_ACTOR_SOURCE_PATH),
         },
     )?;
     run(&mut harness, 4);
@@ -216,13 +213,13 @@ fn desk_inbox_patch_cards_colony_directives_and_four_theme_audits() -> Result<()
     assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::Agent(agent_id));
 
     harness.tell(
-        colony,
-        &EmitColonyToolResult(ColonyToolResult {
+        desk,
+        &ColonyToolResult {
             agent_id,
             tool_name: Str::from_static("reset_budget"),
             succeeded: true,
             output: Str::from_static(r#"{"previous":3,"current":4}"#),
-        }),
+        },
     )?;
     run(&mut harness, 3);
     assert!(

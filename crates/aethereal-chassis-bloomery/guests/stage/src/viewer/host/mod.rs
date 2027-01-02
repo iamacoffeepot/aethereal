@@ -30,8 +30,8 @@ use aethereal_actor::{
     Turn, path,
 };
 use aethereal_bloomery_agent::{
-    Colony, ColonyAction, ColonyPatchSummary, ColonySnapshot, HumanInbox, InboxEntryKind, Patch, SubscribeColony,
-    is_human_actor_path,
+    ColonyAction, ColonyBinding, ColonyControl, ColonyPatchSummary, ColonySnapshot, HumanInbox, InboxEntryKind, Patch,
+    SubscribeColony, is_human_actor_path,
 };
 use aethereal_bloomery_journal::{ArtifactRead, Blob, HeadRef, Journal, ReadArtifact, Ref, Seq, StageId, Symbol};
 use aethereal_bloomery_reactor::{
@@ -46,7 +46,7 @@ use aethereal_data::{ActorPath, Budget, Ephemeral, FilePath, FixedStr, Kind, Kin
 use aethereal_files::{EntriesListed, Files, ListEntries, Mount, RangeRead, ReadRange};
 use aethereal_library::{BytesPublished, Defaulted, Defaults, Library, PublishBytes};
 use aethereal_math::Vec2;
-use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use aethereal_substrate::{Boot, Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_ui::{
     BoardEvent, BoardReply, BoardSubscribe, DefaultPins, PinLayer, PinName, PinScreen, Screens, UnpinScreen,
 };
@@ -493,6 +493,7 @@ enum PrefsFile {
 
 /// Host runtime state owned by [`Viewers`] inside [`Ephemeral`].
 pub struct ViewersRuntime {
+    colony: ColonyBinding,
     prefs_file: PrefsFile,
     registry: ViewerRegistry,
     prefs: ViewerPrefsStore,
@@ -548,6 +549,7 @@ pub struct ViewersRuntime {
 impl Default for ViewersRuntime {
     fn default() -> Self {
         Self {
+            colony: ColonyBinding::Unbound,
             prefs_file: PrefsFile::Unkept,
             registry: ViewerRegistry::new(),
             prefs: ViewerPrefsStore::new(),
@@ -715,10 +717,37 @@ impl ViewersRuntime {
 impl<H: Host, D: DefaultPins> Bootstrap<H> for Viewers<D> {
     const SECTION: &'static str = "viewer";
     type Settings = ViewersSettings;
+    type Needs = (ProtocolRef<ColonyControl>,);
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: ViewersSettings,
+        (colony,): Self::Needs,
+        cx: &mut Bootstrapping<'_, H, Self>,
+    ) -> Result<(), Unbuilt> {
+        let mut config = settings.config();
+        config.colony = ColonyBinding::Bound(colony);
+        cx.begin(&(), config)?;
+        Ok(())
+    }
+}
+
+/// Standalone [`Boot`] adapter for [`Viewers`] without a live `Colony` root (`ColonyBinding::Unbound`), used by
+/// isolated viewer and layout tests.
+pub struct StandaloneViewers<D = ()>(PhantomData<fn() -> D>);
+
+impl<H: Host, D: DefaultPins> Boot<H> for StandaloneViewers<D> {
+    type Root = Viewers<D>;
+    const SECTION: &'static str = "viewer";
+    type Settings = ViewersSettings;
     type Needs = ();
     type Provides = ();
 
-    async fn bootstrap(settings: ViewersSettings, (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+    async fn bootstrap(
+        settings: ViewersSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, H, Self::Root>,
+    ) -> Result<(), Unbuilt> {
         cx.begin(&(), settings.config())?;
         Ok(())
     }
@@ -1982,10 +2011,13 @@ impl<D: DefaultPins> Viewers<D> {
         let _ = watches.branch.watch(BranchQuery::All, turn, ViewersWatch::Branch)?;
 
         turn.to(path::<StageBus>(())).send(&SubscribeObserver)?;
-        turn.to(path::<Colony>(())).send(&SubscribeColony)?;
+        if let ColonyBinding::Bound(colony) = config.colony {
+            turn.to(colony).send(&SubscribeColony)?;
+        }
         turn.to(path::<Screens<D>>(())).send(&BoardSubscribe)?;
 
-        let runtime = ViewersRuntime { prefs_file, registry, prefs, watches, ..ViewersRuntime::default() };
+        let runtime =
+            ViewersRuntime { colony: config.colony, prefs_file, registry, prefs, watches, ..ViewersRuntime::default() };
 
         Ok(Self { runtime: Ephemeral::new(runtime), board: PhantomData })
     }
@@ -2722,7 +2754,9 @@ impl<D: DefaultPins> Viewers<D> {
             PatchAction::Apply(apply) => {
                 let raw_id = apply.patch_id.raw();
                 turn.to(path::<StageBus>(())).send(&StageBusCommand::CompletePatch(raw_id))?;
-                turn.to(path::<Colony>(())).send(&ColonyAction::ResolvePatch { patch_id: apply.patch_id })?;
+                if let ColonyBinding::Bound(colony) = self.runtime.colony {
+                    turn.to(colony).send(&ColonyAction::ResolvePatch { patch_id: apply.patch_id })?;
+                }
                 self.runtime.cached_patches.remove(&raw_id);
                 self.runtime.cached_colony_patches.remove(&raw_id);
                 let tabs: Vec<(PaneId, StageTabId)> = self
@@ -2739,7 +2773,9 @@ impl<D: DefaultPins> Viewers<D> {
             PatchAction::Dismiss(dismiss) => {
                 let raw_id = dismiss.patch_id.raw();
                 turn.to(path::<StageBus>(())).send(&StageBusCommand::DiscardPatch(raw_id))?;
-                turn.to(path::<Colony>(())).send(&ColonyAction::ResolvePatch { patch_id: dismiss.patch_id })?;
+                if let ColonyBinding::Bound(colony) = self.runtime.colony {
+                    turn.to(colony).send(&ColonyAction::ResolvePatch { patch_id: dismiss.patch_id })?;
+                }
                 self.runtime.cached_patches.remove(&raw_id);
                 self.runtime.cached_colony_patches.remove(&raw_id);
                 let tabs: Vec<(PaneId, StageTabId)> = self
@@ -2817,7 +2853,9 @@ impl<D: DefaultPins> Viewers<D> {
                 }
             }
             InboxAction::ResolveEntry(resolve) => {
-                turn.to(path::<Colony>(())).send(&ColonyAction::ResolveInboxEntry { entry_id: resolve.entry_id })?;
+                if let ColonyBinding::Bound(colony) = self.runtime.colony {
+                    turn.to(colony).send(&ColonyAction::ResolveInboxEntry { entry_id: resolve.entry_id })?;
+                }
             }
             InboxAction::OpenHumanCode(_) => {
                 turn.to(path::<StageBus>(()))

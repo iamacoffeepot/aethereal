@@ -14,7 +14,7 @@ With programmable `#[agent]` colonies (Bloomery ADR-0005), typed `Stage`s (Bloom
 ## 2. Decision
 
 ### 2.1 Three-Pane Workbench & Aligned `34px` Horizon
-`Desk` renders a symmetric three-pane shell over Views, direct capability roots (`Colony`, `GitBridge`), and `StageBus` with a continuous `34px` top horizon across all three panes:
+`Desk` renders a symmetric three-pane shell over Views, direct capabilities (`ProtocolRef<ColonyControl>` granted via `GrantColony`, `GitBridge`), and `StageBus` with a continuous `34px` top horizon across all three panes:
 - **Top Titlebar (`36px`):** Icon-only **`◧`** Projects sidebar toggle (with tooltip and collapsed attention dot) on the left; host-owned centered **`Production ▾`** Environment Switcher (Section 2.6) alongside the breadcrumb/activity pill (`Project · Stage`); **`⚙`** Settings + icon-only **`◨`** Right Panel toggle (with tooltip and queue dot/count badge) on the right—no top-bar brand stamp.
 - **Left Sidebar (Unified Tree):** `34px` **`Projects`** header with a borderless icon-only **`+`** button on the right (immediately creates a new project with its default generated name without auto-entering inline rename; renaming stays available via context menu or double-click), scrollable unified tree, and quiet searchable **`Archive`** footer.
 - **Center Stage Area:** `34px` **`LensStrip`** stage tab bar + active `Stage` viewport (rendering the live transparent `bloomery.void_backdrop` directly whenever 0 stage tabs are open).

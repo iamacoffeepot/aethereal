@@ -1,8 +1,8 @@
-//! General receiver-owned [`PatchProposal`] verification mechanics for [`ColonyRuntime`] (Bloomery ADR-0006 §2.3).
+//! General receiver-owned [`PatchProposal`] verification mechanics for [`Colony`] (Bloomery ADR-0006 §2.3).
 //!
 //! Executes strictly pure host mechanics for ANY requesting `#[agent]` actor (`HumanActor`, `.../human/patch-gate`,
 //! or a supervising parent agent):
-//! 1. Checks `ColonyRuntime`'s `(tree, crate)` Sabi build index (reusing a cached build in `0`ms, failing fast on a known
+//! 1. Checks `Colony`'s `(tree, crate)` Sabi build index (reusing a cached build in `0`ms, failing fast on a known
 //!    `BuildFailed`, waiting for an in-flight build, or triggering `plan_crate_graph` + `request_build` via `Tools`).
 //! 2. Runs an asynchronous [`VerifyPatchJob`] over `dyn Vault` computing unified diff hunks (`diff_trees_in_vault`),
 //!    the merge into the target ([`check_merge`]), and `sabi-cost` / `sabi-attention` evidence evaluation, staging the
@@ -12,7 +12,7 @@
 //!    (`Apply to main`, `Live Preview`, `Dismiss`, `LoadPatchFileDiff`, `RecordAttentionVerdict`) works seamlessly.
 
 use super::hotswap::{CompletedBuildRecord, FailedBuildRecord, TreeCrateKey, normalize_crate_key};
-use super::{BridgeToolCallContext, ColonyRuntime};
+use super::{BridgeToolCallContext, Colony};
 use crate::runtime::colony::patch_diff::ShownDiff;
 use aethereal_actor::{Answered, Fault, Job, Level, Runner, Running, Turn, path};
 use aethereal_bloomery_agent::{
@@ -81,7 +81,7 @@ pub struct TestVerificationState {
     pub ignored: u32,
 }
 
-/// Asynchronous phase of one in-flight host patch verification owned by [`ColonyRuntime`].
+/// Asynchronous phase of one in-flight host patch verification owned by [`Colony`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.verify_phase")]
 pub enum VerifyPhase {
@@ -526,7 +526,7 @@ async fn load_sabi_artifacts_from_vault(
     collected
 }
 
-impl ColonyRuntime {
+impl Colony {
     /// Starts host-side verification for a [`PatchProposal`] requested by any live `#[agent]` actor.
     pub(super) fn start_patch_verification(
         &mut self,

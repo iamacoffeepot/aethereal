@@ -23,8 +23,8 @@ use crate::Desk;
 use crate::tests::{Bench, desk_of};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_agent::{
-    Colony, ColonyAgent, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride, ColonyKnownGoodWasm,
-    ColonyParent, ColonySnapshot, ColonyTool, ReadColonySnapshot, SyncColonySnapshot,
+    ColonyAgent, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride, ColonyKnownGoodWasm, ColonyParent,
+    ColonySnapshot, ColonyTool,
 };
 use aethereal_bloomery_desk::styles::STAGE_LENS_STRIP_HEIGHT_PIXELS;
 use aethereal_bloomery_desk::{
@@ -125,7 +125,7 @@ pub fn colony_agent(
     ColonyAgent {
         agent_id: AgentId::new(id),
         path: colony_agent_path(
-            &ActorPath::new("bloomery.colony.runtime"),
+            &ActorPath::new("bloomery.colony"),
             KindName::new(DEFAULT_AGENT_KIND_NAME),
             u64::from(id),
         ),
@@ -148,7 +148,7 @@ pub fn colony_agent(
     }
 }
 
-fn seed_colony_agents(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
+fn seed_colony_agents(harness: &mut Harness<Bench>) -> Result<ColonySnapshot, Unheard> {
     let bus = harness.root::<StageBus>();
     let p1 = StageAgentScope::Project(ProjectId::new(1));
     let mut archived = make_agent(9, "Old Sculptor", StageAgentScope::General, StageAgentPhase::Idle);
@@ -220,16 +220,16 @@ fn seed_colony_agents(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
         colony_agent((5, Some(3)), ephemeral, AgentStatus::Done, "src/audio_leaf.rs"),
         colony_agent((6, None), persistent, AgentStatus::Error, "src/watchdog.rs"),
     ];
-    let colony = harness.root::<Colony>();
+    let desk = desk_of(harness)?;
     let snapshot = ColonySnapshot {
         revision: 1,
         agents,
         ephemeral_auto_archive: ColonyArchivePolicy::AfterSeconds(900),
         ..Default::default()
     };
-    harness.tell(colony, &SyncColonySnapshot { snapshot })?;
+    harness.tell(desk, &snapshot)?;
     run(harness, 2);
-    Ok(())
+    Ok(snapshot)
 }
 
 #[test]
@@ -437,14 +437,9 @@ fn right_panel_inbox_back_bar_hierarchy_trail_code_source_slash_tools_and_four_t
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    seed_colony_agents(&mut harness)?;
+    let mut snapshot = seed_colony_agents(&mut harness)?;
 
     // ShaderLeaf (Agent 4) escalates into HumanInbox, as the colony host syncs it.
-    let colony = harness.root::<Colony>();
-    let asked = harness.ask(colony, &ReadColonySnapshot)?;
-    let Answered::Yes(mut snapshot) = harness.answer(asked)? else {
-        panic!("`Colony` answers `ReadColonySnapshot`");
-    };
     let sender =
         snapshot.agents.iter().find(|agent| agent.agent_id == AgentId::new(4)).expect("ShaderLeaf").path.clone();
     snapshot.revision += 1;
@@ -459,7 +454,7 @@ fn right_panel_inbox_back_bar_hierarchy_trail_code_source_slash_tools_and_four_t
         read: false,
         resolved: false,
     });
-    harness.tell(colony, &SyncColonySnapshot { snapshot })?;
+    harness.tell(desk, &snapshot)?;
     run(&mut harness, 2);
     let alert_id = harness.state(desk)?.inbox_alert_items()[0].id;
 

@@ -457,6 +457,7 @@ pub mod booting {
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
             .root::<crate::runtime::GitBridge>()
+            .root::<crate::AgentBus>()
             .root::<crate::runtime::Colony>()
             .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, SourceTools, ScreensTools), Tools>>()
@@ -1669,6 +1670,56 @@ pub mod booting {
     }
 
     #[test]
+    fn boot_grants_colony_control_directly_to_pinned_wasm_desk_and_viewers() -> Result<(), Unheard> {
+        // Catches broken `Colony::bootstrap` -> `Viewers` / `Boot` -> `GrantColony` delivery to bundled WASM `Desk`,
+        // or broken direct `ColonyAction` dispatch from bundled WASM `Desk` to the single `Colony` root actor.
+        use aethereal_bloomery_agent::{ColonyArchivePolicy, ReadColonySnapshot};
+        use aethereal_bloomery_desk::{DeskNode, SettingsModalNode, TitlebarNode};
+        use aethereal_ui::{BoardDriveReply, DriveBoardScreen, SandboxAction};
+
+        let vault = Arc::new(Memory::default());
+        let mut harness = launched(&vault, 1_000)?;
+        let colony = harness.root::<crate::runtime::Colony>();
+        let board = harness.root::<Screens<Board>>();
+        run(&mut harness, 4);
+
+        assert_eq!(
+            harness.state(colony)?.subscriber_count(),
+            2,
+            "both Viewers and pinned bundled WASM Desk must subscribe directly to the single Colony actor"
+        );
+
+        let desk_pin = PinName::new("desk");
+        for path in [
+            DeskNode::Titlebar(TitlebarNode::PrefsBtn).path().format_str(),
+            DeskNode::settings(SettingsModalNode::SettingsTabAgentsBtn).path().format_str(),
+            DeskNode::settings(SettingsModalNode::EphemeralArchive1hBtn).path().format_str(),
+        ] {
+            let ask = harness
+                .ask(board, &DriveBoardScreen { name: desk_pin.clone(), action: SandboxAction::ClickPath { path } })?;
+            let reply = harness.answer(ask)?;
+            assert!(
+                matches!(reply, Answered::Yes(BoardDriveReply::Applied(ref applied)) if applied.applied),
+                "reply={reply:?}"
+            );
+            run(&mut harness, 4);
+        }
+
+        let snap_ask = harness.ask(colony, &ReadColonySnapshot)?;
+        run(&mut harness, 2);
+        let Answered::Yes(snapshot) = harness.answer(snap_ask)? else {
+            panic!("Colony must answer ReadColonySnapshot directly");
+        };
+        assert_eq!(
+            snapshot.ephemeral_auto_archive,
+            ColonyArchivePolicy::AfterSeconds(3_600),
+            "bundled WASM Desk Settings -> Agents click must update Colony directly over ProtocolRef<ColonyControl>"
+        );
+
+        Ok(())
+    }
+
+    #[test]
     fn a_deployed_desk_that_faults_is_left_by_the_next_launch() -> Result<(), Unheard> {
         // Catches a desk that faults restored at every launch, which leaves no desk to undo it with: as its session
         // deploys it, and as a launch restores one no session ran.
@@ -2388,6 +2439,7 @@ pub mod booting {
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
             .root::<crate::runtime::GitBridge>()
+            .root::<crate::AgentBus>()
             .root::<crate::runtime::Colony>()
             .root::<BootProbe>()
             .root::<Screens<Board>>()
@@ -3267,6 +3319,7 @@ pub mod booting {
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
             .root::<crate::runtime::GitBridge>()
+            .root::<crate::AgentBus>()
             .root::<crate::runtime::Colony>()
             .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, ScreensTools), Tools>>()
@@ -3383,6 +3436,7 @@ pub mod booting {
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
             .root::<crate::runtime::GitBridge>()
+            .root::<crate::AgentBus>()
             .root::<crate::runtime::Colony>()
             .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, ScreensTools), Tools>>()
