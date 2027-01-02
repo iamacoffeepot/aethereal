@@ -1,8 +1,8 @@
 //! A connection's handshake: run off the step, answered only once it has ended, and failed with the reason that ended
 //! it, the peer sent an alert where there is one.
 
-use super::{PEER, Rig, settings};
-use crate::scripted::{Record, ScriptedConnector, WireWriting};
+use super::{Rig, settings};
+use crate::scripted::{PEER, Record, ScriptedConnector, WireWriting};
 use crate::{AlpnProtocol, Connected, TlsFailure, TlsSettings, TlsUnreached};
 use aethereal_actor::Answered;
 use aethereal_substrate::harness::Unheard;
@@ -22,20 +22,21 @@ fn a_connection_is_handed_over_only_once_its_handshake_has_succeeded() -> Result
     // `Finished` never sent, so the server never finishes; and the protocol the server picked lost.
     let mut rig = Rig::scripted()?;
     let asked = rig.ask(&Rig::connect_to("example.test", CHUNKS))?;
-    let wire = rig.carry()?;
+    let mut served = rig.carry()?;
 
     let hello = Record::Hello { host: String::from("example.test"), alpn: vec![String::from("http/1.1")] };
-    assert_eq!(rig.written(wire, 0)?, [hello]);
-    rig.deliver(wire, &[Record::ServerStep])?;
-    assert_eq!(rig.written(wire, 0)?, [Record::ClientStep]);
+    assert_eq!(rig.written(&mut served)?, [hello]);
+    rig.deliver(&served, &[Record::ServerStep])?;
+    assert_eq!(rig.written(&mut served)?, [Record::ClientStep]);
     assert_eq!(rig.harness.rest(), Vec::new(), "nothing is answered mid-handshake");
 
-    rig.deliver(wire, &[Record::ServerDone { alpn: String::from("http/1.1") }])?;
+    served.shake(&mut rig.harness)?;
+    rig.harness.settle();
     let Answered::Yes(Connected::Open { connection, peer, alpn }) = rig.harness.answer(asked)? else {
         panic!("the connection opened");
     };
     assert_eq!((peer, alpn), (PEER, Some(AlpnProtocol::HTTP_1_1)));
-    assert_eq!(rig.written(wire, 0)?, [Record::Finished]);
+    assert_eq!(rig.written(&mut served)?, [Record::Finished]);
 
     // Catches a deadline left running past the handshake, which would hang up an open connection when it comes.
     rig.jobs.ring();
@@ -51,14 +52,14 @@ fn a_refused_handshake_sends_its_alert_shuts_its_connection_and_answers_why() ->
     // connection left open beneath a failed handshake.
     let mut rig = Rig::scripted()?;
     let asked = rig.ask(&Rig::connect_to("example.test", CHUNKS))?;
-    let wire = rig.carry()?;
-    let _hello = rig.written(wire, 0)?;
+    let mut served = rig.carry()?;
+    let _hello = rig.written(&mut served)?;
 
-    rig.deliver(wire, &[Record::Reject(TlsFailure::CertificateRejected)])?;
+    rig.deliver(&served, &[Record::Reject(TlsFailure::CertificateRejected)])?;
 
     assert_eq!(rig.harness.answer(asked)?, failed(TlsFailure::CertificateRejected));
-    assert_eq!(rig.written(wire, 0)?, [Record::Alert(TlsFailure::CertificateRejected)]);
-    assert_eq!(rig.harness.state(wire)?.writing(), WireWriting::Shut);
+    assert_eq!(rig.written(&mut served)?, [Record::Alert(TlsFailure::CertificateRejected)]);
+    assert_eq!(rig.harness.state(served.wire)?.writing(), WireWriting::Shut);
 
     Ok(())
 }
@@ -69,13 +70,13 @@ fn a_handshake_past_its_time_fails_timed_out() -> Result<(), Unheard> {
     // for good.
     let mut rig = Rig::scripted()?;
     let asked = rig.ask(&Rig::connect_to("example.test", CHUNKS))?;
-    let wire = rig.carry()?;
+    let served = rig.carry()?;
 
     rig.jobs.ring();
 
     assert_eq!(rig.harness.answer(asked)?, failed(TlsFailure::TimedOut));
     rig.harness.settle();
-    assert_eq!(rig.harness.state(wire)?.writing(), WireWriting::Shut);
+    assert_eq!(rig.harness.state(served.wire)?.writing(), WireWriting::Shut);
 
     Ok(())
 }
@@ -85,9 +86,9 @@ fn a_peer_that_sends_more_than_a_handshake_holds_fails_too_large() -> Result<(),
     // Catches a limit never checked, so a peer that never finishes its handshake fills the connection's memory.
     let mut rig = Rig::new(TlsSettings { most_handshake_bytes: 64, ..settings() }, Some(ScriptedConnector::new()))?;
     let asked = rig.ask(&Rig::connect_to("example.test", CHUNKS))?;
-    let wire = rig.carry()?;
+    let served = rig.carry()?;
 
-    rig.deliver(wire, &vec![Record::ServerStep; 22])?;
+    rig.deliver(&served, &vec![Record::ServerStep; 22])?;
 
     assert_eq!(rig.harness.answer(asked)?, failed(TlsFailure::TooLarge));
 
@@ -99,9 +100,9 @@ fn a_connection_that_ends_mid_handshake_fails_unexpected_eof() -> Result<(), Unh
     // Catches a handshake left waiting for bytes that will never come.
     let mut rig = Rig::scripted()?;
     let asked = rig.ask(&Rig::connect_to("example.test", CHUNKS))?;
-    let wire = rig.carry()?;
+    let served = rig.carry()?;
 
-    rig.hang(wire, HungUp::Peer)?;
+    rig.hang(&served, HungUp::Peer)?;
 
     assert_eq!(rig.harness.answer(asked)?, failed(TlsFailure::UnexpectedEof));
 
@@ -113,11 +114,11 @@ fn a_host_that_serves_no_connector_answers_unavailable() -> Result<(), Unheard> 
     // Catches a missing connector answered as a broken handshake, which a caller would retry, or never answered.
     let mut rig = Rig::new(settings(), None)?;
     let asked = rig.ask(&Rig::connect_to("example.test", CHUNKS))?;
-    let wire = rig.carry()?;
+    let served = rig.carry()?;
 
     assert_eq!(rig.harness.answer(asked)?, Answered::Yes(Connected::Unavailable));
     rig.harness.settle();
-    assert_eq!(rig.harness.state(wire)?.writing(), WireWriting::Shut);
+    assert_eq!(rig.harness.state(served.wire)?.writing(), WireWriting::Shut);
 
     Ok(())
 }

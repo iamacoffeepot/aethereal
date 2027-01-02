@@ -9,7 +9,7 @@
 //! tests carry them, and its secrets lent from a store the test hands it (ADR-0036, ADR-0066, ADR-0067).
 
 use crate::programs::{anthropic_bundle, providers_bundle, tools_bundle};
-use aethereal_actor::{Actor, ActorRef, Answered, Declared as DeclaredActor, Root, Service, Services, Table, WallTime};
+use aethereal_actor::{Answered, Service, Services, WallTime};
 use aethereal_bloomery_effects::https::{HttpsEffects, HttpsEffectsConfig};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
@@ -31,16 +31,15 @@ use aethereal_bloomery_reactor::{
     ViewExecutor, ViewFoldStep, ViewQueried, ViewQueryReply, ViewRef, matches_subscriptions,
 };
 use aethereal_data::{
-    ActorPath, Bare, Budget, Decode, Digest, Encode, Kind, KindId, PathSegment, Reader, Str, Writer, bounded,
-    from_bytes, text, to_bytes,
+    Bare, Budget, Decode, Digest, Encode, Kind, KindId, Reader, Str, Writer, bounded, from_bytes, text, to_bytes,
 };
 use aethereal_http::{Http, HttpSettings};
 use aethereal_secrets::SecretStore;
-use aethereal_substrate::harness::{Harness, Jobbed, Requested, Steps, Unheard, desk};
+use aethereal_substrate::harness::{Harness, Jobbed, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Unbuilt};
-use aethereal_tcp::{Connect as TcpConnect, SocketAddress, Tcp, TcpConfig};
-use aethereal_tls::scripted::{Carrying, Deliver, Record, ScriptedConnector, Wire, WireConfig};
-use aethereal_tls::{Carried, Tls, TlsConfig, TlsConnector, TlsSettings};
+use aethereal_tcp::{Tcp, TcpConfig};
+use aethereal_tls::scripted::{Carrying, Record, ScriptedConnector, Served};
+use aethereal_tls::{Tls, TlsConfig, TlsConnector, TlsSettings};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -209,9 +208,6 @@ pub struct Engine {
     wires: u64,
 }
 
-/// Where each wire the test carries reached.
-const PEER: SocketAddress = SocketAddress::V4 { octets: [192, 0, 2, 7], port: 443 };
-
 impl Engine {
     /// An engine over a fresh vault at [`NOW`], the session's view and reactor deployed.
     pub fn new() -> Result<Self, Unheard> {
@@ -320,48 +316,15 @@ impl Engine {
     /// handshake, reads the request written on it, and answers it with `response`, an HTTP/1.1 response whole. Answers
     /// with the server dialed, its host and port, and the request's text, head and body.
     pub fn serve(&mut self, response: &[u8]) -> Result<((String, u16), String), Unheard> {
-        let dial: Requested<TcpConnect> = self.harness.asked()?;
-        let dialed = (dial.request.host.to_string(), dial.request.port);
-        let key = self.wires;
+        let (mut served, dial) = Served::accept(&mut self.harness, self.wires)?;
         self.wires += 1;
-        self.harness.add_root::<Wire>(&key, WireConfig)?;
-        let wire = self.keyed::<Wire>(key);
-        self.harness.reply(dial, &Carried { transport: Wire::transport(wire), peer: PEER })?;
-        self.deliver(wire, &[Record::ServerDone { alpn: String::from("http/1.1") }])?;
-        let written = self.harness.state(wire)?.written().to_vec();
-        let Ok(records) = Record::decode_all(&written) else {
-            panic!("whole records were written");
-        };
-        let sent: Vec<u8> = records
-            .into_iter()
-            .flat_map(|record| match record {
-                Record::Data(bytes) => bytes,
-                _ => Vec::new(),
-            })
-            .collect();
-        self.deliver(wire, &[Record::Data(response.to_vec())])?;
-
-        Ok((dialed, String::from_utf8_lossy(&sent).into_owned()))
-    }
-
-    /// Delivers `records` over `wire`, and settles.
-    fn deliver(&mut self, wire: ActorRef<Wire>, records: &[Record]) -> Result<(), Unheard> {
-        let bytes = self.harness.put(Record::encode_all(records))?;
-        self.harness.tell(wire, &Deliver { bytes })?;
+        served.shake(&mut self.harness)?;
+        self.settle();
+        let sent = served.plaintext(&mut self.harness)?;
+        served.deliver(&mut self.harness, &[Record::Data(response.to_vec())])?;
         self.settle();
 
-        Ok(())
-    }
-
-    /// The root of type `T` keyed `key`, which stands.
-    fn keyed<T: Actor<Key = u64> + Root>(&mut self, key: u64) -> ActorRef<T> {
-        let path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
-        let Some(seated) = Steps::engine(self.harness.host()).table().found(&path, DeclaredActor::of::<T>().key())
-        else {
-            panic!("the root {} keyed {key} stands", T::NAME);
-        };
-
-        ActorRef::found(seated)
+        Ok(((dial.host.to_string(), dial.port), String::from_utf8_lossy(&sent).into_owned()))
     }
 
     /// Every entry of the log.

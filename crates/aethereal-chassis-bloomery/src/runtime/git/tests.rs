@@ -3,7 +3,7 @@
 //! zero external network.
 
 use super::GitBridge;
-use aethereal_actor::{ARENA_BYTES, Actor, ActorRef, Answered, Declared, Root, Services, Table};
+use aethereal_actor::{ARENA_BYTES, ActorRef, Answered, Services};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, BYTES_PER_WRITTEN, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs,
@@ -19,9 +19,8 @@ use aethereal_bloomery_tree::git::pack::{
     export_pack_range_with_options,
 };
 use aethereal_bloomery_tree::git::remote::{FetchedGit, GitRemote, GitRemoteConfig as RemoteActorConfig};
-use aethereal_bloomery_tree::git::wire::{
-    MAX_DATA_BYTES, PktLine, Service, read_pkt_line, write_flush, write_pkt_line,
-};
+use aethereal_bloomery_tree::git::scripted::{Request, advertisement, pkt_lines, response, side_band};
+use aethereal_bloomery_tree::git::wire::{Service, write_flush, write_pkt_line};
 use aethereal_bloomery_tree::git::{
     GitCommit, GitIdentity, GitOid, NamedCommit, ObjectKind, decode_commit, decode_tree, encode_commit,
 };
@@ -29,16 +28,16 @@ use aethereal_bloomery_tree::{
     BlobWrite, BranchLink, Commit, CommitWrite, LinkTarget, MemoryStore, Name, Node, Tree, TreeWrite,
     land_tree_and_commits,
 };
-use aethereal_data::{ActorPath, Budget, Kind, KindId, PathSegment, Plain, Str, bounded, from_bytes, to_bytes};
+use aethereal_data::{Budget, Kind, KindId, Plain, Str, bounded, from_bytes, to_bytes};
 use aethereal_http::{Http, HttpSettings};
 use aethereal_secrets::{
     MemorySecretStore, SecretInput, SecretName, SecretPolicy, SecretRetention, SecretScope, SecretStore,
 };
-use aethereal_substrate::harness::{Asked, Bench, Harness, Jobbed, Requested, Steps, Unheard};
+use aethereal_substrate::harness::{Asked, Bench, Harness, Jobbed, Steps, Unheard};
 use aethereal_substrate::{Engine, Inline, Jobs};
-use aethereal_tcp::{Connect as TcpConnect, SocketAddress, Tcp, TcpConfig};
-use aethereal_tls::scripted::{Carrying, Deliver, RECORD_BYTES, Record, ScriptedConnector, Wire, WireConfig};
-use aethereal_tls::{Carried, Tls, TlsConfig, TlsConnector, TlsSettings};
+use aethereal_tcp::{Tcp, TcpConfig};
+use aethereal_tls::scripted::{Carrying, Record, ScriptedConnector, Served};
+use aethereal_tls::{Tls, TlsConfig, TlsConnector, TlsSettings};
 use aethereal_tools::{
     CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Toolbox, ToolboxConfig, Tools, ToolsSettings,
 };
@@ -51,7 +50,6 @@ const REPO_URL: &str = "https://example.test/owner/ichor.git";
 const MAIN_REF: &str = "refs/heads/main";
 const SECRET_NAME: &str = "git/ichor";
 const SECRET_VALUE: &[u8] = b"ghp_ichor_secret_token_987654";
-const PEER_ADDR: SocketAddress = SocketAddress::V4 { octets: [192, 0, 2, 11], port: 443 };
 const UPLOAD_CAPS: &str = "side-band-64k ofs-delta no-progress shallow agent=git/2";
 const RECEIVE_CAPS: &str = "report-status delete-refs side-band-64k ofs-delta agent=git/2";
 const RECORDED_AT_MILLIS: u64 = 1_700_000_000_000;
@@ -68,14 +66,6 @@ fn secret_store() -> MemorySecretStore {
     let input = SecretInput::new(SECRET_VALUE.to_vec()).expect("valid secret bytes");
     assert!(store.put(secret_name, input, policy, SecretRetention::Ephemeral).is_ok());
     store
-}
-
-fn keyed<T: Actor<Key = u64> + Root>(harness: &mut Harness<Bench>, key: u64) -> ActorRef<T> {
-    let path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
-    let Some(seated) = Steps::engine(harness.host()).table().found(&path, Declared::of::<T>().key()) else {
-        panic!("the root {} keyed {key} stands", T::NAME);
-    };
-    ActorRef::found(seated)
 }
 
 struct GitRig {
@@ -263,36 +253,18 @@ impl GitRig {
 
     fn accept(&mut self) -> Result<ScriptedServer, Unheard> {
         self.settle();
-        let dial: Requested<TcpConnect> = self.harness.asked()?;
-        assert_eq!((dial.request.host.as_str(), dial.request.port), (HOST, 443));
-        let key = self.wires;
+        let (served, dial) = Served::accept(&mut self.harness, self.wires)?;
+        assert_eq!((dial.host.as_str(), dial.port), (HOST, 443));
         self.wires += 1;
-        self.harness.add_root::<Wire>(&key, WireConfig)?;
-        let wire = keyed::<Wire>(&mut self.harness, key);
-        self.harness.reply(dial, &Carried { transport: Wire::transport(wire), peer: PEER_ADDR })?;
         self.settle();
-        let mut server = ScriptedServer { wire, read: 0 };
-        server.deliver(self, &[Record::ServerDone { alpn: String::from("http/1.1") }])?;
-        Ok(server)
+        served.shake(&mut self.harness)?;
+        self.settle();
+        Ok(ScriptedServer(served))
     }
 }
 
-struct ParsedHttpRequest {
-    line: String,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl ParsedHttpRequest {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
-    }
-}
-
-struct ScriptedServer {
-    wire: ActorRef<Wire>,
-    read: usize,
-}
+/// The Smart HTTP server the test plays on one wire.
+struct ScriptedServer(Served);
 
 impl ScriptedServer {
     fn deliver(&mut self, rig: &mut GitRig, records: &[Record]) -> Result<(), Unheard> {
@@ -303,80 +275,21 @@ impl ScriptedServer {
 
     /// Hands the engine `records` and runs nothing, so a test may meet what they set going on its way.
     fn hand(&mut self, rig: &mut GitRig, records: &[Record]) -> Result<(), Unheard> {
-        let bytes = rig.harness.put(Record::encode_all(records))?;
-        rig.harness.tell(self.wire, &Deliver { bytes })
+        self.0.deliver(&mut rig.harness, records)
     }
 
     fn written(&mut self, rig: &mut GitRig) -> Result<Vec<u8>, Unheard> {
         rig.settle();
-        let written = rig.harness.state(self.wire)?.written().to_vec();
-        let records = Record::decode_all(&written[self.read..]).expect("whole TLS records written");
-        self.read = written.len();
-        Ok(records
-            .into_iter()
-            .flat_map(|record| match record {
-                Record::Data(bytes) => bytes,
-                _ => Vec::new(),
-            })
-            .collect())
+        self.0.plaintext(&mut rig.harness)
     }
 
-    fn request(&mut self, rig: &mut GitRig) -> Result<ParsedHttpRequest, Unheard> {
-        let written = self.written(rig)?;
-        let end = written.windows(4).position(|window| window == b"\r\n\r\n").expect("complete HTTP head");
-        let head = String::from_utf8_lossy(&written[..end]).into_owned();
-        let mut lines = head.split("\r\n");
-        let line = lines.next().map(String::from).unwrap_or_default();
-        let headers: Vec<(String, String)> = lines
-            .filter_map(|header| header.split_once(':'))
-            .map(|(k, v)| (k.to_ascii_lowercase(), String::from(v.trim())))
-            .collect();
-        let body = written[end + 4..].to_vec();
-        Ok(ParsedHttpRequest { line, headers, body })
+    fn request(&mut self, rig: &mut GitRig) -> Result<Request, Unheard> {
+        Ok(Request::read(&self.written(rig)?))
     }
 
     fn respond(&mut self, rig: &mut GitRig, content_type: &str, body: &[u8]) -> Result<(), Unheard> {
-        self.deliver(rig, &response(content_type, body))
+        self.deliver(rig, &Record::data(&response(content_type, body)))
     }
-}
-
-/// The records of a whole HTTP response of `body`.
-fn response(content_type: &str, body: &[u8]) -> Vec<Record> {
-    let head = format!("HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\r\n", body.len());
-    let response = [head.as_bytes(), body].concat();
-
-    response.chunks(RECORD_BYTES).map(|chunk| Record::Data(chunk.to_vec())).collect()
-}
-
-fn advertisement(service: Service, refs: &[(GitOid, &str)], capabilities: &str) -> Vec<u8> {
-    let mut out = Vec::new();
-    write_pkt_line(&mut out, format!("# service={}\n", service.as_str()).as_bytes()).expect("pkt-line");
-    write_flush(&mut out);
-    let placeholder = [(GitOid::ZERO, "capabilities^{}")];
-    let advertised = if refs.is_empty() {
-        &placeholder[..]
-    } else {
-        refs
-    };
-    for (index, (oid, ref_name)) in advertised.iter().enumerate() {
-        let carried = if index == 0 {
-            format!("\0{capabilities}")
-        } else {
-            String::new()
-        };
-        write_pkt_line(&mut out, format!("{oid} {ref_name}{carried}\n").as_bytes()).expect("pkt-line");
-    }
-    write_flush(&mut out);
-    out
-}
-
-fn side_band(payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for chunk in payload.chunks(MAX_DATA_BYTES - 1) {
-        write_pkt_line(&mut out, &[&[1], chunk].concat()).expect("side-band chunk");
-    }
-    write_flush(&mut out);
-    out
 }
 
 fn upload_pack_body(pack: &[u8]) -> Vec<u8> {
@@ -392,19 +305,6 @@ fn receive_report(ref_line: &str) -> Vec<u8> {
     write_pkt_line(&mut inner, format!("{ref_line}\n").as_bytes()).expect("ref status");
     write_flush(&mut inner);
     side_band(&inner)
-}
-
-fn pkt_lines(mut bytes: &[u8]) -> (Vec<Vec<u8>>, &[u8]) {
-    let mut lines = Vec::new();
-    loop {
-        let (line, rest) = read_pkt_line(bytes).expect("valid pkt-line");
-        bytes = rest;
-        match line {
-            PktLine::Data(data) => lines.push(data.to_vec()),
-            PktLine::Flush => return (lines, bytes),
-            PktLine::Delim | PktLine::ResponseEnd => panic!("unexpected v2 delimiter"),
-        }
-    }
 }
 
 fn serve_upload(rig: &mut GitRig, ref_name: &str, tip_oid: GitOid, pack: &[u8]) -> Result<(), Unheard> {
@@ -1101,7 +1001,7 @@ fn a_commit_that_lands_while_a_pull_walks_stays_in_the_head() -> Result<(), Unhe
     let pulling = rig.ask_tool(&PullGitRemote { head: Str::from_static(SYNCED_HEAD), fast_forward_only: false })?;
     let mut server = serve_upload_request(&mut rig, MAIN_REF, remote_pack.tip_oid)?;
     let body = upload_pack_body(&remote_pack.pack);
-    server.hand(&mut rig, &response(Service::UploadPack.result_content_type(), &body))?;
+    server.hand(&mut rig, &Record::data(&response(Service::UploadPack.result_content_type(), &body)))?;
     Steps::engine(rig.harness.host()).record_turns();
     rig.harness.wait_until(|harness| {
         harness.pump_one_blocking();

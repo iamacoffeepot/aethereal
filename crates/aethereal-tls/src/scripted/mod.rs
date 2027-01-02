@@ -1,6 +1,7 @@
 //! A connector whose sessions speak a scripted record format in the clear, and a wire that stands in for a dialed TCP
 //! connection: for the tests of crates that run TLS connections, which play the server's side with [`Record`]s and
-//! carry its bytes over a [`Wire`] in memory, with no cryptography and no socket (ADR-0066). A root made with
+//! carry its bytes over a [`Wire`] in memory, with no cryptography and no socket (ADR-0066): one server on one wire is a
+//! [`Served`]. A root made with
 //! [`TlsConfig::carried`](crate::TlsConfig::carried) asks the test's [`Carrying`] to dial in place of `Tcp`, and is
 //! answered with a wire's [`aethereal_tcp::Transport`].
 //!
@@ -12,8 +13,10 @@
 //! [`Record::KeyUpdate`] is answered with a [`Record::KeyUpdated`], as a message after the handshake that needs a
 //! reply is.
 
+mod served;
 mod wire;
 
+pub use served::{PEER, Served};
 pub use wire::{Deliver, Hang, Wire, WireConfig, WireWriting};
 
 pub use crate::tls::Carrying;
@@ -89,6 +92,12 @@ impl Record {
     #[must_use]
     pub fn encode_all(records: &[Self]) -> Vec<u8> {
         records.iter().flat_map(Self::encode).collect()
+    }
+
+    /// `bytes` as application data, in records as large as a session seals.
+    #[must_use]
+    pub fn data(bytes: &[u8]) -> Vec<Self> {
+        bytes.chunks(RECORD_BYTES).map(|chunk| Self::Data(chunk.to_vec())).collect()
     }
 
     /// Every record `bytes` hold, all of them whole.

@@ -9,11 +9,12 @@ description = "The TLS capability: a root that dials TCP and runs a client TLS s
 [features]
 # A connector whose sessions speak a scripted record format in the clear, and a wire actor that stands in for a dialed
 # TCP connection: for the tests of crates that run TLS connections over them, in this crate's own tests too.
-scripted = []
+scripted = ["dep:aethereal-substrate", "aethereal-substrate/harness"]
 
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor" }
 aethereal-data = { path = "../aethereal-data" }
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
 aethereal-tcp = { path = "../aethereal-tcp" }
 
 [dev-dependencies]
