@@ -56,7 +56,7 @@ jobs:
           fi
           echo "label=$label" >> "$GITHUB_OUTPUT"
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           key: xtask-plan
       # Select affected packages once for Clippy, Test, and conditional Browser host on pull requests. On `push: main`,
@@ -90,7 +90,7 @@ jobs:
           sccache: s3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         if: needs.plan.outputs.runner != 'ubuntu-latest'
         with:
           tool: sccache@0.19.0
@@ -98,7 +98,7 @@ jobs:
       # made without it, as its build script does not run again when `nasm` appears.
       # `libasound2-dev` and `pkg-config` provide ALSA development headers for `cpal` on Linux (ADR-0073 §6).
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm libasound2-dev pkg-config
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         if: needs.plan.outputs.runner == 'ubuntu-latest'
         with:
           key: nasm
@@ -123,7 +123,7 @@ jobs:
           sccache: s3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         if: needs.plan.outputs.runner != 'ubuntu-latest'
         with:
           tool: sccache@0.19.0
@@ -131,11 +131,11 @@ jobs:
       # Mesa's lavapipe (`mesa-vulkan-drivers` and `libvulkan1`) gives the headless runner a software Vulkan
       # adapter so the renderer and UI GPU tests run instead of skipping.
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm mesa-vulkan-drivers libvulkan1 libasound2-dev pkg-config
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         if: needs.plan.outputs.runner == 'ubuntu-latest'
         with:
           key: nasm
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-nextest@0.9.146
       - name: Test
@@ -166,11 +166,11 @@ jobs:
           sccache: s3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         if: needs.plan.outputs.runner != 'ubuntu-latest'
         with:
           tool: sccache@0.19.0
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         if: needs.plan.outputs.runner == 'ubuntu-latest'
         with:
           key: wasm32
