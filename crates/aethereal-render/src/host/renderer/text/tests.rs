@@ -1010,3 +1010,34 @@ fn wanted_tracks_only_dirty_texts_and_recovers_after_failed_batch_or_atlas_repac
     assert_eq!(wanted.glyphs.len(), 1);
     assert_eq!(small.text.batches.last().map(|batched| batched.keys.as_slice()), Some(keys_of(&small, "a").as_slice()));
 }
+
+#[test]
+fn geometric_triangles_and_common_symbols_emit_no_missing_glyph_warnings_in_sans_or_mono() {
+    // Catches `Texts::text` logging missing-glyph warnings (`unlogged`) or resolving `.notdef` glyphs for common UI
+    // disclosure triangles and symbols in `Font::Sans` and `Font::Mono`.
+    let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let mut state = kept(&device);
+    let sample = "▾ ▸ ▴ ◂ ▼ ▶ ◀ ✓ ✗ • … → ← ↔ ● ○ ⌘";
+
+    for font in [Font::Sans, Font::Mono] {
+        let create = CreateText {
+            font,
+            size: 16.0,
+            runs: vec![Run::new(Str::copy_str(sample), Colour::WHITE)],
+            wrap: Wrap::None,
+            align: Align::Left,
+            outline: Outline::None,
+        };
+        let Ok((made, unlogged)) = state.text.text(create) else {
+            panic!("{font:?} text creation should succeed");
+        };
+        assert!(unlogged.is_empty(), "{font:?} logged missing glyphs: {unlogged:?}");
+        let Shown::Waiting { next } = &made.shown else {
+            panic!("new text starts waiting on its laid-out glyphs");
+        };
+        assert!(
+            next.glyphs.iter().all(|glyph| glyph.glyph != crate::font::GlyphId::MISSING),
+            "{font:?} resolved a `.notdef` glyph"
+        );
+    }
+}
