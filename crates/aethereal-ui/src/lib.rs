@@ -317,16 +317,16 @@ macro_rules! depends {
 
 /// Writes a screen's handlers of what is the library's, for the screen `$screen`, whose [`Screen`] is in its `$field`:
 /// its `Prepare`, which builds the tree with its [`View`], when the screen wants it ([`Screen::wants_view`]), and hands
-/// it to the screen with its [`Controls::HOTKEYS`], once it has said whether it takes every key ([`Controls::takes_every_key`]); the pointer and the keys its list
-/// reaches, whose raised events call its methods through [`View::on`] and whose keys left over call [`Controls::key`],
-/// after which its view is built again for the next input to reach; each answer the
-/// library's asks bring; the end of each tooltip's sleep; the clipboard's answers, which paste into the widget that
-/// asked, or cut its selection, and call its methods with what that raises; the size a screen that places it as a child
-/// mails it, which it
-/// lays out to as a root screen lays out to its window's, and that it lost focus, which clears its focus and calls its
-/// methods with the `blur` that raises; and a drag dropped on it by another actor, which raises its
-/// target's drop as a drop of its own does and is answered once, taken or refused, and the answer to one it dropped,
-/// whose outcome raises its source's `drop_accepted` or `drop_outside`. A screen's markup compiles into a call of it.
+/// it to the screen with its [`Controls::HOTKEYS`], once it has said whether it takes every key
+/// ([`Controls::takes_every_key`]); the pointer and the keys its list reaches, whose raised events call its methods
+/// through [`View::on`] and whose keys left over call [`Controls::key`], after which its view is built again for the
+/// next input to reach; each answer the library's asks bring; the end of each tooltip's sleep; the clipboard's answers,
+/// which paste into the widget that asked, or cut its selection, and call its methods with what that raises; the size a
+/// screen that places it as a child mails it, which it lays out to as a root screen lays out to its window's, and that
+/// it lost focus, which clears its focus and calls its methods with the `blur` that raises; and a drag dropped on it by
+/// another actor, which raises its target's drop as a drop of its own does and is answered once, taken or refused, and
+/// the answer to one it dropped, whose outcome raises its source's `drop_accepted` or `drop_outside`. A screen's markup
+/// compiles into a call of it.
 #[macro_export]
 macro_rules! screen {
     ($screen:ty, $field:ident) => {

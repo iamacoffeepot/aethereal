@@ -21,7 +21,10 @@ use aethereal_render::{Gpu, Renderer, RendererConfig};
 use aethereal_substrate::harness::{Asked, Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Jobs, Unbuilt};
 use aethereal_tools::{CallTool, Called, Caller, Done, ListTools, Toolbox, Tools};
-use aethereal_ui::{DefaultPin, ListScreens, PinLayer, PinName, PinnedScreen, ScreenList, Screens, ScreensTools};
+use aethereal_ui::{
+    DefaultPin, InspectBoardScreen, ListScreens, PinLayer, PinName, PinnedScreen, ScreenInspected, ScreenList, Screens,
+    ScreensTools,
+};
 use aethereal_window::{Event, InitialWindows, Mode, Opening, Surface, WindowFeed, Windows};
 use core::any::Any;
 use core::time::Duration;
@@ -30,6 +33,8 @@ use std::sync::Arc;
 const SURFACE: Surface = Surface { width: 1280, height: 720, scale: 1.0 };
 const CYCLE: Duration = Duration::from_nanos(16_666_667);
 const ANSWER_BYTES: usize = 1 << 20;
+/// Frames enough for a screen to have its program and its fonts answered and to be laid out.
+const SETTLING_FRAMES: u32 = 24;
 
 desk!(
     struct Desk(Kept);
@@ -185,6 +190,15 @@ fn call_tool<I: Plain, O: Plain>(
     Ok(outcome)
 }
 
+/// The path and text of each node the overlay's last layout shows.
+fn shown(harness: &mut Harness<Desk>) -> Result<Vec<(Str, Str)>, Unheard> {
+    let whole = InspectBoardScreen { name: Overlay::PIN, focus_path: None, include_non_interactive: Some(true) };
+    let inspected: ScreenInspected =
+        call_tool(harness, "inspect_screen", &whole)?.expect("inspect_screen succeeds on the pinned overlay");
+
+    Ok(inspected.nodes.into_iter().map(|node| (node.path, node.text)).collect())
+}
+
 /// Sends a backtick key press to the board's window and advances one frame.
 fn press_backtick(harness: &mut Harness<Desk>) {
     let event = Event::KeyDown { code: text!("Backquote"), key: text!("`"), repeat: false };
@@ -271,7 +285,9 @@ fn bundled_overlay_pins_as_wasm_guest_serves_tools_and_renders() -> Result<(), U
 #[test]
 fn bundled_overlay_hot_reloads_in_place_via_library_publish() -> Result<(), Unheard> {
     // Catches `Portability` or `Upgrades::take_over` breaking on either `Overlay` or `OverlayTools` during a live
-    // Wasmtime hot-reload, or losing state (`Theme::Slate`) across the upgrade.
+    // Wasmtime hot-reload, or losing state (`Theme::Slate`) across the upgrade. A move runs no turn of the overlay, so
+    // it also catches a screen nothing happened to that builds no view with its new code, and shows nothing of it until
+    // something else happens to it.
     let mut harness = guest_screens()?;
 
     // Mutate state before upgrade so we can assert it survives `take_over`.
@@ -281,6 +297,13 @@ fn bundled_overlay_hot_reloads_in_place_via_library_publish() -> Result<(), Unhe
     let opacitied: OpacitiesShown =
         call_tool(&mut harness, "set_opacity", &ChooseOpacity::naming(Opacity::Solid))?.expect("set_opacity succeeds");
     assert_eq!(opacitied.current, Opacity::Solid.name());
+
+    for _ in 0..SETTLING_FRAMES {
+        harness.advance(CYCLE);
+        harness.settle();
+    }
+    let before = shown(&mut harness)?;
+    assert!(!before.is_empty(), "the overlay shows something before it moves");
 
     // Publish a patched overlay module through `LibraryTool`.
     let path = placed_patch(&mut harness)?;
@@ -306,6 +329,9 @@ fn bundled_overlay_hot_reloads_in_place_via_library_publish() -> Result<(), Unhe
     let moved_tools = upgrades.heads.iter().find(|h| h.kind == OverlayTools::NAME).map_or(0, |h| h.moved);
     assert_eq!(moved_overlay, 1, "Overlay must have upgraded in place: {upgrades:?}");
     assert_eq!(moved_tools, 1, "OverlayTools must have upgraded in place: {upgrades:?}");
+
+    // The overlay has run nothing but its `Prepare` since it moved.
+    assert_eq!(shown(&mut harness)?, before, "the overlay shows on its new code what it showed on its old");
 
     // Verify theme state survived the Wasmtime hot-reload and tools remain responsive.
     let after: ThemesShown =
