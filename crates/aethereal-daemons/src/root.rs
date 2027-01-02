@@ -6,7 +6,9 @@
 //! `path::<Daemons>(())` without linking any host supervisor runtime.
 
 use crate::state::{ActiveOp, PendingSyncPublish, TrackedDaemon};
-use crate::{DaemonEvent, DaemonId, DaemonList, DaemonSpec, DaemonsSettings, ListDaemons, SubscribeDaemons};
+use crate::{
+    DaemonEvent, DaemonId, DaemonList, DaemonSpec, DaemonsSettings, ListDaemons, SubscribeDaemons, UnsubscribeDaemons,
+};
 use aethereal_actor::{ActorRef, Speaks, Subscribers, actor};
 use aethereal_data::{ActorPath, Bound, KindName, Plain};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -53,8 +55,8 @@ pub struct WaveTick {
 
 /// Singleton kernel root supervising dynamic shared replaceable WASM daemons (ADR-0075, ADR-0076).
 ///
-/// Ambient `path::<Daemons>(())` accepts only [`DaemonsQuery`](crate::DaemonsQuery) (`ListDaemons` and
-/// `SubscribeDaemons`). Control requests ([`DaemonsControl`](crate::DaemonsControl)) and `Library`'s publish barrier
+/// Ambient `path::<Daemons>(())` accepts only [`DaemonsQuery`](crate::DaemonsQuery) (`ListDaemons`,
+/// `SubscribeDaemons`, and `UnsubscribeDaemons`). Control requests ([`DaemonsControl`](crate::DaemonsControl)) and `Library`'s publish barrier
 /// are served by a private child controller whose `ProtocolRef<DaemonsControl>` is handed out by `Daemons::bootstrap`.
 ///
 /// Attempting to send a control request to ambient `path::<Daemons>(())` fails to compile:
@@ -120,6 +122,13 @@ impl Daemons {
         turn: &mut Turn<'_, Self, Speaks<(DaemonEvent,)>>,
     ) -> Result<(), Fault> {
         self.handle_subscribe_daemons(turn)
+    }
+
+    #[tell]
+    fn unsubscribe_daemons(&mut self, _: UnsubscribeDaemons, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_unsubscribe_daemons(turn);
+
+        Ok(())
     }
 
     #[cfg(feature = "host")]

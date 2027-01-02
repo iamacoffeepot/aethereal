@@ -68,7 +68,6 @@ pub mod audio;
 mod boot;
 pub mod build;
 pub mod colony;
-pub mod daemons;
 mod data;
 #[cfg(test)]
 mod desk_reactor;
@@ -101,7 +100,6 @@ pub use boot::{
 };
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
 pub use colony::{ColonyRuntime, ColonyRuntimeConfig};
-pub use daemons::{DaemonsBridge, DaemonsBridgeConfig};
 pub use data::Platform;
 pub use environments::{
     BLOOMERY_JOURNAL_OVERLAY_KIND, BLOOMERY_SCREENS_KIND, BLOOMERY_TREE_OVERLAY_KIND, BloomeryEnvironments,

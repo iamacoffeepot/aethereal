@@ -51,6 +51,13 @@ pub struct DaemonList {
 #[kind(name = "aether.daemons.subscribe_daemons")]
 pub struct SubscribeDaemons;
 
+/// Unsubscribes the sending actor from live [`DaemonEvent`] updates from [`Daemons`](crate::Daemons).
+///
+/// Idempotent when the sender is not currently subscribed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.daemons.unsubscribe_daemons")]
+pub struct UnsubscribeDaemons;
+
 /// Lifecycle transition pushed to subscribers of [`DaemonsQuery`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.daemons.daemon_event")]
@@ -78,6 +85,7 @@ pub enum DaemonEvent {
 #[protocol(
     ListDaemons(answers = DaemonList),
     SubscribeDaemons,
+    UnsubscribeDaemons,
 )]
 pub struct DaemonsQuery;
 

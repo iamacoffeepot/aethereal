@@ -9,11 +9,12 @@ use super::git::{commit_bench_batch, deploy_git_view};
 use super::{program, report_demo_stages, run};
 use crate::Desk;
 use crate::runtime::GitBridge;
-use crate::tests::{Bench, desk_of};
+use crate::tests::{Bench, desk_of, program_with_guests, program_with_guests_read_only_daemons};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_desk::{
-    DeskNode, FilesPaneNode, RightPanelNode, SettingsAudioPaneNode, SettingsDaemonsPaneNode, SettingsModalNode,
-    SettingsStoragePaneNode, SettingsTab, TitlebarNode,
+    DaemonsAvailability, DaemonsControlBinding, DaemonsWatchPhase, DeskNode, FilesPaneNode, RightPanelNode,
+    SettingsAudioPaneNode, SettingsDaemonsPaneNode, SettingsModalNode, SettingsStoragePaneNode, SettingsTab,
+    TitlebarNode,
 };
 use aethereal_bloomery_git::{
     GitAction, GitLinkPolicy, GitRemoteConfig, GitRemoteConfigured, GitSyncDirection, GitSynced, SyncedNames,
@@ -22,18 +23,17 @@ use aethereal_bloomery_journal::{Batch, Cause, Symbol};
 use aethereal_bloomery_stage::{
     AudioDeviceSelection, AudioInactiveReason, AudioOutputDevice, AudioOutputNotice, AudioOutputStatus,
     AudioSettingsSnapshot, BlobCategory, BlobCategoryStat, JournalStorageStats, StageAudioAction, StageAudioSync,
-    StageBus, StageDaemonAction, StageDaemonControlPhase, StageDaemonNotice, StageDaemonRecord,
-    StageDaemonsAvailability, StageDaemonsSnapshot, StageDaemonsSync, StageHibernationPolicy, StageStorageAction,
-    StageStorageSnapshot, StageStorageSync, StorageLocationKind, StorageLocationStat, StorageLocationStatus,
-    SubscribeAudioBridge, SubscribeDaemonsBridge, SubscribeStorageBridge,
+    StageBus, StageHibernationPolicy, StageStorageAction, StageStorageSnapshot, StageStorageSync, StorageLocationKind,
+    StorageLocationStat, StorageLocationStatus, SubscribeAudioBridge, SubscribeStorageBridge,
 };
 use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_daemons::{
-    CodeStatus, DaemonEntry, DaemonId, DaemonState, DependencyRestart, HolderSummary, RestartPolicy, StopMode,
+    CodeStatus, DaemonEntry, DaemonEvent, DaemonState, Daemons, DependencyRestart, HolderSummary, ListDaemons,
+    RestartPolicy,
 };
 use aethereal_data::Str;
-use aethereal_data::{ActorId, ActorPath, Digest, KeyName, KindName};
+use aethereal_data::{ActorId, ActorPath, Digest, KeyName, Kind, KindName};
 use aethereal_math::Vec2;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{ItemKey, Resize, SandboxAction, Segment, Viewport, assert_screen_clean};
@@ -352,27 +352,17 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
                 &format!("{viewport_label} {theme:?} Settings Storage (loading)"),
             );
 
-            // Daemons tab: empty connected state.
-            harness.tell(
-                bus,
-                &StageDaemonsSync {
-                    snapshot: StageDaemonsSnapshot {
-                        availability: StageDaemonsAvailability::Connected,
-                        revision: 1,
-                        daemons: Vec::new(),
-                        global_notice: StageDaemonNotice::None,
-                    },
-                },
-            )?;
-            run(&mut harness, 2);
+            // Daemons tab: live connected empty state via direct DaemonsQuery subscription.
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn))?;
+            harness.tell(desk, &DaemonEvent::Snapshot { daemons: Vec::new() })?;
+            run(&mut harness, 2);
             assert_clean_audit(
                 &inspect(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Daemons (empty)"),
             );
 
-            // Daemons tab: populated multi-state list with stale code, holders, long fault text, and refusal alert.
-            harness.tell(bus, &StageDaemonsSync { snapshot: sample_daemons_snapshot(2) })?;
+            // Daemons tab: populated multi-state list with stale code, holders, and long unbroken fault text.
+            harness.tell(desk, &DaemonEvent::Snapshot { daemons: sample_daemon_entries() })?;
             run(&mut harness, 2);
             assert_clean_audit(
                 &inspect(&mut harness, desk)?,
@@ -600,230 +590,158 @@ fn settings_storage_tab_dispatches_refresh_and_renders_live_stats() -> Result<()
     Ok(())
 }
 
-fn sample_daemons_snapshot(revision: u64) -> StageDaemonsSnapshot {
-    let running_baker = StageDaemonRecord {
-        entry: DaemonEntry {
-            kind: KindName::new("ichor.mesh.baker"),
-            key: None,
-            path: ActorPath::new("aether.daemons/ichor.mesh.baker"),
-            state: DaemonState::Running,
-            generation: 2,
-            crashes: 0,
-            restart: RestartPolicy::Permanent,
-            on_dependency_restart: DependencyRestart::OneForOne,
-            dependencies: vec![KindName::new("aether.assets.cache")],
-            code_status: CodeStatus::OutOfDate {
-                running: Digest::of(b"baker-v1"),
-                head: Digest::of(b"baker-v2"),
-                pinned_by: vec![HolderSummary {
-                    actor: ActorId::new(11),
-                    path: Some(ActorPath::new("screens/ichor.viewer:1")),
-                }],
-            },
-            holders: vec![HolderSummary {
+fn sample_daemon_entries() -> Vec<DaemonEntry> {
+    let running_baker = DaemonEntry {
+        kind: KindName::new("ichor.mesh.baker"),
+        key: None,
+        path: ActorPath::new("aether.daemons/ichor.mesh.baker"),
+        state: DaemonState::Running,
+        generation: 2,
+        crashes: 0,
+        restart: RestartPolicy::Permanent,
+        on_dependency_restart: DependencyRestart::OneForOne,
+        dependencies: vec![KindName::new("aether.assets.cache")],
+        code_status: CodeStatus::OutOfDate {
+            running: Digest::of(b"baker-v1"),
+            head: Digest::of(b"baker-v2"),
+            pinned_by: vec![HolderSummary {
                 actor: ActorId::new(11),
                 path: Some(ActorPath::new("screens/ichor.viewer:1")),
             }],
         },
-        control_phase: StageDaemonControlPhase::Idle,
-        notice: StageDaemonNotice::Refused {
-            message: Str::from_static(
-                "Cannot restart while relied on by 1 active holder: screens/ichor.viewer:1/workspace/very_long_unbroken_actor_segment_name_that_must_wrap_cleanly_inside_the_card.",
+        holders: vec![HolderSummary { actor: ActorId::new(11), path: Some(ActorPath::new("screens/ichor.viewer:1")) }],
+    };
+    let starting_worker = DaemonEntry {
+        kind: KindName::new("bloomery.indexer.worker"),
+        key: Some(KeyName::new("shard-7")),
+        path: ActorPath::new("aether.daemons/bloomery.indexer.worker:shard-7"),
+        state: DaemonState::Starting,
+        generation: 0,
+        crashes: 0,
+        restart: RestartPolicy::Transient,
+        on_dependency_restart: DependencyRestart::Cascade,
+        dependencies: Vec::new(),
+        code_status: CodeStatus::UpToDate,
+        holders: Vec::new(),
+    };
+    let backoff_sync = DaemonEntry {
+        kind: KindName::new("bloomery.sync.relay"),
+        key: Some(KeyName::new("primary")),
+        path: ActorPath::new("aether.daemons/bloomery.sync.relay:primary"),
+        state: DaemonState::Backoff { attempt: 2, next_at_nanos: 12_000_000_000 },
+        generation: 3,
+        crashes: 2,
+        restart: RestartPolicy::Permanent,
+        on_dependency_restart: DependencyRestart::OneForOne,
+        dependencies: Vec::new(),
+        code_status: CodeStatus::UpToDate,
+        holders: Vec::new(),
+    };
+    let unresponsive_probe = DaemonEntry {
+        kind: KindName::new("bloomery.physics.solver"),
+        key: None,
+        path: ActorPath::new("aether.daemons/bloomery.physics.solver"),
+        state: DaemonState::Unresponsive,
+        generation: 1,
+        crashes: 1,
+        restart: RestartPolicy::Temporary,
+        on_dependency_restart: DependencyRestart::OneForOne,
+        dependencies: Vec::new(),
+        code_status: CodeStatus::UpToDate,
+        holders: Vec::new(),
+    };
+    let faulted_daemon = DaemonEntry {
+        kind: KindName::new("bloomery.shader.compiler"),
+        key: None,
+        path: ActorPath::new("aether.daemons/bloomery.shader.compiler"),
+        state: DaemonState::Faulted {
+            crashes: 5,
+            reason: Str::from_static(
+                "wasm trap: unreachable at /modules/bloomery_shader_compiler_v4_pipeline_stage_entry_point_without_spaces_exceeding_modal_width_easily:0x0041f8a2",
             ),
         },
-    };
-    let starting_worker = StageDaemonRecord {
-        entry: DaemonEntry {
-            kind: KindName::new("bloomery.indexer.worker"),
-            key: Some(KeyName::new("shard-7")),
-            path: ActorPath::new("aether.daemons/bloomery.indexer.worker:shard-7"),
-            state: DaemonState::Starting,
-            generation: 0,
-            crashes: 0,
-            restart: RestartPolicy::Transient,
-            on_dependency_restart: DependencyRestart::Cascade,
-            dependencies: Vec::new(),
-            code_status: CodeStatus::UpToDate,
-            holders: Vec::new(),
-        },
-        control_phase: StageDaemonControlPhase::Idle,
-        notice: StageDaemonNotice::None,
-    };
-    let backoff_sync = StageDaemonRecord {
-        entry: DaemonEntry {
-            kind: KindName::new("bloomery.sync.relay"),
-            key: Some(KeyName::new("primary")),
-            path: ActorPath::new("aether.daemons/bloomery.sync.relay:primary"),
-            state: DaemonState::Backoff { attempt: 2, next_at_nanos: 12_000_000_000 },
-            generation: 3,
-            crashes: 2,
-            restart: RestartPolicy::Permanent,
-            on_dependency_restart: DependencyRestart::OneForOne,
-            dependencies: Vec::new(),
-            code_status: CodeStatus::UpToDate,
-            holders: Vec::new(),
-        },
-        control_phase: StageDaemonControlPhase::Restarting,
-        notice: StageDaemonNotice::None,
-    };
-    let unresponsive_probe = StageDaemonRecord {
-        entry: DaemonEntry {
-            kind: KindName::new("bloomery.physics.solver"),
-            key: None,
-            path: ActorPath::new("aether.daemons/bloomery.physics.solver"),
-            state: DaemonState::Unresponsive,
-            generation: 1,
-            crashes: 1,
-            restart: RestartPolicy::Temporary,
-            on_dependency_restart: DependencyRestart::OneForOne,
-            dependencies: Vec::new(),
-            code_status: CodeStatus::UpToDate,
-            holders: Vec::new(),
-        },
-        control_phase: StageDaemonControlPhase::Idle,
-        notice: StageDaemonNotice::None,
-    };
-    let faulted_daemon = StageDaemonRecord {
-        entry: DaemonEntry {
-            kind: KindName::new("bloomery.shader.compiler"),
-            key: None,
-            path: ActorPath::new("aether.daemons/bloomery.shader.compiler"),
-            state: DaemonState::Faulted {
-                crashes: 5,
-                reason: Str::from_static(
-                    "wasm trap: unreachable at /modules/bloomery_shader_compiler_v4_pipeline_stage_entry_point_without_spaces_exceeding_modal_width_easily:0x0041f8a2",
-                ),
-            },
-            generation: 5,
-            crashes: 5,
-            restart: RestartPolicy::Permanent,
-            on_dependency_restart: DependencyRestart::OneForOne,
-            dependencies: Vec::new(),
-            code_status: CodeStatus::UpToDate,
-            holders: Vec::new(),
-        },
-        control_phase: StageDaemonControlPhase::Idle,
-        notice: StageDaemonNotice::None,
+        generation: 5,
+        crashes: 5,
+        restart: RestartPolicy::Permanent,
+        on_dependency_restart: DependencyRestart::OneForOne,
+        dependencies: Vec::new(),
+        code_status: CodeStatus::UpToDate,
+        holders: Vec::new(),
     };
 
-    StageDaemonsSnapshot {
-        availability: StageDaemonsAvailability::Connected,
-        revision,
-        daemons: vec![running_baker, starting_worker, backoff_sync, unresponsive_probe, faulted_daemon],
-        global_notice: StageDaemonNotice::None,
-    }
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
-#[kind(name = "bloomery.desk_tests.daemons_probe_config")]
-struct DaemonsProbeConfig;
-
-#[derive(Debug, Default, aethereal_data::Plain)]
-#[kind(name = "bloomery.desk_tests.daemons_probe")]
-struct DaemonsProbe {
-    actions: Vec<StageDaemonAction>,
-}
-
-#[aethereal_actor::actor(depends(StageBus))]
-impl DaemonsProbe {
-    fn begin(
-        _: DaemonsProbeConfig,
-        turn: &mut aethereal_actor::Beginning<'_, Self>,
-    ) -> Result<Self, aethereal_actor::Fault> {
-        turn.to(aethereal_actor::path::<StageBus>(())).send(&SubscribeDaemonsBridge)?;
-        Ok(Self { actions: Vec::new() })
-    }
-
-    #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
-    fn on_action(&mut self, action: StageDaemonAction) -> Result<(), aethereal_actor::Fault> {
-        self.actions.push(action);
-        Ok(())
-    }
+    vec![running_baker, starting_worker, backoff_sync, unresponsive_probe, faulted_daemon]
 }
 
 #[test]
-fn settings_daemons_tab_renders_live_states_controls_and_routes_actions() -> Result<(), Unheard> {
-    use aethereal_bloomery_stage::{StageBusCommand, StageBusConfig};
-    use aethereal_substrate::Engine;
-    use aethereal_substrate::harness::Bench as BareBench;
-    use core::num::NonZeroUsize;
-
-    // Catches broken Settings -> Daemons tab navigation, missing empty/populated rows, enabled/disabled button
-    // invariants across daemon states, long unbroken error overflow, or dropped StageDaemonAction commands.
+fn settings_daemons_tab_subscribes_on_open_unsubscribes_on_close_and_renders_states() -> Result<(), Unheard> {
+    // Catches idle `Daemons` subscription while Settings is closed, broken direct `SubscribeDaemons`/`UnsubscribeDaemons`,
+    // enabled/disabled button invariants across daemon states, long unbroken error overflow, or dropped direct
+    // `DaemonsControl` refusal alerts.
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
+    let daemons = harness.root::<Daemons>();
 
-    // Open Settings -> Daemons while pending/empty.
+    // While Settings is closed: zero subscription, zero ListDaemons traffic.
+    assert_eq!(harness.state(daemons)?.subscriber_count(), 0, "Desk must not subscribe to Daemons while closed");
+    assert_eq!(harness.state(desk)?.daemons_watch_phase(), DaemonsWatchPhase::Unsubscribed);
+    assert!(harness.state(desk)?.can_control_daemons(), "TestHost grants ProtocolRef<DaemonsControl>");
+
+    // Opening Settings subscribes directly to Daemons and resolves the initial connected empty snapshot.
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    assert_eq!(harness.state(daemons)?.subscriber_count(), 1, "opening Settings subscribes directly to Daemons");
+    assert_eq!(harness.state(desk)?.daemons_watch_phase(), DaemonsWatchPhase::Subscribed);
+    assert_eq!(harness.state(desk)?.daemons_availability(), DaemonsAvailability::Connected);
+
     click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn))?;
     assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::Daemons);
-    assert!(!harness.state(desk)?.has_any_daemons());
-    assert_clean_audit(&inspect(&mut harness, desk)?, "Settings -> Daemons (pending empty)");
-
-    // Push a connected empty snapshot.
-    harness.tell(
-        bus,
-        &StageDaemonsSync {
-            snapshot: StageDaemonsSnapshot {
-                availability: StageDaemonsAvailability::Connected,
-                revision: 1,
-                daemons: Vec::new(),
-                global_notice: StageDaemonNotice::None,
-            },
-        },
-    )?;
-    run(&mut harness, 3);
     assert!(!harness.state(desk)?.has_any_daemons());
     let empty_report = assert_screen_clean(&harness.state(desk)?.ui);
     assert_clean_audit(&empty_report, "Settings -> Daemons (connected empty)");
 
-    // Push populated multi-state snapshot with stale code, holders, faulted unbroken error text, and refusal alert.
-    harness.tell(bus, &StageDaemonsSync { snapshot: sample_daemons_snapshot(2) })?;
+    // Feed a multi-state DaemonEvent::Snapshot directly into Desk to audit all 5 lifecycle badges & long error wrap.
+    harness.tell(desk, &DaemonEvent::Snapshot { daemons: sample_daemon_entries() })?;
     run(&mut harness, 3);
     assert!(harness.state(desk)?.has_any_daemons());
     assert_eq!(harness.state(desk)?.settings_daemon_count_label().as_str(), "1/5");
 
     let rows = harness.state(desk)?.daemon_rows();
     assert_eq!(rows.len(), 5);
-    assert_eq!(rows[0].kind_label.as_str(), "ichor.mesh.baker");
-    assert_eq!(rows[0].key_label.as_str(), "(singleton)");
-    assert_eq!(rows[0].state_label.as_str(), "Running");
-    assert_eq!(rows[0].code_label.as_str(), "Stale Code");
-    assert!(rows[0].restart_enabled);
-    assert!(rows[0].stop_enabled);
-    assert!(rows[0].has_notice);
-    assert!(rows[0].has_detail_line);
+    assert_eq!(rows[0].kind_label.as_str(), "bloomery.indexer.worker");
+    assert_eq!(rows[0].key_label.as_str(), ":shard-7");
+    assert_eq!(rows[0].state_label.as_str(), "Starting");
+    assert!(!rows[0].restart_enabled, "Starting daemon controls must stay disabled");
+    assert!(!rows[0].stop_enabled, "Starting daemon controls must stay disabled");
 
-    assert_eq!(rows[1].kind_label.as_str(), "bloomery.indexer.worker");
-    assert_eq!(rows[1].key_label.as_str(), ":shard-7");
-    assert_eq!(rows[1].state_label.as_str(), "Starting");
-    assert!(!rows[1].restart_enabled, "Starting daemon controls must stay disabled");
-    assert!(!rows[1].stop_enabled, "Starting daemon controls must stay disabled");
+    assert_eq!(rows[1].kind_label.as_str(), "bloomery.physics.solver");
+    assert_eq!(rows[1].state_label.as_str(), "Unresponsive");
+    assert_eq!(rows[1].restart_label.as_str(), "Force Restart");
+    assert_eq!(rows[1].stop_label.as_str(), "Force Stop");
+    assert!(rows[1].restart_enabled);
+    assert!(rows[1].stop_enabled);
 
-    assert_eq!(rows[2].state_label.as_str(), "Backing Off (#2)");
-    assert_eq!(rows[2].restart_label.as_str(), "Restarting…");
-    assert!(!rows[2].restart_enabled, "in-flight control phase disables Restart");
-    assert!(!rows[2].stop_enabled, "in-flight control phase disables Stop");
+    assert_eq!(rows[2].kind_label.as_str(), "bloomery.shader.compiler");
+    assert_eq!(rows[2].state_label.as_str(), "Faulted");
+    assert!(rows[2].has_fault);
+    assert!(rows[2].restart_enabled);
+    assert!(rows[2].stop_enabled);
 
-    assert_eq!(rows[3].state_label.as_str(), "Unresponsive");
-    assert_eq!(rows[3].restart_label.as_str(), "Force Restart");
-    assert_eq!(rows[3].stop_label.as_str(), "Force Stop");
+    assert_eq!(rows[3].kind_label.as_str(), "bloomery.sync.relay");
+    assert_eq!(rows[3].state_label.as_str(), "Backing Off (#2)");
     assert!(rows[3].restart_enabled);
     assert!(rows[3].stop_enabled);
 
-    assert_eq!(rows[4].state_label.as_str(), "Faulted");
-    assert!(rows[4].has_fault);
+    assert_eq!(rows[4].kind_label.as_str(), "ichor.mesh.baker");
+    assert_eq!(rows[4].key_label.as_str(), "(singleton)");
+    assert_eq!(rows[4].state_label.as_str(), "Running");
+    assert_eq!(rows[4].code_label.as_str(), "Stale Code");
     assert!(rows[4].restart_enabled);
     assert!(rows[4].stop_enabled);
+    assert!(rows[4].has_detail_line);
 
-    // Strict layout audit + assert_screen_clean verify zero overflow even with long unbroken fault & refusal strings.
     let report = assert_screen_clean(&harness.state(desk)?.ui);
     assert_clean_audit(&report, "Settings -> Daemons (multi-state + long errors)");
 
-    // Verify long unbroken error/refusal texts stay strictly inside the modal bounds.
     let modal_path = DeskNode::settings(SettingsModalNode::SettingsModalCard).path().format_str();
     let modal_rect = report
         .nodes
@@ -842,19 +760,44 @@ fn settings_daemons_tab_renders_live_states_controls_and_routes_actions() -> Res
         );
     }
 
-    // Dismissing a row refusal alert locally clears it immediately and stays layout-clean.
-    let first_row_dismiss = report
+    // Clicking Force Restart on visible synthetic row 1 (`bloomery.physics.solver`, absent in live Daemons) dispatches
+    // directly over ProtocolRef<DaemonsControl> -> live Daemons answers NotRunning -> global refusal alert surfaces cleanly.
+    let solver_restart_path = report
         .nodes
         .iter()
-        .find(|node| node.path.as_str().starts_with(&format!("{list_prefix}/#0/")) && node.text.as_str() == "Dismiss")
-        .map(|node| node.path.clone());
-    if let Some(dismiss_path) = first_row_dismiss {
-        send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: dismiss_path })?;
-        assert!(!harness.state(desk)?.daemon_rows()[0].has_notice, "dismissed notice clears immediately");
-        let _ = assert_screen_clean(&harness.state(desk)?.ui);
-    }
+        .find(|node| {
+            node.path.as_str().starts_with(&format!("{list_prefix}/#1/")) && node.text.as_str() == "Force Restart"
+        })
+        .map(|node| node.path.clone())
+        .expect("Force Restart button on bloomery.physics.solver row");
+    let clicked = send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: solver_restart_path })?;
+    assert!(clicked.applied);
+    run(&mut harness, 3);
+    assert!(
+        harness.state(desk)?.settings_daemons_has_global_notice(),
+        "NotRunning refusal from live Daemons must surface on global_notice"
+    );
+    assert!(
+        harness.state(desk)?.settings_daemons_global_notice().as_str().contains("bloomery.physics.solver"),
+        "refusal notice must name the missing daemon: {}",
+        harness.state(desk)?.settings_daemons_global_notice()
+    );
 
-    // Clicking Refresh button is interactive and clean.
+    // Dismissing the global refusal alert clears it locally immediately and stays layout-clean.
+    let alert_report = assert_screen_clean(&harness.state(desk)?.ui);
+    let alert_prefix =
+        DeskNode::settings_daemons(SettingsDaemonsPaneNode::SettingsDaemonsGlobalAlert).path().format_str();
+    let dismiss_path = alert_report
+        .nodes
+        .iter()
+        .find(|node| node.path.as_str().starts_with(alert_prefix.as_str()) && node.text.as_str() == "Dismiss")
+        .map(|node| node.path.clone())
+        .expect("Dismiss button on global daemon alert");
+    let dismissed = send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: dismiss_path })?;
+    assert!(dismissed.applied);
+    assert!(!harness.state(desk)?.settings_daemons_has_global_notice());
+
+    // Refresh button triggers direct ListDaemons cleanly.
     click_desk_node(
         &mut harness,
         desk,
@@ -862,30 +805,140 @@ fn settings_daemons_tab_renders_live_states_controls_and_routes_actions() -> Res
     )?;
     let _ = assert_screen_clean(&harness.state(desk)?.ui);
 
-    // Verify end-to-end StageBusCommand::Daemon delivery to a subscribed host DaemonsProbe.
-    let probe_engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
-        .with_cycle::<()>()
-        .add_root::<StageBus>(&(), StageBusConfig)?
-        .add_root::<DaemonsProbe>(&(), DaemonsProbeConfig)?
-        .ready();
-    let mut probe_harness = Harness::<BareBench>::bare(probe_engine)?;
-    let probe_bus = probe_harness.root::<StageBus>();
-    let probe = probe_harness.root::<DaemonsProbe>();
-    probe_harness.settle();
+    // Closing Settings sends UnsubscribeDaemons directly to Daemons and drops subscriber_count back to zero.
+    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+    assert!(!harness.state(desk)?.settings_modal_open());
+    assert_eq!(harness.state(desk)?.daemons_watch_phase(), DaemonsWatchPhase::Unsubscribed);
+    assert_eq!(harness.state(daemons)?.subscriber_count(), 0, "closing Settings must unsubscribe from Daemons");
 
-    let baker_id = DaemonId::singleton(KindName::new("ichor.mesh.baker"));
-    let expected = vec![
-        StageDaemonAction::Refresh,
-        StageDaemonAction::Restart { id: baker_id.clone(), mode: StopMode::Unused },
-        StageDaemonAction::Stop { id: baker_id.clone(), mode: StopMode::Force },
-        StageDaemonAction::DismissNotice { id: baker_id },
-        StageDaemonAction::DismissGlobalNotice,
-    ];
-    for action in &expected {
-        probe_harness.tell(probe_bus, &StageBusCommand::Daemon(action.clone()))?;
-    }
-    probe_harness.settle();
-    assert_eq!(probe_harness.state(probe)?.actions, expected);
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn settings_daemons_direct_control_restarts_stops_live_daemon_and_respects_read_only_mode() -> Result<(), Unheard> {
+    // Catches broken direct `DaemonsQuery` live updates, broken `ProtocolRef<DaemonsControl>` Restart/Stop dispatch
+    // against a real WASM daemon (`BakerDaemon`), stale subscriptions after Escape close, or controls staying active
+    // when `GrantDaemonsControl` is withheld (`ReadOnly` mode).
+    use aethereal_ichor_mesh::BakerDaemon;
+    use aethereal_library::{BytesPublished, Library, PublishBytes};
+
+    // Part A: Live granted Control mode with real WASM BakerDaemon.
+    let mut harness = program_with_guests()?;
+    let desk = desk_of(&mut harness)?;
+    let daemons = harness.root::<Daemons>();
+    let library = harness.root::<Library>();
+
+    assert_eq!(harness.state(daemons)?.subscriber_count(), 0, "no subscriber while Settings is closed");
+    let ichor_blob = harness.put(aethereal_bloomery_ichor::wasm().to_vec())?;
+    let publish_ask = harness.ask(library, &PublishBytes { modules: vec![ichor_blob] })?;
+    let published = harness.answer(publish_ask)?;
+    assert!(matches!(published, Answered::Yes(BytesPublished::Published { .. })), "{published:?}");
+    run(&mut harness, 3);
+
+    // Even after BakerDaemon auto-starts, Desk has zero subscription and zero daemon state while Settings is closed.
+    assert_eq!(harness.state(daemons)?.subscriber_count(), 0);
+    assert_eq!(harness.state(desk)?.daemons_watch_phase(), DaemonsWatchPhase::Unsubscribed);
+    assert!(!harness.state(desk)?.has_any_daemons());
+
+    // Open Settings -> Desk subscribes immediately and populates the left-rail Daemons count badge ("1").
+    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    assert_eq!(harness.state(daemons)?.subscriber_count(), 1);
+    assert_eq!(harness.state(desk)?.settings_daemon_count_label().as_str(), "1");
+
+    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn))?;
+    let initial_rows = harness.state(desk)?.daemon_rows();
+    assert_eq!(initial_rows.len(), 1);
+    assert_eq!(initial_rows[0].kind_label.as_str(), BakerDaemon::NAME.as_str());
+    assert_eq!(initial_rows[0].state_label.as_str(), "Running");
+    assert!(initial_rows[0].meta_line.as_str().contains("Gen 0"), "meta={}", initial_rows[0].meta_line);
+    assert!(initial_rows[0].restart_enabled);
+    assert!(initial_rows[0].stop_enabled);
+
+    // Click Restart directly in Settings -> Daemons: BakerDaemon restarts live from Gen 0 to Gen 1.
+    let report = assert_screen_clean(&harness.state(desk)?.ui);
+    let list_prefix = DeskNode::settings_daemons(SettingsDaemonsPaneNode::SettingsDaemonsList).path().format_str();
+    let restart_path = report
+        .nodes
+        .iter()
+        .find(|node| node.path.as_str().starts_with(&format!("{list_prefix}/#0/")) && node.text.as_str() == "Restart")
+        .map(|node| node.path.clone())
+        .expect("Restart button on live BakerDaemon row");
+    assert!(send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: restart_path })?.applied);
+    run(&mut harness, 6);
+
+    let after_restart = harness.state(desk)?.daemon_rows();
+    assert_eq!(after_restart.len(), 1);
+    assert_eq!(after_restart[0].state_label.as_str(), "Running");
+    assert!(
+        after_restart[0].meta_line.as_str().contains("Gen 1"),
+        "live RestartDaemon via ProtocolRef<DaemonsControl> must advance generation: {}",
+        after_restart[0].meta_line
+    );
+
+    // Click Stop directly in Settings -> Daemons: BakerDaemon stops live and disappears from the list.
+    let report = assert_screen_clean(&harness.state(desk)?.ui);
+    let stop_path = report
+        .nodes
+        .iter()
+        .find(|node| node.path.as_str().starts_with(&format!("{list_prefix}/#0/")) && node.text.as_str() == "Stop")
+        .map(|node| node.path.clone())
+        .expect("Stop button on live BakerDaemon row");
+    assert!(send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: stop_path })?.applied);
+    run(&mut harness, 6);
+    assert!(!harness.state(desk)?.has_any_daemons(), "live StopDaemon must remove BakerDaemon");
+
+    let list_ask = harness.ask(daemons, &ListDaemons)?;
+    let Answered::Yes(live_list) = harness.answer(list_ask)? else {
+        panic!("ListDaemons must answer");
+    };
+    assert!(live_list.daemons.is_empty(), "live Daemons must have zero daemons after Stop");
+
+    // Closing Settings via Escape sends UnsubscribeDaemons and drops subscriber_count to 0.
+    press_escape(&mut harness)?;
+    assert!(!harness.state(desk)?.settings_modal_open());
+    assert_eq!(harness.state(daemons)?.subscriber_count(), 0);
+    assert_eq!(harness.state(desk)?.daemons_watch_phase(), DaemonsWatchPhase::Unsubscribed);
+
+    // Part B: Graceful ReadOnly mode when GrantDaemonsControl is NOT granted.
+    let mut ro_harness = program_with_guests_read_only_daemons()?;
+    let ro_desk = desk_of(&mut ro_harness)?;
+    let ro_daemons = ro_harness.root::<Daemons>();
+    let ro_library = ro_harness.root::<Library>();
+    assert_eq!(ro_harness.state(ro_desk)?.daemons_control_binding(), DaemonsControlBinding::ReadOnly);
+    assert!(!ro_harness.state(ro_desk)?.can_control_daemons());
+
+    let ichor_blob = ro_harness.put(aethereal_bloomery_ichor::wasm().to_vec())?;
+    let publish_ask = ro_harness.ask(ro_library, &PublishBytes { modules: vec![ichor_blob] })?;
+    assert!(matches!(ro_harness.answer(publish_ask)?, Answered::Yes(BytesPublished::Published { .. })));
+    run(&mut ro_harness, 3);
+
+    click_desk_node(&mut ro_harness, ro_desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    click_desk_node(&mut ro_harness, ro_desk, DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn))?;
+    assert_eq!(ro_harness.state(ro_daemons)?.subscriber_count(), 1, "ReadOnly Desk still reads live DaemonsQuery");
+    assert!(ro_harness.state(ro_desk)?.settings_daemons_helper_copy().contains("read-only"));
+
+    let ro_rows = ro_harness.state(ro_desk)?.daemon_rows();
+    assert_eq!(ro_rows.len(), 1);
+    assert_eq!(ro_rows[0].kind_label.as_str(), BakerDaemon::NAME.as_str());
+    assert!(!ro_rows[0].restart_enabled, "ReadOnly mode must disable Restart");
+    assert!(!ro_rows[0].stop_enabled, "ReadOnly mode must disable Stop");
+
+    // Clicking disabled Stop button in ReadOnly mode leaves BakerDaemon running and layout clean.
+    let ro_report = assert_screen_clean(&ro_harness.state(ro_desk)?.ui);
+    assert_clean_audit(&ro_report, "Settings -> Daemons (ReadOnly populated)");
+    let ro_stop_path = ro_report
+        .nodes
+        .iter()
+        .find(|node| node.path.as_str().starts_with(&format!("{list_prefix}/#0/")) && node.text.as_str() == "Stop")
+        .map(|node| node.path.clone())
+        .expect("disabled Stop button in ReadOnly mode");
+    let _ = send_sandbox(&mut ro_harness, ro_desk, SandboxAction::ClickPath { path: ro_stop_path })?;
+    run(&mut ro_harness, 4);
+    assert_eq!(ro_harness.state(ro_desk)?.daemon_rows().len(), 1, "ReadOnly click must not stop live daemon");
+
+    click_desk_node(&mut ro_harness, ro_desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+    assert_eq!(ro_harness.state(ro_daemons)?.subscriber_count(), 0);
 
     Ok(())
 }

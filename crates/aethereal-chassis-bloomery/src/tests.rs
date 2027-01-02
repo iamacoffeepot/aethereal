@@ -3,10 +3,12 @@
 
 use crate::host::{WasmExecutor, WasmReactorExecutor, WasmViewExecutor};
 use crate::{Desk, StageBus, VoidBackdrop};
-use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Services, Tick, Turn, actor, child, path};
+use aethereal_actor::{
+    ActorRef, Beginning, Fault, Prepare, ProtocolRef, Render, Services, Tick, Turn, actor, child, path,
+};
 use aethereal_actor::{Requests, Service};
 use aethereal_audio::{AudioAssetStore, AudioSink};
-use aethereal_bloomery_desk::{ComposerNode, DeskNode, RightPanelNode};
+use aethereal_bloomery_desk::{ComposerNode, DaemonsControlBinding, DeskNode, GrantDaemonsControl, RightPanelNode};
 use aethereal_data::Plain;
 use aethereal_data::{ActorId, ActorPath, Bound, Kind, PathSegment, text};
 use aethereal_lattice::palette::{Opacity, Palette, Surface, Theme};
@@ -338,11 +340,20 @@ impl Bootstrap<Bench> for aethereal_tcp::Tcp {
     }
 }
 
+/// Settings for [`TestHost`] controlling whether pinned `Desk` instances receive `GrantDaemonsControl`.
+#[derive(Plain, Debug, Clone, Copy, Default)]
+#[kind(name = "bloomery.test_host_settings")]
+#[settings]
+pub struct TestHostSettings {
+    pub read_only_daemons: bool,
+}
+
 /// Test-only native root hosting `VoidBackdrop` and `Desk` directly so tests can inspect their Rust state.
 #[derive(Bound)]
 #[kind(name = "bloomery.test_host_config")]
 pub struct TestHostConfig {
     window: InitialWindow,
+    daemons_control: DaemonsControlBinding,
 }
 
 #[derive(Bound)]
@@ -350,6 +361,7 @@ pub struct TestHostConfig {
 pub struct TestHost {
     void: ActorRef<VoidBackdrop>,
     desk: ActorRef<Desk>,
+    daemons_control: DaemonsControlBinding,
     frame: Frame,
     viewport: Viewport,
     /// Desks pinned beside the first by [`PinDesk`], undrawn, in the order they were pinned.
@@ -365,16 +377,21 @@ pub struct PinDesk {
 
 impl Bootstrap<Bench> for TestHost {
     const SECTION: &'static str = "test_host";
-    type Settings = ();
-    type Needs = (InitialWindows,);
+    type Settings = TestHostSettings;
+    type Needs = (InitialWindows, ProtocolRef<aethereal_daemons::DaemonsControl>);
     type Provides = ();
 
     async fn bootstrap(
-        (): (),
-        (windows,): (InitialWindows,),
+        settings: TestHostSettings,
+        (windows, daemons_control): Self::Needs,
         cx: &mut Bootstrapping<'_, Bench, Self>,
     ) -> Result<(), Unbuilt> {
-        cx.begin(&(), TestHostConfig { window: windows.first() })?;
+        let binding = if settings.read_only_daemons {
+            DaemonsControlBinding::ReadOnly
+        } else {
+            DaemonsControlBinding::Control(daemons_control)
+        };
+        cx.begin(&(), TestHostConfig { window: windows.first(), daemons_control: binding })?;
 
         Ok(())
     }
@@ -395,6 +412,9 @@ impl TestHost {
         let Ok(desk) = turn.spawn::<Desk>(&DESK_SLOT, desk_pin) else {
             return Err(Fault::new(&Unlisted::Unspawned(text!("desk")))?);
         };
+        if let DaemonsControlBinding::Control(control) = config.daemons_control {
+            turn.to(desk).send(&GrantDaemonsControl { control })?;
+        }
         turn.to(path::<Renderer>(())).send(&DrawList {
             entries: vec![
                 Entry::call(child::<VoidBackdrop>(VOID_SLOT), Area::WINDOW),
@@ -402,7 +422,14 @@ impl TestHost {
             ],
         })?;
 
-        Ok(Self { void, desk, frame, viewport: Viewport::window(1, 1, 1.0), beside: Vec::new() })
+        Ok(Self {
+            void,
+            desk,
+            daemons_control: config.daemons_control,
+            frame,
+            viewport: Viewport::window(1, 1, 1.0),
+            beside: Vec::new(),
+        })
     }
 
     #[tell]
@@ -413,6 +440,9 @@ impl TestHost {
         else {
             return Err(Fault::new(&Unlisted::Unspawned(text!("desk")))?);
         };
+        if let DaemonsControlBinding::Control(control) = self.daemons_control {
+            turn.to(desk).send(&GrantDaemonsControl { control })?;
+        }
         turn.to(desk).send(&Resize { viewport: self.viewport })?;
         self.beside.push(desk);
 
@@ -439,39 +469,45 @@ impl TestHost {
 
 /// Boots the native test host with `VoidBackdrop` and `Desk` laid out to `SURFACE`.
 pub fn program() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(false, false, false, ControlsPlacement::Right)
+    boot_bench(false, false, false, false, ControlsPlacement::Right)
+}
+
+/// Boots the native test host with Wasmtime guests and without granting `DaemonsControl` (read-only daemon mode).
+pub fn program_with_guests_read_only_daemons() -> Result<Harness<Bench>, Unheard> {
+    boot_bench(true, false, false, true, ControlsPlacement::Right)
 }
 
 /// Boots the native test host with `QueueBridge` attached to `StageBus` and `Tools` for end-to-end Review tests.
 pub fn program_with_queue_bridge() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(false, false, true, ControlsPlacement::Right)
+    boot_bench(false, false, true, false, ControlsPlacement::Right)
 }
 
 /// Boots the native test host with an explicit host OS window-control placement (`Left` for macOS, `Right` elsewhere).
 pub fn program_with_controls(controls: ControlsPlacement) -> Result<Harness<Bench>, Unheard> {
-    boot_bench(false, false, false, controls)
+    boot_bench(false, false, false, false, controls)
 }
 
 /// Boots the native test host with a real headless GPU adapter so `Renderer` executes real WGSL shaders and
 /// GPU-picking `InspectPixel` readbacks. Returns `Ok(None)` where there is no GPU adapter and a run may skip for it
 /// ([`gpu::primary`]).
 pub fn program_gpu() -> Result<Option<Harness<Bench>>, Unheard> {
-    let mut harness = boot_bench(false, true, false, ControlsPlacement::Right)?;
+    let mut harness = boot_bench(false, true, false, false, ControlsPlacement::Right)?;
     if harness.host().kept().gpu.is_none() {
         return Ok(None);
     }
     Ok(Some(harness))
 }
 
-/// Boots the native test host with a Wasmtime guest runtime so `Reactors` can execute real WASM views.
+/// Boots the native test host with a Wasmtime guest runtime so `Reactors` and `Daemons` can execute real WASM guests.
 pub fn program_with_guests() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(true, false, false, ControlsPlacement::Right)
+    boot_bench(true, false, false, false, ControlsPlacement::Right)
 }
 
 fn boot_bench(
     with_guests: bool,
     real_gpu: bool,
     with_queue_bridge: bool,
+    read_only_daemons: bool,
     controls: ControlsPlacement,
 ) -> Result<Harness<Bench>, Unheard> {
     use crate::runtime::QueueBridge;
@@ -482,6 +518,8 @@ fn boot_bench(
     use aethereal_bloomery_program::Driver;
     use aethereal_bloomery_reactor::Reactors;
     use aethereal_chassis_headless::guest::Runtime;
+    use aethereal_daemons::Daemons;
+    use aethereal_library::Library;
     use aethereal_mcp::Mcp;
     use aethereal_process::Processes;
     use aethereal_tools::{Toolbox, Tools};
@@ -494,7 +532,10 @@ fn boot_bench(
     let builder = builder
         .root_with::<Windows>(BenchWindowsSettings { controls })
         .root_with::<Renderer>(BenchRendererSettings { real_gpu })
+        .root::<aethereal_files::Files>()
+        .root::<Library>()
         .root::<Tools>()
+        .root::<Daemons>()
         .root::<aethereal_tcp::Tcp>()
         .root::<aethereal_http::Http>()
         .root::<Journal>()
@@ -508,16 +549,17 @@ fn boot_bench(
         .root::<StageBus>()
         .root::<crate::runtime::GitBridge>()
         .root::<crate::runtime::Colony>();
+    let host_settings = TestHostSettings { read_only_daemons };
     let built = if with_queue_bridge {
         builder
             .root::<Toolbox<(QueueBridge,), Tools>>()
-            .root::<TestHost>()
+            .root_with::<TestHost>(host_settings)
             .draws::<(TestHost,)>()
             .build()
             .map_err(|error| Unheard::Program(error.to_string()))?
     } else {
         builder
-            .root::<TestHost>()
+            .root_with::<TestHost>(host_settings)
             .draws::<(TestHost,)>()
             .build()
             .map_err(|error| Unheard::Program(error.to_string()))?

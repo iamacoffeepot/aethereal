@@ -7,7 +7,6 @@
 mod agent;
 mod audio;
 mod branch;
-mod daemons;
 mod diff;
 pub mod manifest;
 pub mod patch;
@@ -39,10 +38,6 @@ pub use audio::{
     sanitize_master_gain,
 };
 pub use branch::{BranchDiff, BranchDiffFile, BranchDiffStatus, DiffBranch};
-pub use daemons::{
-    StageDaemonAction, StageDaemonControlPhase, StageDaemonNotice, StageDaemonRecord, StageDaemonsAvailability,
-    StageDaemonsSnapshot, StageDaemonsSync, SubscribeDaemonsBridge,
-};
 pub use diff::{LoadPatchFileDiff, PatchFileDiffLoaded, StagePatchFileDiffResult};
 pub use manifest::{
     ACTIVE_STAGES, AnyEnvelope, Extension, ExtensionInput, MAX_STAGE_LABEL_BYTES, STAGE_SECTION_NAME,
@@ -458,7 +453,6 @@ pub struct StageHubSnapshot {
     pub available_profiles: Vec<Str>,
     pub runtime_settings: StageAgentRuntimeSettings,
     pub storage: StageStorageSnapshot,
-    pub daemons: StageDaemonsSnapshot,
     pub audio: AudioSettingsSnapshot,
     /// Each project moved between active, archived, and deleted, as it stands now.
     pub project_roster: Vec<ProjectRosterChanged>,
@@ -477,7 +471,6 @@ impl Default for StageHubSnapshot {
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
             storage: StageStorageSnapshot::default(),
-            daemons: StageDaemonsSnapshot::default(),
             audio: AudioSettingsSnapshot::default(),
             project_roster: Vec::new(),
             viewer: StageViewerSnapshot::default(),
@@ -601,7 +594,6 @@ pub enum StageBusCommand {
     Viewer(StageViewerAction),
     /// Requests a fresh asynchronous storage and journal statistics scan from host `StorageBridge`.
     RefreshStorageStats,
-    Daemon(StageDaemonAction),
     Audio(StageAudioAction),
     /// Dismisses a failed stage-upgrade notice for `stage` so it stays hidden across Desk reloads.
     DismissStageUpgrade(ProjectId),
@@ -843,7 +835,6 @@ type ColonyDirectiveHearing = (ColonyDeskDirective,);
 type FrameBridgeHearing = (StageFrameUpdate,);
 type QueueBridgeHearing = (StageQueueAction,);
 type StorageBridgeHearing = (StageStorageAction,);
-type DaemonsBridgeHearing = (StageDaemonAction,);
 type AudioBridgeHearing = (StageAudioAction,);
 type RosterHearing = (ProjectRosterChanged,);
 type ViewerBridgeHearing = (StageViewerEvent,);
@@ -979,7 +970,6 @@ pub struct StageBus {
     frame_bridges: Subscribers<FrameBridgeHearing>,
     queue_bridges: Subscribers<QueueBridgeHearing>,
     storage_bridges: Subscribers<StorageBridgeHearing>,
-    daemons_bridges: Subscribers<DaemonsBridgeHearing>,
     audio_bridges: Subscribers<AudioBridgeHearing>,
     roster_listeners: Subscribers<RosterHearing>,
     viewer_bridges: Subscribers<ViewerBridgeHearing>,
@@ -996,7 +986,6 @@ pub struct StageBus {
     available_profiles: Vec<Str>,
     runtime_settings: StageAgentRuntimeSettings,
     storage: StageStorageSnapshot,
-    daemons: StageDaemonsSnapshot,
     audio: AudioSettingsSnapshot,
     viewer: StageViewerSnapshot,
     title_overrides: Vec<(ProjectId, Str)>,
@@ -1044,7 +1033,6 @@ impl StageBus {
             available_profiles: self.available_profiles.clone(),
             runtime_settings: self.runtime_settings,
             storage: self.storage.clone(),
-            daemons: self.daemons.clone(),
             audio: self.audio.clone(),
             project_roster: self
                 .project_roster
@@ -1528,7 +1516,6 @@ impl StageBus {
             frame_bridges: Subscribers::new(),
             queue_bridges: Subscribers::new(),
             storage_bridges: Subscribers::new(),
-            daemons_bridges: Subscribers::new(),
             audio_bridges: Subscribers::new(),
             roster_listeners: Subscribers::new(),
             viewer_bridges: Subscribers::new(),
@@ -1545,7 +1532,6 @@ impl StageBus {
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
             storage: StageStorageSnapshot::default(),
-            daemons: StageDaemonsSnapshot::default(),
             audio: AudioSettingsSnapshot::default(),
             viewer: StageViewerSnapshot::default(),
             title_overrides: Vec::new(),
@@ -1705,7 +1691,6 @@ impl StageBus {
         self.available_profiles = snapshot.available_profiles;
         self.runtime_settings = snapshot.runtime_settings;
         self.storage = snapshot.storage;
-        self.daemons = snapshot.daemons;
         self.viewer = snapshot.viewer;
         self.project_roster.clear();
         for changed in snapshot.project_roster {
@@ -1863,23 +1848,6 @@ impl StageBus {
     #[tell]
     fn sync_storage(&mut self, sync: StageStorageSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.storage = sync.snapshot;
-        self.broadcast_snapshot(turn)
-    }
-
-    #[tell]
-    fn subscribe_daemons_bridge(
-        &mut self,
-        _: SubscribeDaemonsBridge,
-        turn: &mut Turn<'_, Self, Speaks<DaemonsBridgeHearing>>,
-    ) -> Result<(), Fault> {
-        let who = *turn.from();
-        let _ = self.daemons_bridges.subscribe(turn, who);
-        Ok(())
-    }
-
-    #[tell]
-    fn sync_daemons(&mut self, sync: StageDaemonsSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.daemons = sync.snapshot;
         self.broadcast_snapshot(turn)
     }
 
@@ -2224,11 +2192,6 @@ impl StageBus {
                     turn.to(&self.storage_bridges).send(&StageStorageAction::Refresh)?;
                 }
             }
-            StageBusCommand::Daemon(action) => {
-                if !self.daemons_bridges.references().is_empty() {
-                    turn.to(&self.daemons_bridges).send(&action)?;
-                }
-            }
             StageBusCommand::Audio(action) => {
                 if !self.audio_bridges.references().is_empty() {
                     turn.to(&self.audio_bridges).send(&action)?;
@@ -2388,7 +2351,6 @@ impl StageBus {
             }
         }
         self.storage_bridges.ended(&ended);
-        self.daemons_bridges.ended(&ended);
         self.audio_bridges.ended(&ended);
         self.roster_listeners.ended(&ended);
         self.colony_directive_listeners.ended(&ended);

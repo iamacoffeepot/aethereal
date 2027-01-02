@@ -45,7 +45,11 @@ pub use colony::{
     ColonySettings, ColonyTreeChildItem, CompactionThreshold, EphemeralAutoArchive, IdleCacheTtl, MoveOutcome,
 };
 pub use composer::BUILTIN_SLASH_COMMANDS;
-pub use daemons::DaemonRowItem;
+pub use daemons::{
+    DaemonControlPhase, DaemonNotice, DaemonRecord, DaemonRowItem, DaemonsAvailability, DaemonsControlBinding,
+    DaemonsState, DaemonsWatchPhase, DeskDaemonsList, DeskRestartingDaemon, DeskStoppingDaemon, GrantDaemonsControl,
+    ListSyncPhase, format_restart_refused, format_start_refused, format_stop_refused,
+};
 pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, ComposerDraft, ComposerDraftKey, DraftAgentTab, FilesPanelMode, HistoryFilter,
     LastUsedAgentConfig, MarkupBufferKey, MarkupHistoryEntry, MarkupSurfaceKey, MarkupUndoEntry, OpenAgentStage,
@@ -97,6 +101,7 @@ use aethereal_bloomery_stage::{
     StageUpgradeNotice,
 };
 use aethereal_bloomery_tree::Tree;
+use aethereal_daemons::{DaemonEvent, DaemonList, Daemons, DaemonsQuery, RestartResult, StopResult};
 use aethereal_data::{Bound, Ephemeral};
 use aethereal_math::Vec2;
 use aethereal_render::frame::Frame;
@@ -343,6 +348,10 @@ pub struct Desk {
     pub settings_tab: SettingsTab,
     #[upgrade(reset)]
     pub storage_refresh: StorageRefreshState,
+    #[upgrade(default = DaemonsControlBinding::ReadOnly)]
+    daemons_control: DaemonsControlBinding,
+    #[upgrade(reset)]
+    pub daemons: DaemonsState,
 }
 
 #[aethereal_ui::events]
@@ -500,23 +509,29 @@ impl Desk {
     }
 
     /// Toggles the centered Studio Settings modal from the titlebar gear icon.
-    pub fn toggle_settings_modal(&mut self) {
+    pub fn toggle_settings_modal(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.settings_open {
-            self.close_settings_modal();
+            self.close_settings_modal(turn)?;
         } else {
             self.close_popovers();
             self.settings_open = true;
             self.settings_tab = SettingsTab::Appearance;
             self.drawer_cache.git_editor.reset_to_list();
+            self.open_daemons_subscription(turn)?;
             self.settle_focus();
         }
+
+        Ok(())
     }
 
-    /// Closes the centered Studio Settings modal and resets any open Git remote form.
-    pub fn close_settings_modal(&mut self) {
+    /// Closes the centered Studio Settings modal, unsubscribing from `Daemons`, and resets any open Git remote form.
+    pub fn close_settings_modal(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.settings_open = false;
         self.drawer_cache.git_editor.reset_to_list();
+        self.close_daemons_subscription(turn)?;
         self.settle_focus();
+
+        Ok(())
     }
 
     /// Whether the Studio Settings modal (`Theme`, `UI Scale`, `Dock Side`, etc.) is open.
@@ -674,8 +689,7 @@ impl Controls for Desk {
         match key.key_code() {
             Some(KeyCode::Escape) => {
                 if self.settings_open {
-                    self.close_settings_modal();
-                    self.settle_focus();
+                    self.close_settings_modal(turn)?;
                 } else if self.tool.captures() {
                     self.cancel_active_tool();
                 } else if self.drawer_cache.project_rename.is_editing() {
@@ -793,7 +807,7 @@ impl Desk {
     fn toggle_desk_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.pen_preview.clear();
         if self.settings_open {
-            self.close_settings_modal();
+            self.close_settings_modal(turn)?;
         } else if self.any_popover_open() {
             self.close_popovers();
             self.settle_focus();
@@ -809,7 +823,7 @@ impl Desk {
 #[actor(
     parent = Anywhere,
     key = u64,
-    depends(Journal, Reactors, AcpSessions, Tools, StageBus, GitBridge, Colony),
+    depends(Journal, Reactors, AcpSessions, Tools, StageBus, GitBridge, Colony, Daemons as DaemonsQuery),
     with(aethereal_ui::screen)
 )]
 impl Desk {
@@ -918,6 +932,8 @@ impl Desk {
             settings_open: false,
             settings_tab: SettingsTab::Appearance,
             storage_refresh: StorageRefreshState::Idle,
+            daemons_control: DaemonsControlBinding::ReadOnly,
+            daemons: DaemonsState::default(),
         };
         let initial_rect = desk.computed_stage_rect();
         desk.stage_rect_sync = StageRectSync::from_rect(initial_rect);
@@ -1241,6 +1257,43 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.handle_described_entry(&answered, &ctx, turn)
+    }
+
+    #[tell]
+    fn grant_daemons_control(&mut self, grant: GrantDaemonsControl) {
+        self.on_grant_daemons_control(grant);
+    }
+
+    #[tell]
+    fn daemon_event(&mut self, event: DaemonEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_daemon_event(event, turn)
+    }
+
+    #[answer]
+    fn daemons_list_read(
+        &mut self,
+        (answered, _): (Answered<DaemonList>, DeskDaemonsList),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_daemons_list_answered(answered, turn)
+    }
+
+    #[answer]
+    fn daemon_restarted(
+        &mut self,
+        (answered, DeskRestartingDaemon { id }): (Answered<RestartResult>, DeskRestartingDaemon),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_daemon_restarted(id, answered, turn)
+    }
+
+    #[answer]
+    fn daemon_stopped(
+        &mut self,
+        (answered, DeskStoppingDaemon { id }): (Answered<StopResult>, DeskStoppingDaemon),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_daemon_stopped(id, answered, turn)
     }
 }
 
