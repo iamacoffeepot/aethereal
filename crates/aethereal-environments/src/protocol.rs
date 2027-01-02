@@ -6,7 +6,7 @@ use crate::{
     SessionInput, SessionPlayback,
 };
 use aethereal_actor::{Bytes, protocol};
-use aethereal_data::{Bound, Digest, Plain, Str};
+use aethereal_data::{Bound, Digest, KindName, Plain, Str};
 use alloc::vec::Vec;
 
 /// Sent by [`TestControl`](crate::TestControl) to the spawned guest scenario actor immediately after spawn so the
@@ -289,6 +289,29 @@ pub enum SessionClosed {
     Error { reason: Str },
 }
 
+/// Request sent to [`Environments`](crate::Environments) to execute a host-registered custom command inside a live
+/// interactive session's child `Engine` (ADR-0077).
+#[derive(Debug, Bound)]
+#[kind(name = "aether.env.command_session")]
+pub struct CommandSession {
+    /// Live interactive session identifier returned by [`OpenSession`].
+    pub id: EnvironmentId,
+    /// Host-registered [`SessionCommandProvider`](crate::SessionCommandProvider) kind name.
+    pub command: KindName,
+    /// Encoded `Plain` request bytes decoded by the registered provider.
+    pub payload: Bytes,
+}
+
+/// Reply to [`CommandSession`].
+#[derive(Debug, Bound)]
+#[kind(name = "aether.env.session_command_replied")]
+pub enum SessionCommandReplied {
+    /// Command succeeded and returned encoded `Plain` reply bytes.
+    Replied { id: EnvironmentId, payload: Bytes },
+    /// Command failed or was not registered on the host.
+    Error { reason: Str },
+}
+
 /// Request sent to [`Environments`](crate::Environments) listing all active interactive sessions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "aether.env.list_sessions")]
@@ -312,6 +335,7 @@ pub struct SessionList {
     ResizeSession(answers = SessionResized),
     DriveSessionInput(answers = SessionInputApplied),
     CaptureSessionFrame(answers = SessionFrameCaptured),
+    CommandSession(answers = SessionCommandReplied),
     CloseSession(answers = SessionClosed),
     ListSessions(answers = SessionList),
 )]

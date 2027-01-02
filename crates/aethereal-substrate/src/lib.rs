@@ -44,6 +44,8 @@ pub use by_actor::{ByActor, IdBits};
 pub use by_seat::BySeat;
 pub use clock::Clock;
 pub use context::Context;
+#[cfg(any(test, feature = "harness"))]
+pub use engine::outside::{Arrival, OutsideInbox, Reached};
 pub use engine::{
     BlockingRunner, BlockingWork, CancelToken, Closed, CodeRefused, DeadlinePassed, Done, Engine, Feed, Finish, Fold,
     Folding, Halted, Hops, Inline, InlineBlocking, Jobs, Lifecycle, MOST_BLOCKING_INBOX, NoRoom, NoRunner, Panicked,

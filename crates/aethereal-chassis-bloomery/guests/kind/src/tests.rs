@@ -31,7 +31,7 @@ use aethereal_render::{Gpu, Renderer, RendererConfig};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_ui::{
-    PinConfig, PinName, SandboxAction, SandboxInput, SandboxInputApplied, ScreenInspected, Viewport,
+    PinConfig, PinMode, PinName, SandboxAction, SandboxInput, SandboxInputApplied, ScreenInspected, Viewport,
     assert_no_layout_shift, assert_screen_clean,
 };
 use aethereal_window::{InitialWindows, Mode, Opening, Surface as WinSurface, WindowFeed, WindowId, Windows};
@@ -444,7 +444,12 @@ impl KindTestHost {
         let viewer = turn
             .spawn::<KindViewer>(
                 &1_u64,
-                PinConfig { name: PinName::new("kind-viewer-test"), frame: Frame::Main(cfg.window), viewport },
+                PinConfig {
+                    name: PinName::new("kind-viewer-test"),
+                    frame: Frame::Main(cfg.window),
+                    viewport,
+                    mode: PinMode::Live,
+                },
             )
             .map_err(|_| Fault::bare::<KindHostErr>())?;
         Ok(Self { viewer })

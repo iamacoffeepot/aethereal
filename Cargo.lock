@@ -350,6 +350,7 @@ dependencies = [
  "aethereal-bloomery-tree",
  "aethereal-bloomery-views",
  "aethereal-data",
+ "aethereal-environments",
  "aethereal-math",
  "aethereal-render",
  "aethereal-tools",

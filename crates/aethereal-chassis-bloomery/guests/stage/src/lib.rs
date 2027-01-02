@@ -804,11 +804,16 @@ pub struct SubscribeBackdrop;
 #[kind(name = "bloomery.stage.subscribe_observer")]
 pub struct SubscribeObserver;
 
-/// Read-only one-shot snapshot ask for sandboxed `Desk` instances: clones the current [`StageHubSnapshot`]
+/// Read-only one-shot snapshot ask for isolated offscreen `Desk` instances: clones the current [`StageHubSnapshot`]
 /// without subscribing to future live broadcasts or mutating [`StageBus`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.read_snapshot")]
 pub struct ReadStageSnapshot;
+
+/// Seeds an isolated child-`Engine` [`StageBus`] with a read-only copy of a parent [`StageHubSnapshot`] (ADR-0077).
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "bloomery.stage.seed_snapshot")]
+pub struct SeedStageSnapshot(pub StageHubSnapshot);
 
 /// Sent by `StageFrameBridge` on startup so it forwards layout updates to `Screens`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -1733,6 +1738,29 @@ impl StageBus {
     #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result<_, Fault>")]
     fn read_snapshot(&mut self, _: ReadStageSnapshot) -> Result<StageHubSnapshot, Fault> {
         Ok(self.snapshot())
+    }
+
+    #[tell]
+    fn seed_snapshot(&mut self, SeedStageSnapshot(snapshot): SeedStageSnapshot) -> Result<(), Fault> {
+        self.active_stage = snapshot.active_stage;
+        self.stage_states = snapshot.stages;
+        self.agents = snapshot.agents;
+        self.workers = snapshot.workers;
+        self.patches = snapshot.patches;
+        self.steering_cadence = snapshot.steering_cadence;
+        self.available_profiles = snapshot.available_profiles;
+        self.runtime_settings = snapshot.runtime_settings;
+        self.git_remotes = snapshot.git_remotes;
+        self.storage = snapshot.storage;
+        self.daemons = snapshot.daemons;
+        self.viewer = snapshot.viewer;
+        self.colony = snapshot.colony;
+        self.project_roster.clear();
+        for changed in snapshot.project_roster {
+            self.project_roster.insert(changed.project, changed.state);
+        }
+
+        Ok(())
     }
 
     #[request]

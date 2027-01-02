@@ -10,7 +10,7 @@ description = "The widget library: a screen's tree of widgets, laid out with Taf
 # `Screens` and its tools (`pin_screen`, `unpin_screen`, `reorder_screen`, `list_screens`), for programs that host
 # dynamically published guest screens and bundled default guests (ADR-0059).
 # What the board is asked and answers, and each tool's spec, is built without it.
-board = ["dep:aethereal-library", "dep:aethereal-substrate", "aethereal-render/tools", "aethereal-tools/host", "aethereal-window/host"]
+board = ["dep:aethereal-library", "dep:aethereal-substrate", "aethereal-render/host", "aethereal-tools/host", "aethereal-window/host"]
 # The desk a screen's tests run it on, with a window and a renderer on a device that draws nothing, and the driver of a
 # screen on it (ADR-0036): never part of a release build.
 harness = ["dep:aethereal-substrate", "aethereal-render/harness", "aethereal-substrate/harness", "aethereal-window/harness"]

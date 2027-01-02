@@ -1,4 +1,4 @@
-//! Sandbox-native runtime binding for [`Desk`] when mounted on an offscreen `Frame::Texture` (`DeskWindow::Offscreen`):
+//! Isolated environment runtime binding for [`Desk`] when mounted inside an ADR-0077 offscreen environment (`DeskWindow::Offscreen`):
 //! clones live [`StageBus`] state read-only (or loads named stress fixtures via `PinName`), handles every
 //! [`StageBusCommand`] and composer prompt 100% locally in memory without mutating live `StageBus`, `Journal`,
 //! `AcpSessions`, or `Screens`, and expands X-ray `/optimize` commands into structured offscreen UX optimization
@@ -25,7 +25,7 @@ use core::fmt::Write as _;
 pub struct DeskStageSnapshot;
 
 impl Desk {
-    /// Whether this [`Desk`] instance is running in an isolated offscreen UI sandbox (`Frame::Texture`).
+    /// Whether this [`Desk`] instance is running in an isolated offscreen environment (`PinMode::Offscreen` or `Frame::Texture`).
     #[must_use]
     pub const fn is_sandbox(&self) -> bool {
         matches!(self.window, DeskWindow::Offscreen)
@@ -565,7 +565,7 @@ impl Desk {
 
         let mut out = String::from(
             "[Offscreen UI Optimization Request]\n\
-             Audit and improve the targeted UI inside an isolated offscreen `UiSandbox` without mutating live state:\n\
+             Audit and improve the targeted UI inside an isolated offscreen environment without mutating live state:\n\
              1. Run `test_screen` against `target: Live` (for `bloomery.desk`, pass `fixture-review`, `fixture-queue`, `fixture-chat`, or `fixture-scale` as `name` for rich and high-cardinality states) with `Inspect` (using `focus_path` when scoped) and `Capture` steps at both desktop (`1440x900`) and narrow (`1024x720`) viewports.\n\
              2. Push the UI to its scaling limits: verify how container shape and scroll bounds behave as items are appended (0 -> 10 -> 100 -> 1,000+ rows), confirm fixed headers/footers/composers never drift off-screen, and ensure virtualized `Scroll` keeps laid-out node counts O(viewport) rather than O(N).\n\
              3. Fix layout/UX findings (`ViewportOverflow`, `ClippedContent`, `OverlappingInteractive`, `ZeroSizeInteractive`, `SmallHitTarget`, `LowContrastText`) and visual polish on a branch.\n\

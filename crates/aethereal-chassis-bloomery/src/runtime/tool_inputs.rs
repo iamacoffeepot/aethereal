@@ -125,13 +125,13 @@ fn a_screen_test_takes_its_ids_as_integers_or_as_strings_of_digits() {
         assert!(is_named, "{build}: {read:?}");
     }
     for id in ["10", "\"10\""] {
-        let read = target(&format!(r#"{{"Sandbox":{{"sandbox_id":{id}}}}}"#));
-        assert_eq!(read, Ok(ScreenTestTarget::Sandbox { sandbox_id: 10 }), "{id}");
+        let read = target(&format!(r#"{{"Environment":{{"environment_id":{id}}}}}"#));
+        assert_eq!(read, Ok(ScreenTestTarget::Environment { environment_id: 10 }), "{id}");
     }
 
     for refused in ["-1", "\"-1\"", "1.5", "\"ten\"", "9007199254740993", "\"18446744073709551616\"", "null"] {
-        let read = target(&format!(r#"{{"Sandbox":{{"sandbox_id":{refused}}}}}"#));
-        assert!(read.as_ref().is_err_and(|why| why.contains("Sandbox.sandbox_id")), "{refused}: {read:?}");
+        let read = target(&format!(r#"{{"Environment":{{"environment_id":{refused}}}}}"#));
+        assert!(read.as_ref().is_err_and(|why| why.contains("Environment.environment_id")), "{refused}: {read:?}");
     }
 }
 

@@ -57,13 +57,18 @@ enum Known {
     Build,
     SendPatch,
     SubmitPatch,
-    OpenUiSandbox,
-    OpenBuildUiSandbox,
-    InspectUiSandbox,
-    DriveUiSandbox,
-    CaptureUiSandbox,
-    CloseUiSandbox,
-    ListUiSandboxes,
+    OpenEnvironment,
+    OpenScreenEnvironment,
+    OpenBuildEnvironment,
+    InspectEnvironment,
+    DriveEnvironment,
+    StepEnvironment,
+    SetEnvironmentPlayback,
+    ResetEnvironment,
+    ResizeEnvironment,
+    CaptureEnvironment,
+    CloseEnvironment,
+    ListEnvironments,
     InspectScreen,
     TestScreen,
     ReadDiagnostics,
@@ -100,13 +105,18 @@ impl Known {
             "build" => Some(Self::Build),
             "send_patch" => Some(Self::SendPatch),
             "submit_patch" => Some(Self::SubmitPatch),
-            "open_ui_sandbox" => Some(Self::OpenUiSandbox),
-            "open_build_ui_sandbox" => Some(Self::OpenBuildUiSandbox),
-            "inspect_ui_sandbox" => Some(Self::InspectUiSandbox),
-            "sandbox_input" => Some(Self::DriveUiSandbox),
-            "capture_ui_sandbox" => Some(Self::CaptureUiSandbox),
-            "close_ui_sandbox" => Some(Self::CloseUiSandbox),
-            "list_ui_sandboxes" => Some(Self::ListUiSandboxes),
+            "open_environment" => Some(Self::OpenEnvironment),
+            "open_screen_environment" => Some(Self::OpenScreenEnvironment),
+            "open_build_environment" => Some(Self::OpenBuildEnvironment),
+            "inspect_environment" => Some(Self::InspectEnvironment),
+            "drive_environment" | "drive_environment_screen" => Some(Self::DriveEnvironment),
+            "step_environment" => Some(Self::StepEnvironment),
+            "set_environment_playback" => Some(Self::SetEnvironmentPlayback),
+            "reset_environment" => Some(Self::ResetEnvironment),
+            "resize_environment" => Some(Self::ResizeEnvironment),
+            "capture_environment" | "capture_environment_image" => Some(Self::CaptureEnvironment),
+            "close_environment" => Some(Self::CloseEnvironment),
+            "list_environments" => Some(Self::ListEnvironments),
             "inspect_screen" => Some(Self::InspectScreen),
             "test_screen" => Some(Self::TestScreen),
             "read_diagnostics" => Some(Self::ReadDiagnostics),
@@ -123,7 +133,7 @@ impl Known {
     /// Its verb while it runs and once it ended.
     const fn verbs(self) -> (&'static str, &'static str) {
         match self {
-            Self::ListTree | Self::ListResources | Self::ListUiSandboxes => ("Listing", "Listed"),
+            Self::ListTree | Self::ListResources | Self::ListEnvironments => ("Listing", "Listed"),
             Self::SearchTree => ("Searching", "Searched"),
             Self::ReadFile
             | Self::ReadFileAt
@@ -138,18 +148,22 @@ impl Known {
             Self::EditFile => ("Editing", "Edited"),
             Self::WriteFile => ("Writing", "Wrote"),
             Self::DiffTrees => ("Diffing", "Diffed"),
-            Self::ShowCommit | Self::InspectUiSandbox | Self::InspectScreen => ("Inspecting", "Inspected"),
+            Self::ShowCommit | Self::InspectEnvironment | Self::InspectScreen => ("Inspecting", "Inspected"),
             Self::TestScreen => ("Testing", "Tested"),
             Self::ManageBoard | Self::ManageAgents | Self::ManageGitLinks => ("Managing", "Managed"),
             Self::WaitForBuild => ("Waiting for", "Waited for"),
-            Self::CaptureFrame | Self::CaptureUiSandbox => ("Capturing", "Captured"),
+            Self::CaptureFrame | Self::CaptureEnvironment => ("Capturing", "Captured"),
             Self::DeployCrate => ("Deploying", "Deployed"),
             Self::Build => ("Building", "Built"),
             Self::SendPatch => ("Sending", "Sent"),
             Self::SubmitPatch => ("Queuing", "Queued"),
-            Self::OpenUiSandbox | Self::OpenBuildUiSandbox => ("Opening", "Opened"),
-            Self::DriveUiSandbox => ("Driving", "Drove"),
-            Self::CloseUiSandbox => ("Closing", "Closed"),
+            Self::OpenEnvironment | Self::OpenScreenEnvironment | Self::OpenBuildEnvironment => ("Opening", "Opened"),
+            Self::DriveEnvironment => ("Driving", "Drove"),
+            Self::StepEnvironment => ("Stepping", "Stepped"),
+            Self::SetEnvironmentPlayback => ("Updating", "Updated"),
+            Self::ResetEnvironment => ("Resetting", "Reset"),
+            Self::ResizeEnvironment => ("Resizing", "Resized"),
+            Self::CloseEnvironment => ("Closing", "Closed"),
             Self::SpawnWorker => ("Dispatching", "Dispatched"),
             Self::ListWorkers => ("Checking", "Checked"),
         }
@@ -190,13 +204,18 @@ impl Known {
             Self::Build => target.map_or_else(|| text!("{verb} crate"), |t| text!("{verb} {t}")),
             Self::SendPatch => target.map_or_else(|| text!("{verb} patch"), |t| text!("{verb} patch for {t}")),
             Self::SubmitPatch => target.map_or_else(|| text!("{verb} patch"), |t| text!("{verb} patch for {t}")),
-            Self::OpenUiSandbox
-            | Self::InspectUiSandbox
-            | Self::DriveUiSandbox
-            | Self::CaptureUiSandbox
-            | Self::CloseUiSandbox => text!("{verb} UI sandbox"),
-            Self::OpenBuildUiSandbox => text!("{verb} build UI sandbox"),
-            Self::ListUiSandboxes => text!("{verb} UI sandboxes"),
+            Self::OpenEnvironment
+            | Self::OpenScreenEnvironment
+            | Self::InspectEnvironment
+            | Self::DriveEnvironment
+            | Self::StepEnvironment
+            | Self::SetEnvironmentPlayback
+            | Self::ResetEnvironment
+            | Self::ResizeEnvironment
+            | Self::CaptureEnvironment
+            | Self::CloseEnvironment => text!("{verb} environment"),
+            Self::OpenBuildEnvironment => text!("{verb} build environment"),
+            Self::ListEnvironments => text!("{verb} environments"),
             Self::InspectScreen => target.map_or_else(|| text!("{verb} screen"), |t| text!("{verb} screen {t}")),
             Self::TestScreen => target.map_or_else(|| text!("{verb} screen"), |t| text!("{verb} screen {t}")),
             Self::ReadDiagnostics => text!("{verb} diagnostics"),

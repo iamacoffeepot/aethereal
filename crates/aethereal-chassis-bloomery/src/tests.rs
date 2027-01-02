@@ -22,7 +22,7 @@ use aethereal_substrate::Feed;
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Serves, Unbuilt};
 use aethereal_tools::Unlisted;
-use aethereal_ui::{KeyPath, PinConfig, PinName, Resize, Segment, Viewport};
+use aethereal_ui::{KeyPath, PinConfig, PinMode, PinName, Resize, Segment, Viewport};
 use aethereal_window::{
     self as window, ControlsPlacement, Event, InitialWindow, InitialWindows, Mode, Opening, Surface as WindowSurface,
     WindowFeed, WindowId, Windows,
@@ -367,8 +367,10 @@ impl TestHost {
     fn begin(config: TestHostConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(config.window.actor()).send(&window::Subscribe)?;
         let frame = Frame::Main(config.window.id());
-        let void_pin = PinConfig { frame, viewport: Viewport::window(1, 1, 1.0), name: PinName::new("void") };
-        let desk_pin = PinConfig { frame, viewport: Viewport::window(1, 1, 1.0), name: PinName::new("desk") };
+        let void_pin =
+            PinConfig { frame, viewport: Viewport::window(1, 1, 1.0), name: PinName::new("void"), mode: PinMode::Live };
+        let desk_pin =
+            PinConfig { frame, viewport: Viewport::window(1, 1, 1.0), name: PinName::new("desk"), mode: PinMode::Live };
         let Ok(void) = turn.spawn::<VoidBackdrop>(&VOID_SLOT, void_pin) else {
             return Err(Fault::new(&Unlisted::Unspawned(text!("void")))?);
         };
@@ -388,7 +390,9 @@ impl TestHost {
     #[tell]
     fn pin_desk(&mut self, PinDesk { name }: PinDesk, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let slot = DESK_SLOT + 1 + self.beside.len() as u64;
-        let Ok(desk) = turn.spawn::<Desk>(&slot, PinConfig { frame: self.frame, viewport: self.viewport, name }) else {
+        let Ok(desk) = turn
+            .spawn::<Desk>(&slot, PinConfig { frame: self.frame, viewport: self.viewport, name, mode: PinMode::Live })
+        else {
             return Err(Fault::new(&Unlisted::Unspawned(text!("desk")))?);
         };
         turn.to(desk).send(&Resize { viewport: self.viewport })?;

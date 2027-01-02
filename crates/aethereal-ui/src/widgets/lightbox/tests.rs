@@ -553,7 +553,7 @@ fn focused_text_input_inside_modal_keeps_typing_and_navigation_keys_while_escape
 
 #[test]
 fn wheel_at_zoom_limit_does_not_fall_through_to_stacked_scroll_in_sandbox() {
-    // Catches UiSandbox apply_wheel_at falling through to a stacked Scroll behind LightboxCanvas when the canvas is
+    // Catches synthetic apply_wheel_at falling through to a stacked Scroll behind LightboxCanvas when the canvas is
     // already at LIGHTBOX_MAX_ZOOM or LIGHTBOX_MIN_ZOOM and consumes the wheel without raising ZoomChanged.
     let mut screen = make_screen(800, 600);
     let mut next_texture_id = 400;

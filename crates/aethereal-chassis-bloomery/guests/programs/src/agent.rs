@@ -15,7 +15,7 @@ use alloc::vec::Vec;
     output = AgentSpawned,
     doc = "Dispatches an isolated non-blocking agent with the full Bloomery workbench on its own Merkle branch \
            (`branch/desk-agent-<id>`) and returns immediately so Main stays responsive. Every agent can read/edit \
-           code, audit offscreen UiSandboxes, compile via Sabi, and submit verified patches to `Ready to Review`.",
+           code, audit isolated environments, compile via Sabi, and submit verified patches to `Ready to Review`.",
 )]
 pub struct SpawnAgent {
     /// Short 4-10 word title shown in the sidebar and agent switcher (e.g. `Polish Review screen markdown`).

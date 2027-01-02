@@ -1,4 +1,4 @@
-//! Headless `UiSandbox` (`Screen::inspect` + `SandboxInput`), interactive contracts, and a 1,000-row windowed
+//! Headless UI verification (`Screen::inspect` + `SandboxInput`), interactive contracts, and a 1,000-row windowed
 //! `TreeView` stress benchmark across every [`Theme`] for the Track D1 studio core widgets: [`NumberField`],
 //! [`Vec2Field`], [`Vec3Field`], [`SegmentedControl`], [`Checkbox`], [`SplitPane`], and [`TreeView`] / [`TreeRow`].
 

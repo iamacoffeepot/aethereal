@@ -13,16 +13,17 @@ use super::raw::{
 use super::render::{ActiveRenderRig, OffscreenRenderRig};
 use super::{ChildEngineBuilder, ChildWindow, EnvironmentHost, GpuSupport, ProviderError, SeededMount};
 use crate::{
-    ClockMode, FilesAccess, MissingCapabilityPolicy, OverlayPersistence, ScenarioConfig, TestControl, TestControlConfig,
+    ClockMode, EnvironmentEntry, FilesAccess, MissingCapabilityPolicy, OverlayPersistence, ScenarioConfig, TestControl,
+    TestControlConfig,
 };
-use aethereal_actor::{Bytes, Prepare, ProtocolRef, Render, Table, Tick, Time, WallTime};
+use aethereal_actor::{Bytes, Prepare, ProtocolRef, Render, Seated, Table, Tick, Time, WallTime};
 use aethereal_daemons::{Daemons, DaemonsSettings};
 use aethereal_data::{ActorId, ActorPath, Kind, KindName, PathSegment, Str, text};
 use aethereal_files::{
     Assets, Cache, Code, FileMount, Files, FilesConfig, Mount, MountCapabilities, RegisterMount, Save,
 };
 use aethereal_library::{Library, LibraryConfig};
-use aethereal_substrate::{Clock, Engine, Feed, InlineBlocking, root_id};
+use aethereal_substrate::{Clock, Engine, Feed, InlineBlocking, OutsideInbox, root_id};
 use core::num::NonZeroUsize;
 use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet};
@@ -150,6 +151,8 @@ pub(crate) struct ChildUniverse {
     pub(crate) jobs: Arc<SteppedJobs>,
     pub(crate) verdict_sink: VerdictSink,
     pub(crate) frame_feed: Feed<FramesStepped>,
+    pub(crate) outside: Seated,
+    pub(crate) outside_inbox: OutsideInbox,
     pub(crate) now: Time,
     pub(crate) wall_time: WallTime,
 }
@@ -390,29 +393,57 @@ pub(crate) fn boot_child_universe(
         }
     }
 
+    let (outside, outside_inbox) = match engine.seat_outside_quiet() {
+        Ok(pair) => pair,
+        Err(refused) => {
+            return Err(Box::new(failed_setup(
+                text!("child engine could not seat outside bridge: {refused:?}"),
+                0,
+                clock,
+                start_nanos,
+            )));
+        }
+    };
+
     let verdict_sink = VerdictSink::new(render_target);
     let given_verdict = engine.hand(verdict_sink.clone());
     let (frame_events, frame_feed) = engine.source::<FramesStepped>();
-    if let Err(refused) = engine.add_root::<TestControl>(
-        &(),
-        TestControlConfig {
-            sink: given_verdict,
-            frame_events,
-            scenario_kind: spec.scenario_kind.clone(),
-            scenario_config,
-            modules: loaded_modules,
-            spawn_from_library: want_library,
-        },
-    ) {
-        return Err(Box::new(failed_setup(
-            text!("child engine could not start TestControl root: {refused:?}"),
-            0,
-            clock,
-            start_nanos,
-        )));
+    match &spec.entry {
+        EnvironmentEntry::Scenario(scenario_kind) => {
+            if let Err(refused) = engine.add_root::<TestControl>(
+                &(),
+                TestControlConfig {
+                    sink: given_verdict,
+                    frame_events,
+                    scenario_kind: scenario_kind.clone(),
+                    scenario_config,
+                    modules: loaded_modules,
+                    spawn_from_library: want_library,
+                },
+            ) {
+                return Err(Box::new(failed_setup(
+                    text!("child engine could not start TestControl root: {refused:?}"),
+                    0,
+                    clock,
+                    start_nanos,
+                )));
+            }
+        }
+        EnvironmentEntry::HostDriven => {}
     }
 
-    Ok(ChildUniverse { engine, render_rig, tracker, jobs, verdict_sink, frame_feed, now, wall_time })
+    Ok(ChildUniverse {
+        engine,
+        render_rig,
+        tracker,
+        jobs,
+        verdict_sink,
+        frame_feed,
+        outside,
+        outside_inbox,
+        now,
+        wall_time,
+    })
 }
 
 /// Drains pending mail, inline blocking actors, and GPU buffer mappings in `universe` until quiescent or `max_steps`.

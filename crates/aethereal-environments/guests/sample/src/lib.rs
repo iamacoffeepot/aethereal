@@ -496,7 +496,7 @@ impl OffscreenRenderScenario {
             text!("vs"),
             text!("fs"),
             FullscreenQuad::layout(),
-            Shape::flat(ColourFormat::Bgra8),
+            Shape::flat(ColourFormat::Bgra8Srgb),
         );
         turn.to(path::<Renderer>(())).ask(&mesh, &RenderCtx::MakeMesh)?.ask(&program, &RenderCtx::MakeProgram)?;
 
@@ -850,7 +850,7 @@ impl InteractivePlaytestScenario {
             text!("vs"),
             text!("fs"),
             FullscreenQuad::layout(),
-            Shape::flat(ColourFormat::Bgra8),
+            Shape::flat(ColourFormat::Bgra8Srgb),
         );
         program.bindings = vec![Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }];
         self.phase = InteractivePhase::MakingProgram { mesh };

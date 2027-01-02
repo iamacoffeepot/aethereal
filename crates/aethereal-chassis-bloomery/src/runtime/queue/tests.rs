@@ -1379,7 +1379,8 @@ fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard
             &ToolCallSettled {
                 session,
                 tool_use_id: Str::from_static("call-1"),
-                tool_name: ToolName::parse("open_ui_sandbox").map_err(|why| Unheard::Program(format!("{why:?}")))?,
+                tool_name: ToolName::parse("open_screen_environment")
+                    .map_err(|why| Unheard::Program(format!("{why:?}")))?,
                 input: ToolCallInput::Omitted,
                 content: Str::from_static("sandbox opened"),
                 attachments: Vec::new(),
@@ -1411,7 +1412,7 @@ fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard
     let listed: AgentSnapshotList =
         from_bytes(&list_bytes, &mut Budget::new(1 << 16)).map_err(|why| Unheard::Program(format!("{why}")))?;
     assert_eq!(listed.agents.len(), 1);
-    assert!(listed.agents[0].recent_steps.iter().any(|s| s.as_str().contains("open_ui_sandbox")));
+    assert!(listed.agents[0].recent_steps.iter().any(|s| s.as_str().contains("open_screen_environment")));
 
     let tx_input = harness.put(
         to_bytes(&ReadAgentTranscript { agent_id: spawned.agent_id, limit: Some(10), before: None })
@@ -1434,7 +1435,7 @@ fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard
     let transcript: AgentTranscript =
         from_bytes(&tx_bytes, &mut Budget::new(1 << 16)).map_err(|why| Unheard::Program(format!("{why}")))?;
     assert_eq!(transcript.agent_id, spawned.agent_id);
-    assert!(transcript.items.iter().any(|item| item.text.as_str().contains("open_ui_sandbox")));
+    assert!(transcript.items.iter().any(|item| item.text.as_str().contains("open_screen_environment")));
     Ok(())
 }
 

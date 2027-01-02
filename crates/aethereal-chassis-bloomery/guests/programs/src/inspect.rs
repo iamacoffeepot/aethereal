@@ -4,20 +4,22 @@
 //! [`InspectScreenProgram`] returns [`MediaResult`] so screenshot captures are staged as journal PNG [`Blob`]s and
 //! delivered natively as multimodal image attachments alongside the structured widget-tree / layout-audit JSON report.
 
-use crate::sandbox::OpenBuildUiSandbox;
+use crate::environment::{
+    CaptureEnvironmentImage, CaptureLongest, CloseEnvironmentInput, EnvironmentPinSelection, InspectEnvironment,
+    InspectFocus, OpenBuildEnvironment,
+};
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Blob, Seq};
 use aethereal_bloomery_llm::{MediaRef, MediaResult, MediaType};
 use aethereal_bloomery_program::{Env, FaultError, Sampled, program};
 use aethereal_data::{ActorPath, Budget, KindName, Plain, SchemaNodes, Str, text, to_bytes, to_json};
+use aethereal_environments::{EnvironmentId, OverlayPersistence};
 use aethereal_render::{Capture, Crop, ReadRenderStats, RenderStats};
 use aethereal_tools::{
     ActorLog, EngineFigures, LogLevel, ReadEngineStats, ReadLog, ReadRecent, ReadRecentStalls, RecentLog,
     RecentStallsReport, StallDetail, StallOrder,
 };
-use aethereal_ui::{
-    CaptureUiSandbox, CloseUiSandbox, InspectBoardScreen, InspectUiSandbox, ListScreens, PinName, ScreenInspected,
-};
+use aethereal_ui::{InspectBoardScreen, ListScreens, PinName, ScreenInspected};
 use aethereal_window::WindowId;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -114,13 +116,13 @@ pub async fn inspect_screen(input: &InspectScreenInput, env: &mut Env<_>) -> Res
             inspect_live(input, screen.as_ref(), *window, want_tree, want_screenshot, env).await
         }
         InspectTarget::Build { build, kind, width, height, scale, name } => {
-            let open = OpenBuildUiSandbox {
+            let open = OpenBuildEnvironment {
                 build: build.value(),
                 kind: kind.clone(),
-                width: *width,
-                height: *height,
-                scale: *scale,
-                name: name.clone(),
+                width_pixels: width.unwrap_or(0),
+                height_pixels: height.unwrap_or(0),
+                scale: scale.unwrap_or(0.0),
+                name: name.clone().map_or(EnvironmentPinSelection::Default, EnvironmentPinSelection::Named),
             };
             inspect_build(input, &open, want_tree, want_screenshot, env).await
         }
@@ -162,22 +164,22 @@ async fn inspect_live(
 
 async fn inspect_build(
     input: &InspectScreenInput,
-    open: &OpenBuildUiSandbox,
+    open: &OpenBuildEnvironment,
     want_tree: bool,
     want_screenshot: bool,
     env: &mut Env<Sampled<(CallToolRequest,)>>,
 ) -> Result<MediaResult, FaultError> {
     let info = env.call_typed(open).await?;
-    let sandbox_id = info.sandbox_id;
-    let outcome = inspect_open_sandbox(sandbox_id, input, want_tree, want_screenshot, env).await;
-    let close_req = CloseUiSandbox { sandbox_id };
+    let id = info.id;
+    let outcome = inspect_open_environment(id, input, want_tree, want_screenshot, env).await;
+    let close_req = CloseEnvironmentInput { id, persistence: OverlayPersistence::Discard };
     let _ = env.call_typed(&close_req).await;
 
     outcome
 }
 
-async fn inspect_open_sandbox(
-    sandbox_id: u64,
+async fn inspect_open_environment(
+    id: EnvironmentId,
     input: &InspectScreenInput,
     want_tree: bool,
     want_screenshot: bool,
@@ -185,10 +187,10 @@ async fn inspect_open_sandbox(
 ) -> Result<MediaResult, FaultError> {
     let mut tree = None;
     if want_tree {
-        let req = InspectUiSandbox {
-            sandbox_id,
-            focus_path: input.focus_path.clone(),
-            include_non_interactive: input.include_non_interactive,
+        let req = InspectEnvironment {
+            id,
+            focus: input.focus_path.clone().map_or(InspectFocus::WholeScreen, InspectFocus::Path),
+            include_non_interactive: input.include_non_interactive.unwrap_or(true),
         };
         tree = Some(env.call_typed(&req).await?);
     }
@@ -196,7 +198,11 @@ async fn inspect_open_sandbox(
     let mut screenshot = None;
     let mut attachments = Vec::new();
     if want_screenshot {
-        let capture = CaptureUiSandbox { sandbox_id, crop: input.crop, longest: input.longest };
+        let capture = CaptureEnvironmentImage {
+            id,
+            crop: input.crop.unwrap_or(Crop::Whole),
+            longest: input.longest.map_or(CaptureLongest::Native, CaptureLongest::MaxPixels),
+        };
         let image = env.call_typed(&capture).await?;
         let data = env.stage(&Blob(image.png))?;
         screenshot = Some(image.text);

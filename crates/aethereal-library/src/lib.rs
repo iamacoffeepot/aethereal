@@ -26,8 +26,8 @@ mod tool;
 pub use defaults::{Defaulted, Defaults};
 pub use library::{CodeCompiled, CodeCompiler, CompileCode, Library, LibraryConfig};
 pub use publish::{
-    BytesPublished, BytesStaged, Holder, Made, MadeModule, ModulesPublished, PublishBytes, PublishHook, PublishModules,
-    PublishSynced, RegisterPublishHook, StageBytes, SyncPublish, Unloaded,
+    BytesPublished, BytesStaged, HeadBytes, Holder, Made, MadeModule, ModulesPublished, PublishBytes, PublishHook,
+    PublishModules, PublishSynced, ReadHeadBytes, RegisterPublishHook, StageBytes, SyncPublish, Unloaded,
 };
 pub use tool::{
     BehindGuest, GuestStanding, GuestWaits, HeadRecord, HolderRecord, ModuleRecord, Publish, PublishRecord,

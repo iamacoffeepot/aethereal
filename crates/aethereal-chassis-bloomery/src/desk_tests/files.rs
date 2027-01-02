@@ -1,4 +1,4 @@
-//! End-to-end `UiSandbox`, `Journal`/`BranchView`, and native `SourceTools` (`search_tree` + `diff_branch`) tests
+//! End-to-end offscreen `Environments`, `Journal`/`BranchView`, and native `SourceTools` (`search_tree` + `diff_branch`) tests
 //! for Desk's redesigned file flow:
 //! 1. Multi-file instanced Center tabs (no replacement, deduplication, neighbor focus on close, per-project isolation).
 //! 2. Scrollable `min_width` Center tab strip (`lens_tabs_scroll`) preserving readable widths with 10+ open file tabs.

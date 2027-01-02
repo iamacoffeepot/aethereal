@@ -15,6 +15,7 @@ mod daemons;
 mod desk_state;
 mod diff;
 mod drawer;
+mod environment;
 mod events;
 mod git;
 mod inbox;
@@ -24,7 +25,6 @@ mod live;
 mod outgoing;
 pub mod pins;
 mod sabi_view;
-mod sandbox;
 mod stage;
 mod storage;
 mod upgrade;
@@ -55,6 +55,7 @@ use desk_state::{
     DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, OpenFile, PenPreview,
     PendingDraftBind, ProjectClickTracker, StageRectSync, StepPending, VoidDrawerDrag, VoidDrawerPos,
 };
+pub use environment::DeskStageSnapshot;
 pub use git::{GitEditorMode, GitHeadOptionItem, GitRemoteCardItem, GitTargetSelection};
 pub use inbox::{InboxAlertItem, InboxEntry, InboxEntryKind, InboxReturnBar};
 pub use items::{
@@ -66,7 +67,6 @@ pub use items::{
 };
 pub use live::{DeskAppend, DeskArtifactRead, DeskLink, DeskModelQuery, DeskQuery, DeskStageMedia, DeskToolCall};
 pub use pins::HeldPin;
-pub use sandbox::DeskStageSnapshot;
 pub use state::{Activity, DeskState, Placement, Visibility};
 pub use styles::WorkbenchTheme;
 pub use thread::{ChatMessage, ChatPatchRef, ChatRole, MessageSource, Moment, Thread};
@@ -829,12 +829,15 @@ impl Desk {
 impl Desk {
     #[allow(clippy::too_many_lines, reason = "initializes flat actor state fields on Desk startup")]
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        let window = match config.frame {
-            Frame::Main(window) => DeskWindow::Main(window),
-            Frame::Texture(_) | Frame::Compute(_) => DeskWindow::Offscreen,
+        let window = match (config.frame, config.mode) {
+            (Frame::Main(window), PinMode::Live) => DeskWindow::Main(window),
+            _ => DeskWindow::Offscreen,
         };
         let target = Target::of::<Interface>(config.frame);
-        let ui = Screen::begin(target, config.viewport, turn)?;
+        let mut ui = Screen::begin(target, config.viewport, turn)?;
+        if matches!(window, DeskWindow::Offscreen) {
+            ui.set_motion_policy(MotionPolicy::Instant);
+        }
         let initial_stage_hub =
             StageHubSnapshot { active_stage: StageId::Void, stages: Vec::new(), ..StageHubSnapshot::default() };
         let theme = WorkbenchTheme::default();

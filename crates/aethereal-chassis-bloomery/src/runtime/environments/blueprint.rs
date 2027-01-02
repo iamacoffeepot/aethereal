@@ -7,7 +7,7 @@
 
 use super::{
     BloomeryJournalOverlay, BloomeryScreensProvider, BloomeryTreeOverlay, bloomery_child_journal_settings,
-    read_artifact_value,
+    read_artifact_value, register_bloomery_screen_commands,
 };
 use crate::host::ParentVault;
 use aethereal_actor::{ActorRef, Guests};
@@ -56,15 +56,16 @@ pub fn bloomery_studio_environment_host(
     journal_settings: JournalSettings,
     gpu: &SharedGpuHandle,
 ) -> EnvironmentHost {
-    EnvironmentHost::builder()
+    let builder = EnvironmentHost::builder()
         .with_guests(guests)
         .with_clock(clock)
         .with_shared_gpu_handle(gpu)
         .with_module_resolver(Arc::new(BloomeryJournalModuleResolver::new(Arc::clone(&parent_vault))))
         .register_host_mount(Arc::new(BloomeryTreeOverlay::new(Arc::clone(&parent_vault))))
         .register_capability(Arc::new(BloomeryJournalOverlay::new(parent_vault, journal_settings)))
-        .register_capability(Arc::new(BloomeryScreensProvider))
-        .build()
+        .register_capability(Arc::new(BloomeryScreensProvider));
+
+    register_bloomery_screen_commands(builder).build()
 }
 
 /// Startup settings for Bloomery Studio's live [`Environments`] root (`--environments.*`, ADR-0028, ADR-0077).

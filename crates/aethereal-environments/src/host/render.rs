@@ -73,6 +73,7 @@ pub(crate) struct OffscreenRenderRig {
     queue: wgpu::Queue,
     width_pixels: u32,
     height_pixels: u32,
+    scale: f64,
     window_id: WindowId,
     renderer: ActorRef<Renderer>,
     initial_window: InitialWindow,
@@ -90,7 +91,7 @@ pub(crate) struct OffscreenRenderRig {
 
 impl OffscreenRenderRig {
     /// Installs `Windows`, `Pacer`, and `Renderer` (sharing `gpu`'s `Device` and `Queue`) into `engine` targeting a
-    /// `width_pixels` by `height_pixels` offscreen `Bgra8Unorm` texture with
+    /// `width_pixels` by `height_pixels` offscreen `Bgra8UnormSrgb` texture with
     /// `RENDER_ATTACHMENT | COPY_SRC | TEXTURE_BINDING`.
     pub(crate) fn install(
         engine: &mut Engine,
@@ -131,7 +132,7 @@ impl OffscreenRenderRig {
         let (mapping, mapping_requests) = engine.controller();
         let (mapped, mapped_feed) = engine.source();
         let (surfaced, surfaced_feed) = engine.source();
-        let windows = vec![WindowFormat { window: window_id, format: ColourFormat::Bgra8 }];
+        let windows = vec![WindowFormat { window: window_id, format: ColourFormat::Bgra8Srgb }];
         let config = RendererConfig {
             gpu: gpu_resource,
             front: given_front,
@@ -158,6 +159,7 @@ impl OffscreenRenderRig {
             queue,
             width_pixels,
             height_pixels,
+            scale: 1.0,
             window_id,
             renderer,
             initial_window,
@@ -220,12 +222,22 @@ impl OffscreenRenderRig {
         self.width_pixels = width_pixels;
         self.height_pixels = height_pixels;
         self.frame = next.clone();
-        self.push_window_event(Event::Resized(Surface { width: width_pixels, height: height_pixels, scale: 1.0 }));
+        self.push_window_event(Event::Resized(Surface {
+            width: width_pixels,
+            height: height_pixels,
+            scale: self.scale,
+        }));
 
         next
     }
 
-    /// Synchronously reads back the current offscreen `Bgra8Unorm` texture as tightly-packed RGBA8 bytes, computes its
+    /// Updates the logical UI scale factor reported on the child virtual window.
+    pub(crate) fn set_scale(&mut self, scale: f64) {
+        self.scale = scale;
+        self.push_window_event(Event::Resized(Surface { width: self.width_pixels, height: self.height_pixels, scale }));
+    }
+
+    /// Synchronously reads back the current offscreen `Bgra8UnormSrgb` texture as tightly-packed RGBA8 bytes, computes its
     /// BLAKE3 digest, and encodes a PNG image without advancing simulation frames.
     pub(crate) fn capture_png(&self, label: Str) -> Result<RawCapturedFrame, Str> {
         let width_pixels = self.width_pixels;
@@ -277,7 +289,7 @@ impl OffscreenRenderRig {
         let mut rgba = Vec::with_capacity(tight.saturating_mul(height_pixels as usize));
         for row in mapped.chunks_exact(padded).take(height_pixels as usize) {
             for px in row[..tight].chunks_exact(4) {
-                // Convert Bgra8Unorm -> Rgba8.
+                // Convert Bgra8UnormSrgb -> Rgba8.
                 rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
             }
         }
@@ -312,7 +324,7 @@ impl OffscreenRenderRig {
     }
 }
 
-/// Allocates a 2D `Bgra8Unorm` offscreen texture usable for child rendering, synchronous readback, and parent
+/// Allocates a 2D `Bgra8UnormSrgb` offscreen texture usable for child rendering, synchronous readback, and parent
 /// `ViewportTexture` sampling.
 fn allocate_offscreen_texture(device: &wgpu::Device, width_pixels: u32, height_pixels: u32) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
@@ -321,7 +333,7 @@ fn allocate_offscreen_texture(device: &wgpu::Device, width_pixels: u32, height_p
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: ColourFormat::Bgra8.wgpu(),
+        format: ColourFormat::Bgra8Srgb.wgpu(),
         usage: OFFSCREEN_USAGE,
         view_formats: &[],
     })
