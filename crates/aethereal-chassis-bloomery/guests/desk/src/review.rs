@@ -2,7 +2,7 @@
 //! activity/actions, and direct `Acp as AcpProfiles` profile discovery for [`Desk`].
 
 use crate::Desk;
-use crate::desk_state::{AgentConnectionNotice, OpenAgentStage};
+use crate::desk_state::AgentConnectionNotice;
 use crate::live::DeskWatch;
 use aethereal_acp::{Acp, AcpProfiles, ListProfiles, ProfileList};
 use aethereal_actor::{Answered, Beginning, Fault, Turn, path, path_as};
@@ -332,9 +332,6 @@ impl Desk {
         self.reconcile_pending_draft_bind(turn)?;
         self.reconcile_pending_created_agent(turn)?;
         self.sync_active_agent_running_state(prev_active_phase, turn)?;
-        if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
-            self.query_agent_detail(agent_id, true, turn)?;
-        }
         Ok(())
     }
 

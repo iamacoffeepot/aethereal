@@ -1,8 +1,8 @@
 //! Dynamic `(profile, model, effort)` picker, queued mid-turn config handoff, runtime hibernation/LRU preferences,
 //! and full-stage `StageLens::History` browser logic for [`Desk`].
 
-use super::desk_state::{ActiveAgent, HistoryFilter, PendingAgentConfig, SessionModelChoice};
-use super::items::{EffortLevel, HistoryAgentItem, ModelSubmenuItem, ProviderOptionItem, StageLens, clamp_chip_label};
+use super::desk_state::{ActiveAgent, PendingAgentConfig, SessionModelChoice};
+use super::items::{EffortLevel, ModelSubmenuItem, ProviderOptionItem, StageLens, clamp_chip_label};
 use super::live::DeskModelQuery;
 use super::{Desk, ModelProbeStatus};
 use aethereal_actor::{Answered, Fault, Turn, path};
@@ -11,8 +11,7 @@ use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_llm::AgentProfileName;
 use aethereal_bloomery_stage::{
-    AgentId, StageAgentAction, StageAgentRoster, StageAgentRuntimeSettings, StageAgentScope, StageHibernationPolicy,
-    StageThoughtLevel,
+    AgentId, StageAgentAction, StageAgentRoster, StageAgentRuntimeSettings, StageHibernationPolicy, StageThoughtLevel,
 };
 use aethereal_data::{Str, text};
 use aethereal_lattice::icons::Icon;
@@ -721,114 +720,22 @@ impl Desk {
         }
     }
 
-    #[must_use]
-    pub const fn history_filter_is_all(&self) -> bool {
-        matches!(self.history_filter, HistoryFilter::All)
-    }
-
-    #[must_use]
-    pub const fn history_filter_is_recent(&self) -> bool {
-        matches!(self.history_filter, HistoryFilter::Recent)
-    }
-
-    #[must_use]
-    pub const fn history_filter_is_archived(&self) -> bool {
-        matches!(self.history_filter, HistoryFilter::Archived)
-    }
-
-    /// Opens the full-stage searchable `Recent` vs `Archived` agent history browser.
+    /// Opens the full-stage `HistoryPanel` child actor (Commit timeline, Merkle diffs, and Agent history).
     pub fn open_history_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.set_active_lens(StageLens::History, turn)?;
+        self.ensure_history_panel(turn)?;
         self.sync_stage_rect(turn)
     }
 
-    /// Closes the full-stage agent history browser and returns to the live stage lens.
+    /// Closes the full-stage `HistoryPanel` child actor and returns to the live stage lens.
     pub fn close_history_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.close_history_panel(turn)?;
         if self.active_lens == StageLens::History {
             let next = self.fallback_lens_after_close();
             self.set_active_lens(next, turn)?;
             self.sync_stage_rect(turn)?;
         }
         Ok(())
-    }
-
-    /// Search-filtered `Recent` and `Archived` agents displayed in full-stage `StageLens::History`.
-    #[must_use]
-    pub fn history_stage_items(&self) -> Vec<HistoryAgentItem> {
-        let needle = self.history_search.as_str().trim().to_ascii_lowercase();
-        self.drawer_cache
-            .review
-            .agents
-            .iter()
-            .filter(|agent| match self.history_filter {
-                HistoryFilter::All => {
-                    matches!(agent.roster, StageAgentRoster::Recent | StageAgentRoster::Archived)
-                }
-                HistoryFilter::Recent => agent.roster == StageAgentRoster::Recent,
-                HistoryFilter::Archived => agent.roster == StageAgentRoster::Archived,
-            })
-            .filter(|agent| {
-                if needle.is_empty() {
-                    return true;
-                }
-                agent.title.as_str().to_ascii_lowercase().contains(&needle)
-                    || agent.branch.to_ref_name().as_str().to_ascii_lowercase().contains(&needle)
-                    || agent.detail.as_str().to_ascii_lowercase().contains(&needle)
-                    || agent.profile.as_str().to_ascii_lowercase().contains(&needle)
-                    || provider_display_name(agent.profile.as_str()).as_str().to_ascii_lowercase().contains(&needle)
-                    || agent.model.as_str().to_ascii_lowercase().contains(&needle)
-            })
-            .map(|agent| {
-                let scope_label = match agent.scope {
-                    StageAgentScope::General => Str::from_static("general"),
-                    StageAgentScope::Project(project) => text!("{project}"),
-                };
-                let model_bit = if agent.model.is_empty() {
-                    provider_display_name(agent.profile.as_str())
-                } else {
-                    agent.model.clone()
-                };
-                let meta = text!("{scope_label} · gen {} · {model_bit}", agent.session.generation);
-                let archived = agent.roster == StageAgentRoster::Archived;
-                HistoryAgentItem {
-                    id: u64::from(agent.id.raw()),
-                    title: agent.title.clone(),
-                    meta,
-                    branch: agent.branch.to_ref_name(),
-                    detail: agent.detail.clone(),
-                    bucket_label: Str::from_static(if archived {
-                        "Archived"
-                    } else {
-                        "Recent"
-                    }),
-                    archived,
-                    dot_colour: self.agent_phase_colour(agent.phase),
-                }
-            })
-            .collect()
-    }
-
-    #[must_use]
-    pub fn has_history_stage_items(&self) -> bool {
-        !self.history_stage_items().is_empty()
-    }
-
-    #[must_use]
-    pub fn show_history_empty_state(&self) -> bool {
-        self.history_stage_items().is_empty()
-    }
-
-    #[must_use]
-    pub fn history_empty_label(&self) -> &'static str {
-        if self.history_search.as_str().trim().is_empty() {
-            match self.history_filter {
-                HistoryFilter::All => "No recent or archived agents yet.",
-                HistoryFilter::Recent => "No recent inactive agents.",
-                HistoryFilter::Archived => "No archived agents.",
-            }
-        } else {
-            "No agents match this search."
-        }
     }
 
     /// Moves one agent in History into `Archived`.
@@ -974,7 +881,7 @@ fn compact_model_label(raw: &str) -> Str {
 
 /// Formats model family labels for the picker list, middle-truncating any colliding long names so distinct variants
 /// (such as `gemini-pro-orchestrator-…`) never collapse to identical labels.
-pub(crate) fn disambiguated_model_labels(families: &[ModelFamily]) -> Vec<Str> {
+pub fn disambiguated_model_labels(families: &[ModelFamily]) -> Vec<Str> {
     let initial: Vec<Str> = families.iter().map(|f| compact_model_label(f.base_id.as_str())).collect();
     let mut counts: std::collections::BTreeMap<Str, usize> = std::collections::BTreeMap::new();
     for label in &initial {

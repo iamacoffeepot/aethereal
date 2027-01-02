@@ -706,6 +706,7 @@ impl Desk {
     pub fn on_grant_colony(&mut self, grant: GrantColony, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.colony_binding = ColonyBinding::Bound(grant.colony);
         self.drawer_cache.colony.subscription = ColonySubscription::Unsubscribed;
+        self.forward_colony_grant_to_panel(grant.colony, turn)?;
         self.ensure_colony_subscription(turn)
     }
 
@@ -2745,9 +2746,8 @@ impl Desk {
         target_project_index: u64,
     ) -> Result<(), Fault> {
         let tab_id = StageTabId(raw_tab_id);
-        let Some(current_project) =
-            self.viewer.open_stages.iter().find(|tab| tab.tab_id == tab_id).map(|tab| tab.project)
-        else {
+        let found_project = self.viewer.open_stages.iter().find(|tab| tab.tab_id == tab_id).map(|tab| tab.project);
+        let Some(current_project) = found_project else {
             return Ok(());
         };
         let Some(target_stage) = self.project_entry_id(target_project_index) else {

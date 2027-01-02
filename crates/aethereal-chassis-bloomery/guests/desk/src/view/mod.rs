@@ -23,7 +23,7 @@ pub use settings_daemons::SettingsDaemonsPaneNode;
 pub use settings_modal::SettingsModalNode;
 pub use settings_storage::SettingsStoragePaneNode;
 pub use settings_viewers::SettingsViewersPaneNode;
-pub use stage::{AgentStageNode, AppStageNode, FileStageNode, HistoryStageNode, InboxStageNode};
+pub use stage::{AppStageNode, FileStageNode, InboxStageNode};
 pub use titlebar::TitlebarNode;
 
 use crate::Desk;
@@ -32,11 +32,11 @@ use crate::canvas::{InspectOverlay, MarkupCanvas, WindowResizeEdge};
 use crate::pins::TargetHighlight;
 use crate::styles::{WorkbenchTheme, chrome};
 use crate::styles::{
-    compact_glyph_slot, delete_project_action_btn, delete_project_action_text, delete_project_actions,
-    delete_project_body, delete_project_danger_btn, delete_project_danger_text, delete_project_modal_card,
-    delete_project_title, edge_handle_btn, edge_handle_content, edge_handle_dock, play_mode_exit_btn,
-    play_mode_exit_text, spacer, tip_box, tip_text, whole, win_corner_cap, win_edge_horiz, win_edge_vert,
-    win_perimeter_cap_row, win_perimeter_mid_row, workspace_body, workspace_frame,
+    agent_stage_shell, compact_glyph_slot, delete_project_action_btn, delete_project_action_text,
+    delete_project_actions, delete_project_body, delete_project_danger_btn, delete_project_danger_text,
+    delete_project_modal_card, delete_project_title, edge_handle_btn, edge_handle_content, edge_handle_dock,
+    play_mode_exit_btn, play_mode_exit_text, spacer, tip_box, tip_text, whole, win_corner_cap, win_edge_horiz,
+    win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row, workspace_body, workspace_frame,
 };
 use aethereal_bloomery_desk_ui::canvas::INKS;
 use aethereal_lattice::controls::Modal;
@@ -109,9 +109,29 @@ aethereal_ui::view! { Desk, ui,
             subview lens_strip::LensStrip { show: self.show_stage_lens_strip() }
             subview stage::AppStage { show: self.show_app_stage_header() }
             subview stage::FileStage { show: self.show_file_stage_surface() }
-            subview stage::HistoryStage { show: self.show_history_stage_surface() }
+            child {
+                show: self.history_panel_slot_called() as panel,
+                actor: panel,
+                area: CallArea::Inherit,
+                style: agent_stage_shell(
+                    self.theme,
+                    self.stage_well_left_pixels(),
+                    self.stage_well_width_pixels(),
+                    self.stage_well_overlay_height_pixels(),
+                ),
+            }
             subview stage::InboxStage { show: self.show_inbox_stage_surface() }
-            subview stage::AgentStage { show: self.show_agent_stage_surface() }
+            child {
+                show: self.colony_panel_slot_called() as panel,
+                actor: panel,
+                area: CallArea::Inherit,
+                style: agent_stage_shell(
+                    self.theme,
+                    self.stage_well_left_pixels(),
+                    self.stage_well_width_pixels(),
+                    self.stage_well_overlay_height_pixels(),
+                ),
+            }
             subview right_panel::RightPanel { show: self.right_panel_visible() }
             subview projects_sidebar::ProjectsSidebar { show: self.projects_sidebar_visible() }
                 }

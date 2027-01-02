@@ -157,6 +157,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-bloomery-colony"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-agent",
+ "aethereal-bloomery-build",
+ "aethereal-bloomery-desk-ui",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-llm",
+ "aethereal-bloomery-reactor",
+ "aethereal-bloomery-stage",
+ "aethereal-bloomery-tree",
+ "aethereal-bloomery-views",
+ "aethereal-data",
+ "aethereal-guest-build",
+ "aethereal-lattice",
+ "aethereal-math",
+ "aethereal-render",
+ "aethereal-substrate",
+ "aethereal-ui",
+ "aethereal-window",
+]
+
+[[package]]
 name = "aethereal-bloomery-derive"
 version = "0.1.0"
 dependencies = [
@@ -242,6 +266,30 @@ dependencies = [
  "aethereal-secrets",
  "aethereal-substrate",
  "aethereal-tools",
+]
+
+[[package]]
+name = "aethereal-bloomery-history"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-agent",
+ "aethereal-bloomery-build",
+ "aethereal-bloomery-desk-ui",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-llm",
+ "aethereal-bloomery-reactor",
+ "aethereal-bloomery-stage",
+ "aethereal-bloomery-tree",
+ "aethereal-bloomery-views",
+ "aethereal-data",
+ "aethereal-guest-build",
+ "aethereal-lattice",
+ "aethereal-math",
+ "aethereal-render",
+ "aethereal-substrate",
+ "aethereal-ui",
+ "aethereal-window",
 ]
 
 [[package]]
@@ -562,9 +610,11 @@ dependencies = [
  "aethereal-bloomery-agents",
  "aethereal-bloomery-backdrop",
  "aethereal-bloomery-build",
+ "aethereal-bloomery-colony",
  "aethereal-bloomery-desk",
  "aethereal-bloomery-effects",
  "aethereal-bloomery-git",
+ "aethereal-bloomery-history",
  "aethereal-bloomery-ichor",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-kind",

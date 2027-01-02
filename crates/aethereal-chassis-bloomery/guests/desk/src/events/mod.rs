@@ -7,7 +7,7 @@ mod projects;
 use crate::CopiedCodeBlock;
 use crate::Desk;
 use crate::code::unpack_code_block_key;
-use crate::desk_state::{ActiveAgent, HistoryFilter, OpenAgentStage, PlayModeSavedRails, SettingsTab};
+use crate::desk_state::{ActiveAgent, OpenAgentStage, PlayModeSavedRails, SettingsTab};
 use crate::items::{DrawerTab, QueueFilter, RailSide, StageLens};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::canvas::{DragAction, InspectAction, ResizeAction, ToolMode, WindowChromeAction};
@@ -146,6 +146,7 @@ impl Desk {
     pub fn select_agent_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
             self.set_active_lens(StageLens::Agent { agent_id }, turn)?;
+            self.ensure_colony_panel(aethereal_bloomery_agent::ColonySelectedAgent::Selected(agent_id), turn)?;
             self.sync_stage_rect(turn)?;
         }
         Ok(())
@@ -153,14 +154,6 @@ impl Desk {
 
     pub fn close_agent_stage_tab(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_agent_stage(turn)
-    }
-
-    pub fn open_stage_agent_in_dock(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
-            self.close_agent_stage(turn)?;
-            self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)?;
-        }
-        Ok(())
     }
 
     pub fn new_agent_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -192,6 +185,7 @@ impl Desk {
     pub fn set_ui_scale_percent(&mut self, percent: u16, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.ui_scale_percent = percent.clamp(85, 160);
         self.ui.set_ui_scale(f32::from(self.ui_scale_percent) / 100.0);
+        self.sync_child_panel_scale(turn)?;
         self.sync_stage_rect(turn)
     }
 
@@ -328,29 +322,9 @@ impl Desk {
         self.close_history_stage(turn)
     }
 
-    pub fn set_history_filter_all(&mut self) {
-        self.history_filter = HistoryFilter::All;
-    }
-
-    pub fn set_history_filter_recent(&mut self) {
-        self.history_filter = HistoryFilter::Recent;
-    }
-
-    pub fn set_history_filter_archived(&mut self) {
-        self.history_filter = HistoryFilter::Archived;
-    }
-
     #[allow(clippy::needless_pass_by_value, reason = "aethereal_ui::events passes owned String payload")]
     pub fn typed_history_search(&mut self, value: String) {
         self.history_search = Str::from_owned(value);
-    }
-
-    pub fn archive_history_agent_clicked(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
-        self.archive_agent_by_id(agent_id, turn)
-    }
-
-    pub fn delete_history_agent_clicked(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
-        self.delete_agent_by_id(agent_id, turn)
     }
 
     pub fn select_stage_by_index(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
@@ -703,6 +677,7 @@ impl Desk {
     pub fn set_theme(&mut self, turn: &mut Turn<'_, Self>, theme: WorkbenchTheme) -> Result<(), Fault> {
         self.theme = theme;
         self.refresh_file_view_cache();
+        self.sync_child_panel_theme(turn)?;
         self.sync_theme_to_stage_bus(turn)
     }
 }

@@ -1,15 +1,14 @@
 //! Pure timeline projection, transcript thread restoration, and auto-title helpers for [`Desk`](crate::Desk).
 
-use crate::items::AgentStageTimelineItem;
 use aethereal_bloomery_desk_ui::thread::{Moment, Thread};
 use aethereal_bloomery_desk_ui::tool_group::{Reported, ToolStatus};
 use aethereal_bloomery_journal::Seq;
-use aethereal_bloomery_views::{AgentDetail, AgentTimelineItem};
+use aethereal_bloomery_views::AgentTimelineItem;
 use aethereal_data::{Str, text};
 
 /// Journal sequence watermark of the latest [`AgentTimelineItem`] reflected in a chat thread.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum TimelineSyncWatermark {
+pub enum TimelineSyncWatermark {
     /// No journal timeline entries have been applied to this thread yet.
     #[default]
     Empty,
@@ -37,7 +36,7 @@ impl TimelineSyncWatermark {
 
 /// Whether live ACP streaming for a thread ran uninterrupted or was detached while a turn was in flight.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum ThreadStreamCompleteness {
+pub enum ThreadStreamCompleteness {
     /// Thread matches an uninterrupted stream or has been synchronized cleanly from the durable journal.
     #[default]
     Complete,
@@ -50,14 +49,14 @@ pub(crate) enum ThreadStreamCompleteness {
 
 /// Per-thread journal timeline watermark and live-stream completeness state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ThreadSyncState {
+pub struct ThreadSyncState {
     pub watermark: TimelineSyncWatermark,
     pub stream: ThreadStreamCompleteness,
 }
 
 /// Cached per-agent chat thread paired with its journal timeline synchronization metadata.
 #[derive(Debug, Default)]
-pub(crate) struct CachedAgentThread {
+pub struct CachedAgentThread {
     pub thread: Thread,
     pub sync: ThreadSyncState,
 }
@@ -65,7 +64,7 @@ pub(crate) struct CachedAgentThread {
 /// Decides whether `apply_agent_detail` should rebuild the displayed thread from `detail.timeline` instead of
 /// keeping the currently cached or live-streamed messages.
 #[must_use]
-pub(crate) const fn should_restore_thread_from_timeline(
+pub const fn should_restore_thread_from_timeline(
     thread_is_empty: bool,
     is_running: bool,
     sync: ThreadSyncState,
@@ -81,75 +80,6 @@ pub(crate) const fn should_restore_thread_from_timeline(
         return false;
     }
     sync.watermark.is_behind(latest) || matches!(sync.stream, ThreadStreamCompleteness::DetachedMidTurn)
-}
-
-pub fn build_stage_timeline_items(detail: &AgentDetail) -> Vec<AgentStageTimelineItem> {
-    detail
-        .timeline
-        .iter()
-        .enumerate()
-        .map(|(idx, item)| {
-            let id = u64::try_from(idx).unwrap_or(0);
-            match item {
-                AgentTimelineItem::UserTurn { generation, content, .. } => AgentStageTimelineItem {
-                    id,
-                    kind_label: text!("USER · gen {generation}"),
-                    body: content.clone(),
-                    is_divider: false,
-                    is_error: false,
-                },
-                AgentTimelineItem::ToolStep { tool_name, summary, is_error, .. } => AgentStageTimelineItem {
-                    id,
-                    kind_label: text!(
-                        "TOOL · {} {}",
-                        tool_name.as_str(),
-                        if *is_error {
-                            "✗"
-                        } else {
-                            "✓"
-                        }
-                    ),
-                    body: if summary.is_empty() {
-                        Str::from_static("Settled")
-                    } else {
-                        summary.clone()
-                    },
-                    is_divider: false,
-                    is_error: *is_error,
-                },
-                AgentTimelineItem::AssistantTurn { generation, text: reply, .. } => AgentStageTimelineItem {
-                    id,
-                    kind_label: text!("ASSISTANT · gen {generation}"),
-                    body: reply.clone(),
-                    is_divider: false,
-                    is_error: false,
-                },
-                AgentTimelineItem::CompactionDivider { through_seq, summary, .. } => AgentStageTimelineItem {
-                    id,
-                    kind_label: text!("COMPACTED THROUGH #{}", through_seq.value()),
-                    body: summary.clone(),
-                    is_divider: true,
-                    is_error: false,
-                },
-                AgentTimelineItem::GenerationHandoff { from_generation, to_generation, reason, .. } => {
-                    AgentStageTimelineItem {
-                        id,
-                        kind_label: text!("HANDOFF · gen {from_generation} → gen {to_generation}"),
-                        body: reason.clone(),
-                        is_divider: true,
-                        is_error: false,
-                    }
-                }
-                AgentTimelineItem::StatusNote { detail: note, .. } => AgentStageTimelineItem {
-                    id,
-                    kind_label: Str::from_static("STATUS"),
-                    body: note.clone(),
-                    is_divider: true,
-                    is_error: true,
-                },
-            }
-        })
-        .collect()
 }
 
 /// Resolves one timeline item's wall-clock Unix seconds from its recorded journal milliseconds, falling back to

@@ -8,6 +8,7 @@ mod agent;
 mod branch;
 mod diff;
 pub mod manifest;
+pub mod panel;
 pub mod patch;
 mod queue;
 mod review;
@@ -40,6 +41,11 @@ pub use manifest::{
     ACTIVE_STAGES, AnyEnvelope, Extension, ExtensionInput, MAX_STAGE_LABEL_BYTES, STAGE_SECTION_NAME,
     StageBundleManifest, StageInputForm, StageInputKind, StageInputSpec, StageManifest, StageManifestError, StageSet,
     read_stage_manifest,
+};
+pub use panel::{
+    COLONY_PANEL_KIND, ColonyPanelCommand, ColonyPanelConfig, ColonyPanelEvent, ColonyPanelHost, ColonyPanelProtocol,
+    HISTORY_PANEL_KIND, HistoryPanelCommand, HistoryPanelConfig, HistoryPanelEvent, HistoryPanelHost,
+    HistoryPanelProtocol, PanelTheme,
 };
 pub use patch::{
     ApplyPatch, ColonyDeskDirective, DismissPatch, InboxAction, InboxActionHearing, InboxStageActor, LoadInbox,
@@ -741,7 +747,7 @@ impl StageRectState {
     }
 }
 
-/// Checked sender handed to [`StageBus::subscribe_stage`]: every stage speaks [`StageActor`], and stages opting
+/// Checked sender handed to `StageBus::subscribe_stage`: every stage speaks [`StageActor`], and stages opting
 /// into playback controls additionally speak [`PlaybackStage`] as declared in `aethereal.declared`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StageSubscriber {

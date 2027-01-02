@@ -11,7 +11,11 @@ use syn::visit::{self, Visit};
 #[test]
 fn no_raw_colour_literals_in_shared_screens() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let roots = [workspace.join("crates/aethereal-chassis-bloomery/guests/desk/src/lib.rs")];
+    let roots = [
+        workspace.join("crates/aethereal-chassis-bloomery/guests/colony/src/lib.rs"),
+        workspace.join("crates/aethereal-chassis-bloomery/guests/desk/src/lib.rs"),
+        workspace.join("crates/aethereal-chassis-bloomery/guests/history/src/lib.rs"),
+    ];
 
     let mut violations = Vec::new();
     for root in &roots {

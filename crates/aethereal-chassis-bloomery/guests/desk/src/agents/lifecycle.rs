@@ -120,23 +120,22 @@ impl Desk {
         Ok(())
     }
 
-    /// Pops `agent_id` out into the full-stage `StageLens::Agent` canvas and snaps the right chat dock back to Main.
+    /// Pops `agent_id` out into the full-stage `ColonyPanel` child actor and snaps the right chat dock back to Main.
     pub fn pop_agent_to_stage(&mut self, raw_agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
         self.open_agent_stage = OpenAgentStage::Agent(agent_id);
-        self.stage_agent_timeline.clear();
         self.set_active_lens(StageLens::Agent { agent_id }, turn)?;
         if self.active_agent.is_agent(agent_id) {
             self.switch_to_stage_fallback_agent(turn)?;
         }
-        self.query_agent_detail(agent_id, true, turn)?;
+        self.ensure_colony_panel(ColonySelectedAgent::Selected(agent_id), turn)?;
         self.sync_stage_rect(turn)
     }
 
-    /// Closes the full-stage `StageLens::Agent` tab and returns to the active project stage lens.
+    /// Closes the full-stage `ColonyPanel` tab and returns to the active project stage lens.
     pub fn close_agent_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.open_agent_stage.close();
-        self.stage_agent_timeline.clear();
+        self.close_colony_panel(turn)?;
         if matches!(self.active_lens, StageLens::Agent { .. }) {
             let next = self.fallback_lens_after_close();
             self.set_active_lens(next, turn)?;
@@ -175,9 +174,6 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         if for_stage {
-            if self.open_agent_stage.agent_id() == Some(agent_id) {
-                self.stage_agent_timeline = super::timeline::build_stage_timeline_items(detail);
-            }
             return Ok(());
         }
         if !self.active_agent.is_agent(agent_id) {
