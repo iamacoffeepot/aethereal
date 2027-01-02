@@ -59,6 +59,8 @@ pub mod section;
 mod set;
 mod verify;
 mod view;
+#[cfg(feature = "mail")]
+mod watch;
 mod wire;
 
 pub use aethereal_bloomery_derive::{reactor, view};
@@ -115,6 +117,8 @@ pub use set::{
 };
 pub use verify::{ReactionOutputError, verify_reaction_output};
 pub use view::{View, ViewEnv, ViewRun};
+#[cfg(feature = "mail")]
+pub use watch::{ReadBlob, WatchBinding, WatchState, WatchTicket, WatchTurn, Watched};
 pub use wire::{
     ReactorResume, ReactorStart, ReactorStep, ViewFoldResume, ViewFoldStep, ViewOpened, ViewQueryCall, ViewQueryReply,
     ViewRestoreReply, ViewSnapshotReply,

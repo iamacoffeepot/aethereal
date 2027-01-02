@@ -16,9 +16,10 @@ use crate::desk_state::StageRectSync;
 use crate::{Desk, Moment};
 use aethereal_actor::{Beginning, Bytes, Fault, Portability, Portable, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, QueryProfileModels};
+use aethereal_bloomery_git::{GitBridge, GitQuery, SubscribeGitActivity};
 use aethereal_bloomery_journal::{Journal, Lane, Listen, Ref};
 use aethereal_bloomery_llm::{AgentProfileName, MediaRef, SessionId};
-use aethereal_bloomery_reactor::{QueryView, Reactors, View};
+use aethereal_bloomery_reactor::{QueryView, Reactors, View, WatchTicket};
 use aethereal_bloomery_stage::{
     AgentId, StageBus, StageBusCommand, StageRect, SubscribeColonyDirectives, SubscribeObserver,
 };
@@ -62,6 +63,14 @@ pub enum DeskStageMedia {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.append")]
 pub struct DeskAppend;
+
+/// Context kept while subscribing to reactive views on `Reactors` via `Watched<V>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.watch")]
+pub enum DeskWatch {
+    /// Watching [`GitView`](aethereal_bloomery_views::GitView) for all configured Git remotes.
+    Git(WatchTicket),
+}
 
 /// Context kept while asking `Reactors` for a view answer.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -296,7 +305,7 @@ impl DeskLink {
 impl Desk {
     /// Subscribes to `Journal` advances, `Tools`, and `StageBus`, and asks [`GenesisView`] for `desk`'s sessions.
     pub fn connect_runtime(
-        desk: &DeskId,
+        &mut self,
         initial_stage_rect: Option<StageRect>,
         theme_dark: bool,
         turn: &mut Beginning<'_, Self>,
@@ -308,7 +317,10 @@ impl Desk {
         turn.to(path::<StageBus>(())).send(&StageBusCommand::SetStageRect(initial_stage_rect))?;
         turn.to(path::<StageBus>(())).send(&StageBusCommand::SetPaused(false))?;
         turn.to(path::<StageBus>(())).send(&StageBusCommand::SetThemeDark(theme_dark))?;
-        if let Ok(query_bytes) = to_bytes(&GenesisQuery::ForDesk(desk.clone())) {
+        let _ = self.drawer_cache.git_state.watch.watch(GitQuery::All, turn, DeskWatch::Git)?;
+        turn.to(path::<GitBridge>(())).send(&SubscribeGitActivity)?;
+        self.drawer_cache.git_state.activity_subscribed = true;
+        if let Ok(query_bytes) = to_bytes(&GenesisQuery::ForDesk(self.id.clone())) {
             if let Ok(query) = turn.put(query_bytes) {
                 turn.to(path::<Reactors>(()))
                     .ask(&QueryView { view: GenesisView::NAME, query }, &DeskQuery::Genesis)?;

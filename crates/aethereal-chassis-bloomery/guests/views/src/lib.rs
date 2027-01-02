@@ -10,12 +10,23 @@ mod agent;
 mod branch;
 mod build;
 mod desk;
+mod git;
 mod links;
 mod proof;
 mod release;
 mod version;
 mod view;
 
+pub use aethereal_bloomery_git::{
+    ConfigureGitRemote, GIT_VIEW_NAME, GitAction, GitActivitySnapshot, GitAnswer, GitErrorState, GitHeadActivity,
+    GitHeadState, GitHeadTip, GitLinkPolicy, GitPhase, GitPullOutcome, GitPushOutcome, GitQuery, GitRemoteBinding,
+    GitRemoteConfig, GitRemoteConfigured, GitRemoteRecord, GitRemoteRemoved, GitRemoteRemovedOutcome, GitRemoteStatus,
+    GitRemoteStatusEntry, GitRemoteStatusOutcome, GitRemoteSummary, GitSecretBinding, GitSyncDirection, GitSyncState,
+    GitSynced, HEADS_REF_PREFIX, HeadNames, NameReach, ParsedGitUrl, PullGitRemote, PushGitRemote, RemoveGitRemote,
+    SubscribeGitActivity, SyncedNames, UnsubscribeGitActivity, check_syncable_head, is_syncable_head, is_tracking_head,
+    normalize_remote_branch, parse_remote_url, tracking_head_for, validate_author_identity, validate_remote_config,
+    validate_secret_name,
+};
 pub use agent::{
     AgentAnswer, AgentConfig, AgentConfigChanged, AgentCreated, AgentDetail, AgentGeneration, AgentGenerationOpened,
     AgentId, AgentModelChoice, AgentPatchClosed, AgentPatchLinked, AgentPhase, AgentPinned, AgentPrompted, AgentQuery,
@@ -35,6 +46,7 @@ pub use desk::{
     InspectedElement, PickPin, PinSource, PinTarget, PinViewer, ScreenOf, Stroke, ViewerPin, WORKSPACE_SLOT,
     format_attachment_badge, format_desk_prompt, format_desk_prompt_with_snippets, format_markup_prompt,
 };
+pub use git::GitView;
 pub use links::{
     BranchLinks, LinkBranch, LinkRemoved, LinkStatus, LinkUpdated, ListLinks, ListedLink, SyncLink, SyncLinksOutcome,
     SyncedLink, UnlinkBranch,
@@ -57,5 +69,6 @@ aethereal_bloomery_reactor::views!(
     BuildView,
     BranchView,
     AgentView,
-    ProofView
+    ProofView,
+    GitView
 );

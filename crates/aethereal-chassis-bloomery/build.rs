@@ -36,6 +36,7 @@ fn build_genesis_guests() {
             "guests/views/src",
             "../aethereal-actor/src",
             "../aethereal-bloomery-build/src",
+            "../aethereal-bloomery-git/src",
             "../aethereal-data/src",
             "../aethereal-math/src",
             "../aethereal-bloomery-effects/src",
@@ -61,6 +62,7 @@ fn build_genesis_guests() {
         &[
             "guests/views/src",
             "../aethereal-bloomery-build/src",
+            "../aethereal-bloomery-git/src",
             "../aethereal-data/src",
             "../aethereal-math/src",
             "../aethereal-bloomery-journal/src",
@@ -85,6 +87,7 @@ fn build_genesis_guests() {
             "guests/views/src",
             "../aethereal-actor/src",
             "../aethereal-bloomery-build/src",
+            "../aethereal-bloomery-git/src",
             "../aethereal-data/src",
             "../aethereal-math/src",
             "../aethereal-bloomery-effects/src",

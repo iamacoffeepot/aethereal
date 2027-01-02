@@ -16,6 +16,9 @@ use aethereal_bloomery_build::{
     StepFailed,
 };
 use aethereal_bloomery_effects::lifecycle::Booted;
+use aethereal_bloomery_git::{
+    GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved, GitSyncDirection, GitSynced, SyncedNames,
+};
 use aethereal_bloomery_journal::{Blob, Cause, Entry, ErasedRef, HeadMoved, Journaled, Ref, Seq, Symbol};
 use aethereal_bloomery_llm::{
     AcpDriver, AcpSessionBound, AgentProfileName, ExternalSessionId, LlmTurnDispatched, LlmTurnInput, LlmTurnReceived,
@@ -32,10 +35,7 @@ use aethereal_bloomery_reactor::{
     ReactorFault, ReactorFaultReason, ReactorName, ViewFault, ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewName,
     ViewQueryReply, ViewRun,
 };
-use aethereal_bloomery_stage::{
-    GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved, GitSyncDirection, GitSynced, ProjectRosterChanged,
-    ProjectRosterState, SyncedNames,
-};
+use aethereal_bloomery_stage::{ProjectRosterChanged, ProjectRosterState};
 use aethereal_bloomery_tree::git::pack::GitLinkPolicy;
 use aethereal_bloomery_tree::git::{GitNames, GitOid};
 use aethereal_bloomery_tree::{Commit, Tree};

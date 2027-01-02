@@ -320,6 +320,24 @@ impl Bootstrap<Bench> for aethereal_bloomery_acp::AcpSessions {
     }
 }
 
+impl Bootstrap<Bench> for aethereal_tcp::Tcp {
+    const SECTION: &'static str = "tcp";
+    type Settings = aethereal_tcp::TcpSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: aethereal_tcp::TcpSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, Bench, Self>,
+    ) -> Result<(), Unbuilt> {
+        let config = settings.config().map_err(|why| Unbuilt::Failed(Box::new(why)))?;
+        cx.begin(&(), config)?;
+
+        Ok(())
+    }
+}
+
 /// Test-only native root hosting `VoidBackdrop` and `Desk` directly so tests can inspect their Rust state.
 #[derive(Bound)]
 #[kind(name = "bloomery.test_host_config")]
@@ -477,14 +495,18 @@ fn boot_bench(
         .root_with::<Windows>(BenchWindowsSettings { controls })
         .root_with::<Renderer>(BenchRendererSettings { real_gpu })
         .root::<Tools>()
+        .root::<aethereal_tcp::Tcp>()
+        .root::<aethereal_http::Http>()
         .root::<Journal>()
+        .root::<aethereal_bloomery_tree::git::remote::GitRemote>()
         .root::<Driver>()
         .root::<Reactors>()
         .root::<Processes>()
         .root::<Acp>()
         .root::<Mcp>()
         .root::<AcpSessions>()
-        .root::<StageBus>();
+        .root::<StageBus>()
+        .root::<crate::runtime::GitBridge>();
     let built = if with_queue_bridge {
         builder
             .root::<Toolbox<(QueueBridge,), Tools>>()

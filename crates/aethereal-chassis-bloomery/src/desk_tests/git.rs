@@ -1,20 +1,64 @@
-//! offscreen `Environments` and `Screen::inspect` invariant tests for Desk's compact 1-line Git sync strip and header `Git`
-//! trigger button inside `FilesPane` across all 4 `WorkbenchTheme` palettes (`Sumi`, `Obsidian`, `Kuro`, `Washi`).
+//! Offscreen `Environments` and `Screen::inspect` invariant tests for Desk's compact 1-line Git sync strip and header
+//! `Git` trigger button inside `FilesPane` across all 4 `WorkbenchTheme` palettes (`Sumi`, `Obsidian`, `Kuro`,
+//! `Washi`), driven end-to-end through `Journal` -> `GitView` (`Watched<GitView>`) and direct `GitBridge` activity.
 
 use super::driving::{THEMES, assert_clean_audit, click_desk_node, inspect, press_escape, type_into_node, wear};
 use super::{program, report_demo_stages, run};
 use crate::Desk;
+use crate::runtime::release::bundled_views_wasm;
+use crate::runtime::{ACTIVE_REACTORS, GitBridge};
 use crate::tests::{Bench, desk_of};
-use aethereal_actor::ActorRef;
+use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_desk::{DeskNode, FilesPaneNode, RightPanelNode, SettingsModalNode, SettingsTab};
-use aethereal_bloomery_journal::Symbol;
-use aethereal_bloomery_stage::{
-    GitRemoteConfig, GitSyncDirection, StageBus, StageGitPhase, StageGitRemoteStatus, StageGitSync,
+use aethereal_bloomery_git::{
+    GitAction, GitLinkPolicy, GitQuery, GitRemoteConfig, GitRemoteConfigured, GitSyncDirection, GitSynced, SyncedNames,
 };
+use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, Symbol};
+use aethereal_bloomery_reactor::{QueryView, ReactorSet, Reactors, View as _, ViewQueried, ViewRef, to_bare};
 use aethereal_bloomery_tree::git::GitOid;
-use aethereal_bloomery_tree::git::pack::GitLinkPolicy;
-use aethereal_data::Str;
+use aethereal_bloomery_tree::{Commit, Tree};
+use aethereal_bloomery_views::GitView;
+use aethereal_data::{Str, to_bytes};
 use aethereal_substrate::harness::{Harness, Unheard};
+use std::collections::BTreeMap;
+
+/// Commits an atomic `Batch` onto `Bench`'s live `Journal` and settles one cycle.
+pub fn commit_bench_batch(harness: &mut Harness<Bench>, batch: &Batch) -> Result<(), Unheard> {
+    let journal = harness.root::<Journal>();
+    let head_ask = harness.ask(journal, &GetHead)?;
+    let Answered::Yes(HeadIs { head }) = harness.answer(head_ask)? else {
+        return Err(Unheard::Program(String::from("journal GetHead unanswered")));
+    };
+    let encoded = harness.put(to_bytes(batch).expect("encode batch"))?;
+    let append_ask = harness.ask(journal, &Append { expect_head: head, batch: encoded })?;
+    let answer = harness.answer(append_ask)?;
+    assert!(matches!(answer, Answered::Yes(Appended::Committed { .. })), "expected Committed, got {answer:?}");
+    Ok(())
+}
+
+/// Deploys the bundled `GitView` WASM view into `ACTIVE_REACTORS` and waits until `GitView` serves `GitQuery::All`
+/// and `Desk`'s `Watched<GitView>` has subscribed.
+pub fn deploy_git_view(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
+    let reactors_actor = harness.root::<Reactors>();
+    let views_bytes = bundled_views_wasm().expect("bundled genesis views wasm");
+
+    let mut setup_batch = Batch::new();
+    let bundle = setup_batch.stage(&Blob(views_bytes.to_vec())).expect("stage views wasm blob");
+    let mut reactors = ReactorSet::default();
+    reactors.views.insert(GitView::NAME, ViewRef { bundle, name: GitView::NAME });
+    let reactors_ref = setup_batch.stage(&reactors).expect("stage ReactorSet");
+    setup_batch.event(&ACTIVE_REACTORS.move_to(reactors_ref).into_event(), Cause::Seed).expect("stage ACTIVE_REACTORS");
+    commit_bench_batch(harness, &setup_batch)?;
+
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let query = h.put(to_bare(&GitQuery::All).expect("encode GitQuery"))?;
+        let ask = h.ask(reactors_actor, &QueryView { view: GitView::NAME, query })?;
+        Ok(matches!(h.answer(ask)?, Answered::Yes(ViewQueried::Answer { .. })).then_some(()))
+    })?;
+    run(harness, 3);
+    Ok(())
+}
 
 fn audit_all_four_themes(
     harness: &mut Harness<Bench>,
@@ -79,11 +123,13 @@ fn verify_configure_jump_and_validation(harness: &mut Harness<Bench>, desk: Acto
 #[test]
 fn desk_git_remote_section_audits_cleanly_across_all_themes_and_states() -> Result<(), Unheard> {
     // Catches layout overflow, contrast regressions, noisy form chrome re-entering FilesPane when unconfigured,
-    // broken `Git` gear trigger routing, or broken Pull/Push/InlineAlert rendering when configured across all 4 themes.
+    // broken `Git` gear trigger routing, or broken Pull/Push/InlineAlert rendering when configured via `GitView`
+    // and direct `GitBridge` activity across all 4 themes.
     let mut harness = program()?;
+    deploy_git_view(&mut harness)?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
+    let bridge = harness.root::<GitBridge>();
 
     click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
     let active_branch = Str::copy_str(harness.state(desk)?.file_branch());
@@ -112,7 +158,7 @@ fn desk_git_remote_section_audits_cleanly_across_all_themes_and_states() -> Resu
     // 2. Header `Git` button inside Files jumps straight to Settings -> Git Remotes and validates bad URLs.
     verify_configure_jump_and_validation(&mut harness, desk)?;
 
-    // 2. Configured & synced state pushed from host StageGitSync -> quiet 1-line sync bar (`origin · main [Pull] [Push]`).
+    // 3. Configured & synced state folded by `GitView` -> pushed in 1 hop to Desk's `Watched<GitView>`.
     let head = Symbol::parse(active_branch.as_str()).expect("active file branch is a valid symbol");
     let config = GitRemoteConfig {
         head,
@@ -123,14 +169,29 @@ fn desk_git_remote_section_audits_cleanly_across_all_themes_and_states() -> Resu
         author_email: Str::from_static("ada@example.com"),
         link_policy: GitLinkPolicy::Materialize,
     };
-    let mut status = StageGitRemoteStatus::from_config(&config);
-    status.last_direction = Some(GitSyncDirection::Push);
-    status.last_remote_oid = Some(GitOid::parse_hex("19be2e873665155650daef409035f429b945cdfa").expect("valid oid"));
-    status.last_updated = true;
+    let mut batch = Batch::new();
+    let tree = batch.stage(&Tree::new(BTreeMap::new())).expect("stage tree");
+    let commit = batch
+        .stage(&Commit { tree, parents: Vec::new(), message: Str::from_static("initial\n"), author: None })
+        .expect("stage commit");
+    batch.event(&GitRemoteConfigured { config }, Cause::Seed).expect("stage config");
+    batch
+        .event(
+            &GitSynced {
+                direction: GitSyncDirection::Push,
+                head,
+                remote_oid: GitOid::parse_hex("19be2e873665155650daef409035f429b945cdfa").expect("valid oid"),
+                bloomery_commit: commit,
+                updated: true,
+                names: SyncedNames::Known,
+            },
+            Cause::Seed,
+        )
+        .expect("stage synced");
+    commit_bench_batch(&mut harness, &batch)?;
+    run(&mut harness, 4);
 
-    harness.tell(bus, &StageGitSync { remotes: vec![status.clone()] })?;
-    run(&mut harness, 3);
-    assert!(harness.state(desk)?.git_is_configured(), "Desk must reflect configured remote from StageBus");
+    assert!(harness.state(desk)?.git_is_configured(), "Desk must reflect configured remote from Watched<GitView>");
     assert!(harness.state(desk)?.git_can_sync(), "Pull/Push must enable when configured and idle");
     let configured = inspect(&mut harness, desk)?;
     for node in [
@@ -150,13 +211,10 @@ fn desk_git_remote_section_audits_cleanly_across_all_themes_and_states() -> Resu
     click_desk_node(&mut harness, desk, DeskNode::files(FilesPaneNode::FileSearchClearBtn))?;
     assert!(harness.state(desk)?.show_git_remote_section(), "Clearing filename filter must restore Git sync strip");
 
-    // 3. Remote error state: InlineAlert renders cleanly below the 1-line sync bar across all 4 themes.
-    let mut errored = status;
-    errored.phase = StageGitPhase::Idle;
-    errored.last_error = Str::from_static("git push failed: non-fast-forward update on refs/heads/main");
-    harness.tell(bus, &StageGitSync { remotes: vec![errored] })?;
-    run(&mut harness, 3);
-    assert!(harness.state(desk)?.git_has_error(), "remote last_error must surface in InlineAlert");
+    // 4. Remote error state: direct `GitAction::Push` on an unseeded head surfaces live `GitActivitySnapshot` error.
+    harness.tell(bridge, &GitAction::Push { head, force: false })?;
+    run(&mut harness, 4);
+    assert!(harness.state(desk)?.git_has_error(), "GitBridge transient error must surface in InlineAlert");
     audit_all_four_themes(&mut harness, desk, true, "remote-error")?;
 
     Ok(())

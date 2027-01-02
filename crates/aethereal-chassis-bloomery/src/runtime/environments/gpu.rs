@@ -7,6 +7,7 @@ use super::{
 use aethereal_acp::{Acp, AcpSettings};
 use aethereal_actor::{Guests, Service, Table};
 use aethereal_bloomery_acp::{AcpSessions, AcpSessionsSettings};
+use aethereal_bloomery_git::{GitBridge, GitBridgeConfig};
 use aethereal_bloomery_journal::{Journal, JournalSettings, OverlayVault, Vault};
 use aethereal_bloomery_programs::{
     EnvironmentActorLogs, EnvironmentPinSelection, EnvironmentStageCommand, InspectFocus,
@@ -16,14 +17,17 @@ use aethereal_bloomery_stage::{
     ControlStageActor, ControlStageActorReply, SeedStageSnapshot, StageActorCommand, StageBus, StageBusConfig,
     StageControl, StageHubSnapshot, StagePlayback,
 };
+use aethereal_bloomery_tree::git::remote::{GitRemote, GitRemoteConfig as RemoteActorConfig};
 use aethereal_data::{ActorId, ActorPath, Budget, Kind, KindName, PathSegment, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_environments::{
     CapabilityProvider, ChildEngineBuilder, EnvironmentHost, EnvironmentHostBuilder, ProviderError,
     SessionCommandContext, SessionCommandProvider,
 };
+use aethereal_http::{Http, HttpSettings};
 use aethereal_library::Library;
 use aethereal_mcp::{Mcp, McpSettings};
 use aethereal_substrate::{Clock, root_id};
+use aethereal_tcp::{Tcp, TcpSettings};
 use aethereal_tools::{Done, Tools, ToolsSettings};
 use aethereal_ui::{
     BoardDriveReply, BoardInspectReply, BoardReply, DriveBoardScreen, InspectBoardScreen, ListScreens, PinLayer,
@@ -177,9 +181,24 @@ impl CapabilityProvider for BloomeryScreensProvider {
         builder
             .add_root::<AcpSessions>(&(), AcpSessionsSettings::default())
             .map_err(|refused| ProviderError::Failed(text!("could not start child AcpSessions root: {refused:?}")))?;
+        let tcp_cfg = TcpSettings::default()
+            .config()
+            .map_err(|why| ProviderError::Failed(text!("invalid default child TcpSettings: {why}")))?;
+        builder
+            .add_root::<Tcp>(&(), tcp_cfg)
+            .map_err(|refused| ProviderError::Failed(text!("could not start child Tcp root: {refused:?}")))?;
+        builder
+            .add_root::<Http>(&(), HttpSettings::default())
+            .map_err(|refused| ProviderError::Failed(text!("could not start child Http root: {refused:?}")))?;
+        builder
+            .add_root::<GitRemote>(&(), RemoteActorConfig::default())
+            .map_err(|refused| ProviderError::Failed(text!("could not start child GitRemote root: {refused:?}")))?;
         builder
             .add_root::<StageBus>(&(), StageBusConfig)
             .map_err(|refused| ProviderError::Failed(text!("could not start child StageBus root: {refused:?}")))?;
+        builder
+            .add_root::<GitBridge>(&(), GitBridgeConfig)
+            .map_err(|refused| ProviderError::Failed(text!("could not start child GitBridge root: {refused:?}")))?;
         builder
             .add_root::<Screens<()>>(&(), ScreensConfig::offscreen(window))
             .map_err(|refused| ProviderError::Failed(text!("could not start child Screens root: {refused:?}")))?;

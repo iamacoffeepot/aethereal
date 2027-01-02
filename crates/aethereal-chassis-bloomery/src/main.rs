@@ -240,6 +240,7 @@ mod native {
             .root_with::<Link>(link)
             .root::<AgentBus>()
             .root::<StageBus>()
+            .root::<GitBridge>()
             .root::<DaemonsBridge>()
             .root::<AgentBridge>()
             .root::<StudioBoard>()
@@ -250,7 +251,7 @@ mod native {
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
                     (CaptureTool, RecordTool, TargetTool, StatsTool),
                     (BuildTools, SourceTools, ProofTools, QueueBridge, EngineStatsTool),
-                    (RecentStallsTool, GitBridge, ReactorTools, ReadTool, ListMountsTool),
+                    (RecentStallsTool, ReactorTools, ReadTool, ListMountsTool),
                     (DaemonsTools, ScreensTools, TestTools, EnvironmentTools, EnvironmentScreenTools),
                 ),
                 Tools,

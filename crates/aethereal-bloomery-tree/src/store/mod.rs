@@ -3,8 +3,10 @@
 //! The operations of this crate are pure: they read and write through these traits, so a host actor over the journal,
 //! a tool, and a program guest each hand in their own store. [`MemoryStore`] keeps all three in memory.
 
+mod cache;
 mod memory;
 
+pub use cache::TreeCache;
 #[cfg(feature = "programs")]
 pub use memory::reference_of;
 pub use memory::{MemoryError, MemoryStore};

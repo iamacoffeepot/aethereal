@@ -172,6 +172,7 @@ impl Desk {
     /// is already in flight.
     pub fn on_journal_advanced(&mut self, advanced: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.link.lane.advanced(advanced.head);
+        self.ensure_git_subscriptions(turn)?;
         self.query_genesis(turn)
     }
 }
