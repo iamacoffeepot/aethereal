@@ -12,6 +12,7 @@ use aethereal_data::{ActorPath, Bound, Kind, PathSegment, text};
 use aethereal_lattice::palette::{Opacity, Palette, Surface, Theme};
 use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::frame::Frame;
+use aethereal_render::harness::gpu;
 use aethereal_render::mapping::{Mapped, Mapping};
 use aethereal_render::shape::ColourFormat;
 use aethereal_render::stats::FrameBudget;
@@ -29,7 +30,6 @@ use aethereal_window::{
 use core::any::Any;
 use core::mem;
 use core::time::Duration;
-use std::env;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -134,31 +134,6 @@ impl Bootstrap<Bench> for Windows {
     }
 }
 
-/// Opens a real wgpu device for headless GPU tests, or returns `None` if no adapter is available.
-async fn request_headless_gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::default();
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::None,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            ..Default::default()
-        })
-        .await
-        .ok()?;
-    adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("bloomery-bench-gpu"),
-            required_features: wgpu::Features::empty(),
-            required_limits: adapter.limits(),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            trace: wgpu::Trace::Off,
-        })
-        .await
-        .ok()
-}
-
 impl Bootstrap<Bench> for Renderer {
     const SECTION: &'static str = "renderer";
     type Settings = BenchRendererSettings;
@@ -171,11 +146,11 @@ impl Bootstrap<Bench> for Renderer {
         cx: &mut Bootstrapping<'_, Bench, Self>,
     ) -> Result<(), Unbuilt> {
         let real_gpu = if settings.real_gpu {
-            request_headless_gpu().await
+            gpu::primary("the desk's shaders and picking")
         } else {
             None
         };
-        let (gpu_value, headless_device) = if let Some((device, queue)) = real_gpu {
+        let (gpu_value, headless_device) = if let Some((device, queue, _)) = real_gpu {
             let kept_device = device.clone();
             (Gpu::new(device, queue), Some(kept_device))
         } else {
@@ -456,15 +431,11 @@ pub fn program_with_controls(controls: ControlsPlacement) -> Result<Harness<Benc
 }
 
 /// Boots the native test host with a real headless GPU adapter so `Renderer` executes real WGSL shaders and
-/// GPU-picking `InspectPixel` readbacks. Returns `Ok(None)` only when no GPU adapter exists and
-/// `AETHEREAL_REQUIRE_GPU` is unset.
+/// GPU-picking `InspectPixel` readbacks. Returns `Ok(None)` where there is no GPU adapter and a run may skip for it
+/// ([`gpu::primary`]).
 pub fn program_gpu() -> Result<Option<Harness<Bench>>, Unheard> {
     let mut harness = boot_bench(false, true, false, ControlsPlacement::Right)?;
     if harness.host().kept().gpu.is_none() {
-        assert!(
-            env::var_os("AETHEREAL_REQUIRE_GPU").is_none(),
-            "AETHEREAL_REQUIRE_GPU is set, but no wgpu adapter was available for bloomery GPU bench"
-        );
         return Ok(None);
     }
     Ok(Some(harness))

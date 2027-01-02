@@ -975,7 +975,6 @@ dependencies = [
  "aethereal-substrate",
  "aethereal-window",
  "png",
- "pollster",
  "wesl",
  "wesl-core",
  "wgpu",

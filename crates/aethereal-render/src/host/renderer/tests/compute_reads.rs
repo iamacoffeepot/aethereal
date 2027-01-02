@@ -1,13 +1,14 @@
 //! A compute pass that reads its frame's targets (ADR-0026): on the device that draws nothing, a main frame replaced by
 //! one whose pass reads others; and, where the machine has a GPU adapter, the depth an earlier `Render` left.
 
-use super::lists::{FRAME_SIDE, adapter_device, main_list, placed_in_pass, quads_with_shape};
+use super::lists::{FRAME_SIDE, main_list, placed_in_pass, quads_with_shape};
 use super::runs::{dispatched, runs};
 use super::*;
 use crate::dispatch::{CreateDispatch, Dispatch, Invocations, Runs};
 use crate::frame::CreateFrame;
 use crate::frame::Framed;
 use crate::frame::builder::{Float, FrameBuilder, Onto, depth, samples, scale};
+use crate::harness::gpu;
 use aethereal_data::text;
 
 /// A compute program that keeps the depth it reads one pixel in from the target's top left.
@@ -149,7 +150,7 @@ fn on_a_gpu_a_compute_pass_before_the_draw_reads_the_depth_the_last_render_left_
     // Catches the depth cleared, thrown away, or bound stale between `Render`s: a compute pass that begins the frame
     // would read the clear's 1, or go on reading the targets of the size before once the window is resized, rather than
     // the 0.5 the quad left, and zero in targets no `Render` has drawn into; or a builder that binds it another target.
-    let Some((device, queue, adapter)) = adapter_device("to read the last frame's depth on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to read the last frame's depth on") else {
         return;
     };
     let gpu = Gpu::new(device.clone(), queue.clone());

@@ -7,8 +7,9 @@
 
 use super::*;
 use crate::frame::{Attachment, CreateFrame, Does, Ends, FrameId, Framed, PassSpec, Target, TargetKind, TargetSpec};
+use crate::harness::gpu;
 use crate::host::check::frame as frame_check;
-use crate::host::renderer::tests::lists::{OTHER, adapter_device, drawn_in_main, main_list, placed as mesh, tinted};
+use crate::host::renderer::tests::lists::{OTHER, drawn_in_main, main_list, placed as mesh, tinted};
 use crate::host::renderer::tests::{MAKER, kept, window};
 use crate::host::renderer::{Reading, copy_frame, mapped_bytes};
 use crate::host::text::faces::FontKey;
@@ -396,7 +397,7 @@ fn a_placement_is_refused_a_pass_that_reads_targets_a_pass_twice_and_a_text_or_f
 fn on_a_gpu_a_glyph_covers_the_pixels_inside_its_edge_where_it_is_placed_and_none_elsewhere() {
     // Catches a glyph program that samples the atlas at the wrong place, reads the field's distance the wrong way
     // round, or sets the quad off its layout: nothing drawn, a box drawn, or the glyph drawn somewhere else.
-    let Some((device, queue, adapter)) = adapter_device("to draw the glyph on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to draw the glyph on") else {
         return;
     };
     let gpu = (&device, &queue);
@@ -441,7 +442,7 @@ fn on_a_gpu_a_glyph_covers_the_pixels_inside_its_edge_where_it_is_placed_and_non
 fn on_a_gpu_the_widest_outline_is_a_rim_around_the_glyph_and_its_quad_past_the_field_s_reach_is_not_drawn() {
     // Catches an outline allowed as wide as the field reaches: where the field holds nothing nearer than its reach, the
     // rim's half-pixel smoothing still covers half of every pixel, and each glyph draws a dark box over its whole quad.
-    let Some((device, queue, adapter)) = adapter_device("to draw the outlined glyph on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to draw the outlined glyph on") else {
         return;
     };
     let gpu = (&device, &queue);
@@ -506,7 +507,7 @@ fn on_a_gpu_the_widest_outline_is_a_rim_around_the_glyph_and_its_quad_past_the_f
 fn on_a_gpu_an_emoji_is_drawn_in_its_own_colours_not_its_text_s() {
     // Catches a colour glyph drawn as a distance field, which draws a box or nothing; drawn in its text's colour, which
     // turns a yellow face white; or drawn with its sRGB taken as linear light, or its alpha left multiplied in.
-    let Some((device, queue, adapter)) = adapter_device("to draw the emoji on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to draw the emoji on") else {
         return;
     };
     let gpu = (&device, &queue);
@@ -572,7 +573,7 @@ fn a_still_frame_skips_text_uniform_writes_and_a_move_or_resize_writes_again() {
 fn on_a_gpu_drawn_text_follows_a_move_and_a_frame_resize() {
     // Catches skipping uniform writes leaving stale placing or frame size in a placement's uniform buffer after
     // MoveText or a frame resize, so the rendered glyph stays at its old position or wrong scale.
-    let Some((device, queue, adapter)) = adapter_device("to draw moved/resized text on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to draw moved/resized text on") else {
         return;
     };
     let gpu = (&device, &queue);

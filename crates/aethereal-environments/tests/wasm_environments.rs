@@ -20,14 +20,13 @@ use aethereal_guest_environments_sample::{
     PassScenario, PingPongScenario, ReadFrameWithoutRenderScenario, ReadOnlyFilesScenario, SleepScenario,
     StallScenario, TrapScenario,
 };
+use aethereal_render::harness::gpu;
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{
     BlockingRunner, BlockingWork, Bootstrap, Bootstrapping, Clock, Host, InlineBlocking, Unbuilt,
 };
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::{BTreeMap, VecDeque};
-use std::env;
-use std::ffi::OsStr;
 use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -362,31 +361,6 @@ fn environments_root_lists_capabilities_and_schedules_blocking_runs_fairly() -> 
     Ok(())
 }
 
-/// Opens a primary GPU adapter honoring `AETHEREAL_REQUIRE_GPU=1` (matching `aethereal-render::host::test_gpu`).
-fn open_test_gpu(purpose: &str) -> Option<(wgpu::Device, wgpu::Queue)> {
-    let required =
-        env::var_os("AETHEREAL_REQUIRE_GPU").as_deref().is_some_and(|raw| !raw.is_empty() && raw != OsStr::new("0"));
-    let mut described = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-    described.backends &= wgpu::Backends::PRIMARY;
-    let instance = wgpu::Instance::new(described);
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
-        Ok(adapter) => adapter,
-        Err(why) => {
-            assert!(!required, "AETHEREAL_REQUIRE_GPU is set, but no GPU adapter opened ({purpose}): {why}");
-            return None;
-        }
-    };
-    let limits = aethereal_render::Gpu::limits(&adapter.limits());
-    let descriptor = wgpu::DeviceDescriptor { required_limits: limits, ..wgpu::DeviceDescriptor::default() };
-    match pollster::block_on(adapter.request_device(&descriptor)) {
-        Ok(pair) => Some(pair),
-        Err(why) => {
-            assert!(!required, "AETHEREAL_REQUIRE_GPU is set, but device request failed ({purpose}): {why}");
-            None
-        }
-    }
-}
-
 /// Decodes a PNG image into `(width, height, rgb_bytes)` verifying valid PNG structure.
 fn decode_png_rgb(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     let decoder = png::Decoder::new(Cursor::new(bytes));
@@ -450,7 +424,7 @@ fn render_capability_gate_rejects_invalid_dimensions_duplicates_and_missing_gpu(
 fn offscreen_render_captures_non_blank_png_and_deterministic_rgba_digest() {
     // Catches broken shared-GPU `OffscreenRenderRig`, missing `TestControl` draw-list wiring, broken `ReadFrame`
     // readback/PNG encoding, or non-deterministic `rgba_digest` across repeated isolated child Engine runs.
-    let Some((device, queue)) = open_test_gpu("aethereal-environments offscreen render test") else {
+    let Some((device, queue, _)) = gpu::primary("aethereal-environments offscreen render test") else {
         return;
     };
     let host = EnvironmentHost::builder().with_guests(shared_guests()).with_shared_gpu(device, queue).build();
@@ -874,7 +848,7 @@ impl<H: Host> Bootstrap<H> for SessionDriver {
 fn interactive_session_step_pause_input_focus_lost_resize_reset_and_close_diff() {
     // Catches broken interactive session open/step/pause/input delivery, stuck keys on FocusLost,
     // broken resize texture reallocation, leaked state across ResetSession, or missing overlay diff on CloseSession.
-    let Some((device, queue)) = open_test_gpu("interactive session lifecycle test") else {
+    let Some((device, queue, _)) = gpu::primary("interactive session lifecycle test") else {
         return;
     };
     let host = EnvironmentHost::builder().with_guests(shared_guests()).with_shared_gpu(device, queue).build();

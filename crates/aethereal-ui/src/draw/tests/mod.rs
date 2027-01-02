@@ -4,9 +4,6 @@
 //! position each record is placed at moved by a shift in clip space as the renderer moves it, and the program sees
 //! only the position it placed.
 
-// The GPU tests say which adapter drew, or that there was none and the run was skipped.
-#![allow(clippy::print_stderr)]
-
 mod marks;
 
 use super::{
@@ -17,11 +14,11 @@ use crate::style::Edges;
 use crate::widget::{Capsule, Piece, Quad, Sample, Slices};
 use aethereal_data::{Budget, from_bytes};
 use aethereal_math::{Rect2, Vec2};
+use aethereal_render::harness::gpu;
 use aethereal_render::mesh::VertexLayout;
 use aethereal_render::text::Colour;
 use aethereal_render::texture::TextureId;
 use std::borrow::Cow;
-use std::env;
 
 /// Where the program places each record before the renderer moves it.
 const PLACED: &str = "return Between(vec4(placed, 0.0, 1.0),";
@@ -33,46 +30,6 @@ fn shifted() -> String {
     let moved = PROGRAM.replace(PLACED, "return Between(vec4(placed + shift.xy, 0.0, 1.0),");
 
     format!("@group(1) @binding(0) var<uniform> shift: vec4<f32>;\n{moved}")
-}
-
-/// Environment variable CI sets to forbid GPU tests from skipping when no adapter opens.
-const REQUIRE_GPU: &str = "AETHEREAL_REQUIRE_GPU";
-
-/// Whether this run forbids GPU tests from skipping when no adapter opens: whether `AETHEREAL_REQUIRE_GPU` is set, to
-/// anything but nothing or `"0"`.
-///
-/// Reads `AETHEREAL_REQUIRE_GPU` directly because test binaries do not pass host settings through `Bootstrap`; CI
-/// sets it alongside Mesa's lavapipe driver so GPU tests fail rather than silently skip on a headless runner.
-fn gpu_required() -> bool {
-    env::var_os(REQUIRE_GPU).is_some_and(|value| !value.is_empty() && value != "0")
-}
-
-/// A device on the machine's adapter, if it has one, with the adapter's name.
-///
-/// Fails if `AETHEREAL_REQUIRE_GPU` is set and no adapter opens.
-fn adapter_device(purpose: &str) -> Option<(wgpu::Device, wgpu::Queue, String)> {
-    let mut described = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-    described.backends &= wgpu::Backends::PRIMARY;
-    let instance = wgpu::Instance::new(described);
-    let opened = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        .map_err(|error| error.to_string())
-        .and_then(|adapter| {
-            let name = adapter.get_info().name;
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .map(|(device, queue)| (device, queue, name))
-                .map_err(|error| error.to_string())
-        });
-    match opened {
-        Ok((device, queue, adapter)) => {
-            eprintln!("ran adapter={adapter:?}");
-            Some((device, queue, adapter))
-        }
-        Err(why) => {
-            assert!(!gpu_required(), "{REQUIRE_GPU} is set, but no GPU adapter opened ({purpose}): {why}");
-            eprintln!("skipped: no GPU adapter ({purpose}): {why}");
-            None
-        }
-    }
 }
 
 /// The stride and attributes of `layout`, as wgpu takes them.
@@ -418,7 +375,7 @@ fn the_program_is_valid_and_reads_what_its_placements_give_it() {
 // cuts the whole quad away; and a clip not applied at all. A machine with no adapter, as CI's, skips it and says so.
 #[test]
 fn on_a_gpu_the_clip_cuts_in_the_screen_s_own_pixels_however_the_screen_is_moved() {
-    let Some((device, queue, adapter)) = adapter_device("to draw the program on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to draw the program on") else {
         return;
     };
     let drawing = Drawing {
@@ -440,7 +397,7 @@ fn on_a_gpu_the_clip_cuts_in_the_screen_s_own_pixels_however_the_screen_is_moved
 // no adapter, as CI's, skips it and says so.
 #[test]
 fn on_a_gpu_a_nine_slice_keeps_its_corners_unscaled() {
-    let Some((device, queue, adapter)) = adapter_device("to draw the program on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to draw the program on") else {
         return;
     };
     // Three by three texels: red corners, green edges, and a blue middle.
@@ -623,7 +580,7 @@ fn filled(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, quads: &[Quad]
 // and says so.
 #[test]
 fn on_a_gpu_a_box_draws_whole_pixels_wherever_it_falls_within_one() {
-    let Some((device, queue, adapter)) = adapter_device("to draw the programs on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to draw the programs on") else {
         return;
     };
     let whole = rect([0.0, 0.0], [8.0, 1.0]);
@@ -678,7 +635,7 @@ fn capsules_batch_in_white_layer_and_stay_distinct_from_plain_fills() {
 fn on_a_gpu_a_diagonal_capsule_covers_its_segment_and_respects_clip() {
     // Catches inverted vertex winding, broken oriented-box expansion, wrong SDF sign, or missing clip enforcement for
     // analytical capsules in PROGRAM.
-    let Some((device, queue, adapter)) = adapter_device("to draw capsules on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to draw capsules on") else {
         return;
     };
     let clipped = Capsule {
@@ -748,7 +705,7 @@ fn drawn_white_records(
 #[test]
 fn on_a_gpu_a_shadow_casts_soft_falloff_outside_its_box_and_respects_clip() {
     use crate::widget::ShadowDraw;
-    let Some((device, queue, adapter)) = adapter_device("to draw shadows on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to draw shadows on") else {
         return;
     };
     let mut pieces = vec![Piece::Shadow(ShadowDraw {

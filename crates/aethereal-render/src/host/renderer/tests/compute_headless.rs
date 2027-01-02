@@ -11,10 +11,10 @@ use crate::frame::builder::FrameBuilder;
 use crate::frame::{
     Attachment, CreateFrame, Does, Ends, Frame, FrameId, Framed, PassSpec, SetFramePaused, Size, Target,
 };
+use crate::harness::gpu;
 use crate::host::mapping::Mapping;
 use crate::host::renderer::{Renderer, RendererConfig};
 use crate::host::surface::Front;
-use crate::host::test_gpu;
 use crate::pass::{Compute, Main, Pass};
 use crate::placement::{Bind, JoinRefused, Resource};
 use crate::program::{Access, Binding, BindingKind};
@@ -123,7 +123,7 @@ impl Bootstrap<HeadlessGpuDesk> for Renderer {
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, HeadlessGpuDesk, Self>) -> Result<(), Unbuilt> {
         let (device, queue, skipped) =
-            if let Some((device, queue, _)) = test_gpu::primary("headless Ends::Compute and ranged ReadStorage") {
+            if let Some((device, queue, _)) = gpu::primary("headless Ends::Compute and ranged ReadStorage") {
                 (device, queue, false)
             } else {
                 let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());

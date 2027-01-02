@@ -6,11 +6,11 @@ use crate::draw_list::{DrawList, Entry, Pointer};
 use crate::effect::{CreateEffect, EffectId, Effected, Read};
 use crate::frame::builder::{Depth16, Depth32, Effect, FrameBuilder, Onto, OntoDepth, depth, samples, scale};
 use crate::frame::{Ends, Frame, FrameId, Framed, Size};
+use crate::harness::gpu;
 use crate::host::Gpu;
 use crate::host::mapping::Mapping;
 use crate::host::renderer::{Renderer, RendererConfig};
 use crate::host::surface::Front;
-use crate::host::test_gpu;
 use crate::mapping::Mapped;
 use crate::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat, VertexLayout};
 use crate::pass::Pass;
@@ -183,7 +183,7 @@ impl Bootstrap<ShadowGpuDesk> for Renderer {
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, ShadowGpuDesk, Self>) -> Result<(), Unbuilt> {
         let (device, queue, skipped) =
-            if let Some((device, queue, _)) = test_gpu::primary("depth-only shadow passes and comparison sampler") {
+            if let Some((device, queue, _)) = gpu::primary("depth-only shadow passes and comparison sampler") {
                 (device, queue, false)
             } else {
                 let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());

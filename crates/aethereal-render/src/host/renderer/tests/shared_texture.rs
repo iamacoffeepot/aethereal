@@ -2,7 +2,7 @@
 
 use crate::effect::{CreateEffect, Effected};
 use crate::frame::{CreateFrame, Does, Ends, Framed, PassSpec, Size, Target};
-use crate::host::test_gpu;
+use crate::harness::gpu;
 use crate::mapping::{Mapped, Mapping};
 use crate::pass::Pass;
 use crate::placement::{Bind, Filter, Resource as BindResource, Sampling, Wrap};
@@ -357,7 +357,7 @@ fn create_bgra_texture(
 fn adopt_shared_texture_validates_usage_and_format_and_draws_zero_copy_on_real_gpu() {
     // Catches broken Given<SharedTexture> handoff, missing TEXTURE_BINDING/format validation, BGRA sampling mismatch,
     // stale bind groups after in-place RebindSharedTexture, or leaked textures after Release::Texture.
-    let Some((device, queue, _adapter)) = test_gpu::primary("shared texture zero-copy adoption test") else {
+    let Some((device, queue, _adapter)) = gpu::primary("shared texture zero-copy adoption test") else {
         return;
     };
 
