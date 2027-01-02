@@ -8,10 +8,11 @@ use aethereal_data::text;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-/// Default filter for snapshotting a Rust workspace: skips `.git`, `target` (at any depth, including nested guest
-/// targets), and `.DS_Store`.
+/// Default filter for snapshotting a Rust workspace: skips `.git`, `.DS_Store`, and Cargo `target` build directories
+/// (at root or inside nested crates/guests), while preserving `target/` module directories beneath Rust source
+/// directories (`src/`, `tests/`, `benches/`, `examples/`).
 #[must_use]
 pub fn default_workspace_filter(relative_path: &Path, is_directory: bool) -> bool {
     let Some(name) = relative_path.file_name().and_then(|name| name.to_str()) else {
@@ -21,10 +22,26 @@ pub fn default_workspace_filter(relative_path: &Path, is_directory: bool) -> boo
         return false;
     }
     if is_directory {
-        return name != "target";
+        return name != "target" || is_inside_rust_source_dir(relative_path);
     }
 
     name != ".DS_Store"
+}
+
+/// Whether `relative_path` lies inside a standard Rust source directory (`src/`, `tests/`, `benches/`, or
+/// `examples/`), where a `target/` subdirectory is a Rust module rather than a Cargo build directory.
+fn is_inside_rust_source_dir(relative_path: &Path) -> bool {
+    let Some(parent) = relative_path.parent() else {
+        return false;
+    };
+
+    parent.components().any(|component| {
+        matches!(
+            component,
+            Component::Normal(segment)
+                if matches!(segment.to_str(), Some("src" | "tests" | "benches" | "examples"))
+        )
+    })
 }
 
 /// Snapshots the directory `root` into a [`TreeArchive`], visiting only entries for which `include(relative_path,
