@@ -8,8 +8,8 @@ use crate::board::{
     PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
 };
 use crate::{
-    InspectScreen, PinConfig, PinLayer, PinName, Pinned, Resize, SandboxAction, SandboxInput, SandboxInputApplied,
-    Sandboxable, ScreenInspected, Unpin, Viewport,
+    InspectScreen, PinConfig, PinLayer, PinMode, PinName, Pinned, Resize, SandboxAction, SandboxInput,
+    SandboxInputApplied, Sandboxable, ScreenInspected, Unpin, Viewport,
 };
 use aethereal_actor::{
     Actor, Answer, Answered, Beginning, Bytes, DependsOn, Ended, Fault, How, Level, ProtocolRef, Receives, Refused,
@@ -37,11 +37,27 @@ pub struct Defaulting;
 #[kind(name = "aether.ui.default_blob_refused")]
 struct DefaultBlobRefused;
 
-/// What [`Screens`] is configured with: the window it hosts screens on.
+/// What [`Screens`] is configured with: the window it hosts screens on and whether pinned screens run live or
+/// inside an isolated offscreen environment.
 #[derive(Bound)]
 #[kind(name = "aether.ui.screens_config")]
 pub struct ScreensConfig {
     pub window: InitialWindow,
+    pub mode: PinMode,
+}
+
+impl ScreensConfig {
+    /// Configuration for a live desktop window board.
+    #[must_use]
+    pub const fn live(window: InitialWindow) -> Self {
+        Self { window, mode: PinMode::Live }
+    }
+
+    /// Configuration for an isolated offscreen environment board.
+    #[must_use]
+    pub const fn offscreen(window: InitialWindow) -> Self {
+        Self { window, mode: PinMode::Offscreen }
+    }
 }
 
 /// Context kept while forwarding [`InspectScreen`] to a live pinned screen.
@@ -70,7 +86,7 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for Screens<D> {
         (windows,): (InitialWindows,),
         cx: &mut Bootstrapping<'_, H, Self>,
     ) -> Result<Self::Provides, Unbuilt> {
-        let board = cx.begin(&(), ScreensConfig { window: windows.first() })?;
+        let board = cx.begin(&(), ScreensConfig::live(windows.first()))?;
 
         Ok((board.protocol(),))
     }
@@ -184,6 +200,7 @@ impl<D: DefaultPins> Screens<D> {
         Ok(Self {
             frame: Frame::Main(config.window.id()),
             viewport: Viewport::window(1, 1, 1.0),
+            mode: config.mode,
             board_rect: None,
             active_board_pin: BoardPinFilter::All,
             pins: Vec::new(),
@@ -538,7 +555,7 @@ impl<D: DefaultPins> Screens<D> {
         } else {
             self.viewport
         };
-        let config = PinConfig { frame: self.frame, viewport, name: name.clone() };
+        let config = PinConfig { frame: self.frame, viewport, name: name.clone(), mode: self.mode };
         let path = turn
             .path()
             .child(&PathSegment::new(kind.clone(), &slot))

@@ -14,18 +14,19 @@ use crate::root::{
     SessionOpState, SessionTickState,
 };
 use crate::{
-    CapabilityList, CapabilitySpec, CaptureSessionFrame, CapturedFrame, ClockMode, CloseSession,
+    CapabilityList, CapabilitySpec, CaptureSessionFrame, CapturedFrame, ClockMode, CloseSession, CommandSession,
     DEFAULT_MAX_CONCURRENT_CPU, DEFAULT_MAX_CONCURRENT_GPU, DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_FPS,
     DriveSessionInput, EnvironmentId, EnvironmentOutcome, EnvironmentResult, EnvironmentSpec, Environments,
     EnvironmentsConfig, EvidenceItem, FilesCapability, ModuleSource, OpenSession, OverlayDiff, OverlayPersistence,
     ParentRenderer, ResetSession, ResizeSession, RunEnvironment, RunLane, ScenarioConfig, SeededFile, SessionClosed,
-    SessionFrameCaptured, SessionInput, SessionInputApplied, SessionList, SessionOpened, SessionPlayback,
-    SessionPlaybackSet, SessionReset, SessionResized, SessionStepped, SessionTexture, SetSessionPlayback, StepSession,
+    SessionCommandReplied, SessionFrameCaptured, SessionInput, SessionInputApplied, SessionList, SessionOpened,
+    SessionPlayback, SessionPlaybackSet, SessionReset, SessionResized, SessionStepped, SessionTexture,
+    SetSessionPlayback, StepSession,
 };
 use aethereal_actor::{
     Answered, Beginning, BlockingTurn, Fault, Given, Handle, Reply, Resource, Sleep, Slept, Spawn, Turn, actor,
 };
-use aethereal_data::{Bound, Plain, Str, text};
+use aethereal_data::{Bound, KindName, Plain, Str, text};
 use aethereal_render::{
     AdoptSharedTexture, MarkSharedTextureDirty, RebindSharedTexture, Release, SharedTexture, SharedTextureAdopted,
     SharedTextureRebound,
@@ -62,6 +63,7 @@ pub enum SessionJobKind {
     AutoStep,
     Drive,
     Capture,
+    Command,
     Resize,
     Reset,
     Close,
@@ -128,6 +130,7 @@ pub(crate) enum SessionWorkerOp {
     Step { frames: u32 },
     Drive { events: Vec<SessionInput> },
     Capture { label: Str },
+    Command { command: KindName, payload: Given<RawCommandPayload> },
     Resize { width_pixels: u32, height_pixels: u32 },
     Reset,
     Close { persistence: OverlayPersistence },
@@ -147,6 +150,7 @@ pub(crate) enum SessionWorkerResult {
     Stepped { frames_run: u32, total_frames: u64 },
     Driven { applied: u32, total_frames: u64 },
     Captured { frame: RawCapturedFrame },
+    CommandReplied { payload: Vec<u8>, total_frames: u64 },
     Resized { width_pixels: u32, height_pixels: u32, total_frames: u64 },
     Reset { width_pixels: u32, height_pixels: u32, total_frames: u64 },
     Closed { diff: RawOverlayDiff },
@@ -154,6 +158,11 @@ pub(crate) enum SessionWorkerResult {
 }
 
 impl Resource for SessionWorkerResult {}
+
+/// Host-side raw command payload handed to [`EnvSession`] via `Given`, matching `SessionWorkerOp::Open`.
+pub(crate) struct RawCommandPayload(pub(crate) Vec<u8>);
+
+impl Resource for RawCommandPayload {}
 
 /// Optional-free shared GPU texture handed directly from [`EnvSession`] to [`Environments`] via typed actor mail
 /// (Rule 7: no `Option<Given<SharedTexture>>`, zero side-tables or mutexes).
@@ -288,6 +297,23 @@ impl EnvSession {
                 match slot {
                     SessionSlot::Alive(live) => match live.capture_frame(label) {
                         Ok(frame) => SessionWorkerResult::Captured { frame },
+                        Err(reason) => SessionWorkerResult::Error { reason },
+                    },
+                    SessionSlot::Unopened | SessionSlot::Closed => {
+                        SessionWorkerResult::Error { reason: Str::from_static("environment session is not open") }
+                    }
+                }
+            }
+            SessionWorkerOp::Command { command, payload } => {
+                let mut payload_handle = turn.take(payload)?;
+                let raw_payload = core::mem::take(&mut turn.open(&mut payload_handle)?.0);
+                let _ = turn.give(payload_handle)?;
+                let slot = turn.open(&mut self.slot)?;
+                match slot {
+                    SessionSlot::Alive(live) => match live.execute_command(&host, &command, &raw_payload) {
+                        Ok((reply, total_frames)) => {
+                            SessionWorkerResult::CommandReplied { payload: reply, total_frames }
+                        }
                         Err(reason) => SessionWorkerResult::Error { reason },
                     },
                     SessionSlot::Unopened | SessionSlot::Closed => {
@@ -567,6 +593,21 @@ impl Environments {
         }
         let (held, later) = turn.hold();
         self.enqueue_session_op(id.0, QueuedSessionOp::Capture { held }, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    /// Queues a host-registered custom command against a live interactive session's child `Engine`.
+    pub(crate) fn handle_command_session(
+        &mut self,
+        CommandSession { id, command, payload }: CommandSession,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<SessionCommandReplied>, Fault> {
+        if !self.sessions.contains_key(&id.0) {
+            return Ok(Reply::Now(SessionCommandReplied::Error { reason: unknown_session_reason(id) }));
+        }
+        let (held, later) = turn.hold();
+        self.enqueue_session_op(id.0, QueuedSessionOp::Command { command, payload, held }, turn)?;
 
         Ok(Reply::Later(later))
     }
@@ -998,6 +1039,24 @@ impl Environments {
                 turn.answer(held, &SessionFrameCaptured::Error { reason })?;
                 self.advance_session_queue(session_id);
             }
+            (InFlightSessionReply::Command(held), SessionWorkerResult::CommandReplied { payload, total_frames }) => {
+                record.frames_run = total_frames;
+                record.op_state = SessionOpState::Idle;
+                let texture = record.shared_texture.texture_id();
+                let Ok(blob) = turn.put(payload) else {
+                    return Err(Fault::bare::<NoBlobRoom>());
+                };
+
+                turn.answer(held, &SessionCommandReplied::Replied { id: EnvironmentId(session_id), payload: blob })?;
+                self.mark_parent_texture_dirty(texture, turn)?;
+
+                self.advance_session_queue(session_id);
+            }
+            (InFlightSessionReply::Command(held), SessionWorkerResult::Error { reason }) => {
+                record.op_state = SessionOpState::Idle;
+                turn.answer(held, &SessionCommandReplied::Error { reason })?;
+                self.advance_session_queue(session_id);
+            }
             (
                 InFlightSessionReply::Resize(held),
                 SessionWorkerResult::Resized { width_pixels, height_pixels, total_frames },
@@ -1212,6 +1271,16 @@ impl Environments {
                 SessionWorkerOp::Capture { label: text!("session-{session_id}") },
                 InFlightSessionReply::Capture(held),
             ),
+            QueuedSessionOp::Command { command, payload, held } => {
+                let raw_bytes = turn.read(&payload).to_vec();
+                let payload_handle = turn.keep(RawCommandPayload(raw_bytes))?;
+                let given_payload = turn.give(payload_handle)?;
+                (
+                    SessionJobKind::Command,
+                    SessionWorkerOp::Command { command, payload: given_payload },
+                    InFlightSessionReply::Command(held),
+                )
+            }
             QueuedSessionOp::Resize { width_pixels, height_pixels, held } => (
                 SessionJobKind::Resize,
                 SessionWorkerOp::Resize { width_pixels, height_pixels },
@@ -1384,6 +1453,7 @@ fn fail_in_flight(reply: InFlightSessionReply, reason: Str, turn: &mut Turn<'_, 
         InFlightSessionReply::Step(held) => turn.answer(held, &SessionStepped::Error { reason })?,
         InFlightSessionReply::Drive(held) => turn.answer(held, &SessionInputApplied::Error { reason })?,
         InFlightSessionReply::Capture(held) => turn.answer(held, &SessionFrameCaptured::Error { reason })?,
+        InFlightSessionReply::Command(held) => turn.answer(held, &SessionCommandReplied::Error { reason })?,
         InFlightSessionReply::Resize(held) => turn.answer(held, &SessionResized::Error { reason })?,
         InFlightSessionReply::Reset(held) => turn.answer(held, &SessionReset::Error { reason })?,
         InFlightSessionReply::Close(held) => turn.answer(held, &SessionClosed::Error { reason })?,
@@ -1408,6 +1478,9 @@ fn fail_queued_ops(
             }
             QueuedSessionOp::Capture { held } => {
                 turn.answer(held, &SessionFrameCaptured::Error { reason: reason.clone() })?;
+            }
+            QueuedSessionOp::Command { held, .. } => {
+                turn.answer(held, &SessionCommandReplied::Error { reason: reason.clone() })?;
             }
             QueuedSessionOp::Resize { held, .. } => {
                 turn.answer(held, &SessionResized::Error { reason: reason.clone() })?;
@@ -1468,7 +1541,7 @@ fn materialize_spec(spec: &EnvironmentSpec, turn: &Turn<'_, Environments>) -> Ra
         .collect();
 
     RawEnvironmentSpec {
-        scenario_kind: spec.scenario_kind.clone(),
+        entry: spec.entry.clone(),
         scenario_config,
         modules,
         capabilities,

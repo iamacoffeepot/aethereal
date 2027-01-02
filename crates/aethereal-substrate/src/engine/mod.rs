@@ -761,6 +761,18 @@ impl Engine {
     pub fn recent_stalls(&self) -> StallReport {
         self.flight.report()
     }
+
+    /// Log entries recorded for the actor at `path`, live or ended (ADR-0044).
+    #[must_use]
+    pub fn logged(&self, path: &ActorPath) -> aethereal_actor::Logged<'_> {
+        let live = aethereal_actor::Table::resolve(&self.table, path);
+        let kept = live.map_or_else(
+            || crate::log::find(&self.log, crate::id::path_id(path)),
+            |seated| self.log.shard(seated.seat.number()).get(seated),
+        );
+
+        kept.map_or(aethereal_actor::Logged::Nothing, aethereal_actor::Logged::Kept)
+    }
 }
 
 /// The writer of the mail sent between steps, by the chassis: the first.

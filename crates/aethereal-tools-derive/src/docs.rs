@@ -78,6 +78,6 @@ mod tests {
         assert_eq!(to_snake_case("ReadLog"), "read_log");
         assert_eq!(to_snake_case("ListTuning"), "list_tuning");
         assert_eq!(to_snake_case("HTTPServer"), "http_server");
-        assert_eq!(to_snake_case("OpenUiSandbox"), "open_ui_sandbox");
+        assert_eq!(to_snake_case("OpenScreenEnvironment"), "open_screen_environment");
     }
 }

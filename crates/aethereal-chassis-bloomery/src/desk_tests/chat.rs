@@ -101,8 +101,8 @@ fn seed_eleven_step_activity_burst(harness: &mut Harness<Bench>, session: &Sessi
         ("t6", "request_build", "Build #13", "failed", Some(r#"{"build":13}"#)),
         ("t7", "edit_file", "edit_file", "completed", Some(r#"{"path":"src/audio.rs"}"#)),
         ("t8", "wait_for_build", "Build #14", "completed", Some(r#"{"build":14}"#)),
-        ("t9", "open_ui_sandbox", "open_ui_sandbox", "completed", None),
-        ("t10", "inspect_ui_sandbox", "UiSandbox 0 findings", "completed", None),
+        ("t9", "open_screen_environment", "open_screen_environment", "completed", None),
+        ("t10", "inspect_environment", "Environment 0 findings", "completed", None),
         ("t11", "submit_patch", "submit_patch", "completed", Some(r#"{"intent":"audio"}"#)),
     ];
     for &(id, name, title, status, input) in calls {
@@ -159,7 +159,7 @@ fn desk_chat_activity_summary_and_oversized_code_blocks_audit_cleanly_across_all
                 "Read 3 files",
                 "Edited audio.rs, toolbar.rs",
                 "Build #13 err → fixed",
-                "UiSandbox 0 findings",
+                "Environment 0 findings",
                 "Queued patch",
             ]
         );

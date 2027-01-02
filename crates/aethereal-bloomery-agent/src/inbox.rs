@@ -64,7 +64,7 @@ impl PatchReviewCard {
     }
 }
 
-/// Compiled candidate `.wasm` blob attached to a [`Patch`] for isolated `UiSandbox` live preview.
+/// Compiled candidate `.wasm` blob attached to a [`Patch`] for isolated ADR-0077 `Environments` live preview.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.patch.preview_wasm")]
 pub enum PatchPreviewWasm {
@@ -113,7 +113,7 @@ pub struct Patch {
     pub review_card: PatchReviewCard,
     /// Content-addressed Sabi cost and attention evidence artifact references.
     pub sabi_evidence: Vec<ErasedRef>,
-    /// Compiled candidate `.wasm` blob for isolated `UiSandbox` live preview.
+    /// Compiled candidate `.wasm` blob for isolated ADR-0077 `Environments` live preview.
     pub preview_wasm: PatchPreviewWasm,
 }
 

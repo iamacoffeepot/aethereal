@@ -178,7 +178,8 @@ impl Library {
         let making: BTreeSet<usize> = made.values().copied().collect();
         let group: Vec<Bytes> = making.into_iter().map(|at| modules[at].blob.clone()).collect();
         if !group.is_empty() {
-            let (number, kinds) = match self.publish(&group, made.into_keys(), turn) {
+            let kind_blobs = made.into_iter().map(|(kind, at)| (kind, modules[at].blob.clone()));
+            let (number, kinds) = match self.publish(&group, kind_blobs, turn) {
                 Ok(published) => published,
                 Err(refused) => return self.stop(turn, &format!("`Code` was not published: {refused:?}"), deferred),
             };

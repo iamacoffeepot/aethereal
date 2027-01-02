@@ -1,6 +1,6 @@
 //! Deterministic scannable 2-line activity summary for a [`ToolGroup`].
 //!
-//! Coalesces consecutive tool calls of the same phase (`Read`, `Search`, `Edit`, `Build`, `UiSandbox`, `Patch`,
+//! Coalesces consecutive tool calls of the same phase (`Read`, `Search`, `Edit`, `Build`, `Environment`, `Patch`,
 //! `Commit`, `Git`, `Audio`, `Capture`, `Worker`, or custom domain tools) into a concise wrapping pill trail and
 //! Line-1 headline so collapsed activity bubbles explain what happened in between without expanding or calling an LLM.
 
@@ -493,13 +493,13 @@ fn sandbox_pill_label(phase: &PhaseSegment) -> Str {
         } else {
             "findings"
         };
-        return text!("UiSandbox {findings} {word}");
+        return text!("Environment {findings} {word}");
     }
     match phase.status {
-        PhaseStatus::Running => text!("UiSandbox…"),
-        PhaseStatus::Done => text!("UiSandbox ok"),
-        PhaseStatus::Failed => text!("UiSandbox err"),
-        PhaseStatus::Denied => text!("UiSandbox denied"),
+        PhaseStatus::Running => text!("Environment…"),
+        PhaseStatus::Done => text!("Environment ok"),
+        PhaseStatus::Failed => text!("Environment err"),
+        PhaseStatus::Denied => text!("Environment denied"),
     }
 }
 
@@ -619,7 +619,7 @@ fn settled_phrase(phases: &[PhaseSegment], calls: &[ToolCall]) -> Str {
         return text!("Edited & verified UI");
     }
     if has_sandbox {
-        return text!("Verified in UiSandbox");
+        return text!("Verified in Environment");
     }
     if has_edit && has_read {
         return text!("Inspected & edited");
@@ -665,13 +665,22 @@ fn classify_phase(bare: &str) -> PhaseKind {
             PhaseKind::Build
         }
         "test_screen"
-        | "open_ui_sandbox"
-        | "open_build_ui_sandbox"
-        | "inspect_ui_sandbox"
-        | "sandbox_input"
-        | "capture_ui_sandbox"
-        | "close_ui_sandbox"
-        | "list_ui_sandboxes" => PhaseKind::Sandbox,
+        | "open_environment"
+        | "open_screen_environment"
+        | "open_build_environment"
+        | "inspect_environment"
+        | "drive_environment"
+        | "drive_environment_screen"
+        | "step_environment"
+        | "set_environment_playback"
+        | "reset_environment"
+        | "resize_environment"
+        | "capture_environment"
+        | "capture_environment_image"
+        | "control_environment_stage"
+        | "read_environment_logs"
+        | "close_environment"
+        | "list_environments" => PhaseKind::Sandbox,
         "send_patch" | "submit_patch" => PhaseKind::Patch,
         "commit_workspace" => PhaseKind::Commit,
         "manage_git_links" | "git_pull" | "pull_git" | "git_push" | "push_git" | "git_fetch" | "git_status"
@@ -686,7 +695,7 @@ fn classify_domain_fallback(bare: &str) -> PhaseKind {
     if bare.contains("audio") || bare.contains("bounce") || bare.contains("synth") || bare.contains("piano") {
         return PhaseKind::Audio;
     }
-    if bare.contains("sandbox") {
+    if bare.contains("environment") || bare.contains("sandbox") {
         return PhaseKind::Sandbox;
     }
     if bare.contains("build") {
@@ -743,7 +752,7 @@ fn extract_build_number(call: &ToolCall) -> Option<u64> {
     parse_json_u64(call.input.as_str(), "build_seq")
 }
 
-/// Extracts a `UiSandbox` findings count (e.g. `"0 findings"`, `"3 findings"`, `"findings":0`) when reported.
+/// Extracts an `Environment` findings count (e.g. `"0 findings"`, `"3 findings"`, `"findings":0`) when reported.
 fn extract_findings_count(call: &ToolCall) -> Option<u32> {
     if let Some(num) = parse_preceding_u32(call.title.as_str(), "finding") {
         return Some(num);

@@ -9,9 +9,9 @@ use super::raw::{RawCapturedFrame, RawEnvironmentOutcome, RawEnvironmentSpec, Ra
 use super::render::ActiveRenderRig;
 use super::runner::{ChildUniverse, boot_child_universe, drain_quiescent, step_interactive_frame};
 use crate::{OverlayPersistence, RenderMode, SessionInput};
-use aethereal_actor::Resource;
-use aethereal_data::{Str, text};
-use aethereal_substrate::Clock;
+use aethereal_actor::{Actors, Entry as LogEntry, Level, Logged, Resource, Root, Table, Tie, Unanswered};
+use aethereal_data::{ActorPath, Decode, Encode, Kind, KindId, KindName, PathSegment, Str, text};
+use aethereal_substrate::{Clock, Engine, Reached};
 use aethereal_window::{Button, Event, Input};
 use std::boxed::Box;
 use std::collections::BTreeMap;
@@ -230,6 +230,27 @@ impl LiveSession {
         Ok((width_pixels, height_pixels, self.frames_run, texture))
     }
 
+    /// Executes a host-registered [`SessionCommandProvider`](super::SessionCommandProvider) against this live session.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic message if `command` is not registered or the provider returns an error.
+    pub fn execute_command(
+        &mut self,
+        host: &EnvironmentHost,
+        command: &KindName,
+        payload: &[u8],
+    ) -> Result<(Vec<u8>, u64), Str> {
+        let Some(provider) = host.inner.session_commands.get(command) else {
+            return Err(text!("host does not register session command `{command}`"));
+        };
+        let clock = host.inner.clock.as_ref();
+        let mut cx = SessionCommandContext { session: self, clock };
+        let reply = provider.execute(payload, &mut cx)?;
+
+        Ok((reply, self.frames_run))
+    }
+
     /// Extracts any requested overlay diff and drops the child `Engine`.
     #[must_use]
     pub fn close(self, persistence: OverlayPersistence) -> RawOverlayDiff {
@@ -269,6 +290,191 @@ impl LiveSession {
             }
             Input::Text { .. } => {}
         }
+    }
+}
+
+/// Maximum stepping iterations allowed while awaiting a synchronous [`SessionCommandContext::ask_root`] or
+/// [`SessionCommandContext::ask_path`] reply inside a child `Engine`.
+const MAX_COMMAND_ASK_STEPS: u32 = 256;
+
+/// Live child-`Engine` execution context handed to a host-supplied
+/// [`SessionCommandProvider`](super::SessionCommandProvider) during [`CommandSession`](crate::CommandSession).
+pub struct SessionCommandContext<'a> {
+    session: &'a mut LiveSession,
+    clock: &'a dyn Clock,
+}
+
+impl SessionCommandContext<'_> {
+    /// Mutable access to the session's isolated child `Engine`.
+    #[must_use]
+    pub fn engine(&mut self) -> &mut Engine {
+        &mut self.session.universe.engine
+    }
+
+    /// Current framebuffer dimensions in pixels (`(0, 0)` for CPU-only sessions).
+    #[must_use]
+    pub const fn dimensions(&self) -> (u32, u32) {
+        self.session.dimensions()
+    }
+
+    /// Drains pending mail, inline blocking actors, and GPU mappings until quiescent or `max_steps`.
+    pub fn drain(&mut self, max_steps: u32) -> u32 {
+        drain_quiescent(&mut self.session.universe, max_steps, self.clock)
+    }
+
+    /// Advances the child `Engine` by `frames` interactive 60 Hz frame cycles (`0` is treated as `1`).
+    pub fn step_frames(&mut self, frames: u32) {
+        let count = frames.max(1);
+        for _ in 0..count {
+            step_interactive_frame(&mut self.session.universe, MAX_INTERACTIVE_FRAME_STEPS, self.clock);
+        }
+        self.session.frames_run = self.session.frames_run.saturating_add(u64::from(count));
+    }
+
+    /// Updates the UI scale factor on the child virtual offscreen window and steps a settling frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic message if the session has no offscreen GPU window or `scale` is non-positive/non-finite.
+    pub fn set_scale(&mut self, scale: f64) -> Result<(), Str> {
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(text!("UI scale must be finite and positive, got {scale}"));
+        }
+        match &mut self.session.universe.render_rig {
+            ActiveRenderRig::Offscreen(rig) => {
+                rig.set_scale(scale);
+                let _ = drain_quiescent(&mut self.session.universe, MAX_INTERACTIVE_FRAME_STEPS, self.clock);
+                Ok(())
+            }
+            ActiveRenderRig::Disabled => Err(Str::from_static("session has no offscreen window to scale")),
+        }
+    }
+
+    /// Sends a fire-and-forget message from the child `Engine`'s outside seat to root `R` (at unit key `()`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic message if root `R` is absent or encoding fails.
+    pub fn tell_root<R, K>(&mut self, mail: &K) -> Result<(), Str>
+    where
+        R: Root,
+        K: Kind + Encode<Actors>,
+    {
+        let root_path = ActorPath::from_root(&PathSegment::new(R::NAME, &()));
+        let Some(target) = Table::resolve(self.session.universe.engine.table(), &root_path) else {
+            return Err(text!("child environment root `{}` is not installed", R::NAME));
+        };
+        let outside = self.session.universe.outside;
+        self.session
+            .universe
+            .engine
+            .send_outside(outside, target, mail, |_| Tie::TELL)
+            .map_err(|err| text!("failed to send `{}` to `{}`: {err:?}", K::NAME, R::NAME))?;
+
+        let _ = drain_quiescent(&mut self.session.universe, MAX_INTERACTIVE_FRAME_STEPS, self.clock);
+
+        Ok(())
+    }
+
+    /// Sends a request from the child `Engine`'s outside seat to root `R` (at unit key `()`) and pumps until `A` arrives.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic message if root `R` is absent, refuses/drops the request, or the reply fails to decode.
+    pub fn ask_root<R, K, A>(&mut self, request: &K) -> Result<A, Str>
+    where
+        R: Root,
+        K: Kind + Encode<Actors>,
+        A: Kind + Decode<Actors>,
+    {
+        let root_path = ActorPath::from_root(&PathSegment::new(R::NAME, &()));
+        self.ask_path(&root_path, request)
+    }
+
+    /// Sends a request from the child `Engine`'s outside seat to `target` and pumps until `A` arrives.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic message if `target` is absent, refuses/drops the request, or the reply fails to decode.
+    pub fn ask_path<K, A>(&mut self, target: &ActorPath, request: &K) -> Result<A, Str>
+    where
+        K: Kind + Encode<Actors>,
+        A: Kind + Decode<Actors>,
+    {
+        let Some(seated) = Table::resolve(self.session.universe.engine.table(), target) else {
+            return Err(text!("child environment actor `{target}` is not present"));
+        };
+        let outside = self.session.universe.outside;
+        let count = self
+            .session
+            .universe
+            .engine
+            .ask_outside(outside, seated, request, KindId::of::<A>())
+            .map_err(|err| text!("failed to ask `{}` of `{target}`: {err:?}", K::NAME))?;
+
+        let mut drained = 0u32;
+        loop {
+            while let Some(arrival) = self.session.universe.outside_inbox.pop() {
+                match arrival.reached() {
+                    Reached::Answered(id) if id == count => {
+                        return arrival
+                            .read::<A>()
+                            .map_err(|err| text!("failed to decode reply `{}` from `{target}`: {err:?}", A::NAME))?
+                            .ok_or_else(|| text!("unexpected reply kind from `{target}` (expected `{}`)", A::NAME));
+                    }
+                    Reached::Unanswered(id) if id == count => {
+                        let why = arrival.read::<Unanswered>().ok().flatten();
+                        return Err(text!("`{target}` did not answer `{}`: {why:?}", K::NAME));
+                    }
+                    _ => {}
+                }
+            }
+            if drained >= MAX_COMMAND_ASK_STEPS {
+                return Err(text!("timed out waiting for `{target}` to answer `{}`", K::NAME));
+            }
+            let ran = drain_quiescent(&mut self.session.universe, 16, self.clock);
+            if ran == 0 {
+                if matches!(self.session.universe.render_rig, ActiveRenderRig::Offscreen(_)) {
+                    step_interactive_frame(&mut self.session.universe, 32, self.clock);
+                    drained = drained.saturating_add(16);
+                } else {
+                    drained = drained.saturating_add(1);
+                }
+            } else {
+                drained = drained.saturating_add(ran);
+            }
+        }
+    }
+
+    /// Reads up to `most` recent `Warn` / `Error` / fault log lines recorded for `actor` inside the child `Engine`.
+    #[must_use]
+    pub fn actor_warn_error_logs(&self, actor: &ActorPath, most: usize) -> Vec<Str> {
+        let Logged::Kept(kept) = self.session.universe.engine.logged(actor) else {
+            return Vec::new();
+        };
+        let mut lines = Vec::new();
+        for entry in kept.entries() {
+            let formatted = match entry {
+                LogEntry::Line { level: level @ (Level::Warn | Level::Error), text } => {
+                    Some(text!("[{level:?}] {text}"))
+                }
+                LogEntry::Line { .. } => None,
+                LogEntry::Failed(message) => Some(text!("failed: {message}")),
+                LogEntry::EndFailed(message) => Some(text!("end_failed: {message}")),
+                LogEntry::Dropped(message) => Some(text!("dropped: {message}")),
+                LogEntry::Unbrought(message) => Some(text!("unbrought: {message}")),
+                LogEntry::JobFaulted(message) => Some(text!("job_faulted: {message}")),
+                LogEntry::Unread(message) => Some(text!("unread: {message:?}")),
+            };
+            if let Some(line) = formatted {
+                lines.push(line);
+                if lines.len() >= most {
+                    break;
+                }
+            }
+        }
+
+        lines
     }
 }
 

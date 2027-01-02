@@ -103,8 +103,19 @@ pub trait DefaultPin: Kind + 'static {
     const WASM: &'static [u8];
 }
 
+/// Execution surface mode handed to a pinned screen in [`PinConfig`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.pin_mode")]
+pub enum PinMode {
+    /// Mounted on a live interactive OS window.
+    #[default]
+    Live,
+    /// Mounted inside an isolated offscreen environment (deterministic instant motion and isolated runtime bindings).
+    Offscreen,
+}
+
 /// What a board passes to each pinned screen as it spawns it: the window's main frame, the window's current viewport,
-/// and the screen's name on the board.
+/// the screen's name on the board, and whether it runs live or inside an isolated offscreen environment.
 ///
 /// A pinned guest screen begins its [`Screen`](crate::Screen) with `Target::of::<Interface>(config.frame)` and
 /// `config.viewport`, declares `#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen))]`, and handles
@@ -115,6 +126,7 @@ pub struct PinConfig {
     pub frame: Frame,
     pub viewport: Viewport,
     pub name: PinName,
+    pub mode: PinMode,
 }
 
 /// Told to a pinned screen when it is unpinned from the board: the screen closes itself (`turn.close()`).

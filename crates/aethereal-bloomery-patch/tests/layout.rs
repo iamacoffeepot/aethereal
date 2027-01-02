@@ -35,7 +35,7 @@ use aethereal_render::surface::WindowFormat;
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_ui::{
-    PinConfig, PinName, SandboxAction, SandboxInput, SandboxInputApplied, ScreenInspected, Viewport,
+    PinConfig, PinMode, PinName, SandboxAction, SandboxInput, SandboxInputApplied, ScreenInspected, Viewport,
     assert_no_layout_shift, assert_screen_clean,
 };
 use aethereal_window::harness::open_one;
@@ -149,13 +149,23 @@ impl StageTestHost {
         let patch_stage = turn
             .spawn::<PatchStage>(
                 &1_u64,
-                PinConfig { name: PinName::new("patch-stage-test"), frame: Frame::Main(cfg.window), viewport },
+                PinConfig {
+                    name: PinName::new("patch-stage-test"),
+                    frame: Frame::Main(cfg.window),
+                    viewport,
+                    mode: PinMode::Live,
+                },
             )
             .map_err(|_| Fault::bare::<StageHostErr>())?;
         let inbox_stage = turn
             .spawn::<InboxStage>(
                 &2_u64,
-                PinConfig { name: PinName::new("inbox-stage-test"), frame: Frame::Main(cfg.window), viewport },
+                PinConfig {
+                    name: PinName::new("inbox-stage-test"),
+                    frame: Frame::Main(cfg.window),
+                    viewport,
+                    mode: PinMode::Live,
+                },
             )
             .map_err(|_| Fault::bare::<StageHostErr>())?;
         turn.to(patch_stage).send(&SubscribePatchActions)?;

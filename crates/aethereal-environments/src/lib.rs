@@ -33,20 +33,22 @@ pub use host::{
     CapabilityProvider, ChildEngineBuilder, EnvironmentHost, EnvironmentHostBuilder, EnvironmentRunnerConfig,
     HostMountProvider, LiveSession, ModuleResolver, OverlayMount, OverlayMountConfig, OverlayTracker, ProviderError,
     RawCapabilitySpec, RawCapturedFrame, RawEnvironmentOutcome, RawEnvironmentSpec, RawEvidenceItem,
-    RawFilesCapability, RawModuleSource, RawOverlayDiff, RawSeededFile, SeededMount, SharedGpu, StoppedClock,
+    RawFilesCapability, RawModuleSource, RawOverlayDiff, RawSeededFile, SeededMount, SessionCommandContext,
+    SessionCommandProvider, SharedGpu, StoppedClock,
 };
 pub use protocol::{
-    AdvanceFrames, CapabilityList, CaptureSessionFrame, CloseSession, DriveSessionInput, EnvironmentResult,
-    EnvironmentsProtocol, FrameCapture, FramesAdvanced, ListCapabilities, ListSessions, OpenSession, ReadFrame,
-    RecordEvidence, ReportFail, ReportPass, ResetSession, ResizeSession, RunEnvironment, Scenario, SessionClosed,
-    SessionFrameCaptured, SessionInputApplied, SessionList, SessionOpened, SessionPlaybackSet, SessionReset,
-    SessionResized, SessionStepped, SetSessionPlayback, StartScenario, StepSession, TestControlProtocol,
+    AdvanceFrames, CapabilityList, CaptureSessionFrame, CloseSession, CommandSession, DriveSessionInput,
+    EnvironmentResult, EnvironmentsProtocol, FrameCapture, FramesAdvanced, ListCapabilities, ListSessions, OpenSession,
+    ReadFrame, RecordEvidence, ReportFail, ReportPass, ResetSession, ResizeSession, RunEnvironment, Scenario,
+    SessionClosed, SessionCommandReplied, SessionFrameCaptured, SessionInputApplied, SessionList, SessionOpened,
+    SessionPlaybackSet, SessionReset, SessionResized, SessionStepped, SetSessionPlayback, StartScenario, StepSession,
+    TestControlProtocol,
 };
 pub use root::{Environments, EnvironmentsConfig, ParentRenderer, RunLane};
 pub use spec::{
     CapabilitySpec, CapturedFrame, ClockMode, DEFAULT_MAX_CONCURRENT_CPU, DEFAULT_MAX_CONCURRENT_GPU,
-    DEFAULT_MAX_SESSIONS, DEFAULT_MAX_STEPS, DEFAULT_SESSION_FPS, DEFAULT_TIMEOUT_MILLIS, EnvironmentId,
-    EnvironmentOutcome, EnvironmentSpec, EvidenceItem, FilesAccess, FilesCapability, MAX_ENV_DIMENSION_PIXELS,
-    MissingCapabilityPolicy, ModuleSource, NoConfig, OverlayDiff, OverlayPersistence, RenderMode, ScenarioConfig,
-    SeededFile, SessionInfo, SessionInput, SessionPlayback, SessionTexture, StepBudget,
+    DEFAULT_MAX_SESSIONS, DEFAULT_MAX_STEPS, DEFAULT_SESSION_FPS, DEFAULT_TIMEOUT_MILLIS, EnvironmentEntry,
+    EnvironmentId, EnvironmentOutcome, EnvironmentSpec, EvidenceItem, FilesAccess, FilesCapability,
+    MAX_ENV_DIMENSION_PIXELS, MissingCapabilityPolicy, ModuleSource, NoConfig, OverlayDiff, OverlayPersistence,
+    RenderMode, ScenarioConfig, SeededFile, SessionInfo, SessionInput, SessionPlayback, SessionTexture, StepBudget,
 };

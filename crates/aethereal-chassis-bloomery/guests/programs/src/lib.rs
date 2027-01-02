@@ -17,6 +17,7 @@ mod board;
 mod branch;
 mod build;
 mod deploy;
+mod environment;
 mod history;
 mod inspect;
 mod links;
@@ -24,7 +25,6 @@ mod list;
 mod reactors;
 mod read;
 mod sabi_base;
-mod sandbox;
 mod search;
 mod steer;
 mod test;
@@ -53,6 +53,15 @@ pub use build::{
     WaitForBuildProgram,
 };
 pub use deploy::{CrateDeployed, DeployCrate, DeployCrateProgram, DeployPin};
+pub use environment::{
+    CaptureEnvironmentImage, CaptureEnvironmentProgram, CaptureLongest, CloseEnvironmentInput, ClosedEnvironmentOutput,
+    ControlEnvironmentStage, ControlStageActorTool, DEFAULT_ENVIRONMENT_HEIGHT_PIXELS, DEFAULT_ENVIRONMENT_SCALE,
+    DEFAULT_ENVIRONMENT_WIDTH_PIXELS, DriveEnvironmentScreen, EnvironmentActorLogs, EnvironmentPinSelection,
+    EnvironmentScreenInfo, EnvironmentStageCommand, InspectEnvironment, InspectEnvironmentProgram, InspectFocus,
+    ListEnvironmentsInput, OpenBuildEnvironment, OpenBuildEnvironmentProgram, OpenScreenEnvironment, PointerTarget,
+    ReadEnvironmentLogs, ScreenActorRef, ScreenTestStep, ScreenTestStepOutcome, ScreenTestTarget, TestScreenInput,
+    TestScreenProgram, TestScreenReport, ToolOverlayFile,
+};
 pub use history::{HistoryOutput, HistoryQuery, ReadHistoryInput, ReadHistoryProgram};
 pub use inspect::{
     DiagnosticsOutput, DiagnosticsQuery, InspectScreenInput, InspectScreenProgram, InspectScreenReport, InspectTarget,
@@ -63,11 +72,6 @@ pub use list::ListTreeProgram;
 pub use reactors::{DeployReactors, InspectReactorsTool, ReactorsDeployed};
 pub use read::ReadFileProgram;
 pub use sabi_base::{DescribeSabiBaseInput, DescribeSabiBaseOutput, DescribeSabiBaseProgram, PackedCrate};
-pub use sandbox::{
-    CaptureUiSandboxProgram, ControlStageActorTool, InspectUiSandboxProgram, OpenBuildUiSandbox,
-    OpenBuildUiSandboxProgram, PointerTarget, SandboxStageCommand, ScreenTestStep, ScreenTestStepOutcome,
-    ScreenTestTarget, TestScreenInput, TestScreenProgram, TestScreenReport,
-};
 pub use search::{NativeSearchTree, SearchTreeProgram};
 pub use steer::{
     CheckSteeringCadence, EditSteeringOutcome, EvaluateBuildSteering, SteeredEditFileOutput, SteeredEditFileProgram,
@@ -103,7 +107,7 @@ aethereal_bloomery_program::bundle!(
     DeployCrateProgram,
     CommitWorkspaceProgram,
     SyncBranchProgram,
-    OpenBuildUiSandboxProgram,
-    InspectUiSandboxProgram,
-    CaptureUiSandboxProgram
+    OpenBuildEnvironmentProgram,
+    InspectEnvironmentProgram,
+    CaptureEnvironmentProgram
 );

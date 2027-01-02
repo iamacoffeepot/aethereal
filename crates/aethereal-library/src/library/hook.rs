@@ -24,7 +24,7 @@ impl Library {
         turn.watch(hook);
 
         if self.last_publish > 0 {
-            let kinds: Vec<KindName> = self.heads.iter().cloned().collect();
+            let kinds: Vec<KindName> = self.heads.keys().cloned().collect();
             self.sync_with_hook(self.last_publish, kinds, PendingSync::CatchUp, turn)?;
         }
 

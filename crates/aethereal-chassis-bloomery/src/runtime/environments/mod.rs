@@ -12,15 +12,26 @@ mod gpu;
 mod tests;
 mod tools;
 
+pub use aethereal_bloomery_programs::{
+    CaptureEnvironmentImage, CaptureLongest, CloseEnvironmentInput, ClosedEnvironmentOutput, ControlEnvironmentStage,
+    ControlStageActorTool, DriveEnvironmentScreen, EnvironmentActorLogs, EnvironmentPinSelection,
+    EnvironmentScreenInfo, EnvironmentStageCommand, InspectEnvironment, InspectFocus, ListEnvironmentsInput,
+    OpenBuildEnvironment, OpenScreenEnvironment, ReadEnvironmentLogs, ToolOverlayFile,
+};
 pub use blueprint::{
     BloomeryEnvironments, BloomeryEnvironmentsSettings, BloomeryJournalModuleResolver, bloomery_studio_environment_host,
 };
-pub use gpu::{BLOOMERY_SCREENS_KIND, BloomeryScreensProvider, bloomery_gpu_environment_host};
+pub use gpu::{
+    BLOOMERY_SCREENS_CONTROL_STAGE_CMD, BLOOMERY_SCREENS_DRIVE_CMD, BLOOMERY_SCREENS_INSPECT_CMD,
+    BLOOMERY_SCREENS_KIND, BLOOMERY_SCREENS_LOGS_CMD, BLOOMERY_SCREENS_PIN_CMD, BloomeryScreensProvider,
+    ControlStageCmd, DriveScreenCmd, InspectScreenCmd, PinScreenCmd, ReadLogsCmd, StageBusSeed,
+    bloomery_gpu_environment_host, register_bloomery_screen_commands,
+};
 pub use tools::{
-    CaptureEnvironmentInput, CapturedEnvironmentOutput, CloseEnvironmentInput, ClosedEnvironmentOutput,
-    DriveEnvironmentInput, EnvironmentTools, EnvironmentToolsConfig, ListEnvironmentsInput, OpenEnvironmentInput,
+    CaptureEnvironmentInput, CapturedEnvironmentOutput, DriveEnvironmentInput, EnvironmentScreenTools,
+    EnvironmentScreenToolsConfig, EnvironmentTools, EnvironmentToolsConfig, OpenEnvironmentInput,
     ResetEnvironmentInput, ResizeEnvironmentInput, SetEnvironmentPlaybackInput, StepEnvironmentInput,
-    ToolJournalOverlay, ToolModuleSource, ToolOverlayFile, ToolTreeOverlay,
+    ToolJournalOverlay, ToolModuleSource, ToolTreeOverlay,
 };
 
 use aethereal_actor::{Guests, Service};

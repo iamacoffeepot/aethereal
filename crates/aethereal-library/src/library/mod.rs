@@ -13,8 +13,8 @@ mod tests;
 pub use compiler::{CodeCompiled, CodeCompiler, CompileCode};
 
 use crate::{
-    BytesPublished, BytesStaged, Defaulted, Defaults, ModulesPublished, PublishBytes, PublishHook, PublishModules,
-    PublishSynced, RegisterPublishHook, StageBytes,
+    BytesPublished, BytesStaged, Defaulted, Defaults, HeadBytes, ModulesPublished, PublishBytes, PublishHook,
+    PublishModules, PublishSynced, ReadHeadBytes, RegisterPublishHook, StageBytes,
 };
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, CompiledCode, Ended, Fault, Given, Handle, Held, ProtocolRef, Publisher,
@@ -22,7 +22,7 @@ use aethereal_actor::{
 };
 use aethereal_data::{Bound, FilePath, KindName, Plain};
 use aethereal_files::{FileRead, Files, FilesListed, ListFiles, Mount};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// The compilers of one batch, by the place of the module each compiles.
 type Compilers = BTreeMap<u32, ActorRef<CodeCompiler>>;
@@ -49,7 +49,7 @@ pub struct LibraryConfig {
 pub struct Library {
     publisher: Handle<Publisher>,
     /// Each kind it has published code for: every kind with a head, as it holds the engine's one publisher.
-    heads: BTreeSet<KindName>,
+    heads: BTreeMap<KindName, Bytes>,
     /// Latest engine publish number issued by [`Self::publish`], or `0` before any group has been published.
     last_publish: u64,
     /// Registered publish-barrier hook, watched so its ending clears it automatically.
@@ -238,7 +238,7 @@ impl Library {
 
         Ok(Self {
             publisher,
-            heads: BTreeSet::new(),
+            heads: BTreeMap::new(),
             last_publish: 0,
             hook: None,
             syncing: BTreeMap::new(),
@@ -323,6 +323,15 @@ impl Library {
         self.handle_stage_bytes(stage_bytes, turn)
     }
 
+    /// Returns the raw module [`Bytes`] currently backing `kind`'s published head, if any.
+    #[request]
+    fn read_head_bytes(&mut self, ReadHeadBytes { kind }: ReadHeadBytes) -> Result<HeadBytes, Fault> {
+        Ok(match self.heads.get(&kind) {
+            Some(module) => HeadBytes::Found { module: module.clone() },
+            None => HeadBytes::NotFound,
+        })
+    }
+
     /// Registers a [`PublishHook`] barrier that confirms each publish group before callers receive `Published`/`Taken`.
     #[tell]
     fn register_publish_hook(&mut self, request: RegisterPublishHook, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -366,14 +375,17 @@ impl Library {
     fn publish(
         &mut self,
         group: &[Bytes],
-        kinds: impl IntoIterator<Item = KindName>,
+        kinds: impl IntoIterator<Item = (KindName, Bytes)>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(u64, Vec<KindName>), Refused> {
         let publish = turn.publish(&self.publisher, group)?;
-        let mut published: Vec<KindName> = kinds.into_iter().collect();
+        let mut published = Vec::new();
+        for (kind, blob) in kinds {
+            published.push(kind.clone());
+            self.heads.insert(kind, blob);
+        }
         published.sort();
         published.dedup();
-        self.heads.extend(published.iter().cloned());
         self.last_publish = publish;
 
         Ok((publish, published))
@@ -381,7 +393,7 @@ impl Library {
 
     /// Whether code has been published for `kind`.
     fn has_head(&self, kind: &KindName) -> bool {
-        self.heads.contains(kind)
+        self.heads.contains_key(kind)
     }
 
     /// Discards every compiled module handle in `compiled`, removing each from this actor's keeping.

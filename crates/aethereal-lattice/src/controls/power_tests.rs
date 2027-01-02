@@ -1,4 +1,4 @@
-//! End-to-end `UiSandbox` tests across `Theme::ALL` and 500-entry stress benchmarks for Track D2 studio power
+//! End-to-end offscreen UI verification tests across `Theme::ALL` and 500-entry stress benchmarks for Track D2 studio power
 //! controls (`ColorPicker`, `ColorSwatchPicker`, `ToastStack`, `ToastQueue`, `Combobox`, `CommandPalette`, rich
 //! `ActionMenu`/`ContextMenu`, and declarative `ShortcutMap`).
 

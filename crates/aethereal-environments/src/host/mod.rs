@@ -20,7 +20,7 @@ pub use root::{
     EnvRunner, EnvSession, RunCompleted, RunJobContext, SessionOpCompleted, SessionOpJobContext, SessionTickContext,
     TextureAdoptContext, TextureRebindContext,
 };
-pub use session::LiveSession;
+pub use session::{LiveSession, SessionCommandContext};
 
 use crate::FilesAccess;
 use aethereal_actor::{Actor, Given, Guests, NoGuests, Refused, Resource, Root, Service, Services, WallTime};
@@ -149,6 +149,24 @@ pub trait CapabilityProvider: Send + Sync + 'static {
     fn install(&self, config: &[u8], builder: &mut ChildEngineBuilder<'_>) -> Result<(), ProviderError>;
 }
 
+/// Host-supplied command handler invoked inside a live interactive child `Engine` session via
+/// [`CommandSession`](crate::CommandSession) (ADR-0077).
+///
+/// Keeps `aethereal-environments` completely agnostic to application or UI protocols while allowing host applications
+/// to inspect and drive child-universe roots synchronously on the session's stepping thread.
+pub trait SessionCommandProvider: Send + Sync + 'static {
+    /// Unique command kind handled by this provider (matched against `CommandSession::command`).
+    fn kind(&self) -> KindName;
+
+    /// Executes `payload` (encoded `Plain` request bytes) against the live child `Engine` inside `cx` and returns
+    /// encoded `Plain` reply bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic message when decoding, routing, or executing the command fails.
+    fn execute(&self, payload: &[u8], cx: &mut SessionCommandContext<'_>) -> Result<Vec<u8>, Str>;
+}
+
 /// Host-supplied content-addressed module resolver used for [`ModuleSource::Digest`](crate::ModuleSource::Digest).
 pub trait ModuleResolver: Send + Sync + 'static {
     /// Resolves `digest` into raw WebAssembly module bytes.
@@ -267,6 +285,7 @@ pub(crate) struct EnvironmentHostInner {
     pub(crate) audio_silent_enabled: bool,
     pub(crate) capabilities: BTreeMap<KindName, Arc<dyn CapabilityProvider>>,
     pub(crate) host_mounts: BTreeMap<KindName, Arc<dyn HostMountProvider>>,
+    pub(crate) session_commands: BTreeMap<KindName, Arc<dyn SessionCommandProvider>>,
 }
 
 /// Host application's vendored environment registry, shared guest compiler/runtime, shared GPU handles, and clock
@@ -420,6 +439,7 @@ pub struct EnvironmentHostBuilder {
     audio_silent_enabled: bool,
     capabilities: BTreeMap<KindName, Arc<dyn CapabilityProvider>>,
     host_mounts: BTreeMap<KindName, Arc<dyn HostMountProvider>>,
+    session_commands: BTreeMap<KindName, Arc<dyn SessionCommandProvider>>,
 }
 
 impl Default for EnvironmentHostBuilder {
@@ -445,6 +465,7 @@ impl EnvironmentHostBuilder {
             audio_silent_enabled: true,
             capabilities: BTreeMap::new(),
             host_mounts: BTreeMap::new(),
+            session_commands: BTreeMap::new(),
         }
     }
 
@@ -533,6 +554,13 @@ impl EnvironmentHostBuilder {
         self
     }
 
+    /// Registers a host [`SessionCommandProvider`] callable on live sessions via [`CommandSession`](crate::CommandSession).
+    #[must_use]
+    pub fn register_session_command(mut self, provider: Arc<dyn SessionCommandProvider>) -> Self {
+        self.session_commands.insert(provider.kind(), provider);
+        self
+    }
+
     /// Finalizes the immutable [`EnvironmentHost`].
     #[must_use]
     pub fn build(self) -> EnvironmentHost {
@@ -549,6 +577,7 @@ impl EnvironmentHostBuilder {
                 audio_silent_enabled: self.audio_silent_enabled,
                 capabilities: self.capabilities,
                 host_mounts: self.host_mounts,
+                session_commands: self.session_commands,
             }),
         }
     }

@@ -1,4 +1,4 @@
-//! `UiSandbox` and `Screen::inspect` invariant tests for Desk's compact 1-line Git sync strip and header `Git`
+//! offscreen `Environments` and `Screen::inspect` invariant tests for Desk's compact 1-line Git sync strip and header `Git`
 //! trigger button inside `FilesPane` across all 4 `WorkbenchTheme` palettes (`Sumi`, `Obsidian`, `Kuro`, `Washi`).
 
 use super::driving::{THEMES, assert_clean_audit, click_desk_node, inspect, press_escape, type_into_node, wear};

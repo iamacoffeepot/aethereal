@@ -1,4 +1,4 @@
-//! End-to-end `UiSandbox`, `StageBus`, and 4-theme strict `Screen::inspect` tests for Bloomery ADR-0004:
+//! End-to-end offscreen `Environments`, `StageBus`, and 4-theme strict `Screen::inspect` tests for Bloomery ADR-0004:
 //! - Hairline viewer picker switching between registered actor viewers, `Text`, and `Hex`
 //! - Transparent header-only actor cutout (`has_stage_well_overlay() == false`) and `FILE_STAGE_HEADER_HEIGHT_PIXELS + 1`
 //!   inset on `computed_stage_rect()` while an actor viewer is pinned on `Screens` `Board`

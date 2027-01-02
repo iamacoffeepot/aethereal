@@ -80,7 +80,6 @@ pub mod reactors;
 pub mod release;
 #[cfg(test)]
 mod sabi_base;
-pub mod sandbox;
 pub mod source;
 pub mod storage;
 #[cfg(test)]
@@ -101,9 +100,10 @@ pub use data::Platform;
 pub use environments::{
     BLOOMERY_JOURNAL_OVERLAY_KIND, BLOOMERY_SCREENS_KIND, BLOOMERY_TREE_OVERLAY_KIND, BloomeryEnvironments,
     BloomeryEnvironmentsSettings, BloomeryJournalModuleResolver, BloomeryJournalOverlay, BloomeryScreensProvider,
-    BloomeryTreeOverlay, CapturedEnvironmentOutput, ClosedEnvironmentOutput, EnvironmentTools, EnvironmentToolsConfig,
-    JournalOverlayMode, OpenEnvironmentInput, ToolJournalOverlay, ToolModuleSource, ToolOverlayFile, ToolTreeOverlay,
-    TreeOverlayParams, bloomery_child_journal_settings, bloomery_cpu_environment_host, bloomery_gpu_environment_host,
+    BloomeryTreeOverlay, CapturedEnvironmentOutput, ClosedEnvironmentOutput, EnvironmentScreenTools,
+    EnvironmentScreenToolsConfig, EnvironmentTools, EnvironmentToolsConfig, JournalOverlayMode, OpenEnvironmentInput,
+    ToolJournalOverlay, ToolModuleSource, ToolOverlayFile, ToolTreeOverlay, TreeOverlayParams,
+    bloomery_child_journal_settings, bloomery_cpu_environment_host, bloomery_gpu_environment_host,
     bloomery_studio_environment_host,
 };
 pub use git::{GitBridge, GitBridgeConfig};
@@ -118,7 +118,6 @@ pub use release::{
     GenesisPreparerConfig, GenesisQuery, GenesisSnapshot, GenesisSource, GenesisView, MAIN_SOURCE, PrepareGenesis,
     PreparedGenesis, RELEASE_HEAD, Release, ReleaseVersion, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
-pub use sandbox::{BuildSandboxTool, BuildSandboxToolConfig, OpenBuildUiSandbox};
 pub use source::{SourceTools, SourceToolsConfig};
 pub use storage::{StorageBridge, StorageBridgeSettings};
 pub use vfs::{
@@ -334,7 +333,7 @@ Core tools take these arguments, when the session offers them. Call them directl
 - `read_diagnostics`: `{"query":{"RecentEvents":{"level":"Warn","most":20}}}`
 - `read_history`: `{"query":{"Log":{"limit":5}}}`
 
-`read_file` defaults `mode` to `"Auto"` (UTF-8 text, decoded `Envelope` JSON, or binary summary) and also accepts `{"Envelope":{"start_line":1,"end_line":120}}` and `{"Bytes":{"offset_bytes":0,"max_bytes":4096}}`; `edit_file` also accepts `{"WriteEnvelope":{"value_json":"..."}}` and `{"WriteBytes":{"base64":"..."}}`. `build` commits to your owned branch and compiles via Sabi keyed by `(tree, crate)`; then send a typed `PatchProposal` via your session-local `send_patch` tool. `test_screen` also targets `{"Live":{"screen":"desk"}}` and `{"Sandbox":{"sandbox_id":10}}`.
+`read_file` defaults `mode` to `"Auto"` (UTF-8 text, decoded `Envelope` JSON, or binary summary) and also accepts `{"Envelope":{"start_line":1,"end_line":120}}` and `{"Bytes":{"offset_bytes":0,"max_bytes":4096}}`; `edit_file` also accepts `{"WriteEnvelope":{"value_json":"..."}}` and `{"WriteBytes":{"base64":"..."}}`. `build` commits to your owned branch and compiles via Sabi keyed by `(tree, crate)`; then send a typed `PatchProposal` via your session-local `send_patch` tool. `test_screen` also targets `{"Live":{"screen":"desk"}}` and `{"Environment":{"environment_id":10}}`.
 "#;
 
 /// Default `agy` ACP profile configured for Bloomery's restricted `bloomery` custom agent.

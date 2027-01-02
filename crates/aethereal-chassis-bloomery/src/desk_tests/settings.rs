@@ -1,4 +1,4 @@
-//! End-to-end `UiSandbox` and 4-theme strict `Screen::inspect` tests for the centered Studio Settings modal
+//! End-to-end offscreen `Environments` and 4-theme strict `Screen::inspect` tests for the centered Studio Settings modal
 //! (`Appearance | Agents | Git Remotes`) and multi-remote Git manager across projects and heads.
 
 use super::driving::{
