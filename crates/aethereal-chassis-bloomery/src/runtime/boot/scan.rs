@@ -1,8 +1,10 @@
 //! Journal scan accumulator and deployed user-stage restoration planner for [`Boot`](super::Boot).
 
 use super::super::queue::resolve_stage_pin_layer;
-use super::super::release::{ACTIVE_REACTORS, RELEASE_HEAD, Release};
-use super::deploys::{DeployedScreenTried, Deploys, DeploysKept};
+use super::super::release::{
+    ACTIVE_REACTORS, BUNDLED_GUESTS, BuiltModule, BundledGuests, Bundles, LinkedModule, RELEASE_HEAD, Release,
+};
+use super::deploys::{Deploy, DeployedScreenTried, Deploys, DeploysKept};
 use aethereal_bloomery_agent::ACTIVE_AGENTS;
 use aethereal_bloomery_build::{BuildCompleted, BuildGraph, BuildRequested};
 use aethereal_bloomery_effects::lifecycle::Booted;
@@ -11,7 +13,7 @@ use aethereal_bloomery_llm::{ToolCallInput, ToolCallSettled};
 use aethereal_bloomery_stage::{ACTIVE_STAGES, ProjectRosterChanged, ProjectRosterState};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{AgentCreated, AgentRescoped, AgentScope, BuildDeployed, StagePinLayer, StagePinned};
-use aethereal_data::{Budget, Digest, JsonTree, JsonValue, KeyName, KindName, Plain, Str, read_json};
+use aethereal_data::{Budget, Digest, FixedStr, JsonTree, JsonValue, KeyName, KindName, Plain, Str, read_json};
 use aethereal_ui::{PinLayer, PinName, PinnedScreen};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,6 +77,51 @@ impl ActiveAgentsHead {
             Self::Unset => None,
             Self::At(digest) => Some(digest),
         }
+    }
+}
+
+/// Latest [`BUNDLED_GUESTS`] reference observed while scanning the journal (Bloomery ADR-0003).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.bundled_guests_head")]
+pub enum BundledGuestsHead {
+    #[default]
+    Unset,
+    At(Ref<BundledGuests>),
+}
+
+/// The heads of the live guests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.live_heads")]
+pub struct LiveHeads {
+    pub release: ReleaseHead,
+    pub reactors: ActiveReactorsHead,
+    pub stages: ActiveStagesHead,
+    pub agents: ActiveAgentsHead,
+}
+
+/// The last launch of a binary that did not record what it installed ([`BUNDLED_GUESTS`]). It had put its own guests
+/// under every key it shipped, whatever was deployed there.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.last_launch")]
+pub struct LastLaunch {
+    /// Its [`Booted`], or the journal's start.
+    pub at: Seq,
+    /// What stood live as it began.
+    pub heads: LiveHeads,
+    /// The deploys it then published again, whatever the sets said.
+    restored: BTreeSet<Seq>,
+}
+
+impl Default for LastLaunch {
+    fn default() -> Self {
+        Self { at: Seq::ZERO, heads: LiveHeads::default(), restored: BTreeSet::new() }
+    }
+}
+
+impl LastLaunch {
+    /// Whether the deploy at `seq` was put back by it, and has not been made again since.
+    fn has_put_back(&self, seq: Seq, deploy: &Deploy) -> bool {
+        deploy.live_since <= self.at && !self.restored.contains(&seq)
     }
 }
 
@@ -160,6 +207,19 @@ pub struct RestoredStageGroup {
     pub crate_dir: Str,
 }
 
+impl RestoredStageGroup {
+    /// Leaves `module` out, where another stands in for it: the group publishes its others, and pins what it did.
+    pub fn leave_out(&mut self, module: Ref<Blob>) {
+        let Some(at) = self.modules.iter().position(|restored| *restored == module) else {
+            return;
+        };
+        self.modules.remove(at);
+        if at < self.rebuild_sources.len() {
+            self.rebuild_sources.remove(at);
+        }
+    }
+}
+
 /// What boot does with the journal's deployed user stages.
 #[derive(Debug, Default)]
 pub struct RestorePlan {
@@ -174,10 +234,9 @@ pub struct RestorePlan {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.journal_scan_state")]
 pub struct JournalScanState {
-    pub release_head: ReleaseHead,
-    pub active_reactors: ActiveReactorsHead,
-    pub active_stages: ActiveStagesHead,
-    pub active_agents: ActiveAgentsHead,
+    pub heads: LiveHeads,
+    pub bundled_guests: BundledGuestsHead,
+    pub last_launch: LastLaunch,
     pub deploys: Deploys,
     pub stage_pins: BTreeMap<ProjectId, StagePinned>,
     pub project_roster: BTreeMap<ProjectId, ProjectRosterState>,
@@ -188,7 +247,7 @@ pub struct JournalScanState {
     pub module_origins: BTreeMap<Ref<Blob>, BuildSourceOrigin>,
     pub module_trees: BTreeMap<Ref<Blob>, Ref<Tree>>,
     /// The module the last build of each crate of each tree linked, by the crate's name.
-    pub last_builds: BTreeMap<Str, BTreeMap<Ref<Tree>, Ref<Blob>>>,
+    pub last_builds: BTreeMap<Str, BTreeMap<Ref<Tree>, LinkedModule>>,
     /// Viewer screen and helper actor kinds that must never be recovered as standalone project stages (ADR-0007).
     pub non_stage_kinds: BTreeSet<KindName>,
 }
@@ -260,6 +319,40 @@ impl JournalScanState {
             .filter(|(_, state)| **state != ProjectRosterState::Active)
             .map(|(&project, &state)| ProjectRosterChanged { project, state })
             .collect()
+    }
+
+    /// The module the user last deployed of each crate, by the crate's name: none of a deploy rolled back, or that
+    /// the [last launch](LastLaunch) to record nothing had put back.
+    #[must_use]
+    pub fn deployed_crates(&self) -> Bundles {
+        let users = self.deploys.iter().filter(|(seq, deploy)| !self.last_launch.has_put_back(*seq, deploy));
+        let modules = users.flat_map(|(_, deploy)| &deploy.modules);
+        let crates = modules.filter_map(|&module| {
+            let origin = self.module_origins.get(&module)?;
+            let name = FixedStr::try_from(origin.target.as_str()).ok()?;
+            Some((name, module))
+        });
+
+        crates.collect()
+    }
+
+    /// Where each module built in the journal stands.
+    #[must_use]
+    pub fn built_modules(&self) -> BTreeMap<Ref<Blob>, BuiltModule> {
+        let deployed = self.deploys.iter().flat_map(|(_, deploy)| &deploy.modules);
+        let standing: BTreeSet<Ref<Blob>> = deployed.map(|&module| self.as_rebuilt(module)).collect();
+        let stands = |&module: &Ref<Blob>| {
+            let last = self.last_build_of(module)?;
+            let is_deployed = standing.contains(&last.module);
+            let built = if is_deployed {
+                BuiltModule::Deployed(last)
+            } else {
+                BuiltModule::Withdrawn
+            };
+            Some((module, built))
+        };
+
+        self.module_origins.keys().filter_map(stands).collect()
     }
 
     /// Whether one of `kinds` other than `kind` is the screen another project is pinned by.
@@ -337,14 +430,17 @@ impl JournalScanState {
     /// `module`, or what the crate and tree it was built from came to when they were built again, as a stage is for a
     /// newer base.
     fn as_rebuilt(&self, module: Ref<Blob>) -> Ref<Blob> {
-        let origin = self.module_origins.get(&module);
-        let rebuilt = origin.and_then(|origin| self.last_builds.get(&origin.target)?.get(&origin.tree));
+        self.last_build_of(module).map_or(module, |last| last.module)
+    }
 
-        rebuilt.copied().unwrap_or(module)
+    /// The last build of the crate and tree `module` was built from.
+    fn last_build_of(&self, module: Ref<Blob>) -> Option<LinkedModule> {
+        let origin = self.module_origins.get(&module)?;
+        self.last_builds.get(&origin.target)?.get(&origin.tree).copied()
     }
 
     /// The group that publishes `modules` as last built, the code of `screens` among them, and then pins `pins`.
-    fn restored_group(
+    pub fn restored_group(
         &self,
         modules: &[Ref<Blob>],
         pins: Vec<RestoredPin>,
@@ -380,14 +476,16 @@ impl JournalScanState {
     fn on_head_moved(&mut self, moved: HeadMoved) {
         if moved.symbol == RELEASE_HEAD.symbol() {
             if let Some(reference) = moved.to.typed::<Release>() {
-                self.release_head = ReleaseHead::At(reference);
+                self.heads.release = ReleaseHead::At(reference);
             }
+        } else if moved.symbol == BUNDLED_GUESTS.symbol() {
+            self.bundled_guests = moved.to.typed().map_or(BundledGuestsHead::Unset, BundledGuestsHead::At);
         } else if moved.symbol == ACTIVE_REACTORS.symbol() {
-            self.active_reactors = ActiveReactorsHead::At(moved.to.digest());
+            self.heads.reactors = ActiveReactorsHead::At(moved.to.digest());
         } else if moved.symbol == ACTIVE_STAGES.symbol() {
-            self.active_stages = ActiveStagesHead::At(moved.to.digest());
+            self.heads.stages = ActiveStagesHead::At(moved.to.digest());
         } else if moved.symbol == ACTIVE_AGENTS.symbol() {
-            self.active_agents = ActiveAgentsHead::At(moved.to.digest());
+            self.heads.agents = ActiveAgentsHead::At(moved.to.digest());
         }
     }
 
@@ -398,7 +496,8 @@ impl JournalScanState {
 
     fn on_build_completed(&mut self, completed: &BuildCompleted) {
         if let Some(origin) = self.build_requests.get(&completed.build).cloned() {
-            self.last_builds.entry(origin.target.clone()).or_default().insert(origin.tree, completed.wasm);
+            let last = LinkedModule { module: completed.wasm, built: completed.build };
+            self.last_builds.entry(origin.target.clone()).or_default().insert(origin.tree, last);
             self.module_origins.insert(completed.wasm, origin);
         }
     }
@@ -420,6 +519,12 @@ impl JournalScanState {
         let last = self.deploys.iter().last();
         let restored = last.filter(|(_, deploy)| !self.legacy_entry_kinds(&deploy.kinds).is_empty());
         let restored = restored.map(|(seq, _)| seq);
+        if self.bundled_guests == BundledGuestsHead::Unset {
+            let pinned = self.stage_pins.values().filter(|pinned| !self.is_put_away(pinned.stage));
+            let pinned = pinned.filter_map(|pinned| self.deploys.that_makes(&pinned.kind));
+            let restored = pinned.chain(restored).collect();
+            self.last_launch = LastLaunch { at: seq, heads: self.heads, restored };
+        }
         self.deploys.booted(seq, restored);
     }
 
@@ -734,7 +839,12 @@ mod tests {
 
     /// The scan told of the build at `build` of the tree named `version`, which linked the module named `module`.
     fn built(scan: &mut JournalScanState, build: u64, version: &str, module: &str) {
-        let (build, target) = (Seq::new(build), Str::from_static("screen"));
+        built_as(scan, build, "screen", version, module);
+    }
+
+    /// As [`built`], of the crate `target`.
+    fn built_as(scan: &mut JournalScanState, build: u64, target: &'static str, version: &str, module: &str) {
+        let (build, target) = (Seq::new(build), Str::from_static(target));
         let (toolchain, base, graph) = (reference("toolchain"), reference("base"), reference("graph"));
         let tree = reference::<Tree>(version);
         scan.on_build_requested(build, BuildRequested { target: target.clone(), tree, toolchain, base, graph });
@@ -846,6 +956,51 @@ mod tests {
         last.on_build_deployed(Seq::new(30), &deploy("desk 1", &["bloomery.desk"]));
         last.on_booted(Seq::new(50));
         assert_eq!(modules(&last), [vec![reference("desk 1")]], "that launch had restored the last deploy");
+    }
+
+    #[test]
+    fn a_crate_is_the_user_s_as_last_deployed_unless_that_was_put_back_or_rolled_back() {
+        // Catches the first launch to record its guests bringing back a stage or an agent from long before, which a
+        // launch since had put back; one that loses what that launch left live, or what was deployed since; a later
+        // launch taking them for put back; and a preview left, or a rebuild, not told from the deploy it came of.
+        let crates = |scan: &JournalScanState| -> Vec<(Str, Ref<Blob>)> {
+            let deployed = scan.deployed_crates().into_iter();
+            deployed.map(|(name, module)| (Str::copy_str(name.as_str()), module)).collect()
+        };
+        let at = |name: &'static str, module: &str| (Str::from_static(name), reference::<Blob>(module));
+        let deployed = |scan: &mut JournalScanState, seq: u64, target: &'static str, version: &str| {
+            built_as(scan, seq, target, version, version);
+            let builds = vec![Seq::new(seq)];
+            scan.on_build_deployed(Seq::new(seq + 1), &BuildDeployed { builds, ..deploy(version, &[target]) });
+        };
+        let mut scan = JournalScanState::default();
+        deployed(&mut scan, 10, "agents", "agents 1");
+        deployed(&mut scan, 20, "pong", "pong 1");
+        scan.on_stage_pinned(pin(1, "pong", "pong 1"));
+        deployed(&mut scan, 30, "sandbox", "sandbox 1");
+        deployed(&mut scan, 40, "arcade", "arcade 1");
+        assert_eq!(crates(&scan).len(), 4, "no launch has put any back");
+
+        scan.on_booted(Seq::new(50));
+        let live = [at("arcade", "arcade 1"), at("pong", "pong 1")];
+        assert_eq!(crates(&scan), live, "the last deploy and a pinned one were published again, and no other");
+
+        deployed(&mut scan, 60, "sandbox", "sandbox 2");
+        scan.bundled_guests = BundledGuestsHead::At(reference("guests"));
+        scan.on_booted(Seq::new(70));
+        let live = [at("arcade", "arcade 1"), at("pong", "pong 1"), at("sandbox", "sandbox 2")];
+        assert_eq!(crates(&scan), live, "a launch that records its guests puts none back");
+
+        deployed(&mut scan, 80, "pong", "preview");
+        assert_eq!(crates(&scan)[1], at("pong", "preview"));
+        let sandbox = BuildDeployed { builds: vec![Seq::new(60)], ..deploy("sandbox 2", &["sandbox"]) };
+        scan.on_build_deployed(Seq::new(90), &sandbox);
+        assert_eq!(crates(&scan), live, "the preview is left");
+        built_as(&mut scan, 100, "sandbox", "sandbox 2", "sandbox 2 again");
+        let last = LinkedModule { module: reference("sandbox 2 again"), built: Seq::new(100) };
+        let modules = scan.built_modules();
+        assert_eq!(modules[&reference("sandbox 2")], BuiltModule::Deployed(last));
+        assert_eq!(modules[&reference("preview")], BuiltModule::Withdrawn);
     }
 
     #[test]

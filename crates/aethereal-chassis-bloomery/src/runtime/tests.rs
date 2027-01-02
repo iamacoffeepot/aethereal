@@ -447,7 +447,7 @@ pub mod booting {
         launch_with_boot(vault, started_millis, BootSettings::default())
     }
 
-    fn launch_with_boot(
+    pub fn launch_with_boot(
         vault: Arc<Memory>,
         started_millis: u64,
         boot_settings: BootSettings,
@@ -495,7 +495,7 @@ pub mod booting {
     /// Runs the launch a cycle at a time until `Boot` is done or the wait is spent, checking at every cycle that it has
     /// not left waiting for the board before the board pinned both its defaults, and answers with each stage it was
     /// seen in, in order, each once: the last is where it stood.
-    fn booted(harness: &mut Harness<Bench>) -> Vec<Stage> {
+    pub fn booted(harness: &mut Harness<Bench>) -> Vec<Stage> {
         let boot = harness.root::<Boot<Board>>();
         let board = harness.root::<Screens<Board>>();
         let mut seen = vec![Stage::WaitingBoard];
@@ -515,7 +515,7 @@ pub mod booting {
     }
 
     /// Every entry of the launch's log.
-    fn log(harness: &mut Harness<Bench>) -> Result<Vec<Entry>, Unheard> {
+    pub fn log(harness: &mut Harness<Bench>) -> Result<Vec<Entry>, Unheard> {
         let journal = harness.root::<Journal>();
         let mut entries: Vec<Entry> = Vec::new();
         loop {
@@ -590,7 +590,7 @@ pub mod booting {
     }
 
     /// Reads a typed artifact out of `Journal` by its `Ref<K>`.
-    fn read_artifact<K: Plain>(harness: &mut Harness<Bench>, reference: Ref<K>) -> Result<K, Unheard> {
+    pub fn read_artifact<K: Plain>(harness: &mut Harness<Bench>, reference: Ref<K>) -> Result<K, Unheard> {
         let journal = harness.root::<Journal>();
         let asked = harness.ask(journal, &ReadArtifact { digest: reference.digest() })?;
         let Answered::Yes(ArtifactRead::Found { payload, .. }) = harness.answer(asked)? else {
@@ -614,7 +614,7 @@ pub mod booting {
     }
 
     /// Appends `batch` to the launch's journal at its head, and settles what it set going.
-    fn append(harness: &mut Harness<Bench>, batch: &Batch) -> Result<(), Unheard> {
+    pub fn append(harness: &mut Harness<Bench>, batch: &Batch) -> Result<(), Unheard> {
         use aethereal_bloomery_journal::Appended;
 
         let journal = harness.root::<Journal>();
@@ -1342,7 +1342,7 @@ pub mod booting {
     }
 
     /// `wasm` with a custom section naming it `version`: the same kinds and code, and another module.
-    fn versioned(wasm: &[u8], version: &str) -> Vec<u8> {
+    pub fn versioned(wasm: &[u8], version: &str) -> Vec<u8> {
         let name = u8::try_from(version.len()).expect("a short name");
         let mut module = wasm.to_vec();
         module.extend_from_slice(&[0, name + 1, name]);
@@ -1430,7 +1430,7 @@ pub mod booting {
     }
 
     /// Journals a build of `target` that came to `module`, and its deploy, as a session whose library published it would.
-    fn journal_deploy(
+    pub fn journal_deploy(
         harness: &mut Harness<Bench>,
         target: &'static str,
         module: Vec<u8>,
@@ -1457,7 +1457,7 @@ pub mod booting {
 
     /// Journals a build of `target` that came to `module`, and deploys it through the engine's `publish_build`, as a merge
     /// of a patch does. Answers the module.
-    fn deploy_module(
+    pub fn deploy_module(
         harness: &mut Harness<Bench>,
         target: &'static str,
         module: Vec<u8>,
@@ -1488,7 +1488,7 @@ pub mod booting {
     }
 
     /// A first launch over an empty journal, or one over the journal `vault` holds, of this one binary, booted.
-    fn launched(vault: &Arc<Memory>, started_millis: u64) -> Result<Harness<Bench>, Unheard> {
+    pub fn launched(vault: &Arc<Memory>, started_millis: u64) -> Result<Harness<Bench>, Unheard> {
         let settings = BootSettings { seed_empty_genesis: true, ..BootSettings::default() };
         let mut harness = launch_with_boot(Arc::clone(vault), started_millis, settings)?;
         assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
@@ -2077,7 +2077,7 @@ pub mod booting {
 
     #[derive(Debug, Clone, PartialEq, Eq, aethereal_data::Plain)]
     #[kind(name = "bloomery.test.stub_rebuild_step")]
-    enum StubRebuildStep {
+    pub enum StubRebuildStep {
         Succeed {
             wasm: Ref<Blob>,
             tree: Ref<aethereal_bloomery_tree::Tree>,
@@ -2098,7 +2098,7 @@ pub mod booting {
 
     #[derive(Debug, Clone, PartialEq, Eq, aethereal_data::Plain)]
     #[kind(name = "bloomery.test.rebuild_mode")]
-    enum StubRebuildMode {
+    pub enum StubRebuildMode {
         Succeed {
             wasm: Ref<Blob>,
             tree: Ref<aethereal_bloomery_tree::Tree>,
@@ -2123,7 +2123,7 @@ pub mod booting {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
     #[kind(name = "bloomery.test.rebuild_tool_hit")]
-    enum RebuildToolHit {
+    pub enum RebuildToolHit {
         Plan,
         Request,
         Wait,
@@ -2131,14 +2131,22 @@ pub mod booting {
 
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
     #[kind(name = "bloomery.test.boot_probe_config")]
-    struct BootProbeConfig;
+    pub struct BootProbeConfig;
 
     #[derive(aethereal_data::Bound)]
     #[kind(name = "bloomery.test.boot_probe")]
-    struct BootProbe {
+    pub struct BootProbe {
         faults: Vec<aethereal_bloomery_stage::StageRuntimeFault>,
         upgrades: Vec<aethereal_bloomery_stage::StageUpgradeNotice>,
         hits: Vec<RebuildToolHit>,
+    }
+
+    impl BootProbe {
+        /// Whether a fault told that the user's guest `name` was built for another binary.
+        pub fn told_of(&self, name: &str) -> bool {
+            let begins = format!("your `{name}` was built for another");
+            self.faults.iter().any(|fault| fault.detail.as_str().starts_with(&begins))
+        }
     }
 
     impl<H: Host> Bootstrap<H> for BootProbe {
@@ -2362,7 +2370,7 @@ pub mod booting {
         }
     }
 
-    fn launch_with_rebuild_stub(
+    pub fn launch_with_rebuild_stub(
         vault: Arc<Memory>,
         started_millis: u64,
         boot_settings: BootSettings,
@@ -2996,6 +3004,84 @@ pub mod booting {
             base: seeded.base,
             graph: seeded.graph,
         }
+    }
+
+    #[test]
+    fn a_stage_deployed_on_another_binary_is_rebuilt_while_the_bundled_one_stands_in() -> Result<(), Unheard> {
+        // Catches an upgrade leaving live a stage the user deployed on the binary before it, which the engine runs, but
+        // which was built against kinds of mail that may have changed since; `Boot` restoring it over the bundled one as
+        // the last deploy, and as what a project is pinned by; or leaving it out with nothing said.
+        use super::super::release::{BUNDLED_GUESTS, BundledGuests, PONG_STAGE_KEY};
+        use aethereal_bloomery_build::{BuildCompleted, BuildRequested};
+        use aethereal_bloomery_journal::Cause;
+        use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet};
+        use aethereal_bloomery_tree::Commit;
+        use aethereal_bloomery_views::BuildDeployed;
+        use aethereal_data::{Digest, FixedStr, KindName, text};
+
+        let vault = Arc::new(Memory::default());
+        let seeded = seed_journal_with_stale_stage(&vault, crate::Pong::WASM.to_vec(), true)?;
+        let SeededStaleStage { tree, toolchain, base, graph, fresh_pong_ref } = seeded;
+        let key = FixedStr::<64>::try_from(PONG_STAGE_KEY).expect("a key");
+
+        let mut harness = launch(Arc::clone(&vault), 1_500)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let build = Seq::new(log(&mut harness)?.last().map_or(0, |entry| entry.seq.value()) + 1);
+        let target = Str::from_static(PONG_STAGE_KEY);
+        let mut batch = Batch::new();
+        let stale = batch.stage(&Blob(versioned(crate::Pong::WASM, "before")))?;
+        batch.event(&BuildRequested { target: target.clone(), tree, toolchain, base, graph }, Cause::Seed)?;
+        let diagnostics = Str::empty();
+        let completed = BuildCompleted { build, target, wasm: stale, diagnostics, cached_steps: 0, ran_steps: 1 };
+        batch.event(&completed, Cause::Seed)?;
+        let commit = batch.stage(&Commit { tree, parents: Vec::new(), message: text!("a change"), author: None })?;
+        let deployed = BuildDeployed {
+            commit,
+            tree,
+            builds: vec![build],
+            modules: vec![stale],
+            publish: 1,
+            kinds: vec![KindName::new("bloomery.pong")],
+            promoted: false,
+        };
+        batch.event(&deployed, Cause::Seed)?;
+        let stages = batch.stage(&StageSet { bundles: BTreeMap::from([(key, stale)]) })?;
+        batch.event(&ACTIVE_STAGES.move_to(stages).into_event(), Cause::Seed)?;
+        // Nothing of the binary that installed the guests is recorded, so this one is another.
+        let installed = batch.stage(&BundledGuests::default())?;
+        batch.event(&BUNDLED_GUESTS.move_to(installed).into_event(), Cause::Seed)?;
+        append(&mut harness, &batch)?;
+        drop(harness);
+
+        let mode = rebuilds_fresh(&seeded);
+        let mut harness = launch_with_rebuild_stub(Arc::clone(&vault), 2_000, BootSettings::default(), Some(mode))?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+
+        let probe = harness.root::<BootProbe>();
+        let hits = [RebuildToolHit::Plan, RebuildToolHit::Request, RebuildToolHit::Wait];
+        assert_eq!(harness.state(probe)?.hits, hits, "the user's is rebuilt from the tree it was deployed of");
+        assert!(harness.state(probe)?.faults.is_empty(), "{:?}", harness.state(probe)?.faults);
+        drop(harness);
+
+        // The stub journals no build, so it is as stale to the next launch, which has nothing to rebuild it with.
+        let mut harness = launch_with_rebuild_stub(Arc::clone(&vault), 2_500, BootSettings::default(), None)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let probe = harness.root::<BootProbe>();
+        assert!(harness.state(probe)?.told_of("pong"), "{:?}", harness.state(probe)?.faults);
+        let engine = Steps::engine(harness.host());
+        let live = engine.head(&KindName::new("bloomery.pong")).and_then(|head| engine.blob(head.blob()));
+        assert!(live.map(Digest::of) == Some(Digest::of(crate::Pong::WASM)), "the bundled stage stands in");
+        let mut heads = Heads::new();
+        for entry in &log(&mut harness)? {
+            heads.apply(entry).expect("the head folds");
+        }
+        let HeadBinding::Current(stages) = heads.get(&ACTIVE_STAGES) else {
+            panic!("`stages/active` is set");
+        };
+        let stages: StageSet = read_artifact(&mut harness, stages)?;
+        assert_eq!(stages.bundles[&key], fresh_pong_ref, "the bundled stage stands in");
+
+        Ok(())
     }
 
     #[test]

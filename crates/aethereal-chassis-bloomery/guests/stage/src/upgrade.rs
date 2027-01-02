@@ -15,14 +15,18 @@ pub enum StageUpgradeState {
     Failed { stage: ProjectId, kind: Str, branch: HeadRef, crate_dir: Str, diagnostics: Str },
     /// Rebuilt stage compiled and pinned live; clears any rebuilding or failed badge.
     Ready { stage: ProjectId },
+    /// This Bloomery ships other versions of `guests`, named for a person, than the user deployed their own over: theirs
+    /// stay live (Bloomery ADR-0003).
+    Kept { guests: Vec<Str> },
 }
 
 impl StageUpgradeState {
-    /// Project stage identifier this upgrade state describes.
+    /// The project this upgrade state is of: none for the guests kept over an upgrade, which are the whole Studio's.
     #[must_use]
-    pub const fn stage(&self) -> ProjectId {
+    pub const fn stage(&self) -> Option<ProjectId> {
         match self {
-            Self::Rebuilding { stage, .. } | Self::Failed { stage, .. } | Self::Ready { stage } => *stage,
+            Self::Rebuilding { stage, .. } | Self::Failed { stage, .. } | Self::Ready { stage } => Some(*stage),
+            Self::Kept { .. } => None,
         }
     }
 }

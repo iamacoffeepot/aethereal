@@ -1024,6 +1024,8 @@ pub struct StageBus {
     next_viewer_probe_request: u64,
     pending_viewer_probes: BTreeMap<u64, PendingViewerProbe>,
     stage_upgrades: BTreeMap<ProjectId, StageUpgradeNotice>,
+    /// The last notice of guests kept over an upgrade, told to each observer that comes: none once all are up to date.
+    kept_guests: Vec<Str>,
     project_roster: BTreeMap<ProjectId, ProjectRosterState>,
 }
 
@@ -1605,6 +1607,7 @@ impl StageBus {
             next_viewer_probe_request: 1,
             pending_viewer_probes: BTreeMap::new(),
             stage_upgrades: BTreeMap::new(),
+            kept_guests: Vec::new(),
             project_roster: BTreeMap::new(),
         })
     }
@@ -1830,6 +1833,10 @@ impl StageBus {
             turn.to(who).send(&self.snapshot())?;
             for notice in self.stage_upgrades.values() {
                 turn.to(who).send(notice)?;
+            }
+            if !self.kept_guests.is_empty() {
+                let state = StageUpgradeState::Kept { guests: self.kept_guests.clone() };
+                turn.to(who).send(&StageUpgradeNotice { state })?;
             }
         }
         Ok(())
@@ -2090,7 +2097,7 @@ impl StageBus {
 
     #[tell]
     fn report_stage_upgrade(&mut self, notice: StageUpgradeNotice, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.is_project_put_away(notice.state.stage()) {
+        if notice.state.stage().is_some_and(|stage| self.is_project_put_away(stage)) {
             return Ok(());
         }
         match &notice.state {
@@ -2100,6 +2107,7 @@ impl StageBus {
             StageUpgradeState::Ready { stage } => {
                 self.stage_upgrades.remove(stage);
             }
+            StageUpgradeState::Kept { guests } => self.kept_guests.clone_from(guests),
         }
         turn.to(&self.observers).send(&notice)?;
         Ok(())
