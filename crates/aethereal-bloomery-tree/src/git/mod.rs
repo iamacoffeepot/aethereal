@@ -18,6 +18,8 @@ mod oid;
 pub mod pack;
 #[cfg(feature = "git-http")]
 pub mod remote;
+#[cfg(any(test, feature = "scripted"))]
+pub mod scripted;
 mod sha1;
 pub mod wire;
 

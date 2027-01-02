@@ -3,10 +3,11 @@
 #![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::Answered;
+use aethereal_bloomery_journal::harness::{append, page as entries};
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, Causes, EntriesRead, Entry, GetHead, Head, HeadBinding, HeadIs,
-    Heads, Journal, JournalSettings, JournalSync, Journaled, KindSchema, ReadArtifact, ReadEntries, ReadSchema, Ref,
-    SchemaRead, Seq, Stage, StagePayload, Staged, Symbol, Text,
+    Appended, ArtifactRead, Batch, Blob, Cause, Causes, GetHead, Head, HeadBinding, HeadIs, Heads, Journal,
+    JournalSettings, JournalSync, Journaled, KindSchema, ReadArtifact, ReadSchema, Ref, SchemaRead, Seq, Stage,
+    StagePayload, Staged, Symbol, Text,
 };
 use aethereal_chassis_bloomery::host::NativeJournal;
 use aethereal_chassis_headless::Headless;
@@ -100,30 +101,6 @@ fn head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
     };
 
     Ok(head)
-}
-
-/// What the journal answers an append of `batch` after `expect_head`.
-fn append(harness: &mut Harness<Headless>, expect_head: Seq, batch: &Batch) -> Result<Appended, Unheard> {
-    let journal = harness.root::<Journal>();
-    let batch = harness.put(to_bytes(batch)?)?;
-    let asked = harness.ask(journal, &Append { expect_head, batch })?;
-    let Answered::Yes(appended) = harness.answer(asked)? else {
-        panic!("the journal answers every append");
-    };
-
-    Ok(appended)
-}
-
-/// The entries after `since`, at most `limit`, and the head, as the journal answers them.
-fn entries(harness: &mut Harness<Headless>, since: Seq, limit: u32) -> Result<(Vec<Entry>, Seq), Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadEntries { since, limit })?;
-    let Answered::Yes(EntriesRead::Read { entries, head }) = harness.answer(asked)? else {
-        panic!("the journal reads its log");
-    };
-    let bytes = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
-
-    Ok((from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 20))?, head))
 }
 
 /// What the journal answered a read of an artifact: its kind and payload, or why it was not read.

@@ -13,6 +13,9 @@ driver = ["dep:aethereal-actor", "aethereal-bloomery-journal/actor"]
 # What a program's module runs on inside its instance: the one run its exports drive, kept between their calls. A
 # program crate built for WebAssembly turns it on (ADR-0064).
 guest = []
+# A bundle whose runs are replayed natively, for a test of what drives programs with no runtime of guests: a test's,
+# never a program's.
+harness = ["driver"]
 
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor", optional = true }
@@ -22,7 +25,7 @@ aethereal-data = { path = "../aethereal-data" }
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", default-features = false }
 
 [dev-dependencies]
-aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["harness", "memory"] }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 
 [lints]

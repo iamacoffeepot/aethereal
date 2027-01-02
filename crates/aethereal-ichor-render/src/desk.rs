@@ -7,28 +7,26 @@ use crate::{
     OutputTexture, Replace, Replaced, SetGround, SetMood, SetSuspended, SetTimeScale, SetWind, StageSettings,
     StepStage, StorybookMood,
 };
-use aethereal_actor::{Answered, Prepare, Render, Requests, Tick};
-use aethereal_data::{Plain, text, to_bytes};
+use aethereal_actor::{Answered, Prepare, Render, Tick};
+use aethereal_data::{Plain, to_bytes};
 use aethereal_ichor_mesh::{Baker, Detail};
 use aethereal_ichor_rig::{Contact, Intent, RigSpec, Wind};
 use aethereal_ichor_sdf::{Form, RigidPose, Terrain};
 use aethereal_math::{Quat, Vec3};
+use aethereal_render::Renderer;
 use aethereal_render::frame::Size;
-use aethereal_render::mapping::{Mapped, Mapping};
+use aethereal_render::harness::{RendererEnds, begin_on, gpu};
 use aethereal_render::readback::{Pixels, ReadBack, Readable};
 use aethereal_render::shape::ColourFormat;
-use aethereal_render::stats::FrameBudget;
-use aethereal_render::surface::{Front, Handing, WindowFormat};
+use aethereal_render::surface::{Handing, WindowFormat};
 use aethereal_render::texture::{TextureFormat, TextureId};
-use aethereal_render::{Gpu, Renderer, RendererConfig};
 use aethereal_substrate::harness::Turned;
 use aethereal_substrate::harness::{Asked, Harness, Steps, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Feed, Host, Unbuilt};
-use aethereal_window::{Event, InitialWindows, Mode, Opening, Surface, WindowFeed, WindowId, Windows};
-use core::any::Any;
+use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
+use aethereal_window::harness::open_one;
+use aethereal_window::{Event, Hosting, InitialWindows, Surface, WindowFeed, WindowId, Windows};
 use core::f32::consts::FRAC_PI_2;
 use core::time::Duration;
-use std::env;
 
 /// The pictures' size, which a figure of a metre and three quarters fills.
 pub const WIDTH: u32 = 480;
@@ -43,8 +41,8 @@ desk!(
 #[derive(Default)]
 pub struct Kept {
     windows: Vec<WindowFeed>,
-    gpu: Vec<(wgpu::Device, Handing, Requests<Mapping>, Feed<Mapped>)>,
-    ends: Vec<Box<dyn Any>>,
+    hostings: Vec<Hosting>,
+    gpu: Vec<(RendererEnds, Handing)>,
 }
 
 impl Kept {
@@ -61,51 +59,26 @@ impl Bootstrap<Easel> for Windows {
     type Provides = (InitialWindows,);
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Easel, Self>) -> Result<(InitialWindows,), Unbuilt> {
-        let mut opening = Opening::new(cx.source(), cx.controller());
-        let window = opening.open(text!("easel"), EASEL, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-
-        let windows = InitialWindows::found(cx, window.window(), &[])?;
+        let (windows, window, hosting) = open_one(cx, EASEL)?;
         cx.host().windows.push(window);
-        cx.host().ends.push(Box::new(hosting));
+        cx.host().hostings.push(hosting);
 
         Ok((windows,))
     }
 }
 
-/// A Vulkan adapter's device, or a noop one where there is none.
+/// A Vulkan adapter's device, or a noop one where there is none and a run may go on without ([`gpu::vulkan`]).
 #[must_use]
 pub fn device() -> (wgpu::Device, wgpu::Queue) {
-    let described = wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    };
-    let instance = wgpu::Instance::new(described);
-    let opened = pollster::block_on(async {
-        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.ok()?;
-        adapter.request_device(&wgpu::DeviceDescriptor::default()).await.ok()
-    });
-    opened.unwrap_or_else(|| wgpu::Device::noop(&wgpu::DeviceDescriptor::default()))
+    let opened = gpu::vulkan("the stage").map(|(device, queue, _)| (device, queue));
+    opened.unwrap_or_else(gpu::noop)
 }
 
-/// Whether there is an adapter to draw on. Where there is none a test that looks at pixels ends early, but in CI,
-/// which sets `AETHEREAL_REQUIRE_GPU`, it fails.
-///
-/// # Panics
-///
-/// Where a run must have an adapter and has none.
+/// Whether there is an adapter to draw on. Where there is none a test that looks at pixels ends early, where a run may
+/// go on without ([`gpu::vulkan`]).
 #[must_use]
 pub fn draws() -> bool {
-    let described = wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    };
-    let instance = wgpu::Instance::new(described);
-    let is_there = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).is_ok();
-    let is_required = env::var_os("AETHEREAL_REQUIRE_GPU").is_some_and(|value| !value.is_empty() && value != "0");
-    assert!(is_there || !is_required, "no Vulkan adapter to draw on");
-    is_there
+    gpu::vulkan("the stage's pictures").is_some()
 }
 
 impl Bootstrap<Easel> for Renderer {
@@ -119,23 +92,10 @@ impl Bootstrap<Easel> for Renderer {
         (windows,): (InitialWindows,),
         cx: &mut Bootstrapping<'_, Easel, Self>,
     ) -> Result<(), Unbuilt> {
-        let (device, queue) = device();
-        let gpu = cx.hand(Gpu::new(device.clone(), queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mappings) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
         let window = windows.first().id();
-        let drawn = vec![WindowFormat { window, format: ColourFormat::Rgba8Srgb }];
-        let roots = cx.root_list();
-        let config = RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots };
-        cx.begin(&(), config)?;
-
-        let kept = cx.host();
-        kept.gpu.push((device, fronting.hand(window), mappings, mapped_feed));
-        kept.ends.extend([Box::new(fronting) as Box<dyn Any>, Box::new(presents), Box::new(surfaced_feed)]);
+        let ends = begin_on(cx, device(), vec![WindowFormat { window, format: ColourFormat::Rgba8Srgb }])?;
+        let hand = ends.fronting().hand(window);
+        cx.host().gpu.push((ends, hand));
 
         Ok(())
     }
@@ -265,8 +225,8 @@ impl Studio {
     /// Where the GPU is lost.
     pub fn cycle(&mut self, by: Duration) {
         let kept = self.harness.host().kept();
-        let (device, hand, ..) = &kept.gpu[0];
-        hand.put(device.create_texture(&wgpu::TextureDescriptor {
+        let (ends, hand) = &kept.gpu[0];
+        hand.put(ends.device().create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: self.window.width, height: self.window.height, depth_or_array_layers: 1 },
             mip_level_count: 1,
@@ -278,15 +238,7 @@ impl Studio {
         }));
         self.pass(by);
 
-        let (device, _, mappings, mapped) = &self.harness.host().kept().gpu[0];
-        for mapping in mappings.take() {
-            let mapped = mapped.clone();
-            mapping.start(move |done| {
-                let _ = mapped.push(done);
-            });
-        }
-        device.poll(wgpu::PollType::wait_indefinitely()).unwrap_or_else(|error| panic!("the GPU goes on: {error}"));
-
+        self.harness.host().kept().gpu[0].0.map();
         self.harness.settle_blocking();
     }
 

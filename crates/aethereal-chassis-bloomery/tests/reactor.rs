@@ -6,11 +6,11 @@
 
 use aethereal_actor::{ActorRef, Answered, Table};
 use aethereal_bloomery_effects::lifecycle::Booted;
+use aethereal_bloomery_journal::harness::{commit, events, log};
 use aethereal_bloomery_journal::{
-    Append, Appended, BYTES_PER_WRITTEN, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs, Journal,
-    JournalSettings, Journaled, ReadEntries, Ref, Seq, Symbol,
+    BYTES_PER_WRITTEN, Batch, Blob, Cause, Entry, Head, JournalSettings, Journaled, Ref, Seq, Symbol,
 };
-use aethereal_bloomery_program::{DriverSettings, Requested, Transition, decode};
+use aethereal_bloomery_program::{DriverSettings, Requested, Transition};
 use aethereal_bloomery_reactor::section::{reactor, view};
 use aethereal_bloomery_reactor::{
     DeclaredReactor, DeclaredView, DescribeReactorBundle, DescribeViewBundle, QueryView, REACTOR_SECTION_NAME, Reactor,
@@ -114,36 +114,6 @@ fn programs() -> Vec<u8> {
     bundle(env!("AETHEREAL_GUEST_PROGRAM"))
 }
 
-/// The log's head, as the journal answers it.
-fn head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &GetHead)?;
-    let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
-        panic!("the journal answers its head");
-    };
-
-    Ok(head)
-}
-
-/// Appends `batch` at the head, retrying at the head it moved to while the reactors append beside it, and answers with
-/// the position of its first entry.
-fn commit(harness: &mut Harness<Headless>, batch: &Batch) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    loop {
-        let expect_head = head(harness)?;
-        let bytes = harness.put(to_bytes(batch)?)?;
-        let asked = harness.ask(journal, &Append { expect_head, batch: bytes })?;
-        let Answered::Yes(appended) = harness.answer(asked)? else {
-            panic!("the journal answers every append");
-        };
-        match appended {
-            Appended::Committed { first, .. } => return Ok(first),
-            Appended::HeadMoved { .. } => {}
-            refused => panic!("the journal commits the batch, not {refused:?}"),
-        }
-    }
-}
-
 /// A batch of the seeded events `events`.
 fn seeding<K: Kind + Encode<Journaled>>(events: &[K]) -> Batch {
     let mut batch = Batch::new();
@@ -155,7 +125,7 @@ fn seeding<K: Kind + Encode<Journaled>>(events: &[K]) -> Batch {
 
 /// Commits the seeded events `events`, and answers with the position of the first.
 fn seed<K: Kind + Encode<Journaled>>(harness: &mut Harness<Headless>, events: &[K]) -> Result<Seq, Unheard> {
-    commit(harness, &seeding(events))
+    Ok(commit(harness, &seeding(events))?.first)
 }
 
 /// Commits `wasm` as a blob, beside a poke so the batch holds an event, and answers with its reference.
@@ -222,36 +192,8 @@ impl Deployment {
 
     /// Commits it, and answers with the position of its head's move.
     fn commit(&self, harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
-        commit(harness, &self.batch::<Bump>(&[])?)
+        Ok(commit(harness, &self.batch::<Bump>(&[])?)?.first)
     }
-}
-
-/// Every entry of the log.
-fn log(harness: &mut Harness<Headless>) -> Result<Vec<Entry>, Unheard> {
-    let journal = harness.root::<Journal>();
-    let mut entries: Vec<Entry> = Vec::new();
-    loop {
-        let since = entries.last().map_or(Seq::ZERO, |entry| entry.seq);
-        let asked = harness.ask(journal, &ReadEntries { since, limit: 64 })?;
-        let Answered::Yes(EntriesRead::Read { entries: page, .. }) = harness.answer(asked)? else {
-            panic!("the journal reads its log");
-        };
-        let bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
-        let page = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 22))?;
-        if page.is_empty() {
-            return Ok(entries);
-        }
-        entries.extend(page);
-    }
-}
-
-/// The events of `K` in `entries`, each with its position and cause.
-fn events<K: Kind + Decode<Journaled>>(entries: &[Entry]) -> Vec<(Seq, Cause, K)> {
-    entries
-        .iter()
-        .filter(|entry| entry.kind_key == K::KEY)
-        .filter_map(|entry| Some((entry.seq, entry.cause, decode::<K>(&entry.payload).ok()?)))
-        .collect()
 }
 
 /// The events of `K` in `entries`, alone.
@@ -391,7 +333,7 @@ fn a_domain_event_closes_the_loop_through_a_view_a_reaction_and_a_program_back_i
 
     let mut batch = seeding(&[Bump { by: 3 }, Bump { by: 4 }]);
     batch.event(&Order { programs }, Cause::Seed)?;
-    let first = commit(&mut harness, &batch)?;
+    let first = commit(&mut harness, &batch)?.first;
     let order = Seq::new(first.value() + 2);
 
     assert_eq!(answered(&mut harness, LEDGER, &Total, &Totalled { total: 7, doubled: 14 })?, totalled(7, 14));

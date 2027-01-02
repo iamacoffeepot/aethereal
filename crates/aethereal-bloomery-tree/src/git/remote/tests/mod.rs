@@ -7,28 +7,25 @@ mod push;
 
 use super::{GitRemote, GitRemoteConfig, RemoteTarget};
 use crate::git::GitOid;
-use crate::git::wire::{MAX_DATA_BYTES, PktLine, Service, read_pkt_line, write_flush, write_pkt_line};
-use aethereal_actor::{Actor, ActorRef, Answered, Declared, Root, Services, Table};
+use crate::git::scripted::{Request, advertisement, pkt_lines, response, side_band};
+use aethereal_actor::{ActorRef, Services};
+use aethereal_bloomery_journal::harness::head;
 use aethereal_bloomery_journal::memory::Memory;
-use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, BYTES_PER_WRITTEN, Batch, EntriesRead, Entry, Journal, JournalConfig, ReadArtifact,
-    ReadEntries, Ref, Seq, Vault,
-};
-use aethereal_data::{ActorPath, Budget, Kind, KindId, PathSegment, Plain, Str, bounded, from_bytes, to_bytes};
+use aethereal_bloomery_journal::{Append, Appended, Batch, Journal, JournalConfig, Vault};
+use aethereal_data::{Str, bounded, to_bytes};
 use aethereal_http::{HeaderName, Http, HttpSettings, Peer, SecretAuth};
 use aethereal_secrets::{
     MemorySecretStore, SecretInput, SecretName, SecretPolicy, SecretRetention, SecretScope, SecretStore,
 };
-use aethereal_substrate::harness::{Asked, Bench, Harness, Jobbed, Requested, Steps, Unheard};
+use aethereal_substrate::harness::{Asked, Bench, Harness, Jobbed, Steps, Unheard};
 use aethereal_substrate::{Engine, Inline, Jobs};
-use aethereal_tcp::{Connect as TcpConnect, SocketAddress, Tcp, TcpConfig};
-use aethereal_tls::scripted::{Carrying, Deliver, RECORD_BYTES, Record, ScriptedConnector, Wire, WireConfig};
-use aethereal_tls::{Carried, Tls, TlsConfig, TlsConnector, TlsSettings};
+use aethereal_tcp::{Tcp, TcpConfig};
+use aethereal_tls::scripted::{Carrying, Record, ScriptedConnector, Served};
+use aethereal_tls::{Tls, TlsConfig, TlsConnector, TlsSettings};
 use core::num::NonZeroUsize;
-use std::string::String;
 use std::sync::Arc;
+use std::vec;
 use std::vec::Vec;
-use std::{format, vec};
 
 /// The server the tests' remote is on.
 const HOST: &str = "example.test";
@@ -38,8 +35,6 @@ const REPO: &str = "/owner/repo.git";
 const SECRET: &[u8] = b"ghp_test-token+42";
 /// The name the host's store keeps [`SECRET`] under.
 const SECRET_NAME: &str = "git/token";
-/// Where each wire reached.
-const PEER: SocketAddress = SocketAddress::V4 { octets: [192, 0, 2, 7], port: 443 };
 
 /// The remote the tests fetch from and push to: `example.test` over TLS, sent with [`SECRET`].
 fn target() -> RemoteTarget {
@@ -149,78 +144,24 @@ impl Rig {
     /// and answers with the server the test plays on it.
     fn accept(&mut self) -> Result<Server, Unheard> {
         self.settle();
-        let dial: Requested<TcpConnect> = self.harness.asked()?;
-        assert_eq!((dial.request.host.as_str(), dial.request.port), (HOST, 443), "the remote's server is dialed");
-        let key = self.wires;
+        let (served, dial) = Served::accept(&mut self.harness, self.wires)?;
+        assert_eq!((dial.host.as_str(), dial.port), (HOST, 443), "the remote's server is dialed");
         self.wires += 1;
-        self.harness.add_root::<Wire>(&key, WireConfig)?;
-        let wire = keyed::<Wire>(&mut self.harness, key);
-        self.harness.reply(dial, &Carried { transport: Wire::transport(wire), peer: PEER })?;
         self.settle();
-        let mut server = Server { wire, read: 0 };
-        server.deliver(self, &[Record::ServerDone { alpn: String::from("http/1.1") }])?;
+        served.shake(&mut self.harness)?;
+        self.settle();
 
-        Ok(server)
-    }
-
-    /// Every entry of the journal's log.
-    fn log(&mut self) -> Result<Vec<Entry>, Unheard> {
-        let journal = self.harness.root::<Journal>();
-        let asked = self.harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 256 })?;
-        let Answered::Yes(EntriesRead::Read { entries, .. }) = self.harness.answer(asked)? else {
-            panic!("the journal reads its log");
-        };
-        let bytes = self.harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
-
-        Ok(from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 22))?)
-    }
-
-    /// The position of the log's last entry.
-    fn head(&mut self) -> Result<Seq, Unheard> {
-        Ok(self.log()?.last().map_or(Seq::ZERO, |entry| entry.seq))
+        Ok(Server(served))
     }
 
     /// Asks the journal to append `batch` after its head, without waiting for its answer.
     fn append(&mut self, batch: &Batch) -> Result<Asked<Appended>, Unheard> {
-        let expect_head = self.head()?;
+        let expect_head = head(&mut self.harness)?;
         let batch = self.harness.put(to_bytes(batch)?)?;
         let journal = self.harness.root::<Journal>();
 
         self.harness.ask(journal, &Append { expect_head, batch })
     }
-
-    /// Appends `batch` after the journal's head, and answers with the head after it.
-    fn commit(&mut self, batch: &Batch) -> Result<Seq, Unheard> {
-        let asked = self.append(batch)?;
-        let Answered::Yes(Appended::Committed { head, .. }) = self.harness.answer(asked)? else {
-            panic!("the batch commits");
-        };
-
-        Ok(head)
-    }
-
-    /// The artifact `reference` names, as the journal keeps it.
-    fn artifact<K: Kind + Plain>(&mut self, reference: Ref<K>) -> Result<K, Unheard> {
-        let journal = self.harness.root::<Journal>();
-        let asked = self.harness.ask(journal, &ReadArtifact { digest: reference.digest() })?;
-        let Answered::Yes(ArtifactRead::Found { kind_key, kind_id, payload }) = self.harness.answer(asked)? else {
-            panic!("the journal keeps {:?}", reference.digest());
-        };
-        assert_eq!((kind_key, kind_id), (K::KEY, KindId::of::<K>()), "the artifact is kept as its kind");
-        let bytes = self.harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
-
-        Ok(from_bytes::<K>(&bytes, &mut Budget::new(bytes.len().saturating_mul(BYTES_PER_WRITTEN)))?)
-    }
-}
-
-/// The root of type `T` keyed `key`, which stands.
-fn keyed<T: Actor<Key = u64> + Root>(harness: &mut Harness<Bench>, key: u64) -> ActorRef<T> {
-    let path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
-    let Some(seated) = Steps::engine(harness.host()).table().found(&path, Declared::of::<T>().key()) else {
-        panic!("the root {} keyed {key} stands", T::NAME);
-    };
-
-    ActorRef::found(seated)
 }
 
 /// A store keeping [`SECRET`] as [`SECRET_NAME`], allowed for `example.test` over TLS alone.
@@ -237,29 +178,8 @@ fn store() -> MemorySecretStore {
     store
 }
 
-/// One request the client wrote, as the server reads it.
-#[derive(Debug)]
-struct Request {
-    /// Its request line: method, target, and version.
-    line: String,
-    /// Each header, its name lowercased.
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl Request {
-    /// The value of the header `name`: none when it was not sent.
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(header, _)| header == name).map(|(_, value)| value.as_str())
-    }
-}
-
 /// The Smart HTTP server the test plays on one wire.
-struct Server {
-    wire: ActorRef<Wire>,
-    /// How many bytes written to the wire the server has read.
-    read: usize,
-}
+struct Server(Served);
 
 impl Server {
     /// Delivers `records` over the wire, and settles.
@@ -272,49 +192,19 @@ impl Server {
 
     /// Delivers `records` over the wire, without stepping.
     fn send(&mut self, rig: &mut Rig, records: &[Record]) -> Result<(), Unheard> {
-        let bytes = rig.harness.put(Record::encode_all(records))?;
-        rig.harness.tell(self.wire, &Deliver { bytes })?;
-
-        Ok(())
+        self.0.deliver(&mut rig.harness, records)
     }
 
     /// The application data written to the wire since last read, the engine settled first.
     fn written(&mut self, rig: &mut Rig) -> Result<Vec<u8>, Unheard> {
         rig.settle();
-        let written = rig.harness.state(self.wire)?.written().to_vec();
-        let Ok(records) = Record::decode_all(&written[self.read..]) else {
-            panic!("whole records were written");
-        };
-        self.read = written.len();
 
-        Ok(records
-            .into_iter()
-            .flat_map(|record| match record {
-                Record::Data(bytes) => bytes,
-                _ => Vec::new(),
-            })
-            .collect())
+        self.0.plaintext(&mut rig.harness)
     }
 
     /// The request the client wrote since last read, whole.
     fn request(&mut self, rig: &mut Rig) -> Result<Request, Unheard> {
-        let written = self.written(rig)?;
-        let Some(end) = written.windows(4).position(|window| window == b"\r\n\r\n") else {
-            panic!("a whole head was written: {:?}", String::from_utf8_lossy(&written));
-        };
-        let head = String::from_utf8_lossy(&written[..end]).into_owned();
-        let mut lines = head.split("\r\n");
-        let line = lines.next().map(String::from).unwrap_or_default();
-        let headers: Vec<(String, String)> = lines
-            .filter_map(|header| header.split_once(':'))
-            .map(|(name, value)| (name.to_ascii_lowercase(), String::from(value.trim())))
-            .collect();
-        let body = written[end + 4..].to_vec();
-        let request = Request { line, headers, body };
-        let length = request.header("content-length").map_or(0, |length| length.parse().unwrap_or(usize::MAX));
-        assert_eq!(request.body.len(), length, "the whole body was written");
-
-        Ok(request)
+        Ok(Request::read(&self.written(rig)?))
     }
 
     /// Whether the client wrote nothing since last read.
@@ -324,67 +214,11 @@ impl Server {
 
     /// The records of a `200` of `content_type` carrying `body`.
     fn ok(content_type: &str, body: &[u8]) -> Vec<Record> {
-        let head = format!("HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\r\n", body.len());
-        let response = [head.as_bytes(), body].concat();
-
-        response.chunks(RECORD_BYTES).map(|chunk| Record::Data(chunk.to_vec())).collect()
+        Record::data(&response(content_type, body))
     }
 
     /// Answers with a `200` of `content_type` carrying `body`, and settles.
     fn respond(&mut self, rig: &mut Rig, content_type: &str, body: &[u8]) -> Result<(), Unheard> {
         self.deliver(rig, &Self::ok(content_type, body))
-    }
-}
-
-/// The ref advertisement of `service` for `refs`, the first line carrying `capabilities`: an empty repository's
-/// placeholder when there are none.
-fn advertisement(service: Service, refs: &[(GitOid, &str)], capabilities: &str) -> Vec<u8> {
-    let mut out = Vec::new();
-    let line = |out: &mut Vec<u8>, text: &[u8]| assert_eq!(write_pkt_line(out, text), Ok(()));
-    line(&mut out, format!("# service={}\n", service.as_str()).as_bytes());
-    write_flush(&mut out);
-    let placeholder = [(GitOid::ZERO, "capabilities^{}")];
-    let advertised = if refs.is_empty() {
-        &placeholder[..]
-    } else {
-        refs
-    };
-    for (index, (oid, name)) in advertised.iter().enumerate() {
-        let carried = if index == 0 {
-            format!("\0{capabilities}")
-        } else {
-            String::new()
-        };
-        line(&mut out, format!("{oid} {name}{carried}\n").as_bytes());
-    }
-    write_flush(&mut out);
-
-    out
-}
-
-/// `payload` multiplexed on band 1 of `side-band-64k`, in packets as large as a pkt-line holds, then a flush.
-fn side_band(payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for chunk in payload.chunks(MAX_DATA_BYTES - 1) {
-        assert_eq!(write_pkt_line(&mut out, &[&[1], chunk].concat()), Ok(()));
-    }
-    write_flush(&mut out);
-
-    out
-}
-
-/// The data of each pkt-line of `bytes` up to the first flush, and the bytes after it.
-fn pkt_lines(mut bytes: &[u8]) -> (Vec<Vec<u8>>, &[u8]) {
-    let mut lines = Vec::new();
-    loop {
-        let Ok((line, rest)) = read_pkt_line(bytes) else {
-            panic!("the bytes are pkt-lines");
-        };
-        bytes = rest;
-        match line {
-            PktLine::Data(data) => lines.push(data.to_vec()),
-            PktLine::Flush => return (lines, bytes),
-            PktLine::Delim | PktLine::ResponseEnd => panic!("version 0 sends no {line:?}"),
-        }
     }
 }

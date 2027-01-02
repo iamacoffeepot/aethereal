@@ -4,7 +4,7 @@
 #![allow(clippy::print_stderr)]
 
 use super::{program, validate};
-use crate::host::test_gpu;
+use crate::harness::gpu;
 use aethereal_math::cases::segment::{CROSSINGS, POINTS};
 use aethereal_math::{Side, Vec2};
 use wgpu::util::DeviceExt;
@@ -196,7 +196,7 @@ fn a_program_asks_the_segment_across_the_package_edge() {
 // Vulkan adapter it says so and passes, as CI has none.
 #[test]
 fn the_wgsl_segment_answers_the_table_as_the_cpu_segment_does() {
-    let Some((device, queue, _adapter)) = test_gpu::vulkan("to run the WGSL segment") else {
+    let Some((device, queue, _adapter)) = gpu::vulkan("to run the WGSL segment") else {
         return;
     };
     let answers = evaluated(&device, &queue, &program(EVALUATE));

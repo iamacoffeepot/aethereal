@@ -6,9 +6,10 @@
 // The GPU test says which adapter drew, or that there was none and the run was skipped.
 #![allow(clippy::print_stderr)]
 
-use super::lists::{adapter_device, drawn, placed, quads, tinted};
+use super::lists::{drawn, placed, quads, tinted};
 use super::*;
 use crate::draw_list::Clip;
+use crate::harness::gpu;
 use crate::host::check::draw_list::Reaching;
 use crate::host::picking::{MOST_PROBES, STACK};
 use crate::inspect::InspectHit;
@@ -221,7 +222,7 @@ fn at_depths(gpu: &Gpu, order: [usize; 2]) -> Vec<Reach> {
 // last. A machine with no adapter, as CI's, skips it and says so.
 #[test]
 fn on_a_gpu_a_probe_s_stack_holds_the_last_drawn_that_reach_it_on_top_and_no_more_than_its_slots() {
-    let Some((device, queue, adapter)) = adapter_device("to pick on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to pick on") else {
         return;
     };
     let gpu = Gpu::new(device, queue);
@@ -239,7 +240,7 @@ fn on_a_gpu_a_probe_s_stack_holds_the_last_drawn_that_reach_it_on_top_and_no_mor
 // and says so.
 #[test]
 fn on_a_gpu_the_nearest_stands_on_top_in_a_pass_that_tests_depth_whatever_the_order_of_the_calls() {
-    let Some((device, queue, adapter)) = adapter_device("to pick on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to pick on") else {
         return;
     };
     let gpu = Gpu::new(device, queue);
@@ -286,7 +287,7 @@ fn inspect_on_gpu(
 
 #[test]
 fn on_a_gpu_inspect_pixel_sees_all_actors_and_ignored_draws_without_polluting_pointer_picks() {
-    let Some((device, queue, adapter)) = adapter_device("to inspect on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to inspect on") else {
         return;
     };
     let gpu = Gpu::new(device.clone(), queue);
@@ -406,7 +407,7 @@ fn on_a_gpu_inspect_pixel_is_unaffected_by_post_processing_effects_and_unpicked_
     struct BloomPass;
     impl Pass for BloomPass {}
 
-    let Some((device, queue, adapter)) = adapter_device("to test post-fx immunity on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to test post-fx immunity on") else {
         return;
     };
     let gpu = Gpu::new(device.clone(), queue);
@@ -572,7 +573,7 @@ fn shade(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 
 #[test]
 fn on_a_gpu_inspect_pixel_captures_deep_nested_stack_and_respects_clip() {
-    let Some((device, queue, adapter)) = adapter_device("to test deep inspect stack on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to test deep inspect stack on") else {
         return;
     };
     let gpu = Gpu::new(device.clone(), queue);

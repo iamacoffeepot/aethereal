@@ -1,6 +1,7 @@
 //! Compute-only frames (`Ends::Compute`) and ranged `ReadStorage`, verified on a zero-window headless `Renderer`
 //! harness with both the noop device and a real GPU adapter (ADR-0025, ADR-0026).
 
+use super::gpu_desk::{GpuDesk, pump_mappings};
 use super::once::{counting, counts, run_once};
 use super::runs::{dispatched, runs};
 use super::*;
@@ -11,10 +12,7 @@ use crate::frame::builder::FrameBuilder;
 use crate::frame::{
     Attachment, CreateFrame, Does, Ends, Frame, FrameId, Framed, PassSpec, SetFramePaused, Size, Target,
 };
-use crate::host::mapping::Mapping;
-use crate::host::renderer::{Renderer, RendererConfig};
-use crate::host::surface::Front;
-use crate::host::test_gpu;
+use crate::host::renderer::Renderer;
 use crate::pass::{Compute, Main, Pass};
 use crate::placement::{Bind, JoinRefused, Resource};
 use crate::program::{Access, Binding, BindingKind};
@@ -22,12 +20,11 @@ use crate::readback::{ReadRefused, ReadStorage, StorageContents};
 use crate::stats::{FrameBudget, FrameDrawing, FrameStats, SubscribeFrameStats};
 use crate::storage::{CreateZeroedStorage, StorageId, Stored};
 use crate::texture::TextureFormat;
-use aethereal_actor::{Answered, Fault, Render, Requests, Turn, actor, path};
+use aethereal_actor::{Answered, Fault, Render, Turn, actor, path};
 use aethereal_data::{Plain, text};
-use aethereal_substrate::harness::{Harness, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Feed, Host, Unbuilt};
-use aethereal_window::{Opening, Windows};
-use core::any::Any;
+use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use aethereal_window::Windows;
 use core::time::Duration;
 
 /// First compute pass in the two-pass headless pipeline: seeds every element of `field`.
@@ -85,79 +82,6 @@ fn stamp(@builtin(global_invocation_id) at: vec3<u32>) {
     }
 }
 ";
-
-desk!(
-    struct HeadlessGpuDesk(HeadlessGpuKept);
-);
-
-#[derive(Default)]
-struct HeadlessGpuKept {
-    skipped: bool,
-    device: Option<wgpu::Device>,
-    mappings: Option<Requests<Mapping>>,
-    mapped: Option<Feed<Mapped>>,
-    ends: Vec<Box<dyn Any>>,
-}
-
-impl Bootstrap<HeadlessGpuDesk> for Windows {
-    const SECTION: &'static str = "windows";
-    type Settings = ();
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, HeadlessGpuDesk, Self>) -> Result<(), Unbuilt> {
-        let opening = Opening::new(cx.source(), cx.controller());
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        cx.host().ends.push(Box::new(hosting));
-
-        Ok(())
-    }
-}
-
-impl Bootstrap<HeadlessGpuDesk> for Renderer {
-    const SECTION: &'static str = "renderer";
-    type Settings = ();
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, HeadlessGpuDesk, Self>) -> Result<(), Unbuilt> {
-        let (device, queue, skipped) =
-            if let Some((device, queue, _)) = test_gpu::primary("headless Ends::Compute and ranged ReadStorage") {
-                (device, queue, false)
-            } else {
-                let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-                (device, queue, true)
-            };
-        cx.host().skipped = skipped;
-        let gpu = cx.hand(Gpu::new(device.clone(), queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let config = RendererConfig {
-            gpu,
-            front,
-            presenting,
-            windows: Vec::new(),
-            mapping,
-            mapped,
-            surfaced,
-            roots: Vec::new(),
-        };
-        cx.begin(&(), config)?;
-
-        let host = cx.host();
-        host.device = Some(device);
-        host.mappings = Some(mapping_requests);
-        host.mapped = Some(mapped_feed);
-        host.ends.extend([Box::new(fronting) as Box<dyn Any>, Box::new(presents), Box::new(surfaced_feed)]);
-
-        Ok(())
-    }
-}
 
 /// Request telling [`ComputeDriver`] to create a compute-only frame, a texture frame, and their `Runs::Once`
 /// dispatches, then list them so the next `Render` cycle runs them with zero windows open.
@@ -222,13 +146,13 @@ struct ComputeDriver {
     refused_ranges: u32,
 }
 
-impl Bootstrap<HeadlessGpuDesk> for ComputeDriver {
+impl Bootstrap<GpuDesk> for ComputeDriver {
     const SECTION: &'static str = "compute_driver";
     type Settings = ();
     type Needs = ();
     type Provides = ();
 
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, HeadlessGpuDesk, Self>) -> Result<(), Unbuilt> {
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, GpuDesk, Self>) -> Result<(), Unbuilt> {
         cx.begin(&(), Start)?;
 
         Ok(())
@@ -501,24 +425,6 @@ impl ComputeDriver {
     }
 }
 
-fn pump_mappings(harness: &mut Harness<HeadlessGpuDesk>) {
-    let Some(device) = harness.host().kept().device.clone() else {
-        panic!("device kept");
-    };
-    let Some(feed) = harness.host().kept().mapped.clone() else {
-        panic!("mapped feed kept");
-    };
-    let pending = harness.host().kept().mappings.as_ref().map_or_else(Vec::new, Requests::take);
-    for mapping in pending {
-        let feed = feed.clone();
-        mapping.start(move |mapped| {
-            let _ = feed.push(mapped);
-        });
-    }
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    harness.settle();
-}
-
 #[test]
 fn ends_compute_frame_allocates_zero_targets_and_notifies_unrun_on_release() {
     // Catches `Ends::Compute` allocating hidden target textures, rejecting `Frame::Compute` dispatches, or failing
@@ -552,13 +458,10 @@ fn on_a_gpu_headless_compute_and_texture_frames_run_once_and_read_storage_ranges
 -> Result<(), Unheard> {
     // Catches zero-window `Render` cycles skipping offscreen `Ends::Compute` or `Ends::Texture` frames, `Runs::Once`
     // failing to deliver `DispatchRan`, or ranged `ReadStorage` copying the wrong offset/length or accepting bad slices.
-    let program = HeadlessGpuDesk::program()
-        .with_cycle::<(Render,)>()
-        .root::<Windows>()
-        .root::<Renderer>()
-        .root::<ComputeDriver>();
+    let program =
+        GpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<ComputeDriver>();
     let mut harness = Harness::of(program)?;
-    if harness.host().kept().skipped {
+    if !harness.host().kept().draws() {
         return Ok(());
     }
     let driver = harness.root::<ComputeDriver>();
@@ -598,11 +501,8 @@ fn on_a_gpu_headless_compute_and_texture_frames_run_once_and_read_storage_ranges
 fn a_dispatch_waits_in_a_paused_frame_and_runs_as_it_goes_on() -> Result<(), Unheard> {
     // Catches a dispatch that runs in a paused frame, one that is lost there, and one that keeps the renderer drawing
     // every cycle for as long as it waits.
-    let program = HeadlessGpuDesk::program()
-        .with_cycle::<(Render,)>()
-        .root::<Windows>()
-        .root::<Renderer>()
-        .root::<ComputeDriver>();
+    let program =
+        GpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<ComputeDriver>();
     let mut harness = Harness::of(program)?;
     let driver = harness.root::<ComputeDriver>();
     let renderer = harness.root::<Renderer>();

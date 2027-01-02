@@ -7,11 +7,12 @@ use super::prefs::save;
 use super::*;
 use crate::runtime::tests::booting::BenchFilesSettings;
 use crate::runtime::vfs::JournalMount;
-use crate::runtime::vfs::bench::{append, deploy_branch_view};
+use crate::runtime::vfs::bench::deploy_branch_view;
 use crate::tests::{Bench, run};
 use aethereal_actor::{
     Answered, Beginning, Fault, Held, Prepare, Render, Reply, Services, Tick, Turn, actor, path, path_as,
 };
+use aethereal_bloomery_journal::harness::commit as commit_batch;
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Head, HeadRef, Journal, ProjectId, StageId, Vault};
 use aethereal_bloomery_reactor::Reactors;
@@ -389,21 +390,6 @@ struct MockViewer {
     held_probes: Vec<Held<ProbePinReply>>,
 }
 
-fn keyed_root<T: aethereal_actor::Actor<Key = u64>>(
-    harness: &mut Harness<Bench>,
-    key: u64,
-) -> aethereal_actor::ActorRef<T> {
-    use aethereal_actor::Table as _;
-    let path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
-    let seated = harness
-        .host()
-        .engine()
-        .table()
-        .found(&path, aethereal_actor::Declared::of::<T>().key())
-        .expect("keyed root actor must exist");
-    aethereal_actor::ActorRef::found(seated)
-}
-
 #[actor(key = u64, depends(StageBus as ViewerGuest))]
 impl MockViewer {
     fn begin(config: MockViewerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
@@ -640,7 +626,7 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     let head_sym = head_ref.to_symbol().expect("head symbol");
     let moved_v1 = Head::<Commit>::new(head_sym).move_to(commit_ref_v1).into_event();
     batch1.event(&moved_v1, Cause::Seed)?;
-    append(&mut harness, &batch1)?;
+    commit_batch(&mut harness, &batch1)?;
     run(&mut harness, 8);
 
     // Register the Sculpt viewer spec and pre-attach distinct MockViewer instances for per-tab StageTabIds (ADR-0009:
@@ -652,9 +638,9 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     harness.add_root::<MockViewer>(&1, MockViewerConfig { pin_name: wren_pin_1.clone() })?;
     harness.add_root::<MockViewer>(&2, MockViewerConfig { pin_name: sparrow_pin.clone() })?;
     harness.add_root::<MockViewer>(&3, MockViewerConfig { pin_name: wren_pin_2.clone() })?;
-    let wren_viewer_1 = keyed_root::<MockViewer>(&mut harness, 1);
-    let sparrow_viewer = keyed_root::<MockViewer>(&mut harness, 2);
-    let wren_viewer_2 = keyed_root::<MockViewer>(&mut harness, 3);
+    let wren_viewer_1 = harness.keyed::<MockViewer>(&1);
+    let sparrow_viewer = harness.keyed::<MockViewer>(&2);
+    let wren_viewer_2 = harness.keyed::<MockViewer>(&3);
     harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![sculpt_spec] }))?;
     harness.tell(
         bus,
@@ -793,7 +779,7 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     })?;
     let elsewhere_head = Head::<Commit>::new(Symbol::new("branch/elsewhere"));
     elsewhere.event(&elsewhere_head.move_to(elsewhere_commit).into_event(), Cause::Seed)?;
-    append(&mut harness, &elsewhere)?;
+    commit_batch(&mut harness, &elsewhere)?;
     run(&mut harness, 20);
     harness.tell(
         bus,
@@ -822,7 +808,7 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     })?;
     let moved_v2 = Head::<Commit>::new(head_sym).move_to(commit_ref_v2).into_event();
     batch2.event(&moved_v2, Cause::Seed)?;
-    append(&mut harness, &batch2)?;
+    commit_batch(&mut harness, &batch2)?;
     run(&mut harness, 20);
     {
         let viewer_state = harness.state(wren_viewer_2)?;
@@ -900,7 +886,7 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
     })?;
     let moved = Head::<Commit>::new(head_ref.to_symbol().expect("sym")).move_to(commit_ref).into_event();
     batch.event(&moved, Cause::Seed)?;
-    append(&mut harness, &batch)?;
+    commit_batch(&mut harness, &batch)?;
     run(&mut harness, 8);
 
     // 1. Register Character viewer without publishing its WASM module in Library -> Screens refuses PinScreen ->
@@ -941,7 +927,7 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
     // and then close the file tab to confirm active_slot and active_target clear cleanly.
     let tab_pin = StageTabId(2).pin_name();
     harness.add_root::<MockViewer>(&2, MockViewerConfig { pin_name: tab_pin })?;
-    let mock_viewer = keyed_root::<MockViewer>(&mut harness, 2);
+    let mock_viewer = harness.keyed::<MockViewer>(&2);
     run(&mut harness, 6);
 
     harness.tell(
@@ -1018,14 +1004,14 @@ fn viewer_bridge_probes_active_viewer_sanitizes_context_and_falls_back_on_deadli
     })?;
     let moved = Head::<Commit>::new(head_ref.to_symbol().expect("sym")).move_to(commit_ref).into_event();
     batch.event(&moved, Cause::Seed)?;
-    append(&mut harness, &batch)?;
+    commit_batch(&mut harness, &batch)?;
     run(&mut harness, 8);
 
     let char_spec = character_viewer_spec(ViewerOrigin::Studio);
     let bundle_path = TreePath::parse("wren").expect("path");
     let tab_pin = StageTabId::FIRST.pin_name();
     harness.add_root::<MockViewer>(&1, MockViewerConfig { pin_name: tab_pin })?;
-    let mock_viewer = keyed_root::<MockViewer>(&mut harness, 1);
+    let mock_viewer = harness.keyed::<MockViewer>(&1);
     run(&mut harness, 6);
 
     harness.tell(bus, &StageBusCommand::SelectStage(stage1))?;
@@ -1201,7 +1187,7 @@ fn viewer_bridge_loads_active_stages_from_journal_exposing_standalone_stages_and
 
     let mock_pin = StageTabId::FIRST.pin_name();
     harness.add_root::<MockViewer>(&1, MockViewerConfig { pin_name: mock_pin.clone() })?;
-    let mock_actor = keyed_root::<MockViewer>(&mut harness, 1);
+    let mock_actor = harness.keyed::<MockViewer>(&1);
     harness.tell(
         bus,
         &StageBusCommand::SetStageRect(Some(StageRect { x: 240.0, y: 40.0, width: 760.0, height: 640.0 })),
@@ -1253,7 +1239,7 @@ fn viewer_bridge_loads_active_stages_from_journal_exposing_standalone_stages_and
     let branch_head: Head<Commit> = Head::new(head_ref.to_symbol().expect("head symbol"));
     batch.event(&branch_head.move_to(commit_ref).into_event(), Cause::Seed)?;
 
-    append(&mut harness, &batch)?;
+    commit_batch(&mut harness, &batch)?;
 
     // Trigger ViewerBridge to scan journal heads & load `StageSet` from `ACTIVE_STAGES`.
     harness.tell(
@@ -1365,7 +1351,7 @@ fn viewer_bridge_opens_multiple_independent_standalone_stage_tabs_with_isolated_
     );
     let set_ref = batch.stage(&stage_set)?;
     batch.event(&ACTIVE_STAGES.move_to(set_ref).into_event(), Cause::Seed)?;
-    append(&mut harness, &batch)?;
+    commit_batch(&mut harness, &batch)?;
     run(&mut harness, 16);
 
     for kind in [Pong::NAME, Pong::NAME, Sandbox::NAME] {
@@ -1481,7 +1467,7 @@ fn viewer_bridge_publishes_deployed_stages_as_a_program_restarts_whatever_librar
         }
         let set_ref = batch.stage(&stage_set)?;
         batch.event(&ACTIVE_STAGES.move_to(set_ref).into_event(), Cause::Seed)?;
-        append(&mut harness, &batch)?;
+        commit_batch(&mut harness, &batch)?;
     }
 
     // `Library` compiles what `Code` holds before it opens, which reading a short journal outruns.
@@ -1530,7 +1516,7 @@ fn who_awaits_the_stage_set_is_answered_once_its_stages_have_code() -> Result<()
         let key = FixedStr::<64>::try_from(crate::runtime::release::PONG_STAGE_KEY).expect("pong key");
         let stages = batch.stage(&StageSet { bundles: BTreeMap::from([(key, pong)]) })?;
         batch.event(&ACTIVE_STAGES.move_to(stages).into_event(), Cause::Seed)?;
-        append(&mut harness, &batch)?;
+        commit_batch(&mut harness, &batch)?;
     }
 
     let mut harness = started(&vault, BenchFilesSettings { has_code_module: true })?;
@@ -1676,7 +1662,7 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
     let journal_head = Head::<Commit>::new(branch_head.to_symbol().expect("valid head"));
     batch.event(&journal_head.move_to(commit_ref).into_event(), Cause::Seed)?;
 
-    append(&mut harness, &batch)?;
+    commit_batch(&mut harness, &batch)?;
     run(&mut harness, 32);
 
     // Verify ViewerBridge discovered both Ichor viewers from ACTIVE_STAGES (`bloomery.stages`).
@@ -1832,7 +1818,7 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
     stage_set.bundles.insert(FixedStr::<64>::try_from(PATCH_STAGE_KEY).expect("patch key"), patch_wasm_ref);
     let stage_set_ref = batch.stage(&stage_set)?;
     batch.event(&ACTIVE_STAGES.move_to(stage_set_ref).into_event(), Cause::Seed)?;
-    append(&mut harness, &batch)?;
+    commit_batch(&mut harness, &batch)?;
     run(&mut harness, 48);
 
     // 1. Both PatchStage (Input = Patch) and InboxStage (Input = HumanInbox) are discovered with playback disabled.
@@ -2038,7 +2024,7 @@ fn viewer_bridge_move_stage_tab_suspends_moved_active_tab_and_switches_or_reveal
         .insert(FixedStr::<64>::try_from(crate::runtime::release::PONG_STAGE_KEY).expect("pong key"), pong_ref);
     let set_ref = batch.stage(&stage_set)?;
     batch.event(&ACTIVE_STAGES.move_to(set_ref).into_event(), Cause::Seed)?;
-    append(&mut harness, &batch)?;
+    commit_batch(&mut harness, &batch)?;
     run(&mut harness, 16);
 
     for _ in 0..2 {
@@ -2331,7 +2317,7 @@ fn ichor_publish_auto_starts_baker_daemon_shared_by_viewers_and_reconnects_on_re
     let branch_head = HeadRef::Branch(Str::from_static("main"));
     let journal_head = Head::<Commit>::new(branch_head.to_symbol().expect("valid head"));
     batch.event(&journal_head.move_to(commit_ref).into_event(), Cause::Seed)?;
-    append(&mut harness, &batch)?;
+    commit_batch(&mut harness, &batch)?;
     run(&mut harness, 32);
 
     harness.tell(
@@ -2588,7 +2574,7 @@ fn viewer_bridge_reloads_bundle_on_sibling_edit_ignores_unrelated_commits_and_ke
     let bundle_spec = character_viewer_spec(ViewerOrigin::Studio);
     let pin1 = StageTabId(1).pin_name();
     harness.add_root::<MockViewer>(&1, MockViewerConfig { pin_name: pin1.clone() })?;
-    let viewer_actor = keyed_root::<MockViewer>(&mut harness, 1);
+    let viewer_actor = harness.keyed::<MockViewer>(&1);
     harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![bundle_spec] }))?;
     run(&mut harness, 8);
 
@@ -2625,7 +2611,7 @@ fn viewer_bridge_reloads_bundle_on_sibling_edit_ignores_unrelated_commits_and_ke
         author: None,
     })?;
     batch1.event(&Head::<Commit>::new(head_sym).move_to(commit_v1).into_event(), Cause::Seed)?;
-    append(&mut harness, &batch1)?;
+    commit_batch(&mut harness, &batch1)?;
     run(&mut harness, 16);
 
     let bundle_path = TreePath::parse("characters/figure/ichor.asset.bin").expect("bundle path");
@@ -2662,7 +2648,7 @@ fn viewer_bridge_reloads_bundle_on_sibling_edit_ignores_unrelated_commits_and_ke
         author: None,
     })?;
     batch2.event(&Head::<Commit>::new(head_sym).move_to(commit_v2).into_event(), Cause::Seed)?;
-    append(&mut harness, &batch2)?;
+    commit_batch(&mut harness, &batch2)?;
     run(&mut harness, 20);
     assert_eq!(
         harness.state(viewer_actor)?.opens.len(),
@@ -2690,7 +2676,7 @@ fn viewer_bridge_reloads_bundle_on_sibling_edit_ignores_unrelated_commits_and_ke
         author: None,
     })?;
     batch3.event(&Head::<Commit>::new(head_sym).move_to(commit_v3).into_event(), Cause::Seed)?;
-    append(&mut harness, &batch3)?;
+    commit_batch(&mut harness, &batch3)?;
     run(&mut harness, 20);
     {
         let state = harness.state(viewer_actor)?;
@@ -2719,7 +2705,7 @@ fn viewer_bridge_reloads_bundle_on_sibling_edit_ignores_unrelated_commits_and_ke
         author: None,
     })?;
     batch4.event(&Head::<Commit>::new(head_sym).move_to(commit_v4).into_event(), Cause::Seed)?;
-    append(&mut harness, &batch4)?;
+    commit_batch(&mut harness, &batch4)?;
     run(&mut harness, 20);
     assert_eq!(
         harness.state(viewer_actor)?.opens.len(),
@@ -2755,7 +2741,7 @@ fn viewer_bridge_reloads_sculpt_on_file_edit_ignores_unrelated_commits_and_coale
     let sculpt_spec = sculpt_viewer_spec(ViewerOrigin::Studio);
     let pin1 = StageTabId(1).pin_name();
     harness.add_root::<MockViewer>(&1, MockViewerConfig { pin_name: pin1 })?;
-    let viewer_actor = keyed_root::<MockViewer>(&mut harness, 1);
+    let viewer_actor = harness.keyed::<MockViewer>(&1);
     harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![sculpt_spec] }))?;
     run(&mut harness, 8);
 
@@ -2781,7 +2767,7 @@ fn viewer_bridge_reloads_sculpt_on_file_edit_ignores_unrelated_commits_and_coale
             author: None,
         })?;
         batch.event(&Head::<Commit>::new(head_sym).move_to(commit_ref).into_event(), Cause::Seed)?;
-        append(harness, &batch)?;
+        commit_batch(harness, &batch)?;
         Ok(commit_ref)
     };
 
@@ -2835,7 +2821,7 @@ fn viewer_bridge_reloads_sculpt_on_file_edit_ignores_unrelated_commits_and_coale
             batch.event(&Head::<Commit>::new(head_sym).move_to(commit_ref).into_event(), Cause::Seed)?;
             prev = commit_ref;
         }
-        append(&mut harness, &batch)?;
+        commit_batch(&mut harness, &batch)?;
         prev
     };
     run(&mut harness, 24);
@@ -2868,7 +2854,7 @@ fn viewer_bridge_reloads_sculpt_on_file_edit_ignores_unrelated_commits_and_coale
             batch.event(&Head::<Commit>::new(head_sym).move_to(commit_ref).into_event(), Cause::Seed)?;
             prev = commit_ref;
         }
-        append(&mut harness, &batch)?;
+        commit_batch(&mut harness, &batch)?;
     }
     run(&mut harness, 24);
     assert_eq!(
@@ -2956,8 +2942,8 @@ fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_an
         &2,
         PinConfig { frame: Frame::Main(window), viewport: UiViewport::window(960, 640, 1.0), name: sculpt_pin },
     )?;
-    let char_viewer = keyed_root::<CharacterViewer>(&mut harness, 1);
-    let sculpt_viewer = keyed_root::<SculptViewer>(&mut harness, 2);
+    let char_viewer = harness.keyed::<CharacterViewer>(&1);
+    let sculpt_viewer = harness.keyed::<SculptViewer>(&2);
     run(&mut harness, 8);
 
     let project = StageId::Project(ProjectId::new(1));
@@ -3005,7 +2991,7 @@ fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_an
             author: None,
         })?;
         batch.event(&Head::<Commit>::new(head_sym).move_to(commit_ref).into_event(), Cause::Seed)?;
-        append(harness, &batch)?;
+        commit_batch(harness, &batch)?;
         Ok(commit_ref)
     };
 
@@ -3313,7 +3299,7 @@ fn bundled_wasm_ichor_viewers_live_reload_and_recover_without_unpinning() -> Res
         author: None,
     })?;
     batch1.event(&Head::<Commit>::new(head_sym).move_to(commit_v1).into_event(), Cause::Seed)?;
-    append(&mut harness, &batch1)?;
+    commit_batch(&mut harness, &batch1)?;
     run(&mut harness, 48);
 
     harness.tell(
@@ -3357,7 +3343,7 @@ fn bundled_wasm_ichor_viewers_live_reload_and_recover_without_unpinning() -> Res
         author: None,
     })?;
     batch2.event(&Head::<Commit>::new(head_sym).move_to(commit_v2).into_event(), Cause::Seed)?;
-    append(&mut harness, &batch2)?;
+    commit_batch(&mut harness, &batch2)?;
     run(&mut harness, 48);
 
     let list_after = harness.ask(board, &aethereal_ui::ListScreens)?;
@@ -3496,7 +3482,7 @@ fn viewer_bridge_discovers_and_pins_bundled_kind_viewer_on_materials_envelope() 
     let journal_head = Head::<Commit>::new(branch_head.to_symbol().expect("valid head"));
     batch.event(&journal_head.move_to(commit_ref).into_event(), Cause::Seed)?;
 
-    append(&mut harness, &batch)?;
+    commit_batch(&mut harness, &batch)?;
     run(&mut harness, 32);
 
     let project = StageId::Project(ProjectId::new(1));

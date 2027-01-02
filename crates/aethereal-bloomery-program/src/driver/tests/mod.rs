@@ -7,18 +7,20 @@ mod lifecycle;
 mod runs;
 
 use super::*;
+use crate::harness::ReplayedPrograms;
 use crate::samples::{Clocked, Double, Doubled, Number, Numbers, Sum, SumAll, custom, module, staged};
 use crate::section::{self, Declared};
 use crate::{
     ClockNow, Effect as EffectOf, EffectCall, Env, FaultError, FaultReason, Memoized, Program, ProgramName, ProgramRef,
-    Pure, Requested, ResumeInput, Run, SECTION_NAME, Sampled, StartRequest, Step, Transition,
+    Pure, Requested, ResumeInput, SECTION_NAME, Sampled, StartRequest, Transition,
 };
 use aethereal_actor::{Answered, Cancels, JobId, JobType, Service, Services, Time, Timer, WallTime};
+use aethereal_bloomery_journal::harness::{commit, events, log};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, ErasedRef, Found, Journal, JournalSettings, KindSchema,
-    ReadEntries, Ref, Seq, StagedArtifact, StagedEvent, Vault, VaultAppending, VaultDescribing, VaultFetching,
-    VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultStating, VaultStatingMany, VaultTracing,
+    Batch, Blob, Cause, Entry, ErasedRef, Found, Journal, JournalSettings, KindSchema, Ref, Seq, StagedArtifact,
+    StagedEvent, Vault, VaultAppending, VaultDescribing, VaultFetching, VaultFuture, VaultKeeping, VaultOpening,
+    VaultPaging, VaultStating, VaultStatingMany, VaultTracing,
 };
 use aethereal_data::{Budget, Digest, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::harness::Jobbed;
@@ -320,8 +322,8 @@ fn misdeclared() -> Blob {
 /// What the executor does for a program, by its name.
 #[derive(Clone, Copy)]
 enum Act {
-    /// Runs it through [`Run`].
-    Run(&'static Declared),
+    /// Runs it, as [`ReplayedPrograms`] does.
+    Run,
     /// Finishes at once with a batch that holds an event, which no program's run can stage.
     Forge,
     /// Asks for an effect nothing serves.
@@ -335,53 +337,20 @@ enum Act {
 }
 
 /// The executor's act for the program `name`.
-fn act(name: ProgramName) -> Option<Act> {
+fn act(name: ProgramName) -> Act {
     match name.as_str() {
-        "forge" => Some(Act::Forge),
-        "effect" => Some(Act::Effect),
-        "smuggle" => Some(Act::Smuggle),
-        "undeclared-clock" => Some(Act::UndeclaredClock),
-        "undeclared-ping" => Some(Act::UndeclaredPing),
-        _ => PROGRAMS.iter().find(|declared| declared.name() == name).map(|&declared| Act::Run(declared)),
+        "forge" => Act::Forge,
+        "effect" => Act::Effect,
+        "smuggle" => Act::Smuggle,
+        "undeclared-clock" => Act::UndeclaredClock,
+        "undeclared-ping" => Act::UndeclaredPing,
+        _ => Act::Run,
     }
 }
 
-/// An executor that compiles a bundle once it is handed its bytes, panicking on [`panicking`]'s, and suspends each run
-/// as what it was started on and resumed with, replaying it through a fresh [`Run`] at each step: a `Run` is the
-/// guest's, held on one thread, and a suspended run travels between threads.
+/// An executor that compiles a bundle once it is handed its bytes, panicking on [`panicking`]'s, and runs each of its
+/// programs as its [`Act`] says.
 struct Replaying;
-
-/// A suspended run: what it was started on, and each answer it was resumed with since.
-struct Replay {
-    declared: &'static Declared,
-    request: StartRequest,
-    answers: Vec<ResumeInput>,
-}
-
-impl Replay {
-    /// Replays the run, and answers with its step, suspending it again when it waits.
-    fn step(self) -> ExecutionStep {
-        let mut fresh = Run::new();
-        let mut step = self.declared.start(&mut fresh, self.request.input_ref, &self.request.input_bytes);
-        for answer in &self.answers {
-            step = fresh.resume(answer.clone());
-        }
-
-        match step {
-            Step::Read(targets) => ExecutionStep::NeedRead { run: SuspendedRun::new(self), targets },
-            Step::Effect(call) => ExecutionStep::NeedEffect { run: SuspendedRun::new(self), call },
-            Step::Done { result, batch } => ExecutionStep::Done { result, batch },
-            Step::Fault(detail) => ExecutionStep::Fault { reason: FaultReason::Trapped, detail },
-        }
-    }
-}
-
-impl Suspended for Replay {
-    fn resume(mut self: Box<Self>, input: ResumeInput, _: &dyn Cancels) -> ExecutionStep {
-        self.answers.push(input);
-        self.step()
-    }
-}
 
 /// A run that asks for `ClockNow` on its first resume, exercising the inline clock fast path.
 struct AskClockOnResume;
@@ -402,16 +371,13 @@ impl Suspended for Unanswerable {
     }
 }
 
-/// A compiled bundle for [`Replaying`], instantiating each program invocation through [`Replay`].
+/// A compiled bundle for [`Replaying`].
 struct ReplayingBundle;
 
 impl CompiledProgramBundle for ReplayingBundle {
-    fn start(&self, request: StartRequest, _: ExecutionLimits, _: &dyn Cancels) -> ExecutionStep {
-        let Some(act) = act(request.name) else {
-            return ExecutionStep::Fault { reason: FaultReason::UnknownProgram, detail: text!("no such program") };
-        };
-        match act {
-            Act::Run(declared) => Replay { declared, request, answers: Vec::new() }.step(),
+    fn start(&self, request: StartRequest, limits: ExecutionLimits, cancel: &dyn Cancels) -> ExecutionStep {
+        match act(request.name) {
+            Act::Run => ReplayedPrograms(PROGRAMS).start(request, limits, cancel),
             Act::Forge => forged(),
             Act::Effect => {
                 let call = EffectCall { kind_key: Number::KEY, kind_id: KindId::of::<Number>(), payload: Vec::new() };
@@ -676,51 +642,6 @@ fn over(vault: Shared) -> Result<Harness<Desk>, Unheard> {
 /// A harness running the journal and the driver over a fresh vault, forgetting nothing.
 fn fresh() -> Result<Harness<Desk>, Unheard> {
     over(Shared::over(&Arc::new(Memory::default())))
-}
-
-/// What the journal answers an append of `batch` at the head as it is.
-fn append(harness: &mut Harness<Desk>, batch: &Batch) -> Result<Appended, Unheard> {
-    let journal = harness.root::<Journal>();
-    let expect_head = log(harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
-    let batch = harness.put(to_bytes(batch)?)?;
-    let asked = harness.ask(journal, &Append { expect_head, batch })?;
-    let Answered::Yes(appended) = harness.answer(asked)? else {
-        panic!("the journal answers every append");
-    };
-
-    Ok(appended)
-}
-
-/// Appends `batch`, which commits.
-fn commit(harness: &mut Harness<Desk>, batch: &Batch) -> Result<(), Unheard> {
-    let appended = append(harness, batch)?;
-    assert!(matches!(appended, Appended::Committed { .. }), "the batch commits, not {appended:?}");
-
-    Ok(())
-}
-
-/// Every entry of the log.
-fn log(harness: &mut Harness<Desk>) -> Result<Vec<Entry>, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 64 })?;
-    let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(asked)? else {
-        panic!("the journal reads its log");
-    };
-    let bytes = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
-
-    Ok(from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 20))?)
-}
-
-/// The events of `K` in `entries`, each with its position and cause.
-fn events<K: Kind + Plain>(entries: &[Entry]) -> Vec<(Seq, Cause, K)> {
-    entries
-        .iter()
-        .filter(|entry| entry.kind_key == K::KEY)
-        .filter_map(|entry| {
-            let event = from_bytes::<K>(&entry.payload, &mut Budget::new(1 << 16)).ok()?;
-            Some((entry.seq, entry.cause, event))
-        })
-        .collect()
 }
 
 /// What the driver answers a call of `program` on `input`, seeded.

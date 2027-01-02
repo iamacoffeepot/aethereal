@@ -1,7 +1,7 @@
 //! When a screen's view is built: after a turn of its actor, whichever library's handler took it, and after a layout,
 //! which a view may read; and not while nothing happened to it.
 
-use crate::desk::{Desk, SURFACE};
+use crate::harness::{Desk, SURFACE};
 use crate::prelude::*;
 use crate::screen::tests::{answered, screen};
 use crate::{InspectScreen, Target};

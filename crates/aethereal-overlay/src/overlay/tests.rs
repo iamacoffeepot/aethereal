@@ -14,96 +14,18 @@ use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Held, Prepare, Rende
 use aethereal_data::{Bound, Plain, Schema, SchemaNodes, Str, text, to_bytes};
 use aethereal_lattice::palette::Opacity;
 use aethereal_lattice::palette::{Palette, Theme};
-use aethereal_render::shape::ColourFormat;
-use aethereal_render::stats::FrameBudget;
-use aethereal_render::surface::{Front, WindowFormat};
-use aethereal_render::{Gpu, Renderer, RendererConfig};
-use aethereal_substrate::harness::{Harness, Unheard, desk};
+use aethereal_render::Renderer;
+use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
 use aethereal_tools::{Call, CallTool, Called, Caller, Done, ListTools, Offer, Offered, Output, ToolSheet, Tools};
+use aethereal_ui::harness::Desk;
 use aethereal_ui::widgets::Scroll;
 use aethereal_ui::{ItemKey, Stand};
-use aethereal_window::{InitialWindows, KeyEvent, Keyed, Mode, Opening, Surface, WindowFeed, WindowId, Windows};
-use core::any::Any;
+use aethereal_window::{KeyEvent, Keyed, WindowId, Windows};
 use core::time::Duration;
-
-/// The window the overlay draws on, as big as one at 720.
-const SURFACE: Surface = Surface { width: 1280, height: 720, scale: 1.0 };
 
 /// A cycle of the program's time: a frame at 60 Hz.
 const CYCLE: Duration = Duration::from_nanos(16_666_667);
-
-desk!(
-    /// A desk that keeps what the roots' bootstraps kept on it, while the test steps it.
-    struct Desk(Kept);
-);
-
-/// What the roots' bootstraps kept on the desk, so the chassis's ends of the window and the renderer stay open while the
-/// program runs: the window's feed, which names the window, and the rest, none of which is read.
-#[derive(Default)]
-struct Kept {
-    windows: Vec<WindowFeed>,
-    ends: Vec<Box<dyn Any>>,
-}
-
-/// Opens one window as big as [`SURFACE`], begins the root with it, and provides it with the actor the root made of it.
-impl Bootstrap<Desk> for Windows {
-    const SECTION: &'static str = "windows";
-    type Settings = ();
-    type Needs = ();
-    type Provides = (InitialWindows,);
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(InitialWindows,), Unbuilt> {
-        let mut opening = Opening::new(cx.source(), cx.controller());
-        let window = opening.open(text!("overlay"), SURFACE, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-
-        let windows = InitialWindows::found(cx, window.window(), &[])?;
-        cx.host().windows.push(window);
-        cx.host().ends.push(Box::new(hosting));
-
-        Ok((windows,))
-    }
-}
-
-/// The renderer on a device that draws nothing, drawing the window the window root opened.
-impl Bootstrap<Desk> for Renderer {
-    const SECTION: &'static str = "renderer";
-    type Settings = ();
-    type Needs = (InitialWindows,);
-    type Provides = ();
-
-    async fn bootstrap(
-        (): (),
-        (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, Desk, Self>,
-    ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device, queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let drawn = vec![WindowFormat { window: windows.first().id(), format: ColourFormat::Bgra8 }];
-        let renderer =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
-        cx.begin(&(), renderer)?;
-
-        let ends: [Box<dyn Any>; 5] = [
-            Box::new(fronting),
-            Box::new(presents),
-            Box::new(mapping_requests),
-            Box::new(mapped_feed),
-            Box::new(surfaced_feed),
-        ];
-        cx.host().ends.extend(ends);
-
-        Ok(())
-    }
-}
 
 /// The program: a window as big as [`SURFACE`], the renderer on a device that draws nothing, drawing that window, the
 /// tools root, and the overlay on the window, in a cycle of `Tick`, `Prepare`, and `Render`, bootstrapped as a host
@@ -119,9 +41,7 @@ fn program() -> Result<(Harness<Desk>, WindowId), Unheard> {
         .root::<Tools>()
         .root::<OverlayHost>();
     let mut harness = Harness::of(program)?;
-    let Some(on) = harness.host().kept().windows.first().map(WindowFeed::window) else {
-        return Err(Unheard::Program(String::from("the window root opened no window")));
-    };
+    let on = harness.host().kept().feed().window();
 
     Ok((harness, on))
 }
@@ -416,9 +336,7 @@ fn a_console_tool_call_whose_worker_never_answers_expires_at_its_deadline() -> R
         .root::<SilentWorker>()
         .root::<OverlayHost>();
     let mut harness = Harness::of(built)?;
-    let Some(on) = harness.host().kept().windows.first().map(WindowFeed::window) else {
-        return Err(Unheard::Program(String::from("the window root opened no window")));
-    };
+    let on = harness.host().kept().feed().window();
     run(&mut harness, 3);
     for _ in 0..2 {
         key(&mut harness, on, down("Backquote", "`"))?;

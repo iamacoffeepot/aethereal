@@ -3,6 +3,8 @@
 //! offers none, its trust the platform's, and its bootstrap, which serves it.
 
 mod connector;
+#[cfg(feature = "harness")]
+pub mod served;
 mod stream;
 
 pub use connector::RustlsConnector;

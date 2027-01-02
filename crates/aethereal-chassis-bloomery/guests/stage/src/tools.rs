@@ -313,13 +313,10 @@ mod tests {
         UnsubscribeStageTools, WithdrawStageTools,
     };
     use crate::{BindStageActor, StageBus, StageBusConfig, StageGuest};
-    use aethereal_actor::{
-        Actor, ActorRef, Answered, Beginning, Declared, Fault, Held, Reply, Root, Table as _, Turn, actor, path,
-        path_as,
-    };
+    use aethereal_actor::{Actor, Answered, Beginning, Fault, Held, Reply, Root, Turn, actor, path, path_as};
     use aethereal_data::{ActorPath, Bound, Budget, Json, PathSegment, Plain, Schema, SchemaNodes, Str, text};
     use aethereal_substrate::Engine;
-    use aethereal_substrate::harness::{Bench, Harness, Steps, Unheard};
+    use aethereal_substrate::harness::{Bench, Harness, Unheard};
     use aethereal_tools::{Call, Called, Output, ToolFlag, ToolInput, ToolSheet, Typed};
     use core::mem;
     use std::num::NonZeroUsize;
@@ -470,14 +467,6 @@ mod tests {
         ActorPath::from_root(&PathSegment::new(T::NAME, &key))
     }
 
-    fn keyed_root<T: Actor<Key = u64> + Root>(harness: &mut Harness<Bench>, key: u64) -> ActorRef<T> {
-        let actor_path = keyed_root_path::<T>(key);
-        let Some(seated) = harness.host().engine().table().found(&actor_path, Declared::of::<T>().key()) else {
-            panic!("missing keyed root {} ({key})", T::NAME);
-        };
-        ActorRef::found(seated)
-    }
-
     fn note_sheet(name: &'static str) -> ToolSheet {
         ToolSheet::json::<NoteInput>(
             Str::from_static(name),
@@ -509,8 +498,8 @@ mod tests {
         // Catches invalid, empty, void, reserved-name, non-object, or bad-flag stage tool offers being accepted or
         // broadcasting updates to subscribers.
         let mut harness = bench_harness()?;
-        let worker1 = keyed_root::<StageWorker>(&mut harness, 1);
-        let listener1 = keyed_root::<ToolsListener>(&mut harness, 1);
+        let worker1 = harness.keyed::<StageWorker>(&1);
+        let listener1 = harness.keyed::<ToolsListener>(&1);
         assert_eq!(harness.state(listener1)?.updates.len(), 1);
 
         let bad_offers = vec![
@@ -554,10 +543,10 @@ mod tests {
         // Catches cross-stage subscriber leakage, old worker termination wiping out a hot-swapped worker's tools, or
         // ended active workers leaving stale tools registered on StageBus.
         let mut harness = bench_harness()?;
-        let worker1 = keyed_root::<StageWorker>(&mut harness, 1);
-        let worker2 = keyed_root::<StageWorker>(&mut harness, 2);
-        let listener1 = keyed_root::<ToolsListener>(&mut harness, 1);
-        let listener2 = keyed_root::<ToolsListener>(&mut harness, 2);
+        let worker1 = harness.keyed::<StageWorker>(&1);
+        let worker2 = harness.keyed::<StageWorker>(&2);
+        let listener1 = harness.keyed::<ToolsListener>(&1);
+        let listener2 = harness.keyed::<ToolsListener>(&2);
 
         assert_eq!(harness.state(listener1)?.updates.len(), 1);
         assert_eq!(harness.state(listener1)?.updates[0].revision, 0);
@@ -603,8 +592,8 @@ mod tests {
     fn stage_bus_explicit_withdraw_clears_tools_and_increments_revision() -> Result<(), Unheard> {
         // Catches explicit WithdrawStageTools failing to bump revision or broadcast an empty snapshot.
         let mut harness = bench_harness()?;
-        let worker1 = keyed_root::<StageWorker>(&mut harness, 1);
-        let listener1 = keyed_root::<ToolsListener>(&mut harness, 1);
+        let worker1 = harness.keyed::<StageWorker>(&1);
+        let listener1 = harness.keyed::<ToolsListener>(&1);
 
         let asked = harness.ask(worker1, &OfferNow { tools: vec![note_sheet("piano_play")] })?;
         assert_eq!(harness.answer(asked)?, Answered::Yes(StageToolsOffered::Accepted { revision: 1 }));

@@ -4,9 +4,9 @@
 use super::*;
 use crate::{MemorySecretStore, SecretInput, SecretMeta, SecretName, SecretPolicy, SecretRetention, SecretScope};
 use crate::{SecretSource, SecretStore, SecretVersion};
-use aethereal_actor::{ActorRef, Bytes, Declared, Held, Root, Services, Table, Unanswered, path};
-use aethereal_data::{ActorPath, Bound, PathSegment, Str};
-use aethereal_substrate::harness::{Bench, Harness, Steps, Unheard};
+use aethereal_actor::{ActorRef, Bytes, Held, Services, Unanswered, path};
+use aethereal_data::{Bound, Str};
+use aethereal_substrate::harness::{Bench, Harness, Unheard};
 use aethereal_substrate::{Engine, Inline, Jobs};
 use core::num::NonZeroUsize;
 use std::sync::Arc;
@@ -171,7 +171,7 @@ impl Rig {
         harness.add_root::<Secrets>(&(), config)?;
         harness.add_root::<Writer>(&0, WriterConfig)?;
         let secrets = harness.root::<Secrets>();
-        let writer = keyed(&mut harness, 0);
+        let writer = harness.keyed(&0);
 
         Ok(Self { harness, secrets, writer })
     }
@@ -210,16 +210,6 @@ impl Rig {
 
         Ok(described)
     }
-}
-
-/// The root of type `T` keyed `key`.
-fn keyed<T: Actor<Key = u64> + Root>(harness: &mut Harness<Bench>, key: u64) -> ActorRef<T> {
-    let path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
-    let Some(seated) = Steps::engine(harness.host()).table().found(&path, Declared::of::<T>().key()) else {
-        panic!("the root {} keyed {key} stands", T::NAME);
-    };
-
-    ActorRef::found(seated)
 }
 
 impl Rig {

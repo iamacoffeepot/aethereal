@@ -43,6 +43,8 @@ mod boundary;
 mod dispatch;
 mod entry;
 mod fold;
+#[cfg(any(test, feature = "harness"))]
+pub mod harness;
 mod head;
 mod ids;
 mod leaf;
@@ -65,7 +67,7 @@ pub use actor::{
 #[cfg(feature = "memory")]
 pub use actor::{OverlayBase, OverlayVault};
 pub use batch::{BYTES_PER_WRITTEN, Batch, StageErasedError, StagedArtifact, StagedEvent};
-pub use boundary::{Citations, Cite, Journaled};
+pub use boundary::{Citations, Cite, Journaled, decode};
 pub use dispatch::{DispatchOutcome, EntryDispatch};
 pub use entry::{Cause, Entry, KindSchema, Seq};
 pub use fold::{Caused, Causes, FoldError, HeadBinding, Heads};

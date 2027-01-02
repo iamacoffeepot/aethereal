@@ -4,6 +4,7 @@ use super::fuse::Fusing;
 use super::outside::{Handed, Turned};
 use super::since::{Sees, Since};
 use super::*;
+use crate::harness::Stopped;
 use crate::watch::Notice;
 use crate::{Clock, Context};
 use crate::{child_id, path_id};
@@ -751,15 +752,6 @@ impl Node {
         }
 
         Ok(())
-    }
-}
-
-/// A clock that never moves: these tests are about what turns leave, not how long they take.
-struct Stopped;
-
-impl Clock for Stopped {
-    fn nanos(&self) -> u64 {
-        0
     }
 }
 

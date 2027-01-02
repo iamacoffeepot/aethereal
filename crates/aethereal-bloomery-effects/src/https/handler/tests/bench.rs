@@ -2,22 +2,19 @@
 //! outside, its sessions made by a scripted connector, and a store that keeps the secret the tests send, as the HTTP
 //! client's own tests run it (ADR-0036, ADR-0066, ADR-0067).
 
-use aethereal_actor::{Actor, ActorRef, Declared, Root, Services, Table};
-use aethereal_data::{ActorPath, PathSegment, Str, bounded};
+use aethereal_actor::Services;
+use aethereal_data::{Str, bounded};
 use aethereal_http::{Http, HttpSettings};
 use aethereal_secrets::{
     MemorySecretStore, SecretInput, SecretName, SecretPolicy, SecretRetention, SecretScope, SecretStore,
 };
-use aethereal_substrate::harness::{Bench, Harness, Steps, Unheard};
+use aethereal_substrate::harness::{Bench, Harness, Unheard};
 use aethereal_substrate::{Engine, Inline, Jobs};
-use aethereal_tcp::{SocketAddress, Tcp, TcpConfig};
+use aethereal_tcp::{Tcp, TcpConfig};
 use aethereal_tls::scripted::{Carrying, ScriptedConnector};
 use aethereal_tls::{Tls, TlsConfig, TlsConnector, TlsSettings};
 use core::num::NonZeroUsize;
 use std::sync::Arc;
-
-/// Where each test's wire reached.
-pub const PEER: SocketAddress = SocketAddress::V4 { octets: [192, 0, 2, 7], port: 443 };
 
 /// The secret the tests send: long enough to be scrubbed, and holding bytes a URL encodes.
 pub const SECRET: &[u8] = b"sk-ant/test+key=42";
@@ -63,14 +60,4 @@ pub fn store(secret: &[u8], scopes: &[&str]) -> MemorySecretStore {
     assert!(kept.is_ok(), "the store keeps the secret");
 
     store
-}
-
-/// The root of type `T` keyed `key`, which stands.
-pub fn keyed<T: Actor<Key = u64> + Root>(harness: &mut Harness<Bench>, key: u64) -> ActorRef<T> {
-    let path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
-    let Some(seated) = Steps::engine(harness.host()).table().found(&path, Declared::of::<T>().key()) else {
-        panic!("the root {} keyed {key} stands", T::NAME);
-    };
-
-    ActorRef::found(seated)
 }

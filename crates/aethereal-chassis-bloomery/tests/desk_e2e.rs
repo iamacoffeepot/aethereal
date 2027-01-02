@@ -17,9 +17,9 @@ use aethereal_actor::Answered;
 use aethereal_bloomery_acp::{
     AcpSessions, AcpSessionsSettings, AcpStack, AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream, defaults,
 };
+use aethereal_bloomery_journal::harness::{artifact, commit, log};
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal,
-    JournalSettings, Journaled, ReadArtifact, ReadEntries, Ref, Seq, Stage, StagePayload, Staged,
+    Batch, Blob, Cause, Entry, HeadMoved, Journal, JournalSettings, Journaled, Ref, Seq, Stage, StagePayload, Staged,
 };
 use aethereal_bloomery_llm::{SessionFaulted, SessionOpened, TurnCompleted, UserPrompted};
 use aethereal_bloomery_program::{DriverSettings, decode};
@@ -36,7 +36,7 @@ use aethereal_chassis_bloomery::runtime::release::{
 };
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
-use aethereal_data::{Budget, Decode, Encode, FixedStr, JsonView, Kind, Str, from_bytes, read_json, text, to_bytes};
+use aethereal_data::{Budget, Encode, FixedStr, JsonView, Kind, Str, from_bytes, read_json, text, to_bytes};
 use aethereal_math::Vec2;
 use aethereal_mcp::Mcp;
 use aethereal_process::{Processes, ProcessesSettings};
@@ -406,70 +406,11 @@ fn build_harness(dir: &TestDir, mode: FakeMode) -> Result<Harness<Headless>, Unh
     .with_budget(HarnessBudget::Real(Duration::from_secs(90))))
 }
 
-fn journal_head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &GetHead)?;
-    let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
-        panic!("journal answered GetHead");
-    };
-
-    Ok(head)
-}
-
-fn commit_batch(harness: &mut Harness<Headless>, batch: &Batch) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    loop {
-        let expect_head = journal_head(harness)?;
-        let bytes = harness.put(to_bytes(batch)?)?;
-        let asked = harness.ask(journal, &Append { expect_head, batch: bytes })?;
-        let Answered::Yes(appended) = harness.answer(asked)? else {
-            panic!("journal answered Append");
-        };
-        match appended {
-            Appended::Committed { first, .. } => return Ok(first),
-            Appended::HeadMoved { .. } => {}
-            other => panic!("unexpected Append reply: {other:?}"),
-        }
-    }
-}
-
 fn append_event<K: Kind + Encode<Journaled>>(harness: &mut Harness<Headless>, event: &K) -> Result<Seq, Unheard> {
     let mut batch = Batch::new();
     batch.event(event, Cause::Seed)?;
 
-    commit_batch(harness, &batch)
-}
-
-fn read_all_entries(harness: &mut Harness<Headless>) -> Result<Vec<Entry>, Unheard> {
-    let journal = harness.root::<Journal>();
-    let mut entries: Vec<Entry> = Vec::new();
-    loop {
-        let since = entries.last().map_or(Seq::ZERO, |entry| entry.seq);
-        let asked = harness.ask(journal, &ReadEntries { since, limit: 64 })?;
-        let Answered::Yes(EntriesRead::Read { entries: page, .. }) = harness.answer(asked)? else {
-            panic!("journal read entries");
-        };
-        let bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
-        let page = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 24))?;
-        if page.is_empty() {
-            return Ok(entries);
-        }
-        entries.extend(page);
-    }
-}
-
-fn read_artifact<K: Kind + Decode<Journaled>>(
-    harness: &mut Harness<Headless>,
-    reference: Ref<K>,
-) -> Result<K, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadArtifact { digest: reference.digest() })?;
-    let Answered::Yes(ArtifactRead::Found { payload, .. }) = harness.answer(asked)? else {
-        panic!("artifact found for {reference:?}");
-    };
-    let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
-
-    Ok(decode::<K>(&bytes)?)
+    Ok(commit(harness, &batch)?.first)
 }
 
 fn query_genesis(harness: &mut Harness<Headless>, asked: &GenesisQuery) -> Result<Option<GenesisSnapshot>, Unheard> {
@@ -515,7 +456,7 @@ fn seed_genesis(harness: &mut Harness<Headless>) -> Result<Ref<Commit>, Unheard>
             panic!("stage genesis blob");
         };
     }
-    commit_batch(harness, &prepared.batch)?;
+    commit(harness, &prepared.batch)?;
 
     // Wait until Reactors loads the genesis ReactorSet and GenesisView folds the initial heads.
     let ready = harness.wait_until(|harness| {
@@ -591,25 +532,25 @@ fn desk_request_runs_acp_agent_tools_and_commits_to_its_feature_branch_not_engin
             .collect()
     };
     let edited = harness.wait_until(|harness| {
-        let moves = branch_moves(&read_all_entries(harness)?);
+        let moves = branch_moves(&log(harness)?);
         Ok(moves.last().copied().filter(|commit| *commit != genesis_commit))
     });
     let edited = edited.expect("DeskReactor committed the turn to the session's feature branch");
 
-    let commit = read_artifact::<Commit>(&mut harness, edited)?;
+    let commit = artifact::<Commit>(&mut harness, edited)?;
     assert_eq!(commit.parents, vec![genesis_commit], "the branch's commit must parent on where the session began");
 
-    let tree = read_artifact::<Tree>(&mut harness, commit.tree)?;
+    let tree = artifact::<Tree>(&mut harness, commit.tree)?;
     let note_name = Name::parse("note.txt").expect("valid tree name");
     let Some(Node::File(blob)) = tree.get(&note_name).cloned() else {
         panic!("note.txt missing from the feature branch's tree");
     };
-    let blob_val = read_artifact::<Blob>(&mut harness, blob)?;
+    let blob_val = artifact::<Blob>(&mut harness, blob)?;
     assert_eq!(blob_val.0.as_slice(), b"hello after\n");
     let main = query_genesis(&mut harness, &GenesisQuery::Current)?.and_then(|snapshot| snapshot.main_source);
     assert_eq!(main, Some(genesis_commit), "engine/main stays where genesis put it");
 
-    let entries = read_all_entries(&mut harness)?;
+    let entries = log(&mut harness)?;
     let opened: Vec<SessionOpened> = entries
         .iter()
         .filter(|e| e.kind_key == SessionOpened::KEY)
@@ -709,7 +650,7 @@ fn desk_auth_required_faults_session_and_next_request_opens_fresh_session() -> R
     )?;
 
     let opened_second = harness.wait_until(|harness| {
-        let entries = read_all_entries(harness)?;
+        let entries = log(harness)?;
         let has_second = entries
             .iter()
             .filter(|e| e.kind_key == SessionOpened::KEY)

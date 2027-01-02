@@ -2,19 +2,17 @@
 //! them natively, so each effect reaches the handler relayed by the driver itself, and the journal a test commits each
 //! run's request to and reads what it came to from (ADR-0063, ADR-0064).
 
-use aethereal_actor::Answered;
 use aethereal_actor::Cancels;
-use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Journal, Journaled, ReadArtifact,
-    ReadEntries, Ref, Seq,
-};
+use aethereal_bloomery_journal::harness::{artifact_of, commit, events, log};
+use aethereal_bloomery_journal::{Batch, Blob, Cause, Journaled, Ref, Seq};
+use aethereal_bloomery_program::harness::ReplayedPrograms;
 use aethereal_bloomery_program::section::Declared;
 use aethereal_bloomery_program::{
     CompiledProgramBundle, Driver, DriverSettings, EffectCall, ExecutionLimits, ExecutionStep, Executor, Fault,
-    FaultReason, Program, ProgramBundleCode, ProgramCompiler, Requested, ResumeInput, Run, SECTION_NAME, StartRequest,
-    Step, Suspended, SuspendedRun, Transition, unpack,
+    FaultReason, Program, ProgramBundleCode, ProgramCompiler, Requested, ResumeInput, SECTION_NAME, StartRequest,
+    Suspended, SuspendedRun, Transition,
 };
-use aethereal_data::{Budget, Digest, Encode, EncodeError, Kind, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Decode, Digest, Encode, EncodeError, Kind, Str, text};
 use aethereal_substrate::InlineBlocking;
 use aethereal_substrate::harness::{Bench, Harness, Jobbed, Steps, Unheard};
 use std::sync::Arc;
@@ -72,43 +70,9 @@ fn leb(value: usize) -> Vec<u8> {
     }
 }
 
-/// An executor that runs a bundle's programs through a fresh [`Run`] at each step, replaying what each was started on
-/// and resumed with: a `Run` is held on one thread, and a suspended run travels between threads. It keeps nothing, so
-/// needs no bundle's bytes.
+/// An executor that runs a bundle's programs natively, as [`ReplayedPrograms`] does, but for the calls it forges. It
+/// keeps nothing, so needs no bundle's bytes.
 pub struct Replaying(pub &'static Programs);
-
-/// A suspended run of one of a bundle's programs: which, what it was started on, and each answer it was resumed with
-/// since.
-struct Replay {
-    program: &'static Declared,
-    request: StartRequest,
-    answers: Vec<ResumeInput>,
-}
-
-impl Replay {
-    /// Replays the run, and answers with its step, suspending it again when it waits.
-    fn step(self) -> ExecutionStep {
-        let mut fresh = Run::new();
-        let mut step = self.program.start(&mut fresh, self.request.input_ref, &self.request.input_bytes);
-        for answer in &self.answers {
-            step = fresh.resume(answer.clone());
-        }
-
-        match step {
-            Step::Read(targets) => ExecutionStep::NeedRead { run: SuspendedRun::new(self), targets },
-            Step::Effect(call) => ExecutionStep::NeedEffect { run: SuspendedRun::new(self), call },
-            Step::Done { result, batch } => ExecutionStep::Done { result, batch },
-            Step::Fault(detail) => ExecutionStep::Fault { reason: FaultReason::Trapped, detail },
-        }
-    }
-}
-
-impl Suspended for Replay {
-    fn resume(mut self: Box<Self>, input: ResumeInput, _: &dyn Cancels) -> ExecutionStep {
-        self.answers.push(input);
-        self.step()
-    }
-}
 
 /// A run suspended at a forged effect, which its handler refuses, so it is never resumed.
 struct Refused;
@@ -123,18 +87,12 @@ impl Suspended for Refused {
 struct ReplayingBundle(&'static Programs);
 
 impl CompiledProgramBundle for ReplayingBundle {
-    fn start(&self, request: StartRequest, _: ExecutionLimits, _: &dyn Cancels) -> ExecutionStep {
+    fn start(&self, request: StartRequest, limits: ExecutionLimits, cancel: &dyn Cancels) -> ExecutionStep {
         if let Some(call) = (self.0.forge)(&request) {
             return ExecutionStep::NeedEffect { run: SuspendedRun::new(Refused), call };
         }
-        let Some(program) = self.0.declared.iter().copied().find(|program| program.name() == request.name) else {
-            return ExecutionStep::Fault {
-                reason: FaultReason::Failed,
-                detail: text!("the bundle has no such program"),
-            };
-        };
 
-        Replay { program, request, answers: Vec::new() }.step()
+        ReplayedPrograms(self.0.declared).start(request, limits, cancel)
     }
 }
 
@@ -180,18 +138,6 @@ pub fn settle(harness: &mut Harness<Bench>) {
     }
 }
 
-/// Every entry of the log.
-pub fn log(harness: &mut Harness<Bench>) -> Result<Vec<Entry>, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 64 })?;
-    let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(asked)? else {
-        panic!("the journal reads its log");
-    };
-    let bytes = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
-
-    Ok(from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 20))?)
-}
-
 /// Commits a request to run `P` on `input`, beside the bundle of `programs`, and answers with the request's position.
 pub fn run<P: Program<Input: Encode<Journaled>>>(
     harness: &mut Harness<Bench>,
@@ -214,43 +160,25 @@ pub fn run_staged<P: Program<Input: Encode<Journaled>>>(
         panic!("the bundle and the input stage");
     };
     assert_eq!(batch.event(&Requested::for_program::<P>(bundle, input), Cause::Seed), Ok(()));
-    let expect_head = log(harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
-    let batch = harness.put(to_bytes(&batch)?)?;
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &Append { expect_head, batch })?;
-    let Answered::Yes(Appended::Committed { .. }) = harness.answer(asked)? else {
-        panic!("the request commits");
-    };
 
-    Ok(log(harness)?.last().map_or(Seq::ZERO, |entry| entry.seq))
+    Ok(commit(harness, &batch)?.first)
 }
 
 /// The event of `K` the request at `request` caused, once every run has settled.
-pub fn caused<K: Kind + Plain>(harness: &mut Harness<Bench>, request: Seq) -> Result<Option<K>, Unheard> {
+pub fn caused<K: Kind + Decode<Journaled>>(harness: &mut Harness<Bench>, request: Seq) -> Result<Option<K>, Unheard> {
     settle(harness);
-    let caused = log(harness)?
-        .into_iter()
-        .find(|entry| entry.kind_key == K::KEY && entry.cause == Cause::Entry(request))
-        .map(|entry| from_bytes::<K>(&entry.payload, &mut Budget::new(1 << 16)))
-        .transpose()?;
+    let caused = events::<K>(&log(harness)?).into_iter().find(|(_, cause, _)| *cause == Cause::Entry(request));
 
-    Ok(caused)
+    Ok(caused.map(|(.., event)| event))
 }
 
 /// What the run the request at `request` asked for made: its result, read back from the journal.
-pub fn result<R: Kind + Plain>(harness: &mut Harness<Bench>, request: Seq) -> Result<R, Unheard> {
+pub fn result<R: Kind + Decode<Journaled>>(harness: &mut Harness<Bench>, request: Seq) -> Result<R, Unheard> {
     let Some(transition) = caused::<Transition>(harness, request)? else {
         panic!("the run made its result");
     };
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadArtifact { digest: transition.result.digest() })?;
-    let Answered::Yes(ArtifactRead::Found { kind_key, payload, .. }) = harness.answer(asked)? else {
-        panic!("the journal keeps the run's result");
-    };
-    assert_eq!(kind_key, R::KEY);
-    let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
 
-    Ok(unpack::<R>(&bytes)?)
+    artifact_of(harness, transition.result)
 }
 
 /// Why the run the request at `request` asked for failed.

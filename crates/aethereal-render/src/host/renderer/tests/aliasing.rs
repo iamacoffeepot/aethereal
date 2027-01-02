@@ -1,19 +1,17 @@
 //! Real-GPU tests for transient render-target aliasing, `StoreOp::Discard` (with `TRANSIENT_ATTACHMENT` on 4x MSAA),
 //! `targets_bytes` reduction, and ADR-0048 `ReadFrameTarget` preservation on aliased and discarded targets.
 
-use super::lists::{FRAME_SIDE, adapter_device, frame_pixels, main_list};
+use super::gpu_desk::{GpuDesk, pump_mappings};
+use super::lists::{FRAME_SIDE, frame_pixels, main_list};
 use super::*;
 use crate::draw_list::{DrawList, Entry, Pointer};
 use crate::effect::{CreateEffect, EffectId, Effected, MadeEffect, Read, Reads};
 use crate::frame::builder::{Effect, Float, FrameBuilder, Onto, depth, samples, scale};
 use crate::frame::{Ends, Frame, FrameId, Framed, Size, TargetKind};
+use crate::harness::gpu;
 use crate::host::Gpu;
 use crate::host::check::mesh;
-use crate::host::mapping::Mapping;
-use crate::host::renderer::{Renderer, RendererConfig};
-use crate::host::surface::Front;
-use crate::host::test_gpu;
-use crate::mapping::Mapped;
+use crate::host::renderer::Renderer;
 use crate::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat, VertexLayout};
 use crate::pass::Pass;
 use crate::placement::{Drawn, Join, Place, Placed, PlacementId};
@@ -21,14 +19,12 @@ use crate::program::{Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInst
 use crate::readback::{Pixels, ReadBack, ReadFrameTarget, ReadRefused, Readable, Region, TargetPixels};
 use crate::rendering::Renderer as RenderRoot;
 use crate::shape::{ColourFormat, Colours, DepthFormat, Samples, Shape};
-use crate::stats::FrameBudget;
 use crate::texture::{TextureFormat, TextureId};
-use aethereal_actor::{Answered, Fault, Held, Render, Reply, Requests, Turn, actor, path};
+use aethereal_actor::{Answered, Fault, Held, Render, Reply, Turn, actor, path};
 use aethereal_data::{Bound, Plain, text};
-use aethereal_substrate::harness::{Harness, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Feed, Host, Unbuilt};
-use aethereal_window::{Opening, Windows};
-use core::any::Any;
+use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use aethereal_window::Windows;
 use core::time::Duration;
 
 const TEST_SIZE: u32 = 8;
@@ -179,7 +175,7 @@ fn fullscreen_quad(gpu: &Gpu, kept: &mut Kept) -> MeshId {
 fn on_a_gpu_aliased_ping_pong_and_transient_msaa_frame_produces_exact_pixels_with_fewer_target_bytes() {
     // Catches physical slot aliasing corrupting live pass data, `StoreOp::Discard` or `TRANSIENT_ATTACHMENT` breaking
     // 4x MSAA resolve or failing validation on a real GPU, or `targets_bytes` double-counting aliased slots.
-    let Some((device, queue, _)) = adapter_device("aliased ping-pong and transient MSAA") else {
+    let Some((device, queue, _)) = gpu::primary("aliased ping-pong and transient MSAA") else {
         return;
     };
     let gpu = Gpu::new(device.clone(), queue);
@@ -255,80 +251,6 @@ fn on_a_gpu_aliased_ping_pong_and_transient_msaa_frame_produces_exact_pixels_wit
     );
     assert_eq!(pooled_bytes, kept.scratch.resident_bytes_counted());
     assert_eq!(pixels[0], [255, 255, 255, 255], "magenta + aliased cyan combine to white");
-}
-
-#[derive(Default)]
-struct ReadbackKept {
-    skipped: bool,
-    device: Option<wgpu::Device>,
-    mappings: Option<Requests<Mapping>>,
-    mapped: Option<Feed<Mapped>>,
-    ends: Vec<Box<dyn Any>>,
-}
-
-desk!(
-    struct ReadbackDesk(ReadbackKept);
-);
-
-impl Bootstrap<ReadbackDesk> for Windows {
-    const SECTION: &'static str = "windows";
-    type Settings = ();
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, ReadbackDesk, Self>) -> Result<(), Unbuilt> {
-        let opening = Opening::new(cx.source(), cx.controller());
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        cx.host().ends.push(Box::new(hosting));
-
-        Ok(())
-    }
-}
-
-impl Bootstrap<ReadbackDesk> for Renderer {
-    const SECTION: &'static str = "renderer";
-    type Settings = ();
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, ReadbackDesk, Self>) -> Result<(), Unbuilt> {
-        let (device, queue, skipped) =
-            if let Some((device, queue, _)) = test_gpu::primary("aliased ReadFrameTarget test") {
-                (device, queue, false)
-            } else {
-                let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-                (device, queue, true)
-            };
-        cx.host().skipped = skipped;
-        let gpu = cx.hand(Gpu::new(device.clone(), queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mappings) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        cx.begin(
-            &(),
-            RendererConfig {
-                gpu,
-                front,
-                presenting,
-                windows: Vec::new(),
-                mapping,
-                mapped,
-                surfaced,
-                roots: Vec::new(),
-            },
-        )?;
-        let host = cx.host();
-        host.device = Some(device);
-        host.mappings = Some(mappings);
-        host.mapped = Some(mapped_feed);
-        host.ends.extend([Box::new(fronting) as Box<dyn Any>, Box::new(presents), Box::new(surfaced_feed)]);
-
-        Ok(())
-    }
 }
 
 #[derive(Plain)]
@@ -588,42 +510,29 @@ impl AliasDriver {
     }
 }
 
-impl Bootstrap<ReadbackDesk> for AliasDriver {
+impl Bootstrap<GpuDesk> for AliasDriver {
     const SECTION: &'static str = "alias_driver";
     type Settings = ();
     type Needs = ();
     type Provides = ();
 
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, ReadbackDesk, Self>) -> Result<(), Unbuilt> {
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, GpuDesk, Self>) -> Result<(), Unbuilt> {
         cx.begin(&(), DriverConfig)?;
 
         Ok(())
     }
 }
 
-fn boot_readback_harness() -> Result<Option<Harness<ReadbackDesk>>, Unheard> {
+fn boot_readback_harness() -> Result<Option<Harness<GpuDesk>>, Unheard> {
     let program =
-        ReadbackDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<AliasDriver>();
+        GpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<AliasDriver>();
     let mut harness = Harness::of(program)?;
     harness.settle();
-    if harness.host().kept().skipped {
+    if !harness.host().kept().draws() {
         return Ok(None);
     }
 
     Ok(Some(harness))
-}
-
-fn pump_mappings(harness: &mut Harness<ReadbackDesk>) {
-    let requests = harness.host().kept().mappings.as_ref().expect("mappings").take();
-    let feed = harness.host().kept().mapped.as_ref().expect("mapped").clone();
-    for mapping in requests {
-        let feed = feed.clone();
-        mapping.start(move |done| {
-            let _ = feed.push(done);
-        });
-    }
-    let _ = harness.host().kept().device.as_ref().expect("device").poll(wgpu::PollType::wait_indefinitely());
-    harness.settle();
 }
 
 fn decode_f16_rgba(bytes: &[u8]) -> [f32; 4] {
@@ -767,7 +676,7 @@ fn on_a_gpu_read_frame_target_overrides_discarded_depth_store_to_return_exact_de
 fn on_a_gpu_bloom_frame_reduces_targets_bytes_at_1080p_and_4k() {
     // Catches regressions in physical target aliasing or `targets_bytes` accounting on a 14-target / 13-pass MSAA +
     // bloom frame matching the production stage pipeline.
-    let Some((device, queue, _adapter)) = adapter_device("bloom frame target bytes measurement") else {
+    let Some((device, queue, _adapter)) = gpu::primary("bloom frame target bytes measurement") else {
         return;
     };
     let mut kept = kept(&device);

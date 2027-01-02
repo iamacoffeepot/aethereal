@@ -2,7 +2,6 @@
 //! controls (`ColorPicker`, `ColorSwatchPicker`, `ToastStack`, `ToastQueue`, `Combobox`, `CommandPalette`, rich
 //! `ActionMenu`/`ContextMenu`, and declarative `ShortcutMap`).
 
-use super::driving::{Driver, Screened, inspect, run_frames, send_action};
 use crate::controls::{
     ActionMenu, ColorPicker, ColorPickerState, ColorPresets, Combobox, ComboboxEntries, ComboboxEntry, ComboboxState,
     CommandEntries, CommandEntry, CommandPalette, CommandPaletteState, ContextMenu, MenuChosen, MenuItemSpec,
@@ -14,25 +13,19 @@ use crate::styles::{Spacing, mono_small, surfaced};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Services, Tick, Turn, actor};
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_math::Vec2;
+use aethereal_render::Renderer;
 use aethereal_render::frame::Frame;
 use aethereal_render::pass::Interface;
-use aethereal_render::shape::ColourFormat;
-use aethereal_render::stats::FrameBudget;
-use aethereal_render::surface::{Front, WindowFormat};
 use aethereal_render::text::Colour;
-use aethereal_render::{Gpu, Renderer, RendererConfig};
-use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
+use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
+use aethereal_ui::harness::{Desk, Driver, Opened, Screened, inspect, run_frames, send_action};
 use aethereal_ui::prelude::*;
 use aethereal_ui::{
     InspectedNode, LayoutFindingKind, LayoutSeverity, Outcome, SandboxAction, ScreenInspected, Shortcut, ShortcutMap,
     ShortcutStyle, Target, Viewport, assert_focus_shown, rgba,
 };
-use aethereal_window::{
-    Button as MouseButton, InitialWindows, Mode, Opening, Over, Pointed, PointerEvent, Surface as WinSurface,
-    WindowFeed, WindowId, Windows,
-};
-use core::any::Any;
+use aethereal_window::{Button as MouseButton, InitialWindows, Over, Pointed, PointerEvent, WindowId, Windows};
 use core::hint::black_box;
 use std::sync::Arc;
 use std::time::Instant;
@@ -40,76 +33,6 @@ use std::time::Instant;
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 900;
 const BENCH_ENTRIES: u32 = 500;
-
-desk!(
-    struct PowerBench(Kept);
-);
-
-#[derive(Default)]
-struct Kept {
-    windows: Vec<WindowFeed>,
-    ends: Vec<Box<dyn Any>>,
-}
-
-impl Bootstrap<PowerBench> for Windows {
-    const SECTION: &'static str = "windows";
-    type Settings = ();
-    type Needs = ();
-    type Provides = (InitialWindows,);
-
-    async fn bootstrap(
-        (): (),
-        (): (),
-        cx: &mut Bootstrapping<'_, PowerBench, Self>,
-    ) -> Result<(InitialWindows,), Unbuilt> {
-        let mut opening = Opening::new(cx.source(), cx.controller());
-        let surface = WinSurface { width: WIDTH, height: HEIGHT, scale: 1.0 };
-        let window = opening.open(text!("lattice-power"), surface, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        let windows = InitialWindows::found(cx, window.window(), &[])?;
-        cx.host().windows.push(window);
-        cx.host().ends.push(Box::new(hosting));
-
-        Ok((windows,))
-    }
-}
-
-impl Bootstrap<PowerBench> for Renderer {
-    const SECTION: &'static str = "renderer";
-    type Settings = ();
-    type Needs = (InitialWindows,);
-    type Provides = ();
-
-    async fn bootstrap(
-        (): (),
-        (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, PowerBench, Self>,
-    ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device, queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let drawn = vec![WindowFormat { window: windows.first().id(), format: ColourFormat::Bgra8 }];
-        let renderer =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
-        cx.begin(&(), renderer)?;
-        let ends: [Box<dyn Any>; 5] = [
-            Box::new(fronting),
-            Box::new(presents),
-            Box::new(mapping_requests),
-            Box::new(mapped_feed),
-            Box::new(surfaced_feed),
-        ];
-        cx.host().ends.extend(ends);
-
-        Ok(())
-    }
-}
 
 #[derive(Debug, Clone, Plain)]
 #[kind(name = "lattice.power_test.set_theme")]
@@ -569,7 +492,7 @@ fn count_order_chunks(debug: &str) -> u32 {
     .unwrap_or(u32::MAX)
 }
 
-impl Bootstrap<PowerBench> for PowerScreen {
+impl Bootstrap<Desk> for PowerScreen {
     const SECTION: &'static str = "power";
     type Settings = ();
     type Needs = (InitialWindows,);
@@ -578,7 +501,7 @@ impl Bootstrap<PowerBench> for PowerScreen {
     async fn bootstrap(
         (): (),
         (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, PowerBench, Self>,
+        cx: &mut Bootstrapping<'_, Desk, Self>,
     ) -> Result<(), Unbuilt> {
         cx.begin(&(), PowerConfig { window: windows.first().id(), stress_mode: false })?;
 
@@ -586,19 +509,19 @@ impl Bootstrap<PowerBench> for PowerScreen {
     }
 }
 
-fn boot_power(stress_mode: bool) -> Result<(Harness<PowerBench>, ActorRef<PowerScreen>, WindowId), Unheard> {
+fn boot_power(stress_mode: bool) -> Result<(Harness<Desk>, ActorRef<PowerScreen>, WindowId), Unheard> {
     let settings = EngineSettings { blob_bytes: 1 << 24, ..Default::default() };
-    let program = PowerBench::program()
+    let program = Desk::program()
         .with_cycle::<(Tick, Prepare, Render)>()
         .with_engine(settings)
-        .root::<Windows>()
+        .root_with::<Windows>(Opened { width: WIDTH, height: HEIGHT })
         .root::<Renderer>()
         .root::<PowerScreen>();
     let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
-    let window = harness.host().kept().windows[0].window();
+    let window = harness.host().kept().feed().window();
     let actor = harness.root::<PowerScreen>();
     if stress_mode {
         harness.tell(actor, &SetStressMode(true))?;

@@ -3,9 +3,7 @@
 #![cfg(unix)]
 #![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
-use aethereal_actor::{
-    ActorRef, Answered, Fault, Held, Later, Number, Part, ProtocolRef, Streams, Turn, Unanswered, actor,
-};
+use aethereal_actor::{ActorRef, Answered, Fault, Held, Later, Turn, Unanswered, actor};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
@@ -13,180 +11,27 @@ use aethereal_data::{Bound, Plain, Str, bounded, text};
 use aethereal_http::stack::{FromStack, Gathered, Request, Response, StackSettings};
 use aethereal_http::{
     BlobBytesTooLow, Client, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, Header, Http, HttpSettings,
-    Limit, Method, Outgoing, Peer, ReadLimitTooLow, Received, Receiving, Reply, SecretAuth, Status, Switch,
+    Limit, Method, Outgoing, Peer, ReadLimitTooLow, Reply, SecretAuth, Status, Switch,
 };
 use aethereal_secrets::SecretName;
 use aethereal_substrate::harness::{Harness, Unheard};
-use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
-use aethereal_tcp::{HungUp, SocketAddress, SocketPath, Tcp, Write, Writing, Wrote};
+use aethereal_substrate::{Bootstrap, EngineSettings, Host};
+use aethereal_tcp::{HungUp, SocketAddress, SocketPath, Tcp, Write, Wrote};
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::TcpListener;
-use std::num::NonZeroU32;
 use std::os::unix::net::{UnixListener, UnixStream};
 
+mod follower;
 mod stacks;
 
+use follower::{Follower, Heard, Order, Pace, WINDOW};
 use stacks::{bound, stack};
 
-/// How many parts a follower's stream is kept ahead of it: the head and one part of the body.
-const WINDOW: u32 = 2;
-
-/// How a follower takes the parts of the stream it reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-enum Pace {
-    /// It holds back the credit of each part it takes: a reader that has fallen behind.
-    Holding,
-    /// It grants the credit of each part as it takes it.
-    Taking,
-}
-
-/// What the test tells a follower.
-#[derive(Bound)]
-#[kind(name = "aether.test.http.order")]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "a test's order is mail, sent a few times a test, and holds the request it streams \
-              inline as mail carries it"
-)]
-enum Order {
-    /// Open a stream of `follow` on `client`, taking its parts at `pace`.
-    Follow { client: ActorRef<Client>, follow: Follow, pace: Pace },
-    /// Grant the credit held back, and take every later part as it comes.
-    Release,
-}
-
-/// A part a follower took.
-#[derive(Debug, Bound)]
-enum Heard {
-    /// The response's head, of this status.
-    Head(u16),
-    /// The response's head, of this status, and the connection switched, written through `writing`.
-    Switched { status: u16, writing: ProtocolRef<Writing> },
-    /// Bytes of the body, or of the switched connection.
-    Bytes(Vec<u8>),
-}
-
-/// What a follower's begin is given: nothing.
-#[derive(Plain)]
-#[kind(name = "aether.test.http.unset")]
-struct Unset;
-
-/// A root that streams the responses the test has it follow, and keeps what they carry: a stream is opened and its
-/// parts taken only by [`Streams`], which only an actor holds.
-#[derive(Bound)]
-#[kind(name = "aether.test.http.follower")]
-struct Follower {
-    receiving: Streams<Receiving, ()>,
-    pace: Pace,
-    /// The stream of each part whose credit it holds back.
-    held: Vec<Number>,
-    heard: Vec<Heard>,
-    finished: Vec<Finished>,
-}
-
-#[actor]
-impl Follower {
-    fn begin(_: Unset) -> Result<Self, Fault> {
-        let Some(window) = NonZeroU32::new(WINDOW) else {
-            return Err(Fault::new(&Unset)?);
-        };
-
-        Ok(Self {
-            receiving: Streams::new(window),
-            pace: Pace::Taking,
-            held: Vec::new(),
-            heard: Vec::new(),
-            finished: Vec::new(),
-        })
-    }
-
-    #[tell]
-    fn order(&mut self, order: Order, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        match order {
-            Order::Follow { client, follow, pace } => {
-                self.pace = pace;
-                self.receiving.open(turn, client.protocol(), follow, ())?;
-            }
-            Order::Release => {
-                self.pace = Pace::Taking;
-                for number in self.held.drain(..) {
-                    self.receiving.grant(turn, number, NonZeroU32::MIN)?;
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    #[tell]
-    fn receiving(&mut self, part: Part<Receiving>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let taken = match self.pace {
-            Pace::Holding => self.receiving.part_held(turn, part),
-            Pace::Taking => self.receiving.part(turn, part)?,
-        };
-        let Some(taken) = taken else {
-            return Ok(());
-        };
-        if self.pace == Pace::Holding {
-            self.held.push(taken.number);
-        }
-        let heard = match taken.value {
-            Received::Head(head) => Heard::Head(head.status),
-            Received::Switched { head, writing } => Heard::Switched { status: head.status, writing },
-            Received::Bytes(bytes) => Heard::Bytes(turn.read(&bytes).to_vec()),
-        };
-        self.heard.push(heard);
-
-        Ok(())
-    }
-
-    #[answer]
-    fn finished(
-        &mut self,
-        (answered, number): (Answered<Finished>, Number),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.receiving.answered(turn, &answered, number)?;
-        if let Answered::Yes(finished) = answered {
-            self.finished.push(finished);
-        }
-
-        Ok(())
-    }
-}
-
-impl Bootstrap<Headless> for Follower {
-    const SECTION: &'static str = "follower";
-    type Settings = ();
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Headless, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), Unset)?;
-
-        Ok(())
-    }
-}
-
-impl Heard {
-    /// How many bytes of a body or a connection it carries.
-    const fn length(&self) -> usize {
-        match self {
-            Self::Bytes(bytes) => bytes.len(),
-            Self::Head(_) | Self::Switched { .. } => 0,
-        }
-    }
-}
-
-impl Follower {
-    /// Every byte it has heard, of a body or a switched connection, in order.
-    fn bytes(&self) -> Vec<u8> {
-        let parts = self.heard.iter().filter_map(|heard| match heard {
-            Heard::Bytes(bytes) => Some(bytes.as_slice()),
-            Heard::Head(_) | Heard::Switched { .. } => None,
-        });
-
-        parts.flatten().copied().collect()
+/// How many bytes of a body or a connection `heard` carries.
+const fn length(heard: &Heard) -> usize {
+    match heard {
+        Heard::Bytes(bytes) => bytes.len(),
+        Heard::Head(_) | Heard::Switched { .. } => 0,
     }
 }
 
@@ -555,7 +400,7 @@ fn a_streamed_reader_that_holds_its_credit_holds_the_server_back_until_it_grants
     let follower = harness.state(follower)?;
     assert!(follower.bytes() == payload, "every byte of the body is read, in order, once credit comes");
     assert_eq!(follower.finished, [Finished::Whole]);
-    let largest = follower.heard.iter().map(Heard::length).max().unwrap_or(0);
+    let largest = follower.heard.iter().map(length).max().unwrap_or(0);
     assert!(largest <= most_part, "no part holds more than the client's window of chunks: one held {largest} bytes");
 
     Ok(())

@@ -31,10 +31,9 @@ aethereal-ui = { path = "../aethereal-ui" }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aethereal-bloomery-stage = { path = "../aethereal-chassis-bloomery/guests/stage", features = ["host"] }
 aethereal-math = { path = "../aethereal-math" }
-aethereal-render = { path = "../aethereal-render", features = ["tools"] }
+aethereal-render = { path = "../aethereal-render", features = ["harness", "tools"] }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
-aethereal-window = { path = "../aethereal-window", features = ["tools"] }
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "noop"] }
+aethereal-window = { path = "../aethereal-window", features = ["harness", "tools"] }
 
 [lints]
 workspace = true

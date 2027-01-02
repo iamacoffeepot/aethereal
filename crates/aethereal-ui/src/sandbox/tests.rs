@@ -6,23 +6,19 @@ use crate::prelude::*;
 use crate::{NodeVisibility, SandboxAction, SandboxInputApplied, ScreenInspected};
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Birth, BlobId, BlobType, Bytes, Declared, Fault, Guests, Links, Prepare, Refused,
-    Render, Requests, Runs, Services, Tick, Turn, Unfit, actor,
+    Render, Runs, Services, Tick, Turn, Unfit, actor,
 };
 use aethereal_data::{Bound, Budget, KindName, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_files::{Files, FilesConfig, MemoryMount, MemoryMountConfig, RegisterMount};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
-use aethereal_render::mapping::{Mapped, Mapping};
+use aethereal_render::harness::{RendererEnds, begin_on, gpu};
 use aethereal_render::pass::Interface;
-use aethereal_render::stats::FrameBudget;
-use aethereal_render::surface::Front;
-use aethereal_render::{Crop, Gpu, Renderer, RendererConfig};
+use aethereal_render::{Crop, Renderer};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
-use aethereal_substrate::{
-    Bootstrap, Bootstrapping, EngineSettings, Feed, Host, Inline, InlineBlocking, Jobs, Unbuilt,
-};
+use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Jobs, Unbuilt};
 use aethereal_tools::{CallTool, Called, Caller, Done, ListTools, ToolSpec, Tools};
-use aethereal_window::{Opening, Windows};
-use core::any::Any;
+use aethereal_window::harness::open_none;
+use aethereal_window::{Hosting, Windows};
 use core::time::Duration;
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -247,10 +243,8 @@ desk!(
 
 #[derive(Default)]
 struct HeadlessSandboxKept {
-    device: Option<wgpu::Device>,
-    mappings: Option<Requests<Mapping>>,
-    mapped: Option<Feed<Mapped>>,
-    ends: Vec<Box<dyn Any>>,
+    hostings: Vec<Hosting>,
+    ends: Vec<RendererEnds>,
 }
 
 impl Bootstrap<HeadlessSandboxDesk> for Files {
@@ -274,10 +268,8 @@ impl Bootstrap<HeadlessSandboxDesk> for Windows {
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, HeadlessSandboxDesk, Self>) -> Result<(), Unbuilt> {
-        let opening = Opening::new(cx.source(), cx.controller());
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        cx.host().ends.push(Box::new(hosting));
+        let hosting = open_none(cx)?;
+        cx.host().hostings.push(hosting);
 
         Ok(())
     }
@@ -290,31 +282,8 @@ impl Bootstrap<HeadlessSandboxDesk> for Renderer {
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, HeadlessSandboxDesk, Self>) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device.clone(), queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let config = RendererConfig {
-            gpu,
-            front,
-            presenting,
-            windows: Vec::new(),
-            mapping,
-            mapped,
-            surfaced,
-            roots: Vec::new(),
-        };
-        cx.begin(&(), config)?;
-
-        let host = cx.host();
-        host.device = Some(device);
-        host.mappings = Some(mapping_requests);
-        host.mapped = Some(mapped_feed);
-        host.ends.extend([Box::new(fronting) as Box<dyn Any>, Box::new(presents), Box::new(surfaced_feed)]);
+        let ends = begin_on(cx, gpu::noop(), Vec::new())?;
+        cx.host().ends.push(ends);
 
         Ok(())
     }
@@ -355,20 +324,7 @@ fn sandbox_harness() -> Result<Harness<HeadlessSandboxDesk>, Unheard> {
 }
 
 fn pump_mappings(harness: &mut Harness<HeadlessSandboxDesk>) {
-    let Some(device) = harness.host().kept().device.clone() else {
-        panic!("device kept");
-    };
-    let Some(feed) = harness.host().kept().mapped.clone() else {
-        panic!("mapped feed kept");
-    };
-    let pending = harness.host().kept().mappings.as_ref().map_or_else(Vec::new, Requests::take);
-    for mapping in pending {
-        let feed = feed.clone();
-        mapping.start(move |mapped| {
-            let _ = feed.push(mapped);
-        });
-    }
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    harness.host().kept().ends[0].map();
     harness.settle();
 }
 
@@ -806,11 +762,9 @@ desk!(
 
 #[derive(Default)]
 struct RealGpuSandboxKept {
-    skipped: bool,
-    device: Option<wgpu::Device>,
-    mappings: Option<Requests<Mapping>>,
-    mapped: Option<Feed<Mapped>>,
-    ends: Vec<Box<dyn Any>>,
+    draws: bool,
+    hostings: Vec<Hosting>,
+    ends: Vec<RendererEnds>,
 }
 
 impl Bootstrap<RealGpuSandboxDesk> for Files {
@@ -834,10 +788,8 @@ impl Bootstrap<RealGpuSandboxDesk> for Windows {
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, RealGpuSandboxDesk, Self>) -> Result<(), Unbuilt> {
-        let opening = Opening::new(cx.source(), cx.controller());
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        cx.host().ends.push(Box::new(hosting));
+        let hosting = open_none(cx)?;
+        cx.host().hostings.push(hosting);
 
         Ok(())
     }
@@ -850,41 +802,10 @@ impl Bootstrap<RealGpuSandboxDesk> for Renderer {
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, RealGpuSandboxDesk, Self>) -> Result<(), Unbuilt> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok();
-        let requested = adapter
-            .and_then(|adapter| pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok());
-        let (device, queue, skipped) = if let Some((device, queue)) = requested {
-            (device, queue, false)
-        } else {
-            let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-            (device, queue, true)
-        };
-        cx.host().skipped = skipped;
-        let gpu = cx.hand(Gpu::new(device.clone(), queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let config = RendererConfig {
-            gpu,
-            front,
-            presenting,
-            windows: Vec::new(),
-            mapping,
-            mapped,
-            surfaced,
-            roots: Vec::new(),
-        };
-        cx.begin(&(), config)?;
-
-        let host = cx.host();
-        host.device = Some(device);
-        host.mappings = Some(mapping_requests);
-        host.mapped = Some(mapped_feed);
-        host.ends.extend([Box::new(fronting) as Box<dyn Any>, Box::new(presents), Box::new(surfaced_feed)]);
+        let opened = gpu::primary("an offscreen sandbox's pixels").map(|(device, queue, _)| (device, queue));
+        cx.host().draws = opened.is_some();
+        let ends = begin_on(cx, opened.unwrap_or_else(gpu::noop), Vec::new())?;
+        cx.host().ends.push(ends);
 
         Ok(())
     }
@@ -907,7 +828,7 @@ fn on_a_gpu_offscreen_sandbox_renders_real_ui_pixels_with_zero_windows() -> Resu
         .root::<Tools>()
         .root::<UiSandbox>();
     let mut harness = Harness::of(program)?;
-    if harness.host().kept().skipped {
+    if !harness.host().kept().draws {
         return Ok(());
     }
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))) as Arc<dyn Jobs>);
@@ -941,20 +862,7 @@ fn on_a_gpu_offscreen_sandbox_renders_real_ui_pixels_with_zero_windows() -> Resu
 
     let cap = harness.ask(manager, &CaptureUiSandbox { sandbox_id: info.sandbox_id, crop: None, longest: None })?;
     harness.settle();
-    let Some(device) = harness.host().kept().device.clone() else {
-        panic!("device kept");
-    };
-    let Some(feed) = harness.host().kept().mapped.clone() else {
-        panic!("mapped feed kept");
-    };
-    let pending = harness.host().kept().mappings.as_ref().map_or_else(Vec::new, Requests::take);
-    for mapping in pending {
-        let feed = feed.clone();
-        mapping.start(move |mapped| {
-            let _ = feed.push(mapped);
-        });
-    }
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    harness.host().kept().ends[0].map();
     harness.settle();
 
     let Answered::Yes(UiSandboxCaptureReply::Image { png, .. }) = harness.answer(cap)? else {

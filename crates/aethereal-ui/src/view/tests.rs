@@ -7,7 +7,7 @@
 //! A screen's inline closures and the methods its events call are run as an engine runs them: the screen a root of an
 //! engine the test steps, told typed orders each of which raises one event in its turn, its fields read from its state.
 
-use crate::desk::Desk;
+use crate::harness::Desk;
 use crate::prelude::*;
 use crate::widget::{Arrange, Axis, Draws, Jump, Laid, Lines, Stateless, Widget};
 use crate::widgets::Text;

@@ -59,11 +59,7 @@ impl WasmRun {
         let exchanged = self.boundary.with_cancel(cancel, |boundary| boundary.exchange::<T, Step>(&export, input));
 
         match exchanged {
-            Ok(Step::Read(targets)) => ExecutionStep::NeedRead { run: SuspendedRun::new(self), targets },
-            Ok(Step::Effect(call)) => ExecutionStep::NeedEffect { run: SuspendedRun::new(self), call },
-            Ok(Step::Done { result, batch }) => ExecutionStep::Done { result, batch },
-            // The program's own failure, as its `FaultError` says it.
-            Ok(Step::Fault(detail)) => ExecutionStep::Fault { reason: FaultReason::Failed, detail },
+            Ok(step) => ExecutionStep::of_guest(step, move || SuspendedRun::new(self)),
             Err(halt) => {
                 let (reason, detail) = fault(halt);
                 ExecutionStep::Fault { reason, detail }

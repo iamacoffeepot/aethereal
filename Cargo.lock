@@ -310,7 +310,6 @@ dependencies = [
  "aethereal-substrate",
  "aethereal-ui",
  "aethereal-window",
- "wgpu",
 ]
 
 [[package]]
@@ -576,9 +575,7 @@ dependencies = [
  "mimalloc",
  "png",
  "pollster",
- "rcgen",
  "rusqlite",
- "rustls",
  "sabi-attention",
  "sabi-contracts",
  "toml 1.1.8+spec-1.1.0",
@@ -975,7 +972,6 @@ dependencies = [
  "aethereal-substrate",
  "aethereal-window",
  "png",
- "pollster",
  "wesl",
  "wesl-core",
  "wgpu",
@@ -1038,7 +1034,6 @@ dependencies = [
  "aethereal-tools",
  "aethereal-ui",
  "aethereal-window",
- "wgpu",
 ]
 
 [[package]]
@@ -1106,7 +1101,6 @@ dependencies = [
  "aethereal-tools",
  "aethereal-ui",
  "aethereal-window",
- "wgpu",
 ]
 
 [[package]]

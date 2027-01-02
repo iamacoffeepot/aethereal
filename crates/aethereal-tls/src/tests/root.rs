@@ -1,7 +1,7 @@
 //! The root: its limit on connections, and the connections it shuts when the actor that asked for them ends.
 
 use super::{Caller, CallerConfig, Dial, Heard, Leave, Rig, keyed, settings};
-use crate::scripted::{Record, ScriptedConnector, WireWriting};
+use crate::scripted::{ScriptedConnector, WireWriting};
 use crate::{Connected, TlsSettings};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_substrate::harness::Unheard;
@@ -37,12 +37,12 @@ fn a_caller_that_ends_mid_handshake_has_its_connection_shut() -> Result<(), Unhe
     // Catches a handshake left running for an asker that is gone, holding a connection no one will read.
     let mut rig = Rig::scripted()?;
     let caller = caller(&mut rig, 0)?;
-    let wire = rig.carry()?;
+    let served = rig.carry()?;
 
     rig.harness.tell(caller, &Leave)?;
     rig.harness.settle();
 
-    assert_eq!(rig.harness.state(wire)?.writing(), WireWriting::Shut);
+    assert_eq!(rig.harness.state(served.wire)?.writing(), WireWriting::Shut);
 
     Ok(())
 }
@@ -52,8 +52,9 @@ fn a_caller_that_ends_has_its_open_connection_shut() -> Result<(), Unheard> {
     // Catches an open connection left standing once its holder is gone.
     let mut rig = Rig::scripted()?;
     let caller = caller(&mut rig, 0)?;
-    let wire = rig.carry()?;
-    rig.deliver(wire, &[Record::ServerDone { alpn: String::from("http/1.1") }])?;
+    let served = rig.carry()?;
+    served.shake(&mut rig.harness)?;
+    rig.harness.settle();
     let Heard::Open(connection) = rig.harness.state(caller)?.heard else {
         panic!("the caller heard its connection open");
     };
@@ -62,7 +63,7 @@ fn a_caller_that_ends_has_its_open_connection_shut() -> Result<(), Unheard> {
     rig.harness.settle();
 
     assert!(rig.harness.state(connection).is_err(), "the connection has closed");
-    assert_eq!(rig.harness.state(wire)?.writing(), WireWriting::Shut);
+    assert_eq!(rig.harness.state(served.wire)?.writing(), WireWriting::Shut);
 
     Ok(())
 }
@@ -76,10 +77,10 @@ fn a_caller_that_ends_while_tcp_dials_has_the_connection_shut_as_it_comes() -> R
     rig.harness.tell(caller, &Leave)?;
     rig.harness.settle();
 
-    let wire = rig.carry()?;
+    let served = rig.carry()?;
 
-    assert_eq!(rig.harness.state(wire)?.writing(), WireWriting::Shut);
-    assert_eq!(rig.harness.state(wire)?.written(), b"", "no hello was sent");
+    assert_eq!(rig.harness.state(served.wire)?.writing(), WireWriting::Shut);
+    assert_eq!(rig.harness.state(served.wire)?.written(), b"", "no hello was sent");
 
     Ok(())
 }

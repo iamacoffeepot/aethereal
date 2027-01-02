@@ -5,7 +5,7 @@
 mod text;
 
 use super::super::*;
-use crate::Clock;
+use crate::harness::Stopped;
 use aethereal_actor::{Answered, Fills, Job, Runner, Running, Services, Turn, Utf8, actor, path};
 use aethereal_actor::{Beginning, Fault};
 use aethereal_data::{Bound, Plain};
@@ -309,15 +309,6 @@ const fn empty(capacity: u64) -> Took {
     Took { capacity, len: 0 }
 }
 
-/// A clock that never moves.
-struct Still;
-
-impl Clock for Still {
-    fn nanos(&self) -> u64 {
-        0
-    }
-}
-
 /// An engine of four parts, its jobs run inline, as `setup` sets it up further.
 fn engine(setup: impl FnOnce(Setup<()>) -> Setup<()>) -> Engine {
     let Some(parts) = NonZeroUsize::new(4) else {
@@ -345,7 +336,7 @@ fn build(engine: &mut Engine, key: u64, turns: &[&[Order]]) -> Seated {
 fn settle(engine: &mut Engine) {
     engine.bring();
     while !engine.is_idle() {
-        engine.step(Time::ZERO, WallTime::ZERO, &Still);
+        engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
         engine.bring();
     }
 }

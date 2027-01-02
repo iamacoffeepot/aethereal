@@ -1,8 +1,9 @@
 //! Real-GPU verification of packed vertex attribute formats (`Snorm16x2`, `Snorm8x4`, `Unorm8x4`, `Unorm16x2`,
 //! `Float16x2`, `Float16x4`) unpacked in WGSL vertex shaders (ADR-0021).
 
-use super::lists::{adapter_device, frame_pixels, main_list};
+use super::lists::{frame_pixels, main_list};
 use super::*;
+use crate::harness::gpu;
 use crate::host::check::mesh;
 
 /// Reads `Float32x3`, `Snorm16x2`, `Snorm8x4`, and `Unorm8x4` and writes their unpacked channels to the colour target.
@@ -159,7 +160,7 @@ fn on_a_gpu_packed_vertex_formats_unpack_to_expected_float_values() {
     // Catches a wrong wgpu::VertexFormat mapping or byte size for packed formats: the GPU would unpack shifted or
     // wrongly scaled floats when drawing a quad whose vertices use Snorm16x2, Snorm8x4, Unorm8x4, Unorm16x2,
     // Float16x2, and Float16x4.
-    let Some((device, queue, adapter)) = adapter_device("to verify packed vertex formats on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to verify packed vertex formats on") else {
         return;
     };
     let gpu = Gpu::new(device, queue);

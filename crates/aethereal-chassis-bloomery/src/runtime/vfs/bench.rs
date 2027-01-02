@@ -5,7 +5,8 @@ use crate::runtime::ACTIVE_REACTORS;
 use crate::runtime::release::bundled_views_wasm;
 use crate::tests::Bench;
 use aethereal_actor::{Actors, Answered};
-use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, Seq};
+use aethereal_bloomery_journal::harness::commit;
+use aethereal_bloomery_journal::{Batch, Blob, Cause};
 use aethereal_bloomery_reactor::{QueryView, ReactorSet, Reactors, View, ViewQueried, ViewRef};
 use aethereal_bloomery_views::{BranchQuery, BranchView};
 use aethereal_data::{Decode, Kind, to_bytes};
@@ -19,7 +20,7 @@ pub fn deploy_branch_view(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
     reactors.views.insert(BranchView::NAME, ViewRef { bundle, name: BranchView::NAME });
     let reactors = batch.stage(&reactors)?;
     batch.event(&ACTIVE_REACTORS.move_to(reactors).into_event(), Cause::Seed)?;
-    append(harness, &batch)?;
+    commit(harness, &batch)?;
 
     harness.wait_until(|harness| {
         harness.settle_blocking();
@@ -44,24 +45,4 @@ pub fn answer<K: Kind + Decode<Actors>>(harness: &mut Harness<Bench>, asked: Ask
     };
 
     Ok(answer)
-}
-
-/// The log's head.
-pub fn head(harness: &mut Harness<Bench>) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &GetHead)?;
-
-    Ok(answer::<HeadIs>(harness, asked)?.head)
-}
-
-/// Appends `batch` at the log's head.
-pub fn append(harness: &mut Harness<Bench>, batch: &Batch) -> Result<(), Unheard> {
-    let journal = harness.root::<Journal>();
-    let expect_head = head(harness)?;
-    let batch = harness.put(to_bytes(batch)?)?;
-    let asked = harness.ask(journal, &Append { expect_head, batch })?;
-    let appended = answer::<Appended>(harness, asked)?;
-    assert!(matches!(appended, Appended::Committed { .. }), "the test's batch is appended: {appended:?}");
-
-    Ok(())
 }

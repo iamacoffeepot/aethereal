@@ -10,8 +10,8 @@
 //! and queries.
 
 use crate::{
-    ReactorFaultReason, ReactorResume, ReactorStart, ReactorStep, ViewFaultReason, ViewFoldResume, ViewName,
-    ViewQueryCall, ViewQueryReply,
+    ReactorFaultReason, ReactorResume, ReactorStart, ReactorStep, ViewFaultReason, ViewFoldResume, ViewFoldStep,
+    ViewName, ViewQueryCall, ViewQueryReply,
 };
 use aethereal_actor::{Cancels, Resource};
 use aethereal_bloomery_journal::{Batch, Entry, ErasedRef, Seq};
@@ -40,6 +40,21 @@ pub enum LiveFold {
         /// What failed.
         detail: Str,
     },
+}
+
+impl LiveFold {
+    /// The step a view's guest yielded, `step`: what an executor that runs a module built with this crate answers with
+    /// once it has read the step back. A view's own failure, as its [`FaultError`] says it, is
+    /// [`ViewFaultReason::Failed`].
+    #[must_use]
+    pub fn of_guest(step: ViewFoldStep) -> Self {
+        match step {
+            ViewFoldStep::Read(targets) => Self::Read(targets),
+            ViewFoldStep::ReadSchema(kind_id) => Self::ReadSchema(kind_id),
+            ViewFoldStep::Done => Self::Done,
+            ViewFoldStep::Fault { entry, detail } => Self::Fault { reason: ViewFaultReason::Failed, entry, detail },
+        }
+    }
 }
 
 /// What a view's query came to, as its executor's instance answers it.

@@ -3,13 +3,14 @@
 //! `ReadFrameTarget` preservation (ADR-0025, ADR-0048).
 
 use super::super::scratch::{ScratchKey, ScratchPool};
-use super::lists::{adapter_device, main_list, quads_with_shape};
+use super::lists::{main_list, quads_with_shape};
 use super::runs::{dispatched, runs};
 use super::*;
 use crate::dispatch::{CreateDispatch, Dispatch, Invocations, Runs};
 use crate::effect::EffectId;
 use crate::frame::builder::{Depth32, Effect, Float, FrameBuilder, Onto, depth, samples, scale};
 use crate::frame::{Ends, Frame, FrameId, Framed, Size, TargetKind};
+use crate::harness::gpu;
 use crate::host::check::readback::{Copied, Order};
 use crate::host::renderer::readback::{copy_region, copy_texture, mapped_bytes};
 use crate::pass;
@@ -187,7 +188,7 @@ fn on_a_gpu_two_concurrent_frames_share_scratch_pool_render_distinct_pixels_zero
  {
     // Catches two concurrent offscreen frames duplicating transient scratch VRAM, corrupting each other's pixels,
     // rebuilding pass read bind groups on steady-state cycles, or retaining pooled VRAM after both frames pause.
-    let Some((device, queue, _)) = adapter_device("two concurrent frames share ScratchPool") else {
+    let Some((device, queue, _)) = gpu::primary("two concurrent frames share ScratchPool") else {
         return;
     };
     let gpu = Gpu::new(device.clone(), queue);
@@ -370,7 +371,7 @@ fn scratch_pool_evicts_oldest_idle_entries_past_byte_ceiling_without_evicting_ac
 fn on_a_gpu_fixed_size_depth_target_pools_across_different_viewport_sizes_and_supports_readback() {
     // Catches `TargetSize::Fixed` resolving against the frame's end size instead of its fixed pixels, failing to pool
     // across frames of different viewport sizes, or `Region::for_target` clipping fixed targets to the viewport size.
-    let Some((device, queue, _)) = adapter_device("fixed-size depth pooled across viewports") else {
+    let Some((device, queue, _)) = gpu::primary("fixed-size depth pooled across viewports") else {
         return;
     };
     let gpu = Gpu::new(device.clone(), queue);
@@ -477,7 +478,7 @@ fn on_a_gpu_fixed_size_depth_target_pools_across_different_viewport_sizes_and_su
 fn on_a_gpu_reads_last_targets_remain_private_per_walk_and_never_clobber_across_frames() {
     // Catches `reads_last` cross-frame targets mistakenly entering `ScratchPool`, where a second frame at the same
     // resolution would overwrite the first frame's persisted previous-cycle depth.
-    let Some((device, queue, _)) = adapter_device("reads_last targets stay private per Walk") else {
+    let Some((device, queue, _)) = gpu::primary("reads_last targets stay private per Walk") else {
         return;
     };
     let gpu = Gpu::new(device.clone(), queue);

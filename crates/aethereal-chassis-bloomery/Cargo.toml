@@ -106,7 +106,10 @@ wasmtime = { version = "=48.0.12", default-features = false, features = ["cranel
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
 # `Boot`'s tests run the journal over a vault in memory, which a second launch is handed what the first kept (ADR-0063).
-aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["harness", "memory"] }
+aethereal-render = { path = "../aethereal-render", features = ["harness"] }
+# The Git bridge's tests play the server it fetches from and pushes to (ADR-0068).
+aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["scripted"] }
 aethereal-secrets = { path = "../aethereal-secrets", features = ["memory"] }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 aethereal-tls = { path = "../aethereal-tls", features = ["scripted"] }
@@ -129,8 +132,6 @@ aethereal-guest-session-program = { path = "guests/session-program" }
 aethereal-guest-session-reactor = { path = "guests/session-reactor" }
 aethereal-guest-session-view = { path = "guests/session-view" }
 wasmparser = { version = "=0.254.2", default-features = false, features = ["validate", "features"] }
-rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
-rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "pem"] }
 pollster = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))'.dev-dependencies]

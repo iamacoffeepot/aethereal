@@ -6,7 +6,7 @@
 #![allow(clippy::print_stderr)]
 
 use super::{program, validate};
-use crate::host::test_gpu;
+use crate::harness::gpu;
 use crate::shaders::WORKGROUP_SIZE;
 use naga::front::wgsl;
 use wgpu::util::DeviceExt;
@@ -491,7 +491,7 @@ impl Readback {
 // some, all, and none. A machine with no adapter, as CI's, skips it and says so.
 #[test]
 fn on_a_gpu_the_shader_scans_and_compacts_as_the_reference_does() {
-    let Some((device, queue, adapter)) = test_gpu::primary("to run the scan on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to run the scan on") else {
         return;
     };
     let scanner = Scanner::new(device, queue);

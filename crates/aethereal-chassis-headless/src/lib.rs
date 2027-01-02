@@ -73,6 +73,8 @@ pub use secrets::{
 };
 pub use store::StoreDirectory;
 pub use tcp::Dialers;
+#[cfg(all(feature = "harness", not(target_arch = "wasm32")))]
+pub use tls::served;
 #[cfg(not(target_arch = "wasm32"))]
 pub use tls::{RustlsConnector, RustlsStream, TlsBootSettings, Untrusted, bootstrap_tls};
 

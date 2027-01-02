@@ -1,7 +1,7 @@
 // The GPU tests print which adapter ran, or why a local machine skipped them.
 #![allow(clippy::print_stderr)]
 
-//! Opening a real GPU adapter for the renderer's GPU tests.
+//! Opening a real GPU adapter for the tests that draw on one.
 //!
 //! Locally, a machine without a GPU adapter skips the GPU tests and prints why. In CI, the `Test` job installs
 //! Mesa's software Vulkan driver (lavapipe) and sets `AETHEREAL_REQUIRE_GPU=1` so a missing or broken driver fails
@@ -28,7 +28,10 @@ fn required() -> bool {
 
 /// Opens a device and queue on a primary backend adapter, returning its name, or skips locally when none is available.
 ///
+/// # Panics
+///
 /// Panics if `AETHEREAL_REQUIRE_GPU` is set and no adapter opens.
+#[must_use]
 pub fn primary(purpose: &str) -> Option<(wgpu::Device, wgpu::Queue, String)> {
     let mut described = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
     described.backends &= wgpu::Backends::PRIMARY;
@@ -37,14 +40,25 @@ pub fn primary(purpose: &str) -> Option<(wgpu::Device, wgpu::Queue, String)> {
 
 /// Opens a device and queue on a Vulkan adapter, returning its name, or skips locally when none is available.
 ///
-/// Only Vulkan is requested so wgpu's noop device is never mistaken for a real GPU. Panics if
-/// `AETHEREAL_REQUIRE_GPU` is set and no Vulkan adapter opens.
+/// Only Vulkan is requested so wgpu's noop device is never mistaken for a real GPU.
+///
+/// # Panics
+///
+/// Panics if `AETHEREAL_REQUIRE_GPU` is set and no Vulkan adapter opens.
+#[must_use]
 pub fn vulkan(purpose: &str) -> Option<(wgpu::Device, wgpu::Queue, String)> {
     let described = wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     };
     open(described, purpose)
+}
+
+/// A device that draws nothing and its queue, for a test that looks at no pixels: what it is asked to make is checked as
+/// a GPU checks it.
+#[must_use]
+pub fn noop() -> (wgpu::Device, wgpu::Queue) {
+    wgpu::Device::noop(&wgpu::DeviceDescriptor::default())
 }
 
 fn open(described: wgpu::InstanceDescriptor, purpose: &str) -> Option<(wgpu::Device, wgpu::Queue, String)> {

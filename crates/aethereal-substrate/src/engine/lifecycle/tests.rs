@@ -4,7 +4,7 @@
 use super::super::outside::{Handed, Turned};
 use super::super::*;
 use super::LIFECYCLE;
-use crate::Clock;
+use crate::harness::Stopped;
 use crate::stages::key;
 use aethereal_actor::Beginning;
 use aethereal_actor::{
@@ -179,15 +179,6 @@ impl Staged {
         }
 
         Ok(())
-    }
-}
-
-/// A clock that never moves: these tests are about what turns leave, not how long they take.
-struct Stopped;
-
-impl Clock for Stopped {
-    fn nanos(&self) -> u64 {
-        0
     }
 }
 

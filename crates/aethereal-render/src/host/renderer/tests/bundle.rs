@@ -1,20 +1,14 @@
 //! Real-GPU and atomic-rollback verification for [`CreateBundle`], [`BundleBuilder`], [`BundleHandles::release_all`],
 //! [`FullscreenQuad`], [`GpuWriter`], `pass!`, and `prelude` (ADR-0021, ADR-0025).
 
-use crate::host::Gpu;
-use crate::host::mapping::Mapping;
-use crate::host::renderer::RendererConfig;
-use crate::host::surface::Front;
-use crate::host::test_gpu;
+use super::gpu_desk::{GpuDesk, pump_mappings};
 use crate::prelude::*;
-use crate::state::Mapped;
-use aethereal_actor::{Answered, Beginning, Fault, Render, Requests, Turn, actor, path};
+use aethereal_actor::{Answered, Beginning, Fault, Render, Turn, actor, path};
 use aethereal_data::{Plain, text};
 use aethereal_math::Vec4;
-use aethereal_substrate::harness::{Harness, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Feed, Host, Unbuilt};
-use aethereal_window::{Opening, Windows};
-use core::any::Any;
+use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use aethereal_window::Windows;
 use core::time::Duration;
 
 crate::pass! {
@@ -73,97 +67,6 @@ fn shade(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     return textureSampleLevel(vol, samp, vec3<f32>(uv, 0.5), 0.0);
 }
 ";
-
-desk!(
-    struct BundleGpuDesk(BundleGpuKept);
-);
-
-#[derive(Default)]
-struct BundleGpuKept {
-    skipped: bool,
-    device: Option<wgpu::Device>,
-    mappings: Option<Requests<Mapping>>,
-    mapped: Option<Feed<Mapped>>,
-    ends: Vec<Box<dyn Any>>,
-}
-
-impl Bootstrap<BundleGpuDesk> for Windows {
-    const SECTION: &'static str = "windows";
-    type Settings = ();
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, BundleGpuDesk, Self>) -> Result<(), Unbuilt> {
-        let opening = Opening::new(cx.source(), cx.controller());
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        cx.host().ends.push(Box::new(hosting));
-
-        Ok(())
-    }
-}
-
-impl Bootstrap<BundleGpuDesk> for Renderer {
-    const SECTION: &'static str = "renderer";
-    type Settings = ();
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, BundleGpuDesk, Self>) -> Result<(), Unbuilt> {
-        let (device, queue, skipped) =
-            if let Some((device, queue, _)) = test_gpu::primary("atomic CreateBundle pipelines") {
-                (device, queue, false)
-            } else {
-                let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-                (device, queue, true)
-            };
-        cx.host().skipped = skipped;
-        let gpu = cx.hand(Gpu::new(device.clone(), queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        cx.host().ends.push(Box::new(fronting));
-        let (presenting, presents) = cx.controller();
-        let (mapping, mappings) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        cx.host().device = Some(device);
-        cx.host().mappings = Some(mappings);
-        cx.host().mapped = Some(mapped_feed);
-        cx.host().ends.push(Box::new(presents));
-        cx.host().ends.push(Box::new(surfaced_feed));
-        let config = RendererConfig {
-            gpu,
-            front,
-            presenting,
-            windows: Vec::new(),
-            mapping,
-            mapped,
-            surfaced,
-            roots: Vec::new(),
-        };
-        cx.begin(&(), config)?;
-
-        Ok(())
-    }
-}
-
-fn pump_mappings(harness: &mut Harness<BundleGpuDesk>) {
-    let Some(device) = harness.host().kept().device.clone() else {
-        panic!("device kept");
-    };
-    let Some(feed) = harness.host().kept().mapped.clone() else {
-        panic!("mapped feed kept");
-    };
-    let pending = harness.host().kept().mappings.as_ref().map_or_else(Vec::new, Requests::take);
-    for mapping in pending {
-        let feed = feed.clone();
-        mapping.start(move |mapped| {
-            let _ = feed.push(mapped);
-        });
-    }
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    harness.settle();
-}
 
 #[derive(Debug, Clone, Copy, Plain)]
 #[kind(name = "aether.test.bundle.driver_config")]
@@ -244,13 +147,13 @@ fn assert_close_rgba(actual: &[u8], expected: [u8; 4], tolerance: u8, label: &st
     }
 }
 
-impl Bootstrap<BundleGpuDesk> for BundleDriver {
+impl Bootstrap<GpuDesk> for BundleDriver {
     const SECTION: &'static str = "bundle_driver";
     type Settings = ();
     type Needs = ();
     type Provides = ();
 
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, BundleGpuDesk, Self>) -> Result<(), Unbuilt> {
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, GpuDesk, Self>) -> Result<(), Unbuilt> {
         cx.begin(&(), BundleDriverConfig)?;
 
         Ok(())
@@ -596,9 +499,9 @@ fn on_a_gpu_create_bundle_builds_full_pipeline_renders_exact_pixels_and_releases
     // Catches slot wiring errors across uniforms, FullscreenQuad mesh, 2D texture, effect, offscreen frame, draw
     // program, and placement inside one CreateBundle, or leaked resources after `BundleHandles::release_all`.
     let program =
-        BundleGpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<BundleDriver>();
+        GpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<BundleDriver>();
     let mut harness = Harness::of(program)?;
-    if harness.host().kept().skipped {
+    if !harness.host().kept().draws() {
         return Ok(());
     }
     let driver = harness.root::<BundleDriver>();
@@ -655,9 +558,9 @@ fn on_a_gpu_create_bundle_rolls_back_all_earlier_resources_when_a_later_step_fai
     // Catches partial-creation leaks when a later step (step 3 broken WGSL) fails validation after earlier uniforms,
     // mesh, and texture steps have already allocated GPU buffers and textures.
     let program =
-        BundleGpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<BundleDriver>();
+        GpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<BundleDriver>();
     let mut harness = Harness::of(program)?;
-    if harness.host().kept().skipped {
+    if !harness.host().kept().draws() {
         return Ok(());
     }
     let driver = harness.root::<BundleDriver>();
@@ -695,7 +598,7 @@ fn create_bundle_refuses_self_forward_and_wrong_kind_slot_references_and_rolls_b
     // Catches out-of-bounds, self-referential, forward, or wrong-kind slot indices bypassing validation or leaking
     // earlier resources allocated before the invalid slot reference.
     let program =
-        BundleGpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<BundleDriver>();
+        GpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<BundleDriver>();
     let mut harness = Harness::of(program)?;
     let driver = harness.root::<BundleDriver>();
 
@@ -727,9 +630,9 @@ fn on_a_gpu_create_bundle_wires_3d_texture_compute_dispatch_and_sample_frame_in_
     // Catches compute dispatch slot wiring, 3D storage texture binding inside a bundle, cross-frame ordering between
     // bundled Compute and Texture frames, and cleanup of bundled 3D textures and compute pipelines.
     let program =
-        BundleGpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<BundleDriver>();
+        GpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<BundleDriver>();
     let mut harness = Harness::of(program)?;
-    if harness.host().kept().skipped {
+    if !harness.host().kept().draws() {
         return Ok(());
     }
     let driver = harness.root::<BundleDriver>();

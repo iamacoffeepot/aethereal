@@ -2,6 +2,7 @@
 //! `BindingKind::StorageTexture3d`): ownership/cleanup on the noop device and real-GPU upload, trilinear lookup,
 //! live volume updates, and compute-write -> fragment-sample execution (ADR-0021, ADR-0026).
 
+use super::gpu_desk::{GpuDesk, pump_mappings};
 use super::lists::OTHER;
 use super::*;
 use crate::compute::{ComputeId, Computed, CreateCompute};
@@ -10,11 +11,8 @@ use crate::draw_list::{DrawList, Entry};
 use crate::effect::{CreateEffect, Effected};
 use crate::frame::builder::FrameBuilder;
 use crate::frame::{CreateFrame, Does, Ends, Frame, FrameId, Framed, PassSpec, Size, Target};
-use crate::host::mapping::Mapping;
+use crate::host::renderer::Renderer;
 use crate::host::renderer::resources::uploaded_3d;
-use crate::host::renderer::{Renderer, RendererConfig};
-use crate::host::surface::Front;
-use crate::host::test_gpu;
 use crate::pass::{Compute, Pass};
 use crate::placement::{Bind, Filter, Resource, Sampling, Wrap};
 use crate::program::{Binding, BindingKind, Blend, StorageTexture3dFormat};
@@ -22,12 +20,11 @@ use crate::readback::{Pixels, ReadBack, Readable};
 use crate::shape::{ColourFormat, Shape};
 use crate::stats::FrameBudget;
 use crate::texture::{CreateTexture3d, Texture3dId, TextureFormat, Textured3d, WriteTexture3d};
-use aethereal_actor::{Answered, Fault, Render, Requests, Turn, actor, path};
+use aethereal_actor::{Answered, Fault, Render, Turn, actor, path};
 use aethereal_data::{Plain, text};
-use aethereal_substrate::harness::{Harness, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Feed, Host, Unbuilt};
-use aethereal_window::{Opening, Windows};
-use core::any::Any;
+use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use aethereal_window::Windows;
 use core::time::Duration;
 
 const F16_ZERO: u16 = 0x0000;
@@ -98,79 +95,6 @@ fn encode_f16_slices(slices: [[u16; 4]; 4]) -> Vec<u8> {
     bytes
 }
 
-desk!(
-    struct VolumeGpuDesk(VolumeGpuKept);
-);
-
-#[derive(Default)]
-struct VolumeGpuKept {
-    skipped: bool,
-    device: Option<wgpu::Device>,
-    mappings: Option<Requests<Mapping>>,
-    mapped: Option<Feed<Mapped>>,
-    ends: Vec<Box<dyn Any>>,
-}
-
-impl Bootstrap<VolumeGpuDesk> for Windows {
-    const SECTION: &'static str = "windows";
-    type Settings = ();
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, VolumeGpuDesk, Self>) -> Result<(), Unbuilt> {
-        let opening = Opening::new(cx.source(), cx.controller());
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        cx.host().ends.push(Box::new(hosting));
-
-        Ok(())
-    }
-}
-
-impl Bootstrap<VolumeGpuDesk> for Renderer {
-    const SECTION: &'static str = "renderer";
-    type Settings = ();
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, VolumeGpuDesk, Self>) -> Result<(), Unbuilt> {
-        let (device, queue, skipped) =
-            if let Some((device, queue, _)) = test_gpu::primary("3D sampled and storage textures") {
-                (device, queue, false)
-            } else {
-                let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-                (device, queue, true)
-            };
-        cx.host().skipped = skipped;
-        let gpu = cx.hand(Gpu::new(device.clone(), queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        cx.host().ends.push(Box::new(fronting));
-        let (presenting, presents) = cx.controller();
-        let (mapping, mappings) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        cx.host().device = Some(device);
-        cx.host().mappings = Some(mappings);
-        cx.host().mapped = Some(mapped_feed);
-        cx.host().ends.push(Box::new(presents));
-        cx.host().ends.push(Box::new(surfaced_feed));
-        let config = RendererConfig {
-            gpu,
-            front,
-            presenting,
-            windows: Vec::new(),
-            mapping,
-            mapped,
-            surfaced,
-            roots: Vec::new(),
-        };
-        cx.begin(&(), config)?;
-
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, Copy, Plain)]
 #[kind(name = "aether.test.textures_3d.config")]
 struct DriverConfig;
@@ -219,13 +143,13 @@ struct SampledDriver {
     phase: SampledPhase,
 }
 
-impl Bootstrap<VolumeGpuDesk> for SampledDriver {
+impl Bootstrap<GpuDesk> for SampledDriver {
     const SECTION: &'static str = "sampled_driver";
     type Settings = ();
     type Needs = ();
     type Provides = ();
 
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, VolumeGpuDesk, Self>) -> Result<(), Unbuilt> {
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, GpuDesk, Self>) -> Result<(), Unbuilt> {
         cx.begin(&(), DriverConfig)?;
 
         Ok(())
@@ -408,13 +332,13 @@ struct ComputeVolumeDriver {
     phase: ComputePhase,
 }
 
-impl Bootstrap<VolumeGpuDesk> for ComputeVolumeDriver {
+impl Bootstrap<GpuDesk> for ComputeVolumeDriver {
     const SECTION: &'static str = "compute_driver";
     type Settings = ();
     type Needs = ();
     type Provides = ();
 
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, VolumeGpuDesk, Self>) -> Result<(), Unbuilt> {
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, GpuDesk, Self>) -> Result<(), Unbuilt> {
         cx.begin(&(), DriverConfig)?;
 
         Ok(())
@@ -642,24 +566,6 @@ impl ComputeVolumeDriver {
     }
 }
 
-fn pump_mappings(harness: &mut Harness<VolumeGpuDesk>) {
-    let Some(device) = harness.host().kept().device.clone() else {
-        panic!("device kept");
-    };
-    let Some(feed) = harness.host().kept().mapped.clone() else {
-        panic!("mapped feed kept");
-    };
-    let pending = harness.host().kept().mappings.as_ref().map_or_else(Vec::new, Requests::take);
-    for mapping in pending {
-        let feed = feed.clone();
-        mapping.start(move |mapped| {
-            let _ = feed.push(mapped);
-        });
-    }
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    harness.settle();
-}
-
 fn assert_rgba_close(actual: &[u8], expected: [u8; 4], tolerance: u8, label: &str) {
     assert_eq!(actual.len(), 4, "{label}: expected 4 RGBA bytes");
     for (channel, (&got, want)) in actual.iter().zip(expected).enumerate() {
@@ -706,9 +612,9 @@ fn on_a_gpu_sampled_3d_texture_upload_trilinear_lookup_and_write_update() -> Res
     // Catches 3D texture row/slice upload stride bugs, `TextureDimension::D3` view binding bugs, trilinear Z
     // interpolation failures, or `WriteTexture3d` failing to update an already-bound 3D volume.
     let program =
-        VolumeGpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<SampledDriver>();
+        GpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<SampledDriver>();
     let mut harness = Harness::of(program)?;
-    if harness.host().kept().skipped {
+    if !harness.host().kept().draws() {
         return Ok(());
     }
     let driver = harness.root::<SampledDriver>();
@@ -755,13 +661,10 @@ fn on_a_gpu_compute_write_storage_3d_texture_and_fragment_sample() -> Result<(),
     // Catches `STORAGE_BINDING` missing on writable 3D textures, `texture_storage_3d<rgba16float, write>` bind-group
     // mismatches, missing zero-init allocation, or offscreen frame ordering failing to schedule a compute volume
     // writer before an effect reader frame.
-    let program = VolumeGpuDesk::program()
-        .with_cycle::<(Render,)>()
-        .root::<Windows>()
-        .root::<Renderer>()
-        .root::<ComputeVolumeDriver>();
+    let program =
+        GpuDesk::program().with_cycle::<(Render,)>().root::<Windows>().root::<Renderer>().root::<ComputeVolumeDriver>();
     let mut harness = Harness::of(program)?;
-    if harness.host().kept().skipped {
+    if !harness.host().kept().draws() {
         return Ok(());
     }
     let driver = harness.root::<ComputeVolumeDriver>();

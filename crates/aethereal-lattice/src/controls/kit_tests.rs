@@ -1,7 +1,6 @@
 //! Headless `Screen::inspect` and interaction contract tests for the structural, action-state, alert, and hover-card
 //! controls across every [`Theme`] (dark and light).
 
-use super::driving::{Driver, Screened, run_frames};
 use super::{
     ActionButton, ActionRole, ActionState, AlertTone, ChromeButton, HeaderBar, HoverCard, IconButton, InlineAlert,
     ListRow, TagBadge, Tone,
@@ -12,93 +11,22 @@ use crate::styles::{Spacing, mono_small, surfaced};
 use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Services, Tick, actor};
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
+use aethereal_render::Renderer;
 use aethereal_render::frame::Frame;
 use aethereal_render::pass::Interface;
-use aethereal_render::shape::ColourFormat;
-use aethereal_render::stats::FrameBudget;
-use aethereal_render::surface::{Front, WindowFormat};
-use aethereal_render::{Gpu, Renderer, RendererConfig};
-use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
+use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
+use aethereal_ui::harness::{Desk, Driver, Opened, Screened, run_frames};
 use aethereal_ui::prelude::*;
 use aethereal_ui::{
     PopupDismiss, SandboxAction, ScreenDriver, ScreenInspected, Target, Viewport, assert_disabled_inert,
     assert_interactive_hover, assert_lands, assert_no_layout_shift, assert_popup_dismisses, assert_screen_clean,
 };
-use aethereal_window::{InitialWindows, Mode, Opening, Surface as WinSurface, WindowFeed, WindowId, Windows};
-use core::any::Any;
+use aethereal_window::{InitialWindows, WindowId, Windows};
 use std::sync::Arc;
 
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 820;
-
-desk!(
-    struct KitBench(Kept);
-);
-
-#[derive(Default)]
-struct Kept {
-    windows: Vec<WindowFeed>,
-    ends: Vec<Box<dyn Any>>,
-}
-
-impl Bootstrap<KitBench> for Windows {
-    const SECTION: &'static str = "windows";
-    type Settings = ();
-    type Needs = ();
-    type Provides = (InitialWindows,);
-
-    async fn bootstrap(
-        (): (),
-        (): (),
-        cx: &mut Bootstrapping<'_, KitBench, Self>,
-    ) -> Result<(InitialWindows,), Unbuilt> {
-        let mut opening = Opening::new(cx.source(), cx.controller());
-        let surface = WinSurface { width: WIDTH, height: HEIGHT, scale: 1.0 };
-        let window = opening.open(text!("lattice-kit"), surface, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        let windows = InitialWindows::found(cx, window.window(), &[])?;
-        cx.host().windows.push(window);
-        cx.host().ends.push(Box::new(hosting));
-        Ok((windows,))
-    }
-}
-
-impl Bootstrap<KitBench> for Renderer {
-    const SECTION: &'static str = "renderer";
-    type Settings = ();
-    type Needs = (InitialWindows,);
-    type Provides = ();
-
-    async fn bootstrap(
-        (): (),
-        (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, KitBench, Self>,
-    ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device, queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let drawn = vec![WindowFormat { window: windows.first().id(), format: ColourFormat::Bgra8 }];
-        let renderer =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
-        cx.begin(&(), renderer)?;
-        let ends: [Box<dyn Any>; 5] = [
-            Box::new(fronting),
-            Box::new(presents),
-            Box::new(mapping_requests),
-            Box::new(mapped_feed),
-            Box::new(surfaced_feed),
-        ];
-        cx.host().ends.extend(ends);
-        Ok(())
-    }
-}
 
 #[derive(Debug, Clone, Plain)]
 #[kind(name = "lattice.kit_test.set_theme")]
@@ -380,7 +308,7 @@ impl KitScreen {
     }
 }
 
-impl Bootstrap<KitBench> for KitScreen {
+impl Bootstrap<Desk> for KitScreen {
     const SECTION: &'static str = "kit";
     type Settings = ();
     type Needs = (InitialWindows,);
@@ -389,19 +317,19 @@ impl Bootstrap<KitBench> for KitScreen {
     async fn bootstrap(
         (): (),
         (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, KitBench, Self>,
+        cx: &mut Bootstrapping<'_, Desk, Self>,
     ) -> Result<(), Unbuilt> {
         cx.begin(&(), KitConfig { window: windows.first().id() })?;
         Ok(())
     }
 }
 
-fn boot_kit() -> Result<(Harness<KitBench>, ActorRef<KitScreen>), Unheard> {
+fn boot_kit() -> Result<(Harness<Desk>, ActorRef<KitScreen>), Unheard> {
     let settings = EngineSettings { blob_bytes: 1 << 24, ..Default::default() };
-    let program = KitBench::program()
+    let program = Desk::program()
         .with_cycle::<(Tick, Prepare, Render)>()
         .with_engine(settings)
-        .root::<Windows>()
+        .root_with::<Windows>(Opened { width: WIDTH, height: HEIGHT })
         .root::<Renderer>()
         .root::<KitScreen>();
     let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;

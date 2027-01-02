@@ -5,9 +5,8 @@
 //! exchange the run shares with its environment, and wait there for the answer; nothing wakes the run but being
 //! resumed, so its waker does nothing.
 
-use crate::env::decode;
 use crate::{EffectCall, Env, Program, ResumeInput, Step};
-use aethereal_bloomery_journal::{ErasedRef, Journaled};
+use aethereal_bloomery_journal::{ErasedRef, Journaled, decode};
 use aethereal_data::{Decode, Kind, KindName, Str, text};
 use alloc::boxed::Box;
 use alloc::rc::Rc;

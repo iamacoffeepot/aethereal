@@ -96,7 +96,7 @@ fn a_read_of_an_artifact_the_journal_lacks_reads_as_missing_to_the_program() -> 
     let vault = Shared::over(&Arc::new(Memory::default())).forgetting(vec![refs[1].digest()]);
     let fault = fault_of(vault, &batch)?;
 
-    assert_eq!(fault.reason, FaultReason::Trapped);
+    assert_eq!(fault.reason, FaultReason::Failed);
     assert_eq!(fault.detail, ReadError::Missing(refs[1].erase()).to_string());
 
     Ok(())
@@ -167,7 +167,7 @@ fn a_call_is_answered_as_its_request_ends_and_a_bundle_is_described_from_its_sec
     let Called::Fault { seq, reason, detail } = call(&mut harness, failing, input.erase())? else {
         panic!("the failing program's call fails");
     };
-    assert_eq!((seq, reason), (Seq::new(8), FaultReason::Trapped));
+    assert_eq!((seq, reason), (Seq::new(8), FaultReason::Failed));
     assert_eq!(harness.read(detail.as_bytes()), Some(FAILING_DETAIL.as_bytes()));
 
     let driver = harness.root::<Driver>();
@@ -259,7 +259,7 @@ fn a_fault_detail_longer_than_a_turn_reads_of_mail_reaches_the_journal_and_its_c
     let Called::Fault { seq, reason, detail } = call(&mut harness, verbose, input.erase())? else {
         panic!("the verbose program's call fails");
     };
-    assert_eq!(reason, FaultReason::Trapped);
+    assert_eq!(reason, FaultReason::Failed);
     assert_eq!(harness.read(detail.as_bytes()), Some(verbose_detail().as_bytes()));
     let entries = log(&mut harness)?;
     let fault = faults(&entries).into_iter().find(|(at, ..)| *at == seq).map(|(.., fault)| fault);

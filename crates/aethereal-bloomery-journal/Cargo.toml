@@ -10,6 +10,7 @@ description = "The journal: one append-only ledger of typed events and content-a
 # The root, its jobs and mail, and the writers of the actor boundaries a reference crosses without citing (ADR-0063).
 aethereal-actor = { path = "../aethereal-actor", optional = true }
 aethereal-data = { path = "../aethereal-data" }
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
 
 [features]
 default = ["actor"]
@@ -18,6 +19,8 @@ default = ["actor"]
 actor = ["dep:aethereal-actor"]
 # A vault kept in memory, for the tests of crates that run the journal over one: in this crate's own tests too.
 memory = ["actor"]
+# The journal as a test uses it, asked through a harness: a test's, never a program's.
+harness = ["actor", "dep:aethereal-substrate", "aethereal-substrate/harness"]
 
 [dev-dependencies]
 # The tests run the root on a desk whose jobs run inline over an in-memory vault (ADR-0036).

@@ -7,6 +7,7 @@ mod bundle;
 mod cache;
 mod compute_headless;
 mod compute_reads;
+mod gpu_desk;
 mod idle;
 mod keys;
 pub(super) mod lists;

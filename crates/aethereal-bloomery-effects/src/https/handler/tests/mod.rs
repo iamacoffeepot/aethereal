@@ -17,11 +17,10 @@ use aethereal_bloomery_program::{EffectCall, EffectHandler, FaultReason, HandleE
 use aethereal_data::{Kind, KindId, Str, text, to_bytes};
 use aethereal_http::HOST_NAME_BYTES;
 use aethereal_secrets::SecretStore;
-use aethereal_substrate::harness::{Bench, Harness, Requested, Steps, Unheard};
-use aethereal_tcp::Connect as TcpConnect;
-use aethereal_tls::scripted::{Deliver, Record, Wire, WireConfig, WireWriting};
-use aethereal_tls::{Carried, TlsFailure};
-use bench::{PEER, SECRET, keyed, store};
+use aethereal_substrate::harness::{Bench, Harness, Steps, Unheard};
+use aethereal_tls::TlsFailure;
+use aethereal_tls::scripted::{Record, Served, WireWriting};
+use bench::{SECRET, store};
 use driving::{Fetch, Mislabel, PROGRAMS};
 use std::sync::Arc;
 
@@ -59,44 +58,26 @@ fn outcome(harness: &mut Harness<Bench>, request: Seq) -> Result<HttpsOutcome, U
     result::<HttpsOutcome>(harness, request)
 }
 
-/// Answers the next dial `Tls` asks of the outside with the wire keyed `key`, and answers with the wire and the server
+/// Answers the next dial `Tls` asks of the outside with the wire keyed `key`, and answers with its server and what was
 /// dialed, its host and port.
-fn carry(harness: &mut Harness<Bench>, key: u64) -> Result<(ActorRef<Wire>, (String, u16)), Unheard> {
-    let dial: Requested<TcpConnect> = harness.asked()?;
-    let dialed = (dial.request.host.to_string(), dial.request.port);
-    harness.add_root::<Wire>(&key, WireConfig)?;
-    let wire = keyed(harness, key);
-    harness.reply(dial, &Carried { transport: Wire::transport(wire), peer: PEER })?;
+fn carry(harness: &mut Harness<Bench>, key: u64) -> Result<(Served, (String, u16)), Unheard> {
+    let (served, dial) = Served::accept(harness, key)?;
     harness.settle();
 
-    Ok((wire, dialed))
+    Ok((served, (dial.host.to_string(), dial.port)))
 }
 
-/// Every record written to `wire` so far, the engine settled first, across a job.
-fn records(harness: &mut Harness<Bench>, wire: ActorRef<Wire>) -> Result<Vec<Record>, Unheard> {
+/// The plaintext written to `served` since last read, the engine settled first, across a job.
+fn plaintext(harness: &mut Harness<Bench>, served: &mut Served) -> Result<String, Unheard> {
     settle(harness);
-    let written = harness.state(wire)?.written().to_vec();
-
-    Ok(Record::decode_all(&written).unwrap_or_else(|_| panic!("whole records were written")))
-}
-
-/// The plaintext written to `wire` so far: what its records of data carry.
-fn plaintext(harness: &mut Harness<Bench>, wire: ActorRef<Wire>) -> Result<String, Unheard> {
-    let sent: Vec<u8> = records(harness, wire)?
-        .into_iter()
-        .flat_map(|record| match record {
-            Record::Data(bytes) => bytes,
-            _ => Vec::new(),
-        })
-        .collect();
+    let sent = served.plaintext(harness)?;
 
     Ok(String::from_utf8_lossy(&sent).into_owned())
 }
 
-/// Delivers `records` over `wire`, and settles, across a job.
-fn deliver(harness: &mut Harness<Bench>, wire: ActorRef<Wire>, records: &[Record]) -> Result<(), Unheard> {
-    let bytes = harness.put(Record::encode_all(records))?;
-    harness.tell(wire, &Deliver { bytes })?;
+/// Delivers `records` from `served`, and settles, across a job.
+fn deliver(harness: &mut Harness<Bench>, served: &Served, records: &[Record]) -> Result<(), Unheard> {
+    served.deliver(harness, records)?;
     settle(harness);
 
     Ok(())
@@ -137,17 +118,18 @@ fn effects_at_once_are_each_fetched_over_tls_on_a_connection_of_their_own_and_an
     let signed = get("/signed").with_auth(HttpsAuth::bearer(text!("anthropic/api-key")));
     let plain = get("/plain").at_port(8443).with_header(HttpsHeader::new(text!("accept"), text!("text/plain")));
     let signed_asked = ask(&mut harness, &signed)?;
-    let (signed_wire, signed_dial) = carry(&mut harness, 0)?;
+    let (mut signed_server, signed_dial) = carry(&mut harness, 0)?;
     let plain_asked = ask(&mut harness, &plain)?;
-    let (plain_wire, plain_dial) = carry(&mut harness, 1)?;
+    let (mut plain_server, plain_dial) = carry(&mut harness, 1)?;
     assert_eq!(signed_dial, (String::from("example.test"), 443));
     assert_eq!(plain_dial, (String::from("example.test"), 8443));
-    for wire in [signed_wire, plain_wire] {
-        deliver(&mut harness, wire, &[Record::ServerDone { alpn: String::from("http/1.1") }])?;
+    for served in [&signed_server, &plain_server] {
+        served.shake(&mut harness)?;
+        settle(&mut harness);
     }
 
-    let signed_head = plaintext(&mut harness, signed_wire)?;
-    let plain_head = plaintext(&mut harness, plain_wire)?;
+    let signed_head = plaintext(&mut harness, &mut signed_server)?;
+    let plain_head = plaintext(&mut harness, &mut plain_server)?;
     assert!(signed_head.starts_with("GET /signed HTTP/1.1\r\nhost: example.test\r\n"), "{signed_head}");
     assert!(signed_head.ends_with("\r\nauthorization: Bearer sk-ant/test+key=42\r\n\r\n"), "{signed_head}");
     assert!(
@@ -159,10 +141,10 @@ fn effects_at_once_are_each_fetched_over_tls_on_a_connection_of_their_own_and_an
     let signed_response = format!("HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\n\r\n{echoed}", echoed.len());
     deliver(
         &mut harness,
-        plain_wire,
+        &plain_server,
         &[Record::Data(b"HTTP/1.1 200 OK\r\nX-Kind: plain\r\ncontent-length: 5\r\n\r\nplain".to_vec())],
     )?;
-    deliver(&mut harness, signed_wire, &[Record::Data(signed_response.into_bytes())])?;
+    deliver(&mut harness, &signed_server, &[Record::Data(signed_response.into_bytes())])?;
 
     let plain_header = HttpsHeader::new(text!("x-kind"), text!("plain"));
     let length = HttpsHeader::new(text!("content-length"), text!("5"));
@@ -172,8 +154,8 @@ fn effects_at_once_are_each_fetched_over_tls_on_a_connection_of_their_own_and_an
         panic!("the signed request was answered");
     };
     assert_eq!((signed_reply.status, signed_reply.body), (401, b"bad key [REDACTED]".to_vec()));
-    for wire in [signed_wire, plain_wire] {
-        assert_eq!(harness.state(wire)?.writing(), WireWriting::Shut, "the connection was hung up");
+    for served in [signed_server, plain_server] {
+        assert_eq!(harness.state(served.wire)?.writing(), WireWriting::Shut, "the connection was hung up");
     }
 
     Ok(())
@@ -191,18 +173,19 @@ fn an_effect_the_handler_cannot_serve_is_answered_with_why() -> Result<(), Unhea
     assert_eq!(harness.rest(), Vec::new(), "nothing was dialed");
 
     let rejected = ask(&mut harness, &get("/v1"))?;
-    let (wire, _) = carry(&mut harness, 0)?;
-    deliver(&mut harness, wire, &[Record::Reject(TlsFailure::CertificateRejected)])?;
+    let (served, _) = carry(&mut harness, 0)?;
+    deliver(&mut harness, &served, &[Record::Reject(TlsFailure::CertificateRejected)])?;
     let outcome_rejected = outcome(&mut harness, rejected)?;
     assert!(matches!(outcome_rejected, HttpsOutcome::Err(HttpsError::Unreached { .. })), "{outcome_rejected:?}");
 
     let elsewhere = HttpsRequest { host: text!("elsewhere.test"), ..get("/v1") }
         .with_auth(HttpsAuth::bearer(text!("anthropic/api-key")));
     let denied = ask(&mut harness, &elsewhere)?;
-    let (wire, _) = carry(&mut harness, 1)?;
-    deliver(&mut harness, wire, &[Record::ServerDone { alpn: String::from("http/1.1") }])?;
+    let (mut served, _) = carry(&mut harness, 1)?;
+    served.shake(&mut harness)?;
+    settle(&mut harness);
     assert_eq!(outcome(&mut harness, denied)?, HttpsOutcome::Err(HttpsError::Auth(HttpsAuthError::ScopeDenied)));
-    assert_eq!(plaintext(&mut harness, wire)?, "", "nothing of the request was sent");
+    assert_eq!(plaintext(&mut harness, &mut served)?, "", "nothing of the request was sent");
 
     Ok(())
 }

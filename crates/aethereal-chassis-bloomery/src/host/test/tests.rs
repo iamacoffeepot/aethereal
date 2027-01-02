@@ -14,9 +14,8 @@ use aethereal_bloomery_build::{
     BaseLayer, BuildGraph, BuildRecord, BuildRequested, BuildStatus as SabiBuildStatus, SabiToolchain, TestHarness,
 };
 use aethereal_bloomery_effects::tools::{CallToolRequest, ToolOutcome};
-use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, JournalSettings, Ref, Seq, Symbol,
-};
+use aethereal_bloomery_journal::harness::commit;
+use aethereal_bloomery_journal::{Batch, Blob, Cause, JournalSettings, Ref, Seq, Symbol};
 use aethereal_bloomery_program::{EffectResult, ResumeInput, Run, Step};
 use aethereal_bloomery_programs::{
     BuildCrateTarget, BuildStatus, BuildTimeout, PlanCrateGraph, PlanMode, ProofSeq, RunPolicy, RunTestsInput,
@@ -209,28 +208,6 @@ fn build_harness(dir: &Scratch) -> Result<Harness<Headless>, Unheard> {
     )
 }
 
-fn journal_head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &GetHead)?;
-    let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
-        panic!("journal answers GetHead");
-    };
-
-    Ok(head)
-}
-
-fn commit(harness: &mut Harness<Headless>, batch: &Batch) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let expect_head = journal_head(harness)?;
-    let bytes = harness.put(to_bytes(batch)?)?;
-    let asked = harness.ask(journal, &Append { expect_head, batch: bytes })?;
-    let Answered::Yes(Appended::Committed { head, .. }) = harness.answer(asked)? else {
-        panic!("batch commits");
-    };
-
-    Ok(head)
-}
-
 fn call_tool_raw(
     harness: &mut Harness<Headless>,
     tool_name: &str,
@@ -332,7 +309,7 @@ fn seed_fixture_and_proof_view(harness: &mut Harness<Headless>) -> Result<(Ref<T
     } else {
         batch.event(&Seeded, Cause::Seed).expect("append seed event");
     }
-    let seq = commit(harness, &batch)?;
+    let seq = commit(harness, &batch)?.head;
     if bundled_views_wasm().is_some() {
         wait_views_caught_up(harness, &[ProofView::NAME], seq)?;
     }
@@ -696,7 +673,7 @@ fn benchmark_parallel_wasm_test_runner() -> Result<(), Unheard> {
             let mut batch = Batch::new();
             let wasm = batch.stage(&Blob(wasm_bytes.clone())).expect("stage bench wasm");
             batch.event(&Seeded, Cause::Seed).expect("append seed");
-            let _ = commit(&mut harness, &batch)?;
+            commit(&mut harness, &batch)?;
 
             let list_start = Instant::now();
             let listed: TestList = call_tool::<ListTests>(&mut harness, &ListTests { wasm })?.expect("list_tests");

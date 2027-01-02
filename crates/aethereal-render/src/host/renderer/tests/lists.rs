@@ -8,7 +8,7 @@
 use super::*;
 use crate::frame::CreateFrame;
 use crate::frame::Framed;
-use crate::host::test_gpu;
+use crate::harness::gpu;
 use crate::placement::Place;
 use crate::program::CreateProgram;
 use aethereal_data::text;
@@ -293,13 +293,6 @@ fn a_texture_frame_is_walked_from_its_maker_and_a_main_frame_replaced_from_the_r
     assert_eq!(drawn_in_main(&kept), vec![listed.id], "the root list's lists draw in the frame another root made");
 }
 
-/// A device on the machine's adapter, if it has one, with the adapter's name.
-///
-/// Fails if `AETHEREAL_REQUIRE_GPU` is set and no adapter opens.
-pub(in crate::host::renderer) fn adapter_device(purpose: &str) -> Option<(wgpu::Device, wgpu::Queue, String)> {
-    test_gpu::primary(purpose)
-}
-
 /// The pixel at the middle of the window's 4 by 4 frame, red, green, blue, and alpha, once the renderer's kept state
 /// on `gpu` draws two half-transparent quads, a red one over the left three quarters and a blue one over the right
 /// three quarters, listed in `order`, after `unrelated` ids are taken as making as many unrelated things would.
@@ -371,7 +364,7 @@ pub(in crate::host::renderer) fn frame_pixels(gpu: &Gpu, kept: &mut Kept) -> Vec
 // CI's, skips it and says so.
 #[test]
 fn on_a_gpu_two_overlapping_blended_placements_draw_in_their_list_s_order_whatever_was_made_before() {
-    let Some((device, queue, adapter)) = adapter_device("to draw the list on") else {
+    let Some((device, queue, adapter)) = gpu::primary("to draw the list on") else {
         return;
     };
     let gpu = Gpu::new(device, queue);

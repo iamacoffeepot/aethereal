@@ -3,7 +3,7 @@
 
 use super::super::*;
 use super::{Answering, Asks, Waiting, owed};
-use crate::Clock;
+use crate::harness::Stopped;
 use aethereal_actor::Written;
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Asking, Awaited, Bytes, Due, Ending, Fault, Held, Reply, Tie, Turn, Unanswered,
@@ -524,15 +524,6 @@ impl Keeper {
         self.kept.push(u64::try_from(turn.read(&kept.blob).len()).unwrap_or(u64::MAX));
 
         Ok(())
-    }
-}
-
-/// A clock that never moves.
-struct Stopped;
-
-impl Clock for Stopped {
-    fn nanos(&self) -> u64 {
-        0
     }
 }
 

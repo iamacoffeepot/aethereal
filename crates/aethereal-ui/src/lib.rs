@@ -118,12 +118,12 @@ extern crate self as aethereal_ui;
 
 mod board;
 mod child;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod desk;
 mod drag;
 mod draw;
 mod edit;
 mod fonts;
+#[cfg(all(any(test, feature = "harness"), not(target_arch = "wasm32")))]
+pub mod harness;
 mod input;
 mod layout;
 mod literal;

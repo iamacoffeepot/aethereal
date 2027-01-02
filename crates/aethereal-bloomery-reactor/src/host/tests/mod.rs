@@ -13,25 +13,26 @@ mod warmup;
 
 use super::*;
 use crate::exchange::{from_bare, to_bare};
+use crate::harness::{ReplayedReactors, ReplayedView, ReplayedViews};
 use crate::samples::{Note, Notes, Posted, Tally, Totaled, Totals, module, staged};
 use crate::section::reactor::DeclaredReactor;
 use crate::section::view::DeclaredView;
 use crate::section::{reactor, view};
 use crate::{
     AnyRequest, Artifact, Event, MovesHead, Queries, REACTOR_SECTION_NAME, Reactor, ReactorEnv, ReactorFault,
-    ReactorFaultReason, ReactorName, ReactorRef, ReactorResume, ReactorRun, ReactorSet, ReactorStart,
-    VIEW_SECTION_NAME, View, ViewEnv, ViewFault, ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewName,
-    ViewQueryCall, ViewQueryReply, ViewRef, ViewRun, produced_ref,
+    ReactorFaultReason, ReactorName, ReactorRef, ReactorResume, ReactorSet, ReactorStart, VIEW_SECTION_NAME, View,
+    ViewEnv, ViewFault, ViewFaultReason, ViewFoldResume, ViewName, ViewQueryCall, ViewQueryReply, ViewRef,
+    produced_ref,
 };
 use aethereal_actor::{ActorRef, Answered, JobId, JobType, Service, Services, Table};
+use aethereal_bloomery_journal::harness::{commit, events, log};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, Head, Journal, JournalSettings, Journaled, ReadEntries,
-    Ref, Seq, Symbol, Vault,
+    Batch, Blob, Cause, Entry, Head, Journal, JournalSettings, Journaled, Ref, Seq, Symbol, Vault,
 };
 use aethereal_bloomery_program::{FaultError, Memoized, ProgramName, ProgramRef, Transition, decode};
 use aethereal_data::{
-    Bare, Budget, Decode, Digest, Encode, Kind, KindId, KindName, Migrate, Plain, Str, from_bytes, text, to_bytes,
+    Bare, Budget, Decode, Digest, Encode, Kind, KindId, KindName, Migrate, Plain, Str, from_bytes, text,
 };
 use aethereal_substrate::harness::{Asked, Harness, Jobbed, Steps, Unheard, desk};
 use aethereal_substrate::{BlockingRunner, BlockingWork, Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
@@ -827,88 +828,33 @@ impl Replaying {
     }
 }
 
-/// A view as each call has left it: what it was folded with and resumed with, replayed through a fresh runner.
-struct Replayed {
-    declared: &'static DeclaredView,
-    calls: Vec<Call>,
-}
+/// The brittle view, whose refusal of a query stands for a trap in its module: the call halts.
+struct Trapping(ReplayedView);
 
-/// One call that changed a view.
-enum Call {
-    Restore(Vec<u8>),
-    Fold(Vec<Entry>),
-    Resume(ViewFoldResume),
-}
-
-impl Replayed {
-    /// The view, as its calls so far left it.
-    fn rebuilt(&self) -> ViewRun {
-        let mut run = self.declared.open();
-        for call in &self.calls {
-            match call {
-                Call::Restore(bytes) => {
-                    let _ = run.restore(bytes);
-                }
-                Call::Fold(entries) => {
-                    let _ = run.fold_batch(entries.clone());
-                }
-                Call::Resume(input) => {
-                    let _ = run.resume(input.clone());
-                }
-            }
-        }
-        run
+impl LiveView for Trapping {
+    fn fold_batch(&mut self, entries: Vec<Entry>, cancel: &dyn aethereal_actor::Cancels) -> LiveFold {
+        self.0.fold_batch(entries, cancel)
     }
 
-    /// The view's step on `call`, which it then keeps.
-    fn call(&mut self, call: Call) -> LiveFold {
-        let mut run = self.rebuilt();
-        let step = match &call {
-            Call::Restore(_) => ViewFoldStep::Done,
-            Call::Fold(entries) => run.fold_batch(entries.clone()),
-            Call::Resume(input) => run.resume(input.clone()),
-        };
-        self.calls.push(call);
-
-        match step {
-            ViewFoldStep::Read(targets) => LiveFold::Read(targets),
-            ViewFoldStep::ReadSchema(kind_id) => LiveFold::ReadSchema(kind_id),
-            ViewFoldStep::Done => LiveFold::Done,
-            ViewFoldStep::Fault { entry, detail } => LiveFold::Fault { reason: ViewFaultReason::Failed, entry, detail },
-        }
-    }
-}
-
-impl LiveView for Replayed {
-    fn fold_batch(&mut self, entries: Vec<Entry>, _: &dyn aethereal_actor::Cancels) -> LiveFold {
-        self.call(Call::Fold(entries))
+    fn resume(&mut self, input: ViewFoldResume, cancel: &dyn aethereal_actor::Cancels) -> LiveFold {
+        self.0.resume(input, cancel)
     }
 
-    fn resume(&mut self, input: ViewFoldResume, _: &dyn aethereal_actor::Cancels) -> LiveFold {
-        self.call(Call::Resume(input))
-    }
-
-    fn query(&mut self, query: &[u8], _: &dyn aethereal_actor::Cancels) -> LiveQuery {
-        let reply = self.rebuilt().query(query);
-
-        // The brittle view's refusal stands for a trap in its module: the call halts.
-        match reply {
-            ViewQueryReply::Fault(detail) if self.declared.name() == BRITTLE => {
+    fn query(&mut self, query: &[u8], cancel: &dyn aethereal_actor::Cancels) -> LiveQuery {
+        match self.0.query(query, cancel) {
+            LiveQuery::Reply(ViewQueryReply::Fault(detail)) => {
                 LiveQuery::Fault { reason: ViewFaultReason::Trapped, detail }
             }
-            reply => LiveQuery::Reply(reply),
+            answered => answered,
         }
     }
 
-    fn snapshot(&mut self, _: &dyn aethereal_actor::Cancels) -> LiveSnapshot {
-        self.rebuilt().snapshot().map_or(LiveSnapshot::Unavailable, LiveSnapshot::Snapshot)
+    fn snapshot(&mut self, cancel: &dyn aethereal_actor::Cancels) -> LiveSnapshot {
+        self.0.snapshot(cancel)
     }
 
-    fn restore(&mut self, bytes: &[u8], _: &dyn aethereal_actor::Cancels) -> Result<(), FaultError> {
-        let mut run = self.rebuilt();
-        run.restore(bytes)?;
-        self.calls.push(Call::Restore(bytes.to_vec()));
-        Ok(())
+    fn restore(&mut self, bytes: &[u8], cancel: &dyn aethereal_actor::Cancels) -> Result<(), FaultError> {
+        self.0.restore(bytes, cancel)
     }
 }
 
@@ -917,12 +863,13 @@ struct ReplayingViews {
 }
 
 impl CompiledViewBundle for ReplayingViews {
-    fn open(&self, name: ViewName, _: ViewLimits, _: &dyn aethereal_actor::Cancels) -> OpenedView {
-        let Some(&declared) = self.views.iter().find(|view| view.name() == name) else {
-            return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: text!("no such view") };
-        };
+    fn open(&self, name: ViewName, limits: ViewLimits, cancel: &dyn aethereal_actor::Cancels) -> OpenedView {
+        let brittle = self.views.iter().find(|view| view.name() == name && name == BRITTLE);
+        if let Some(&declared) = brittle {
+            return OpenedView::Ready(ViewInstance::new(Trapping(ReplayedView::new(declared))));
+        }
 
-        OpenedView::Ready(ViewInstance::new(Replayed { declared, calls: Vec::new() }))
+        ReplayedViews(self.views).open(name, limits, cancel)
     }
 }
 
@@ -934,37 +881,6 @@ impl ViewExecutor for Replaying {
         };
 
         Ok(ViewBundleCode::new(ReplayingViews { views }))
-    }
-}
-
-/// A suspended reaction: what it was started on, and each answer it was resumed with since.
-struct Replay {
-    declared: &'static DeclaredReactor,
-    entry: Entry,
-    config: Option<Vec<u8>>,
-    answers: Vec<ReactorResume>,
-}
-
-impl Replay {
-    /// Replays the reaction, and answers with its step, suspending it again when it waits.
-    fn step(self) -> ReactorExecutionStep {
-        let mut run = ReactorRun::new();
-        let mut step = match self.config.as_deref() {
-            None => self.declared.start(&mut run, self.entry.clone()),
-            Some(bytes) => self.declared.start_configured(&mut run, self.entry.clone(), bytes),
-        };
-        for answer in &self.answers {
-            step = run.resume(answer.clone());
-        }
-
-        ReactorExecutionStep::of_guest(step, move || SuspendedReaction::new(self))
-    }
-}
-
-impl SuspendedReactor for Replay {
-    fn resume(mut self: Box<Self>, input: &ReactorResume, _: &dyn aethereal_actor::Cancels) -> ReactorExecutionStep {
-        self.answers.push(input.clone());
-        self.step()
     }
 }
 
@@ -985,8 +901,8 @@ impl CompiledReactorBundle for ReplayingBundle {
     fn start(
         &self,
         request: ReactorStart,
-        _: ReactionLimits,
-        _: &dyn aethereal_actor::Cancels,
+        limits: ReactionLimits,
+        cancel: &dyn aethereal_actor::Cancels,
     ) -> ReactorExecutionStep {
         if let Some(reason) = exhausted(request.name) {
             return ReactorExecutionStep::Fault { reason, detail: verbose_detail() };
@@ -1014,15 +930,8 @@ impl CompiledReactorBundle for ReplayingBundle {
             let _ = batch.event(&Ack { version: 0 }, Cause::Entry(request.entry.seq));
             return ReactorExecutionStep::Done { batch };
         }
-        let declared = self.reactors.iter().find(|reactor| reactor.name() == request.name);
-        let Some(&declared) = declared else {
-            return ReactorExecutionStep::Fault {
-                reason: ReactorFaultReason::UnknownReactor,
-                detail: text!("no such reactor"),
-            };
-        };
 
-        Replay { declared, entry: request.entry, config: request.config, answers: Vec::new() }.step()
+        ReplayedReactors(self.reactors).start(request, limits, cancel)
     }
 }
 
@@ -1130,20 +1039,6 @@ fn fresh() -> Result<Harness<Desk>, Unheard> {
     over(&Arc::new(Memory::default()), ReactorSettings::default())
 }
 
-/// Appends `batch` at the head as it is, which commits.
-fn commit(harness: &mut Harness<Desk>, batch: &Batch) -> Result<(), Unheard> {
-    let journal = harness.root::<Journal>();
-    let expect_head = log(harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
-    let batch = harness.put(to_bytes(batch)?)?;
-    let asked = harness.ask(journal, &Append { expect_head, batch })?;
-    let Answered::Yes(appended) = harness.answer(asked)? else {
-        panic!("the journal answers every append");
-    };
-    assert!(matches!(appended, Appended::Committed { .. }), "the batch commits, not {appended:?}");
-
-    Ok(())
-}
-
 /// Appends a batch of the seeded events `events`, and settles.
 fn seed<K: Kind + Encode<Journaled>>(harness: &mut Harness<Desk>, events: &[K]) -> Result<(), Unheard> {
     let mut batch = Batch::new();
@@ -1154,25 +1049,6 @@ fn seed<K: Kind + Encode<Journaled>>(harness: &mut Harness<Desk>, events: &[K]) 
     settle(harness);
 
     Ok(())
-}
-
-/// Every entry of the log.
-fn log(harness: &mut Harness<Desk>) -> Result<Vec<Entry>, Unheard> {
-    let journal = harness.root::<Journal>();
-    let mut entries: Vec<Entry> = Vec::new();
-    loop {
-        let since = entries.last().map_or(Seq::ZERO, |entry| entry.seq);
-        let asked = harness.ask(journal, &ReadEntries { since, limit: 64 })?;
-        let Answered::Yes(EntriesRead::Read { entries: page, .. }) = harness.answer(asked)? else {
-            panic!("the journal reads its log");
-        };
-        let bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
-        let page = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 20))?;
-        if page.is_empty() {
-            return Ok(entries);
-        }
-        entries.extend(page);
-    }
 }
 
 /// The names of the resources logged as dropped by each [`Reaction`] that turned since the engine began recording
@@ -1195,15 +1071,6 @@ fn dropped_by_reactions(harness: &mut Harness<Desk>) -> Vec<String> {
             aethereal_actor::Entry::Dropped(name) => Some(name.to_string()),
             _ => None,
         })
-        .collect()
-}
-
-/// The events of `K` in `entries`, each with its position and cause.
-fn events<K: Kind + Decode<Journaled>>(entries: &[Entry]) -> Vec<(Seq, Cause, K)> {
-    entries
-        .iter()
-        .filter(|entry| entry.kind_key == K::KEY)
-        .filter_map(|entry| Some((entry.seq, entry.cause, decode::<K>(&entry.payload).ok()?)))
         .collect()
 }
 
