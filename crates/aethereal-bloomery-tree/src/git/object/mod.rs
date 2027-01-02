@@ -11,7 +11,6 @@ mod tree;
 pub use commit::{GitCommit, decode_commit, encode_commit};
 pub use error::GitObjectError;
 pub(in crate::git) use frame::ObjectHeader;
-pub use frame::frame_object;
 pub use mode::GitMode;
 pub use signature::{GitIdentity, GitSignature};
 pub use tree::{GitTreeEntry, decode_tree, encode_tree, git_tree_name_cmp};

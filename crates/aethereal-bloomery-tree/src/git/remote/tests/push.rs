@@ -3,8 +3,7 @@
 
 use super::{Rig, Server, advertisement, oid, pkt_lines, side_band, target};
 use crate::git::pack::{
-    DecodedPack, ExportedPack, GitExportOptions, GitLinkPolicy, PackLimits, decode_pack, export_pack_range,
-    export_pack_range_with_options,
+    DecodedPack, ExportedPack, GitExportOptions, GitLinkPolicy, PackLimits, decode_pack, export_pack_range_with_options,
 };
 use crate::git::remote::{GitRemoteConfig, GitRemoteError, PushGit, PushedGit};
 use crate::git::wire::{Service, write_flush, write_pkt_line};
@@ -131,8 +130,9 @@ fn push(base: Option<(Ref<Commit>, GitOid)>, tip: Ref<Commit>, force: bool) -> P
 
 /// The pack the oracle writes of `base..tip`.
 fn exported(seeded: &Seeded, base: Option<(Ref<Commit>, GitOid)>, tip: Ref<Commit>) -> ExportedPack {
-    let exported =
-        export_pack_range(base.map(|(base, _)| base), tip, base.map(|(_, oid)| oid), RECORDED_AT_MILLIS, &seeded.store);
+    let (base, git_base_oid) = base.unzip();
+    let options = GitExportOptions::default();
+    let exported = export_pack_range_with_options(base, tip, git_base_oid, RECORDED_AT_MILLIS, &seeded.store, &options);
     let Ok(exported) = exported else {
         panic!("the oracle exports the range");
     };
@@ -321,7 +321,8 @@ fn a_large_tree_pushes_on_blocking_run_via_batched_reads() -> Result<(), Unheard
     let asked = rig.harness.ask(rig.remote, &push(None, tip, false))?;
     let mut server = advertise(&mut rig, None)?;
     let (_, pack, decoded) = received(&mut server, &mut rig)?;
-    let oracle = export_pack_range(None, tip, None, RECORDED_AT_MILLIS, &seeder.store)
+    let options = GitExportOptions::default();
+    let oracle = export_pack_range_with_options(None, tip, None, RECORDED_AT_MILLIS, &seeder.store, &options)
         .unwrap_or_else(|error| panic!("pack exports: {error}"));
     assert_eq!(pack, oracle.pack);
     let blobs = decoded.iter().filter(|(_, object)| object.kind == ObjectKind::Blob).count();

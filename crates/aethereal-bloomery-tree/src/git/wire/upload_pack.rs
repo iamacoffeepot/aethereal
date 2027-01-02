@@ -181,9 +181,10 @@ pub fn parse_upload_pack_response(bytes: &[u8], side_band: bool) -> Result<Uploa
 mod tests {
     use super::*;
     use crate::git::pack::fixture::OFS_PACK;
-    use crate::git::pack::{PackLimits, decode_pack, import_pack_commit};
+    use crate::git::pack::{PackLimits, decode_pack, import_pack_history};
     use crate::git::wire::side_band::tests::write_band;
-    use crate::{CommitRead, MemoryStore};
+    use crate::{CommitRead, MemoryStore, TreeRead};
+    use alloc::collections::BTreeMap;
     use alloc::vec;
 
     const FIRST: &str = "db6746b4f60d5aae026e6725dc9e5fae06dd9431";
@@ -277,13 +278,13 @@ mod tests {
             panic!("the pack decodes");
         };
         let mut store = MemoryStore::new();
-        let Ok(imported) = import_pack_commit(&pack, oid(SECOND), vec![], &mut store) else {
+        let Ok(history) = import_pack_history(&pack, oid(SECOND), &BTreeMap::new(), &mut store) else {
             panic!("the commit imports");
         };
-        let Ok(commit) = store.read_commit(imported.commit) else {
+        let Ok(commit) = store.read_commit(history.tip) else {
             panic!("the commit is held");
         };
-        assert_eq!(commit.tree, imported.tree);
+        assert!(store.read_tree(commit.tree).is_ok());
     }
 
     #[test]

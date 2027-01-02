@@ -271,7 +271,7 @@ fn a_shallow_fetch_asks_for_its_depth() -> Result<(), Unheard> {
 fn a_large_pack_fetches_on_blocking_run_with_bounded_staging() -> Result<(), Unheard> {
     // Catches `FetchRun` regressing to a sync actor or fanning out unbounded `Journal::Stage` asks that overflow
     // `MOST_BLOCKING_INBOX = 256` when a pack contains more than 256 blobs.
-    use crate::git::pack::export_pack_range;
+    use crate::git::pack::{GitExportOptions, export_pack_range_with_options};
     use crate::samples::name;
     use crate::{BlobWrite, CommitWrite, Node, TreeWrite};
     use aethereal_actor::Declared;
@@ -294,8 +294,9 @@ fn a_large_pack_fetches_on_blocking_run_with_bounded_staging() -> Result<(), Unh
         author: Some(Str::from_static("Ada Lovelace <ada@example.com>")),
     };
     let tip = store.write_commit(&commit).unwrap_or_else(|error| panic!("commit writes: {error}"));
-    let exported = export_pack_range(None, tip, None, 1_700_000_000_000, &store)
-        .unwrap_or_else(|error| panic!("pack exports: {error}"));
+    let exported =
+        export_pack_range_with_options(None, tip, None, 1_700_000_000_000, &store, &GitExportOptions::default())
+            .unwrap_or_else(|error| panic!("pack exports: {error}"));
 
     let mut rig = Rig::new(GitRemoteConfig::default())?;
     let fetch = fetch(&mut rig, "HEAD")?;

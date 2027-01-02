@@ -38,14 +38,8 @@ impl GitCommit {
     }
 
     /// The Git commit of the Bloomery `commit`, whose tree and parents Git names `tree_oid` and `parent_oids`, recorded
-    /// at `recorded_at_millis` since the Unix epoch: its author both authors and commits it, at that time, in UTC.
-    #[must_use]
-    pub fn from_bloomery(commit: &Commit, tree_oid: GitOid, parent_oids: Vec<GitOid>, recorded_at_millis: u64) -> Self {
-        Self::from_bloomery_with_identity(commit, tree_oid, parent_oids, recorded_at_millis, None)
-    }
-
-    /// The Git commit of the Bloomery `commit`, applying an explicit [`GitIdentity`] override when provided so exported
-    /// commits carry clean author and committer attribution.
+    /// at `recorded_at_millis` since the Unix epoch: its author, or the explicit [`GitIdentity`] given in its place,
+    /// both authors and commits it, at that time, in UTC.
     #[must_use]
     pub fn from_bloomery_with_identity(
         commit: &Commit,
@@ -387,7 +381,8 @@ mod tests {
         };
         let (tree_oid, mainline, merged) = (oid(&"1".repeat(40)), oid(&"2".repeat(40)), oid(&"3".repeat(40)));
 
-        let git = GitCommit::from_bloomery(&commit, tree_oid, vec![mainline, merged], 1_700_000_000_999);
+        let git =
+            GitCommit::from_bloomery_with_identity(&commit, tree_oid, vec![mainline, merged], 1_700_000_000_999, None);
         let ada = signature("Ada Lovelace", "ada@example.com", 1_700_000_000, 0);
         assert_eq!(
             git,
@@ -403,7 +398,7 @@ mod tests {
         assert_eq!(git.to_bloomery(tree, vec![root, root]), commit);
 
         let anonymous = Commit { tree, parents: vec![], message: Str::empty(), author: None };
-        let git = GitCommit::from_bloomery(&anonymous, tree_oid, vec![], 0);
+        let git = GitCommit::from_bloomery_with_identity(&anonymous, tree_oid, vec![], 0, None);
         assert_eq!(git.author.format(), "Bloomery <bloomery@local> 0 +0000");
         assert_eq!(git.to_bloomery(tree, vec![]).author.as_deref(), Some("Bloomery <bloomery@local>"));
     }

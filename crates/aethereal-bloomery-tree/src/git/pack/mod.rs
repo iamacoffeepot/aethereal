@@ -6,9 +6,9 @@
 //! [`GitOid`](crate::git::GitOid). [`encode_pack`] writes objects as a pack, each whole. What cannot be read or
 //! written is a [`PackFormatError`].
 //!
-//! [`import_pack_tree`], [`import_pack_commit`], and [`import_pack_history`] write a decoded pack's trees and commits
-//! into a store; [`export_pack_tree`] and [`export_pack_range`] write a store's tree or range of commits as a pack.
-//! What cannot be imported or exported is a [`PackError`].
+//! [`import_pack_history`] writes a decoded pack's trees and commits into a store;
+//! [`export_pack_range_with_options`] writes a store's range of commits as a pack. What cannot be imported or exported
+//! is a [`PackError`].
 
 mod bridge;
 mod decode;
@@ -22,9 +22,8 @@ mod inflate;
 mod limits;
 
 pub use bridge::{
-    ExportedPack, GitExportOptions, GitLinkPolicy, ImportedPackCommit, ImportedPackHistory, export_pack_range,
-    export_pack_range_with_options, export_pack_range_with_policy, export_pack_tree, export_pack_tree_with_policy,
-    import_pack_commit, import_pack_history, import_pack_tree,
+    ExportedPack, GitExportOptions, GitLinkPolicy, ImportedPackHistory, export_pack_range_with_options,
+    import_pack_history,
 };
 pub use decode::{DecodedPack, decode_pack};
 pub use encode::encode_pack;
