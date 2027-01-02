@@ -43,15 +43,6 @@ pub enum Activity {
     Waiting { request: Str },
 }
 
-/// What submitting the line did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Submission {
-    /// The line held nothing but space: nothing changed, and the line is left as it was.
-    Blank,
-    /// The line, trimmed, was asked: the desk docks to the foot, waits on it, and clears the line for the next.
-    Asked,
-}
-
 /// What the desk shows and holds: where it rests, whether it is open, what it is waiting on, and the line being typed.
 #[derive(Plain, Debug, Clone, PartialEq, Eq, Default)]
 #[kind(name = "bloomery.desk_state")]
@@ -104,20 +95,6 @@ impl DeskState {
         self.draft = text;
     }
 
-    /// Submits the line: a line with words, trimmed, docks the bar to the foot, becomes the request the desk waits on
-    /// (replacing any earlier wait), and clears the line for the next; a blank line changes nothing.
-    pub fn submit(&mut self) -> Submission {
-        let request = self.draft.trim();
-        if request.is_empty() {
-            return Submission::Blank;
-        }
-        self.placement = Placement::Docked;
-        self.activity = Activity::Waiting { request: Str::copy_str(request) };
-        self.draft.clear();
-
-        Submission::Asked
-    }
-
     /// Folds the bar away to its pill in the corner, keeping the line and what it waits on.
     pub const fn minimize(&mut self) {
         self.placement = Placement::Docked;
@@ -129,7 +106,8 @@ impl DeskState {
         self.visibility = Visibility::Open;
     }
 
-    /// Enters the waiting state for an already-queued request without disturbing the composer's live draft.
+    /// Docks the bar to the foot and waits on `request`, in place of any request waited on before, leaving the line
+    /// being typed as it is.
     pub fn begin_waiting(&mut self, request: Str) {
         self.placement = Placement::Docked;
         self.activity = Activity::Waiting { request };

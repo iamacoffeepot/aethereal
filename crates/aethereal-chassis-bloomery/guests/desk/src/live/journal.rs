@@ -17,7 +17,8 @@ impl Desk {
     /// In sandbox mode (`Frame::Texture`), echoes locally in memory without mutating live `Journal` or `AcpSessions`.
     pub fn enqueue_request(&mut self, requested: DeskRequested, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_sandbox() {
-            return self.submit_sandbox_prompt(&requested, turn);
+            let marks = (requested.strokes.len(), requested.pins.len());
+            return self.submit_sandbox_prompt(&requested.text, marks, turn);
         }
         self.link.auth_notice_shown = false;
         let outbound = Outbound::Request { session: requested.session.clone() };

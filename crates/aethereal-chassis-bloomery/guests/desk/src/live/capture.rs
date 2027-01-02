@@ -2,6 +2,7 @@
 
 use super::{CapturePhase, DeskStageMedia, DeskToolCall, PendingPromptSubmission};
 use crate::Desk;
+use crate::outgoing::Markup;
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_bloomery_journal::{Blob, Journal, Stage as StageArtifact, StagePayload, Staged};
 use aethereal_bloomery_llm::{MediaRef, MediaType};
@@ -165,8 +166,7 @@ impl Desk {
                 PendingPromptSubmission::Agent { media, stroke_count, pin_count, .. }
                 | PendingPromptSubmission::Draft { media, stroke_count, pin_count, .. } => {
                     media.push(media_ref);
-                    let strokes = usize::try_from(*stroke_count).unwrap_or(usize::MAX);
-                    let pins = usize::try_from(*pin_count).unwrap_or(usize::MAX);
+                    let (strokes, pins) = marks(*stroke_count, *pin_count);
                     let badge = format_attachment_badge(strokes, pins, media.len());
                     self.sent_attachments = badge.clone();
                     self.thread.attach(user_message_id, badge);
@@ -174,8 +174,7 @@ impl Desk {
                 PendingPromptSubmission::Queued { queued_id, stroke_count, pin_count, .. } => {
                     if let Some(queued) = self.queued_messages.iter_mut().find(|item| item.id == *queued_id) {
                         queued.media.push(media_ref);
-                        let strokes = usize::try_from(*stroke_count).unwrap_or(usize::MAX);
-                        let pins = usize::try_from(*pin_count).unwrap_or(usize::MAX);
+                        let (strokes, pins) = marks(*stroke_count, *pin_count);
                         queued.attachments = format_attachment_badge(strokes, pins, queued.media.len());
                     }
                 }
@@ -188,26 +187,34 @@ impl Desk {
     }
 
     /// Dispatches one finalized [`PendingPromptSubmission`] to `Journal` or `StageBus`.
-    fn dispatch_submission(
+    pub fn dispatch_submission(
         &mut self,
         submission: PendingPromptSubmission,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match submission {
             PendingPromptSubmission::Desk(requested) => self.enqueue_request(requested, turn),
+            PendingPromptSubmission::Agent { content, stroke_count, pin_count, .. } if self.is_sandbox() => {
+                self.submit_sandbox_prompt(&content, marks(stroke_count, pin_count), turn)
+            }
             PendingPromptSubmission::Agent { agent_id, content, sources, media, .. } => {
                 self.presubscribe_agent_prompt_session(agent_id, turn)?;
                 let action = StageAgentAction::Prompt { agent_id, content, media, sources };
                 self.send_stage_command(&StageBusCommand::Agent(action), turn)
             }
-            PendingPromptSubmission::Draft { draft_id, title_prompt, content, media, .. } => {
-                self.initialize_draft_on_first_send(draft_id, &title_prompt, &content, media, turn)
+            PendingPromptSubmission::Draft { draft_id, title_prompt, content, media, stroke_count, pin_count } => {
+                self.initialize_draft_on_first_send(draft_id, &title_prompt, &content, media, turn)?;
+                if self.is_sandbox() {
+                    return self.submit_sandbox_prompt(&content, marks(stroke_count, pin_count), turn);
+                }
+
+                Ok(())
             }
             PendingPromptSubmission::Queued { queued_id, dispatch_when_ready, .. } => {
                 if dispatch_when_ready {
                     if let Some(pos) = self.queued_messages.iter().position(|item| item.id == queued_id) {
                         let queued = self.queued_messages.remove(pos);
-                        self.dispatch_queued_message(queued, turn)?;
+                        self.send(queued, Markup::Taken, turn)?;
                     }
                 }
                 Ok(())
@@ -224,4 +231,11 @@ impl Desk {
             }
         }
     }
+}
+
+/// A submission's counts of strokes and pins, as lengths.
+fn marks(stroke_count: u32, pin_count: u32) -> (usize, usize) {
+    let length = |count| usize::try_from(count).unwrap_or(usize::MAX);
+
+    (length(stroke_count), length(pin_count))
 }
