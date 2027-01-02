@@ -6,6 +6,12 @@
 //! and every one of them is reported, so a caller sees each path to settle at once or passes explicit
 //! [`ConflictResolution`]s to settle them in one atomic merge.
 
+mod commit;
+
+#[cfg(feature = "vault")]
+pub use commit::check_merge;
+pub use commit::{MergeCheck, Merged, Merging, crossed};
+
 use crate::diff::child;
 use crate::{BlobWrite, Name, Node, Tree, TreeError, TreePath, TreeRead, TreeWrite};
 use aethereal_bloomery_journal::{Blob, Ref};
@@ -304,7 +310,7 @@ enum Work {
 }
 
 /// What a merged directory came to during the write pass.
-enum Merged {
+enum MergedDir {
     /// A directory holding at least one entry.
     Directory(Ref<Tree>),
     /// Nothing: every entry was removed.
@@ -449,21 +455,21 @@ fn materialize_plan<S: TreeWrite>(
 
         let merged = results.split_off(results.len().saturating_sub(descended.len()));
         for (name, merged) in descended.into_iter().zip(merged) {
-            if let Merged::Directory(tree) = merged {
+            if let MergedDir::Directory(tree) = merged {
                 built.insert(name, Node::Directory(tree));
             }
         }
 
         if built.is_empty() {
-            results.push(Merged::Nothing);
+            results.push(MergedDir::Nothing);
         } else {
             let tree = store.write_tree(&Tree::new(built)).map_err(TreeError::Store)?;
-            results.push(Merged::Directory(tree));
+            results.push(MergedDir::Directory(tree));
         }
     }
 
     match results.pop() {
-        Some(Merged::Directory(root)) => Ok(root),
+        Some(MergedDir::Directory(root)) => Ok(root),
         // The merge removed every entry: the root is the empty tree, the one directory a tree may hold empty.
         _ => store.write_tree(&Tree::empty()).map_err(TreeError::Store),
     }

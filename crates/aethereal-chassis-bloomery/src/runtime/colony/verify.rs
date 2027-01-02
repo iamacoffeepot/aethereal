@@ -14,11 +14,6 @@
 use super::hotswap::{CompletedBuildRecord, FailedBuildRecord, TreeCrateKey, normalize_crate_key};
 use super::{BridgeToolCallContext, ColonyRuntime};
 use crate::runtime::colony::patch_diff::ShownDiff;
-use crate::runtime::queue::artifacts::{
-    BuildAnalyseStep, BuildSabiArtifacts, SabiOutputSlot, decode_sabi_blob_text, plan_output_reads,
-};
-use crate::runtime::queue::sabi::{SabiEvaluation, SabiEvaluator, SabiPatchInput};
-use crate::runtime::source::{Cache, check_merge};
 use aethereal_actor::{Answered, Fault, Job, Level, Runner, Running, Turn, path};
 use aethereal_bloomery_agent::{
     AgentBus, AgentId, ColonyPatchSummary, DataLinkPatch, DeliverPatchVerified, HeadRef, Patch, PatchId,
@@ -26,6 +21,10 @@ use aethereal_bloomery_agent::{
     ProposalBuildRef, ProposalCrateTarget, ProposalTree, is_human_actor_path,
 };
 use aethereal_bloomery_build::BuildGraph;
+use aethereal_bloomery_build::{
+    BuildAnalyseStep, BuildSabiArtifacts, SabiDischarge, SabiEvaluation, SabiEvaluator, SabiOutputSlot, SabiPatchInput,
+    decode_sabi_blob_text, plan_output_reads,
+};
 use aethereal_bloomery_journal::{Batch, Blob, Found, Ref, Seq, StageId, Vault, stage_batch};
 use aethereal_bloomery_program::unpack;
 use aethereal_bloomery_programs::{BuildQueued, PlanCrateGraph, PlanMode, RequestBuild};
@@ -38,6 +37,7 @@ use aethereal_bloomery_tree::programs::{
     EntryKind, diff_trees_in_vault, dir_has_package_manifest_in_vault, find_edited_crate_dirs_in_vault,
     resolve_guest_crate_dir_in_vault,
 };
+use aethereal_bloomery_tree::{MergeCheck, TreeCache, check_merge};
 use aethereal_bloomery_tree::{Tree, TreePath};
 use aethereal_data::{ActorPath, Budget, Kind, KindId, Plain, Str, from_bytes, text, to_bytes, verify_framed};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Tools};
@@ -383,9 +383,11 @@ impl VerifyPatchJob {
         let shown = ShownDiff::of(&diff.files);
 
         let merge_status = match (self.head_commit.commit(), self.base_commit.commit()) {
-            (Some(head), Some(target)) => {
-                check_merge(vault, &mut Cache::default(), head, target).await.unwrap_or(MergeStatus::Unknown)
-            }
+            (Some(head), Some(target)) => match check_merge(vault, &mut TreeCache::default(), head, target).await {
+                Ok(MergeCheck::Clean) => MergeStatus::Clean,
+                Ok(MergeCheck::Overlaps) => MergeStatus::Overlaps,
+                Err(_) => MergeStatus::Unknown,
+            },
             _ => MergeStatus::Unknown,
         };
 
@@ -401,6 +403,16 @@ impl VerifyPatchJob {
             None => format!("{}", self.head_tree.digest()),
         };
         let evaluator = SabiEvaluator::default();
+        let discharges: Vec<SabiDischarge<'_>> = self
+            .proposal
+            .discharges
+            .iter()
+            .map(|entry| SabiDischarge {
+                frame_id: entry.frame_id.as_str(),
+                fingerprint: entry.fingerprint.as_str(),
+                reason: entry.reason.as_str(),
+            })
+            .collect();
         let eval_input = SabiPatchInput {
             cost_ledger_text: sabi_artifacts.cost_ledger_text.as_ref(),
             cost_survey_text: sabi_artifacts.cost_survey_text.as_ref(),
@@ -408,7 +420,7 @@ impl VerifyPatchJob {
             baseline_attention_json: None,
             discharge_ledger_json: None,
             attention_config_toml: None,
-            discharges: &self.proposal.discharges,
+            discharges: &discharges,
         };
         let (cost, attention) = match evaluator.evaluate_patch(&eval_input, self.stage, &commit_sha) {
             SabiEvaluation::Ready { cost, attention, .. } => (cost, attention),

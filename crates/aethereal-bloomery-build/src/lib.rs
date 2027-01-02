@@ -47,14 +47,22 @@ mod vocabulary;
 pub use bundle::{BUNDLE_MAGIC, Bundle};
 pub use fold::{BuildMemo, BuildProgress, BuildRecord, BuildStatus, CachedStep, FailedStep, StepKey};
 #[cfg(feature = "host")]
-pub use host::{BuildDriver, BuildDriverSettings, Unfit};
+pub use host::{
+    BuildDriver, BuildDriverSettings, SabiDischarge, SabiEvaluation, SabiEvaluator, SabiPatchInput,
+    TrackedFrameFeatures, Unfit,
+};
 pub use lay::{LaidBase, lay_base};
 pub use load::{Artifact, Gathered, Modules, Ready, gather};
 pub use plan::{Advanced, Compiled, Crate, CrateStage, Failure, Inputs, Outcome, Plan, Programs, Step, Unit};
+pub use sabi::{
+    BuildAnalyseStep, BuildSabiArtifacts, PendingOutputReads, SabiOutputSlot, decode_sabi_blob_text, plan_output_reads,
+};
 pub use vocabulary::{
-    BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, BuildStage, CrateDep, CrateNode, CrateType,
-    DepTarget, EnvVar, GraphError, Order, PrebuiltLibrary, SabiBlob, SabiToolchain, StepCompleted, StepFailed,
-    TEST_HARNESS_CRATE_NAME, TestHarness,
+    AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
+    AttentionVerdictRecorded, BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, BuildStage,
+    CostEntrySummary, CostProofTier, CostSummary, CrateDep, CrateNode, CrateType, DepTarget, EditSteeringOutcome,
+    EnvVar, GraphError, Order, PrebuiltLibrary, SabiBlob, SabiToolchain, SteeringCadence, SteeringCadenceChanged,
+    StepCompleted, StepFailed, TEST_HARNESS_CRATE_NAME, TestHarness, TrajectoryPhase,
 };
 
 use aethereal_bloomery_journal::BYTES_PER_WRITTEN;

@@ -49,17 +49,7 @@ pub struct EvaluateBuildSteering {
     pub stage: Option<StageId>,
 }
 
-/// Concise steering feedback returned by [`EvaluateBuildSteering`] for Per-Edit agent guidance.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.queue.edit_steering_outcome")]
-pub struct EditSteeringOutcome {
-    /// Number of open `FrameRole::Defect` findings in the build.
-    pub open_defects: u32,
-    /// Number of open `FrameRole::Hotspot` findings in the build.
-    pub open_hotspots: u32,
-    /// Compact `sabi-attention` findings card when open defects or hotspots need attention.
-    pub findings_card: Option<Str>,
-}
+pub use aethereal_bloomery_build::EditSteeringOutcome;
 
 /// Result of [`SteeredEditFileProgram`]: identical fields to `EditFileOutput`, plus optional Per-Edit Sabi steering.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]

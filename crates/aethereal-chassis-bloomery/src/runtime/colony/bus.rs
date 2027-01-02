@@ -3,6 +3,8 @@
 
 #[path = "hotswap.rs"]
 mod hotswap;
+#[path = "tools.rs"]
+mod tools;
 #[path = "verify.rs"]
 mod verify;
 
@@ -20,14 +22,13 @@ use super::roster::{
     AgentRecord, AgentRoster, DeskAgentSpec, EffortSelection, EffortUpdate, EphemeralArchivePolicy, ModelSelection,
     ModelUpdate, ProviderConstraint, RootAgentSpec, RosterError, SelectedAgent,
 };
-use crate::runtime::queue::artifacts::BuildAnalyseStep;
 use aethereal_actor::{
-    Answered, Anywhere, Beginning, Bytes, Ended, Fault, Level, ProtocolRef, Sleep, Slept, Turn, actor, path,
+    Answered, Anywhere, Beginning, Bytes, Ended, Fault, Level, ProtocolRef, Reply, Sleep, Slept, Turn, actor, path,
 };
 use aethereal_bloomery_acp::{
     AcpSessions, AgentToolsWorker, BindSessionColony, ColonyAgentEntry, ColonyAgentId, ColonyDispatcher,
     ColonySessionScope, ColonySnapshot as AcpColonySnapshot, ColonySupervisor, ColonyTurnTelemetry, ColonyWorker,
-    ParentActorPath, SessionColony, ThoughtLevel, UpdateColonySnapshot,
+    ParentActorPath, SessionColony, SessionStage, ThoughtLevel, UpdateColonySnapshot,
 };
 use aethereal_bloomery_agent::{
     ACTIVE_AGENTS, AgentActor, AgentBus, AgentBusEvent, AgentControl, AgentEvent, AgentLifetime, AgentMail,
@@ -45,14 +46,15 @@ use aethereal_bloomery_agents::{
     HumanActor, HumanMailbox, MarkHumanInboxRead, ReadHumanActorInbox, RecordCircuitBreaker, RecordCompileError,
     RecordPatchEntry, ResolveHumanInboxEntry, ResolveHumanInboxPatch, SetHumanAutoTriage as HumanSetAutoTriage,
 };
-use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildStatus};
+use aethereal_bloomery_build::{BuildAnalyseStep, BuildCompleted, BuildFailed, BuildStatus};
 use aethereal_bloomery_journal::{
-    AgentId, Append, Appended, ArtifactRead, Batch, Blob, Cause, HeadMoved, HeadRef, Journal, ReadArtifact, Ref, Seq,
-    Symbol,
+    AgentId, Append, Appended, ArtifactRead, Batch, Blob, Cause, HeadMoved, HeadRef, Journal, Lane, ReadArtifact, Ref,
+    Seq, Symbol,
 };
 use aethereal_bloomery_llm::{AgentProfileName, ModelId, SessionId, TurnStopReason};
-use aethereal_bloomery_reactor::{Reactors, ViewUpdated, ViewWatched, WatchState, WatchTicket, Watched};
-use aethereal_bloomery_stage::{StageBus, StageId};
+use aethereal_bloomery_programs::{ListAgents, ReadAgentTranscript, SpawnAgent};
+use aethereal_bloomery_reactor::{Reactors, ViewQueried, ViewUpdated, ViewWatched, WatchState, WatchTicket, Watched};
+use aethereal_bloomery_stage::{StageBus, StageId, StageToolsChanged, SubscribeAllStageTools};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     ActiveAgentsHead, AgentAnswer, AgentColonySnapshot, AgentConfig, AgentLastTurn, AgentModelChoice, AgentPhase,
@@ -66,7 +68,9 @@ use aethereal_data::{
 };
 use aethereal_library::{BytesPublished, BytesStaged, Defaulted, Defaults, Library, MadeModule, PublishBytes};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_tools::{Call, Called, Caller, Offered, Output, Sheets, Table, ToolScope, ToolSheet, Tooling, Tools};
+use aethereal_tools::{
+    Call, Called, Caller, Offer, Offered, Output, Sheets, Table, ToolScope, ToolSheet, Tooling, Tools, tools,
+};
 use core::time::Duration;
 pub use hotswap::{ActiveActorTarget, LiveHumanActor};
 use hotswap::{
@@ -74,6 +78,8 @@ use hotswap::{
     LiveAgentActor, PendingReactiveSwap, PendingRespawn, RequestedBuildRecord, SwapSlot, TreeCrateKey,
 };
 use std::collections::{BTreeMap, BTreeSet};
+pub use tools::{AgentToolQuery, OfferingColonyTools};
+use tools::{COLONY_TOOL_INPUT_BYTES, PendingAgentSpawn, PendingAgentToolCall, agent_scope_to_session_stage};
 use verify::{
     DetectCrateCtx, DetectCrateDirDone, DetectTestCratesCtx, DetectTestCratesDone, PendingVerification, VerifyPatchCtx,
     VerifyPatchJobDone, VerifyToolsListCtx,
@@ -165,8 +171,9 @@ struct ColonyWatches {
 /// [`AgentPauseChanged`] events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.appending_agent_state")]
-pub struct AppendingAgentState {
-    append_id: u64,
+pub enum AppendingAgentState {
+    AgentState { append_id: u64 },
+    AgentSpawn,
 }
 
 /// Single-in-flight append state machine for persisting live `#[agent]` state checkpoints and the colony's pauses to
@@ -419,6 +426,11 @@ pub struct ColonyRuntime {
     journaled_pauses: BTreeSet<AgentId>,
     state_save_append: StateSaveAppendPhase,
     next_state_save_append_id: u64,
+    pub bound_session_stages: BTreeMap<SessionId, SessionStage>,
+    next_spawned_agent_id: u32,
+    spawn_lane: Lane<PendingAgentSpawn>,
+    next_agent_tool_call: u64,
+    pending_agent_tool_calls: BTreeMap<u64, PendingAgentToolCall>,
 }
 
 impl ColonyRuntime {
@@ -1176,6 +1188,8 @@ impl ColonyRuntime {
         for entry in snapshot.agents {
             let summary = entry.summary;
             let agent_id = summary.agent_id;
+            self.next_spawned_agent_id = self.next_spawned_agent_id.max(agent_id.next().raw());
+            self.bind_session_stage(&summary.session, agent_scope_to_session_stage(summary.scope), turn)?;
             let cur_turn_seq = match &entry.last_turn {
                 AgentLastTurn::None => Seq::ZERO,
                 AgentLastTurn::Completed { seq, .. } => *seq,
@@ -1579,7 +1593,7 @@ impl ColonyRuntime {
         self.next_state_save_append_id = self.next_state_save_append_id.saturating_add(1);
         let expect_head = self.latest_view_seq();
         turn.to(path::<Journal>(()))
-            .ask(&Append { expect_head, batch: batch_blob.clone() }, &AppendingAgentState { append_id })?;
+            .ask(&Append { expect_head, batch: batch_blob.clone() }, &AppendingAgentState::AgentState { append_id })?;
         self.state_save_append = StateSaveAppendPhase::InFlight { append_id, batch: batch_blob, pauses };
         Ok(())
     }
@@ -1697,6 +1711,7 @@ impl ColonyRuntime {
     }
 }
 
+#[tools(async)]
 #[actor(
     parent = Anywhere,
     depends(AgentBus, Colony, Journal, Reactors, Library, AcpSessions, StageBus, Tools),
@@ -1706,6 +1721,9 @@ impl ColonyRuntime {
     fn begin(config: ColonyRuntimeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<AgentBus>(())).send(&SubscribeColonyBridge)?;
         turn.to(path::<Colony>(())).send(&SubscribeColonyRuntime)?;
+        turn.to(path::<StageBus>(())).send(&SubscribeAllStageTools)?;
+        let offer = Offer { tools: Self::tool_sheets(), worker: turn.me().protocol() };
+        turn.to(path::<Tools>(())).ask(&offer, &OfferingColonyTools)?;
 
         let mut watches = ColonyWatches::default();
         let _ = watches.genesis.watch(GenesisQuery::Current, turn, ColonyWatch::Genesis)?;
@@ -1775,7 +1793,57 @@ impl ColonyRuntime {
             journaled_pauses: BTreeSet::new(),
             state_save_append: StateSaveAppendPhase::Idle,
             next_state_save_append_id: 1,
+            bound_session_stages: BTreeMap::new(),
+            next_spawned_agent_id: 1,
+            spawn_lane: Lane::default(),
+            next_agent_tool_call: 1,
+            pending_agent_tool_calls: BTreeMap::new(),
         })
+    }
+
+    #[tool(spec, input_bytes = COLONY_TOOL_INPUT_BYTES)]
+    fn spawn_agent(&mut self, request: SpawnAgent, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        self.handle_spawn_agent(&request, turn)
+    }
+
+    #[tool(spec, input_bytes = COLONY_TOOL_INPUT_BYTES)]
+    fn list_agents(&mut self, request: ListAgents, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        self.handle_list_agents(&request, turn)
+    }
+
+    #[tool(spec, input_bytes = COLONY_TOOL_INPUT_BYTES)]
+    fn read_agent_transcript(
+        &mut self,
+        request: ReadAgentTranscript,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        self.handle_read_agent_transcript(request, turn)
+    }
+
+    #[tell]
+    fn stage_tools_changed(&mut self, changed: StageToolsChanged, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.forward_stage_tools_changed(changed, turn)
+    }
+
+    #[answer]
+    fn on_colony_tools_offered(
+        &mut self,
+        (answered, OfferingColonyTools): (Answered<Offered>, OfferingColonyTools),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if answered != Answered::Yes(Offered::Yes) {
+            turn.log(Level::Warn, format_args!("colony agent tools offer was refused by Tools: {answered:?}"));
+        }
+        Ok(())
+    }
+
+    #[answer]
+    fn on_agent_tool_view_queried(
+        &mut self,
+        (answered, AgentToolQuery { call }): (Answered<ViewQueried>, AgentToolQuery),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_agent_tool_view_queried(call, answered, turn)
     }
 
     /// Receives an authoritative per-session [`ToolScope`] update from [`AcpSessions`] and pushes refreshed
@@ -2730,9 +2798,12 @@ impl ColonyRuntime {
     #[answer]
     fn on_agent_state_appended(
         &mut self,
-        (answered, AppendingAgentState { append_id }): (Answered<Appended>, AppendingAgentState),
+        (answered, ctx): (Answered<Appended>, AppendingAgentState),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        let AppendingAgentState::AgentState { append_id } = ctx else {
+            return self.handle_agent_spawn_appended(answered, turn);
+        };
         let StateSaveAppendPhase::InFlight { append_id: active_id, batch, pauses } = &self.state_save_append else {
             return Ok(());
         };
@@ -2741,8 +2812,10 @@ impl ColonyRuntime {
         }
         if let Answered::Yes(Appended::HeadMoved { actual }) = answered {
             let retry_batch = batch.clone();
-            turn.to(path::<Journal>(()))
-                .ask(&Append { expect_head: actual, batch: retry_batch }, &AppendingAgentState { append_id })?;
+            turn.to(path::<Journal>(())).ask(
+                &Append { expect_head: actual, batch: retry_batch },
+                &AppendingAgentState::AgentState { append_id },
+            )?;
             return Ok(());
         }
 

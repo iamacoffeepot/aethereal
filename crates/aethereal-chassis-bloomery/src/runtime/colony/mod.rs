@@ -10,7 +10,9 @@ mod patch_diff;
 pub mod policy;
 pub mod roster;
 #[cfg(test)]
-mod tests;
+mod stage_tools_tests;
+#[cfg(test)]
+pub mod tests;
 
 pub use bus::{
     BindAgentActorPath, BindAgentSession, CodeBuildResult, ColonyRuntime, ColonyRuntimeConfig, CortexRequest,

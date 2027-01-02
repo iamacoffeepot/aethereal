@@ -11,7 +11,14 @@ default = ["host"]
 # The driver itself: the root that follows the journal and runs each requested build's steps through the WASI root.
 # Without it the crate is the build's journal vocabulary, its pure folds, Sabi's framing, and the build's plan, over
 # `aethereal-data` and the journal's vocabulary alone, so a guest view reads a build without the actor runtime.
-host = ["sidecar", "aethereal-bloomery-journal/actor", "dep:aethereal-actor", "dep:aethereal-substrate", "dep:aethereal-wasi"]
+host = [
+    "sidecar",
+    "aethereal-bloomery-journal/actor",
+    "dep:aethereal-actor",
+    "dep:aethereal-substrate",
+    "dep:aethereal-wasi",
+    "dep:sabi-attention",
+]
 # `.sources.toml` sidecar and `Cargo.lock` parsing/rendering shared between `cargo xtask pack-sabi-base` and Bloomery's
 # `SabiSeed` incremental base-bundle self-repacker (ADR-0071).
 sidecar = ["dep:toml"]
@@ -28,6 +35,7 @@ aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree" }
 aethereal-substrate = { path = "../aethereal-substrate", optional = true }
 # The root each step runs through, addressed by its mail alone: no runtime (ADR-0071).
 aethereal-wasi = { path = "../aethereal-wasi", default-features = false, optional = true }
+sabi-attention = { workspace = true, optional = true }
 sabi-contracts = { workspace = true }
 sabi-digest = { workspace = true }
 toml = { version = "1", default-features = false, features = ["std", "parse", "display", "serde"], optional = true }

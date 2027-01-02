@@ -8,62 +8,51 @@
 mod actions;
 mod agents;
 mod append;
-pub(crate) mod artifacts;
 mod diff;
 mod fold;
 mod journal;
 mod merges;
 mod review;
-pub(crate) mod sabi;
 
 pub use actions::resolve_stage_pin_layer;
 pub use fold::truncate_utf8;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
-mod stage_tools_tests;
-#[cfg(test)]
 mod tests;
 
-pub use sabi::AttentionVerdictRecorded;
+pub use aethereal_bloomery_build::AttentionVerdictRecorded;
 
 use actions::{ActionState, ActionStep, ListingTools, PreviewState};
-use artifacts::SabiOutputSlot;
 use diff::FileDiffLoader;
 use merges::{CheckMergesDone, CheckingMerges, MergeChecks};
 use review::{REVIEW_CARD_INPUT_BYTES, ReviewCardStore};
-use sabi::SabiEvaluator;
 
 use aethereal_acp::{Acp, ListProfiles, ProfileList};
 use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
-use aethereal_bloomery_acp::{AcpSessions, SessionStage, StageToolsWorker, UpdateStageTools};
+use aethereal_bloomery_acp::{AcpSessions, SessionStage};
+use aethereal_bloomery_build::{SabiEvaluator, SteeringCadenceChanged};
 use aethereal_bloomery_journal::{
     Advanced, Appended, ArtifactRead, Blob, EntriesRead, Follower, GetHead, HeadIs, HeadRef, Journal, Lane, Listen,
     ProjectId, Ref, SchemaRead, Seq,
 };
 use aethereal_bloomery_llm::{EarlyCancels, SessionCancelled, SessionId};
-use aethereal_bloomery_programs::{
-    AgentSnapshotList, AgentSpawned, AgentTranscript, CheckSteeringCadence, DeployPin, EvaluateBuildSteering,
-    ListAgents, ReadAgentTranscript, SpawnAgent, SteeringCadenceChecked,
-};
+use aethereal_bloomery_programs::DeployPin;
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_bloomery_stage::{
     AttachReviewCard, DomainReviewAttached, ProjectRosterChanged, QueuedPatch, ReviewCardAttached,
-    StageAgentRuntimeSettings, StageBus, StageQueueAction, StageToolWorker, StageToolsChanged, SteeringCadence,
-    SubscribeAllStageTools, SubscribeQueueBridge, VerifiedPatchRegistration, WorkerJob,
+    StageAgentRuntimeSettings, StageBus, StageQueueAction, SubscribeQueueBridge, VerifiedPatchRegistration, WorkerJob,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentPatchClosed, AgentPatchLinked, AgentPinned,
     AgentPrompted, AgentRenamed, AgentRescoped, AgentRosterChanged, AgentView, StagePinned,
 };
-use aethereal_data::{Bound, Digest, Ephemeral, KindName, Plain, Str};
+use aethereal_data::{Bound, Ephemeral, KindName, Plain, Str};
 use aethereal_tools::{Called, Sheets, Tools, tools};
 use std::collections::{BTreeMap, VecDeque};
 
 /// Maximum input payload bytes accepted for `enqueue_patch`.
-const INPUT_BYTES: usize = 1 << 20;
-
 /// Maximum recent steps retained on one active worker card.
 const MAX_RECENT_STEPS: usize = 12;
 
@@ -84,8 +73,6 @@ pub enum ViewCheck {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue_bridge.artifact_context")]
 pub enum ArtifactContext {
-    AnalyseResult { call: u64, result: Ref<Blob> },
-    OutputBlob { call: u64, slot: SabiOutputSlot, digest: Digest },
     PatchDiffBaseCommit { request_id: u64, commit: Ref<Commit> },
     PatchDiffTree { request_id: u64, is_target: bool, tree: Ref<Tree> },
     PatchDiffBlob { request_id: u64, is_target: bool, blob: Ref<Blob> },
@@ -113,11 +100,10 @@ struct Recording {
 #[derive(Bound)]
 #[kind(name = "bloomery.queue_bridge.pending_journal_event")]
 pub enum PendingJournalEvent {
+    SteeringCadence(SteeringCadenceChanged),
     AttentionVerdict(AttentionVerdictRecorded),
     AgentCreated {
         event: Box<AgentCreated>,
-        held: Option<Held<Called>>,
-        output: Option<Box<AgentSpawned>>,
     },
     AgentRenamed(AgentRenamed),
     AgentRescoped(AgentRescoped),
@@ -136,21 +122,6 @@ pub enum PendingJournalEvent {
         held: Option<Held<Called>>,
         output: Box<ReviewCardAttached>,
     },
-}
-
-/// Pending `evaluate_build_steering` tool call held while `QueueBridge` reads `BuildStage::Analyse` artifacts.
-#[derive(Bound)]
-#[kind(name = "bloomery.queue_bridge.pending_enqueue")]
-pub enum PendingSteerCheck {
-    LoadingSteerArtifacts { held: Held<Called>, request: EvaluateBuildSteering },
-}
-
-impl PendingSteerCheck {
-    const fn build_seq(&self) -> Seq {
-        match self {
-            Self::LoadingSteerArtifacts { request, .. } => request.build,
-        }
-    }
 }
 
 /// Source identity of one tracked worker: a Desk session, an isolated agent, or a standalone Sabi build.
@@ -273,12 +244,8 @@ pub struct PatchRecord {
 #[kind(name = "bloomery.queue_bridge")]
 pub struct QueueBridge {
     follower: Follower,
-    next_call: u64,
     next_worker_id: u64,
     next_patch_id: u64,
-    calls: BTreeMap<u64, PendingSteerCheck>,
-    /// The calls, by their keys in `calls`, that wait for the log to be folded as far as their build's analysis.
-    analyses_awaited: Vec<u64>,
     main_commit: MainCommitHead,
     /// The cancels whose prompt may still be recorded behind them.
     early_cancels: EarlyCancels,
@@ -307,15 +274,11 @@ impl QueueBridge {
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<Journal>(())).ask_bare(&GetHead)?;
         turn.to(path::<StageBus>(())).send(&SubscribeQueueBridge)?;
-        turn.to(path::<StageBus>(())).send(&SubscribeAllStageTools)?;
         turn.to(path::<Acp>(())).ask(&ListProfiles, &ProfilesQuery)?;
         Ok(Self {
             follower: Follower::default(),
-            next_call: 1,
             next_worker_id: 1,
             next_patch_id: 1,
-            calls: BTreeMap::new(),
-            analyses_awaited: Vec::new(),
             main_commit: MainCommitHead::Unknown,
             early_cancels: EarlyCancels::default(),
             merge_checks: MergeChecks::Idle,
@@ -346,44 +309,6 @@ impl QueueBridge {
         self.handle_register_verified_patch(registration, turn)
     }
 
-    #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn check_steering_cadence(&self, _: CheckSteeringCadence) -> SteeringCadenceChecked {
-        let cadence = self.sabi.steering_cadence();
-        SteeringCadenceChecked {
-            cadence: Str::from_static(cadence.as_str()),
-            per_edit: cadence == SteeringCadence::PerEdit,
-        }
-    }
-
-    #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn evaluate_build_steering(
-        &mut self,
-        request: EvaluateBuildSteering,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<Called>, Fault> {
-        let id = self.alloc_call_id();
-        let (held, later) = turn.hold();
-        let build = request.build;
-        self.begin_build_artifact_load(id, build, PendingSteerCheck::LoadingSteerArtifacts { held, request }, turn)?;
-
-        Ok(Reply::Later(later))
-    }
-
-    #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn spawn_agent(&mut self, request: SpawnAgent, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        agents::handle_spawn_agent(self, &request, turn)
-    }
-
-    #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn list_agents(&self, request: ListAgents) -> AgentSnapshotList {
-        agents::handle_list_agents(self, &request)
-    }
-
-    #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn read_agent_transcript(&self, request: ReadAgentTranscript) -> Result<AgentTranscript, Str> {
-        agents::handle_read_agent_transcript(self, &request)
-    }
-
     #[tool(spec, input_bytes = REVIEW_CARD_INPUT_BYTES)]
     fn attach_review_card(
         &mut self,
@@ -403,18 +328,6 @@ impl QueueBridge {
     #[tell]
     fn queue_action(&mut self, action: StageQueueAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         actions::handle_queue_action(self, action, turn)
-    }
-
-    #[tell]
-    fn stage_tools_changed(&mut self, changed: StageToolsChanged, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let worker = match changed.worker {
-            StageToolWorker::Absent => StageToolsWorker::Absent,
-            StageToolWorker::Active(endpoint) => StageToolsWorker::Active(endpoint),
-        };
-        let update =
-            UpdateStageTools { project: changed.project, revision: changed.revision, tools: changed.tools, worker };
-        turn.to(path::<AcpSessions>(())).send(&update)?;
-        Ok(())
     }
 
     #[answer]
@@ -502,12 +415,6 @@ impl QueueBridge {
     #[must_use]
     pub fn active_lru_cap(&self) -> u32 {
         self.runtime_settings.active_lru_cap.clamp(1, 32)
-    }
-
-    fn alloc_call_id(&mut self) -> u64 {
-        let id = self.next_call;
-        self.next_call = self.next_call.saturating_add(1);
-        id
     }
 
     pub fn alloc_agent_id(&mut self) -> AgentId {

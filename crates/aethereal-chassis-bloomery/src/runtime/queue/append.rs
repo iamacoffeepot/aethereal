@@ -2,6 +2,7 @@
 
 use super::{JournalAppend, PendingJournalEvent, QueueBridge, Recording, agents, review};
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
+use aethereal_bloomery_build::SteeringCadenceChanged;
 use aethereal_bloomery_journal::{Appended, Batch, Cause, Journal, Journaled, Landed};
 use aethereal_bloomery_llm::SessionCancelled;
 use aethereal_bloomery_stage::{
@@ -14,6 +15,7 @@ impl PendingJournalEvent {
     /// Stages the event into `batch`, and answers the kind it is staged as.
     fn stage_into(&self, batch: &mut Batch) -> Result<KindName, EncodeError> {
         match self {
+            Self::SteeringCadence(changed) => staged(batch, changed),
             Self::AttentionVerdict(recorded) => staged(batch, recorded),
             Self::AgentCreated { event, .. } => staged(batch, event.as_ref()),
             Self::AgentRenamed(event) => staged(batch, event),
@@ -67,25 +69,17 @@ impl QueueBridge {
 
     /// Goes on with `event`, which the journal now holds: the call it answers, if any, is told what came of it.
     fn recorded(&mut self, event: PendingJournalEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        match event {
-            PendingJournalEvent::AgentCreated { held: Some(held), output: Some(output), .. } => {
+        if let PendingJournalEvent::DomainReviewAttached { attached, held, mut output } = event {
+            let applied = review::apply_domain_review_attached(self, attached.as_ref());
+            output.applied_to_queued_patch = applied;
+            if applied {
+                self.sync_stage_bus(turn)?;
+            }
+            if let Some(held) = held {
                 let bytes = to_bytes(output.as_ref())?;
                 let called = Called::output(turn, bytes);
                 turn.answer(held, &called)?;
             }
-            PendingJournalEvent::DomainReviewAttached { attached, held, mut output } => {
-                let applied = review::apply_domain_review_attached(self, attached.as_ref());
-                output.applied_to_queued_patch = applied;
-                if applied {
-                    self.sync_stage_bus(turn)?;
-                }
-                if let Some(held) = held {
-                    let bytes = to_bytes(output.as_ref())?;
-                    let called = Called::output(turn, bytes);
-                    turn.answer(held, &called)?;
-                }
-            }
-            _ => {}
         }
 
         Ok(())
@@ -94,9 +88,7 @@ impl QueueBridge {
     /// Logs that `event` is not in the journal, as `why` says, and refuses the call it answers, if any.
     fn unrecorded(&mut self, event: PendingJournalEvent, why: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.log(Level::Error, format_args!("an event of the queue's was not recorded: {why}"));
-        if let PendingJournalEvent::AgentCreated { held: Some(held), .. }
-        | PendingJournalEvent::DomainReviewAttached { held: Some(held), .. } = event
-        {
+        if let PendingJournalEvent::DomainReviewAttached { held: Some(held), .. } = event {
             turn.answer(held, &Called::Refused(why))?;
         }
 
@@ -166,9 +158,10 @@ impl QueueBridge {
         self.record(PendingJournalEvent::ProjectRosterChanged(changed), turn)
     }
 
-    /// Updates Bloomery's active steering cadence and broadcasts it to [`StageBus`].
+    /// Updates Bloomery's active steering cadence, journals it for `BuildTools`, and broadcasts it to [`StageBus`].
     pub fn set_steering_cadence(&mut self, cadence: SteeringCadence, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.sabi.set_steering_cadence(cadence);
+        self.record(PendingJournalEvent::SteeringCadence(SteeringCadenceChanged { cadence }), turn)?;
         self.sync_stage_bus(turn)
     }
 

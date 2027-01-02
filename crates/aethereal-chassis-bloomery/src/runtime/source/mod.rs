@@ -57,7 +57,6 @@ mod cache;
 mod deploy;
 mod diff;
 mod links;
-mod merging;
 mod moving;
 mod search;
 
@@ -66,7 +65,6 @@ use search::{ApplyTreeEditsDone, ApplyTreeEditsJob, ApplyingEdits, SearchTreeDon
 pub use deploy::{linked as linked_build, made_kinds};
 
 pub use cache::Cache;
-pub use merging::check_merge;
 
 use super::asked::Asked;
 use super::placing::{Place, Placing, Reached};
@@ -87,7 +85,7 @@ use aethereal_bloomery_reactor::{
     InspectReactors, QueryView, ReactorSet, Reactors, ReactorsSnapshot, View, ViewName, ViewQueried, to_bare,
 };
 use aethereal_bloomery_stage::{ACTIVE_STAGES, DiffBranch, StageSet};
-use aethereal_bloomery_tree::{Commit, ConflictResolution, MergeConflict, Tree};
+use aethereal_bloomery_tree::{Commit, ConflictResolution, MergeConflict, Merged, Merging, Tree, crossed};
 use aethereal_bloomery_views::{
     BRANCH_PREFIX, BranchHead, BranchQuery, BranchSnapshot, BranchView, BuildDeployed, BuildQuery, BuildView,
     DEPLOYED_SOURCE, GenesisQuery, GenesisView, LinkBranch, ListLinks, MAIN_SOURCE, OwnedBranch, PROJECT_PREFIX,
@@ -101,7 +99,6 @@ use core::fmt::{Display, Write as _};
 use core::mem;
 use diff::{DiffScope, DiffStage};
 use links::{LinkStage, ListLinksStage, SyncLinksStage, UnlinkStage};
-use merging::{Merged, Merging};
 use moving::{Change, Moving};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1603,9 +1600,7 @@ fn step_merge(
             Ok(appended(into.head, &batch, &output))
         }
         Merged::Clean(tree) => Ok(merged(cache, from, into, tree)),
-        Merged::Crossed(bases) => {
-            Ok(Next::Refuse(text!("`{}` and `{}`: {}", from.head, into.head, merging::crossed(bases))))
-        }
+        Merged::Crossed(bases) => Ok(Next::Refuse(text!("`{}` and `{}`: {}", from.head, into.head, crossed(bases)))),
         Merged::Conflicted(conflicts) => Ok(conflicted(from, into, &conflicts, conflict_policy)),
     }
 }

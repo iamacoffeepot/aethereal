@@ -2,7 +2,10 @@
 //! deterministic `Merge` (`merge_branch` + `publish_build`, rebuilding cleanly on 3-way merge commits), and `Discard`
 //! with automatic Live Preview rollback.
 
-use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, ViewCheck, agents, diff};
+use super::{PendingJournalEvent, QueueBridge, ViewCheck, agents, diff};
+
+/// Maximum payload bytes decoded when inspecting tool replies during Review actions.
+const INPUT_BYTES: usize = 1 << 20;
 use crate::runtime::asked::Asked;
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_build::{BuildGraph, BuildStatus};

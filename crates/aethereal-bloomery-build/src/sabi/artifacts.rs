@@ -1,10 +1,12 @@
-//! Automatic extraction of Sabi Cost (`.cost.ledger`, `.cost.survey`) and Sabi Attention (`sabi-attention.json`)
-//! artifacts from `BuildStage::Analyse` [`StepCompleted`] entries stored in Bloomery's `Journal`.
+//! Extraction of Sabi Cost (`.cost.ledger`, `.cost.survey`) and Sabi Attention (`sabi-attention.json`)
+//! artifacts from `BuildStage::Analyse` `StepCompleted` entries stored in Bloomery's `Journal`.
 
-use aethereal_bloomery_build::SabiBlob;
-use aethereal_bloomery_build::sabi::{classify_sabi_outputs, from_sabi};
+use super::{classify_sabi_outputs, from_sabi};
+use crate::SabiBlob;
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_data::{Digest, Plain, Str};
+use alloc::string::String;
+use alloc::vec::Vec;
 use sabi_contracts::{AnalyseResult, Blob as SabiBlobKind, unframe};
 
 /// Recorded `BuildStage::Analyse` output references for one target crate build.

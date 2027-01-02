@@ -3,12 +3,16 @@
 
 use super::QueueBridge;
 use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
+use crate::runtime::BuildTools;
+use crate::runtime::colony::tests::{ReplayedColonyReactors, ensure_colony_views_deployed};
+use crate::runtime::colony::{ColonyRuntime, ColonyRuntimeConfig};
 use crate::runtime::release::{ACTIVE_REACTORS, bundled_views_wasm};
 use aethereal_acp::Acp;
 use aethereal_actor::Reply;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Beginning, Fault, Turn, actor, path};
-use aethereal_bloomery_agent::AttentionDischarge;
+use aethereal_bloomery_agent::{AgentBus, Colony};
 use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, SabiToolchain};
+use aethereal_bloomery_build::{SabiDischarge, SabiEvaluation, SabiEvaluator, SabiPatchInput};
 use aethereal_bloomery_journal::{
     AgentId, Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal,
     JournalSettings, ProjectId, ReadEntries, Ref, Seq, StageId,
@@ -34,6 +38,8 @@ use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::Kind;
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_files::Files;
+use aethereal_library::Library;
 use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -113,11 +119,48 @@ fn harness_with_queue(name: &str) -> Result<(Harness<Headless>, Scratch), Unhear
             .root::<Mcp>()
             .root_by_default::<NativeAcpSessions>()
             .root::<StageBus>()
-            .root::<Toolbox<(QueueBridge,), Tools>>()
+            .root::<Toolbox<(BuildTools, QueueBridge), Tools>>()
             .root::<Observer>(),
     )?;
     harness.settle();
     Ok((harness, dir))
+}
+
+fn harness_with_queue_and_colony(name: &str) -> Result<(Harness<Headless>, Scratch), Unheard> {
+    let dir = Scratch::new(name);
+    let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
+    let mut harness = Harness::of(
+        Headless::program()
+            .root::<Files>()
+            .root::<Library>()
+            .root::<Tools>()
+            .root_by::<NativeJournal>(journal)
+            .root_by_default::<NativeDriver>()
+            .root_by::<ReplayedColonyReactors>(ReactorSettings::default())
+            .root::<Processes>()
+            .root::<Acp>()
+            .root::<Mcp>()
+            .root_by_default::<NativeAcpSessions>()
+            .root::<StageBus>()
+            .root::<AgentBus>()
+            .root::<Colony>()
+            .root::<Toolbox<(BuildTools, QueueBridge), Tools>>()
+            .root::<Observer>(),
+    )?;
+    ensure_colony_views_deployed(&mut harness)?;
+    harness.add_root::<ColonyRuntime>(&(), ColonyRuntimeConfig::default())?;
+    harness.settle();
+    Ok((harness, dir))
+}
+
+fn journal_head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
+    let journal = harness.root::<Journal>();
+    let asked = harness.ask(journal, &GetHead)?;
+    harness.settle();
+    match harness.answer(asked)? {
+        Answered::Yes(HeadIs { head }) => Ok(head),
+        other @ Answered::No(_) => Err(Unheard::Program(format!("GetHead failed: {other:?}"))),
+    }
 }
 
 fn append_batch(harness: &mut Harness<Headless>, expect_head: Seq, batch: &Batch) -> Result<Seq, Unheard> {
@@ -879,8 +922,6 @@ fn sample_defect_attention_json(frame_id: &str, feature: &str, fingerprint: &str
 
 #[test]
 fn sabi_cost_closed_proof_auto_discharges_defect() {
-    use super::sabi::{SabiEvaluation, SabiEvaluator, SabiPatchInput};
-
     let evaluator = SabiEvaluator::default();
     let attention_json = sample_defect_attention_json("perf:pong::step", "quadratic_loop_op", "fp-quad-1");
     let cost_ledger = Str::from_static(
@@ -905,8 +946,6 @@ fn sabi_cost_closed_proof_auto_discharges_defect() {
 
 #[test]
 fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_records_verdict() -> Result<(), Unheard> {
-    use super::sabi::{SabiEvaluation, SabiEvaluator, SabiPatchInput};
-
     let (mut harness, _dir) = harness_with_queue("sabi-attention-override-verdict")?;
     let observer = harness.root::<Observer>();
     let bus = harness.root::<StageBus>();
@@ -945,10 +984,10 @@ fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_record
     assert!(findings_card.as_str().contains("pong::save_replay"), "card should name flagged symbol: {findings_card}");
 
     // Explicit semantic-fingerprint discharge passes evaluation with visible override flag and registers cleanly!
-    let discharges = vec![AttentionDischarge {
-        frame_id: Str::from_static("disk:pong::save_replay"),
-        fingerprint: Str::from_static("fp-disk-1"),
-        reason: Str::from_static("ephemeral debug replay dump"),
+    let discharges = vec![SabiDischarge {
+        frame_id: "disk:pong::save_replay",
+        fingerprint: "fp-disk-1",
+        reason: "ephemeral debug replay dump",
     }];
     let ready = evaluator.evaluate_patch(
         &SabiPatchInput {
@@ -1019,8 +1058,6 @@ fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_record
 
 #[test]
 fn sabi_attention_tracks_addressed_frames_across_baseline_delta() {
-    use super::sabi::{SabiEvaluation, SabiEvaluator, SabiPatchInput};
-
     let evaluator = SabiEvaluator::default();
     let before_json = sample_defect_attention_json("disk:pong::save_replay", "unsynced_disk_mutation", "fp-disk-1");
     let clean_after = Str::from_static(r#"{"crate_name":"pong","analyzed_adts":1,"analyzed_bodies":2,"frames":[]}"#);
@@ -1048,7 +1085,7 @@ fn read_recorded_verdict(
     harness: &mut Harness<Headless>,
     journal: ActorRef<Journal>,
 ) -> Result<super::AttentionVerdictRecorded, Unheard> {
-    wait_for_journal_head(harness, journal, 2)?;
+    wait_for_journal_head(harness, journal, 3)?;
     let entries = read_journal_entries_since(harness, journal, Seq::ZERO)?;
     let recorded_entry = entries
         .iter()
@@ -1201,15 +1238,17 @@ fn queue_bridge_auto_extracts_sabi_outputs_from_step_completed_and_evaluates_per
     let ledger = "sabi-cost-ledger v1\ncrate\tpong\nfn\tpong::step\ttime=O(n)\tspace=O(1)\tallocs=0\talloc_bytes=0\tstack=32\tqualifier=worst_case\tproof=static_mir:ab12cd34ef56\n";
     let defect_json = sample_defect_attention_json("disk:pong::save_replay", "unsynced_disk_mutation", "fp-auto-1");
     let defect_arg = Some(defect_json.as_str());
-    let (build_seq, _head) =
+    let (build_seq, after_build) =
         append_analyse_step_with_sabi_outputs(&mut harness, head, "pong", Some(ledger), defect_arg)?;
+    let journal = harness.root::<Journal>();
 
-    // 1. Default cadence is PerCompile; toggling to PerEdit updates CheckSteeringCadence live.
+    // 1. Default cadence is PerCompile; toggling to PerEdit updates CheckSteeringCadence live via Journal -> BuildTools.
     let initial_cadence = call_tool_typed(&mut harness, &CheckSteeringCadence)?;
     assert!(!initial_cadence.per_edit);
     assert_eq!(initial_cadence.cadence.as_str(), "per-compile");
 
     harness.tell(bus, &StageBusCommand::SetSteeringCadence(SteeringCadence::PerEdit))?;
+    wait_for_journal_head(&mut harness, journal, after_build.value() + 1)?;
     harness.settle();
     let per_edit_cadence = call_tool_typed(&mut harness, &CheckSteeringCadence)?;
     assert!(per_edit_cadence.per_edit);
@@ -1237,7 +1276,7 @@ fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
     };
     use std::collections::BTreeMap;
 
-    let evaluator = super::sabi::SabiEvaluator::default();
+    let evaluator = SabiEvaluator::default();
     let span =
         SourceSpan { file: String::from("src/lib.rs"), start_line: 12, start_column: 5, end_line: 12, end_column: 30 };
     let mut features = BTreeMap::new();
@@ -1275,14 +1314,11 @@ fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
 
     let report_json = Str::from_owned(report_to_json(&report));
     let blocked = evaluator.evaluate_patch(
-        &super::sabi::SabiPatchInput {
-            attention_report_json: Some(&report_json),
-            ..super::sabi::SabiPatchInput::default()
-        },
+        &SabiPatchInput { attention_report_json: Some(&report_json), ..SabiPatchInput::default() },
         StageId::Project(ProjectId::new(1)),
         "abc123",
     );
-    let super::sabi::SabiEvaluation::NeedsAttention { open_defects, open_hotspots, findings_card } = blocked else {
+    let SabiEvaluation::NeedsAttention { open_defects, open_hotspots, findings_card } = blocked else {
         panic!("expected NeedsAttention for objective [BLOCK] unsafe_boundary hotspot");
     };
     assert_eq!(open_defects, 1);
@@ -1292,21 +1328,21 @@ fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
         "expected discharge key in findings_card, got: {findings_card}"
     );
 
-    let discharges = vec![AttentionDischarge {
-        frame_id: Str::from_static("unsafe:read_raw_head"),
-        fingerprint: Str::from_static("fp-unsafe-1"),
-        reason: Str::from_static("Non-empty slice invariant checked above."),
+    let discharges = vec![SabiDischarge {
+        frame_id: "unsafe:read_raw_head",
+        fingerprint: "fp-unsafe-1",
+        reason: "Non-empty slice invariant checked above.",
     }];
     let ready = evaluator.evaluate_patch(
-        &super::sabi::SabiPatchInput {
+        &SabiPatchInput {
             attention_report_json: Some(&report_json),
             discharges: &discharges,
-            ..super::sabi::SabiPatchInput::default()
+            ..SabiPatchInput::default()
         },
         StageId::Project(ProjectId::new(1)),
         "abc123",
     );
-    let super::sabi::SabiEvaluation::Ready { attention, .. } = ready else {
+    let SabiEvaluation::Ready { attention, .. } = ready else {
         panic!("expected Ready once blocking hotspot is discharged");
     };
     assert_eq!(attention.discharged_count, 1);
@@ -1345,7 +1381,7 @@ fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard
     use aethereal_bloomery_llm::{ToolCallInput, ToolCallSettled, ToolName};
     use aethereal_bloomery_programs::{AgentSnapshotList, AgentTranscript, ListAgents, SpawnAgent};
 
-    let (mut harness, _dir) = harness_with_queue("spawn_agent_transcript")?;
+    let (mut harness, _dir) = harness_with_queue_and_colony("spawn_agent_transcript")?;
     let tools = harness.root::<Tools>();
     let observer = harness.root::<Observer>();
 
@@ -1390,7 +1426,8 @@ fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard
             Cause::Seed,
         )
         .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let _ = append_batch(&mut harness, Seq::new(1), &step_batch)?;
+    let current = journal_head(&mut harness)?;
+    let _ = append_batch(&mut harness, current, &step_batch)?;
     harness.settle();
 
     let list_input = harness
@@ -1446,7 +1483,7 @@ fn a_transcript_cut_short_says_how_many_older_entries_it_leaves_out_and_reads_ba
     use aethereal_bloomery_llm::UserPrompted;
     use aethereal_bloomery_programs::SpawnAgent;
 
-    let (mut harness, _dir) = harness_with_queue("transcript_pages")?;
+    let (mut harness, _dir) = harness_with_queue_and_colony("transcript_pages")?;
     let tools = harness.root::<Tools>();
     let listed = harness.ask(tools, &ListTools)?;
     harness.settle();
@@ -1470,7 +1507,8 @@ fn a_transcript_cut_short_says_how_many_older_entries_it_leaves_out_and_reads_ba
             .event(&UserPrompted { session: session.clone(), content, attachments: Vec::new() }, Cause::Seed)
             .map_err(|why| Unheard::Program(format!("{why}")))?;
     }
-    append_batch(&mut harness, Seq::new(1), &prompts)?;
+    let current = journal_head(&mut harness)?;
+    append_batch(&mut harness, current, &prompts)?;
     harness.settle();
 
     let everything = ReadAgentTranscript { agent_id, limit: None, before: None };
@@ -1497,7 +1535,7 @@ fn stage_agent_actions_rename_archive_and_cancel_cleanly() -> Result<(), Unheard
     use aethereal_bloomery_programs::SpawnAgent;
     use aethereal_bloomery_stage::{StageAgentAction, StageAgentRoster};
 
-    let (mut harness, _dir) = harness_with_queue("stage_agent_actions")?;
+    let (mut harness, _dir) = harness_with_queue_and_colony("stage_agent_actions")?;
     let tools = harness.root::<Tools>();
     let bus = harness.root::<StageBus>();
     let observer = harness.root::<Observer>();
@@ -1562,7 +1600,7 @@ fn background_agent_turn_completed_keeps_done_summary_visible() -> Result<(), Un
     use aethereal_bloomery_llm::{SessionId, TurnCompleted, TurnStopReason};
     use aethereal_bloomery_programs::SpawnAgent;
 
-    let (mut harness, _dir) = harness_with_queue("background_agent_done_summary")?;
+    let (mut harness, _dir) = harness_with_queue_and_colony("background_agent_done_summary")?;
     let tools = harness.root::<Tools>();
     let observer = harness.root::<Observer>();
     let journal = harness.root::<Journal>();
@@ -1827,7 +1865,7 @@ fn read_transcript_for(
     from_bytes(&bytes, &mut Budget::new(1 << 18)).map_err(|why| Unheard::Program(format!("{why}")))
 }
 
-fn seed_gen1_history_before_stop(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
+fn seed_gen1_history_before_stop(harness: &mut Harness<Headless>, head: Seq) -> Result<Seq, Unheard> {
     use aethereal_bloomery_llm::{TurnCompleted, TurnStopReason, UserPrompted};
 
     let g1 = aethereal_bloomery_views::agent_wire_session_id(AgentId::new(1).session(1)).expect("valid g1 session");
@@ -1856,7 +1894,7 @@ fn seed_gen1_history_before_stop(harness: &mut Harness<Headless>) -> Result<Seq,
         Cause::Seed,
     )
     .map_err(|why| Unheard::Program(format!("{why}")))?;
-    append_batch(harness, Seq::new(1), &seed)
+    append_batch(harness, head, &seed)
 }
 
 #[test]
@@ -1870,7 +1908,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
     };
     use aethereal_bloomery_views::{AgentGenerationOpened, AgentPrompted};
 
-    let (mut harness, _dir) = harness_with_queue("queue_stop_followup_recovery")?;
+    let (mut harness, _dir) = harness_with_queue_and_colony("queue_stop_followup_recovery")?;
     let bus = harness.root::<StageBus>();
     let observer = harness.root::<Observer>();
     let journal = harness.root::<Journal>();
@@ -1882,6 +1920,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
         panic!("ListTools must answer Sheets");
     };
 
+    let before_create = journal_head(&mut harness)?;
     harness.tell(
         bus,
         &StageBusCommand::Agent(StageAgentAction::Create {
@@ -1895,13 +1934,14 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
             system_prompt: Str::empty(),
         }),
     )?;
-    wait_for_journal_head(&mut harness, journal, 1)?;
+    wait_for_journal_head(&mut harness, journal, before_create.value() + 1)?;
     wait_for_first_agent(&mut harness, observer, |_| true)?;
     let created = harness.state(observer)?.latest.agents[0].clone();
     let agent_id = created.id;
     assert_eq!(created.session.generation, 1);
 
-    let after_seed = seed_gen1_history_before_stop(&mut harness)?;
+    let after_create = journal_head(&mut harness)?;
+    let after_seed = seed_gen1_history_before_stop(&mut harness, after_create)?;
     harness.settle();
 
     harness.tell(bus, &StageBusCommand::Agent(StageAgentAction::Stop { agent_id }))?;
