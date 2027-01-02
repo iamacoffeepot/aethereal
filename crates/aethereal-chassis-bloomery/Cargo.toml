@@ -32,6 +32,7 @@ aethereal-guest-build = { path = "../aethereal-guest-build" }
 [dependencies]
 aethereal-bloomery-backdrop = { path = "guests/backdrop" }
 aethereal-bloomery-desk = { path = "guests/desk" }
+aethereal-bloomery-git = { path = "../aethereal-bloomery-git", default-features = false, features = ["mail"] }
 aethereal-bloomery-stage = { path = "guests/stage" }
 
 # Native-only desktop application chassis dependencies (ADR-0001).
@@ -45,6 +46,7 @@ aethereal-bloomery-agents = { path = "../aethereal-bloomery-agents" }
 # The Sabi build's driver, which follows the journal and runs each step through the WASI root (ADR-0071).
 aethereal-bloomery-build = { path = "../aethereal-bloomery-build" }
 aethereal-bloomery-effects = { path = "../aethereal-bloomery-effects", features = ["https", "tools", "library"] }
+aethereal-bloomery-git = { path = "../aethereal-bloomery-git" }
 aethereal-bloomery-ichor = { path = "guests/ichor" }
 aethereal-bloomery-kind = { path = "guests/kind" }
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
@@ -116,6 +118,7 @@ aethereal-tls = { path = "../aethereal-tls", features = ["scripted"] }
 png = { version = "=0.18.1" }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "noop"] }
 # The build's tests write their stand-in Sabi programs as text (ADR-0071).
+aethereal-bloomery-reactor = { path = "../aethereal-bloomery-reactor", features = ["harness"] }
 wat = "1"
 # The guest the build's tests hot-reload from a build's module, its types named here; its module is built by the build
 # script (ADR-0054, ADR-0071).

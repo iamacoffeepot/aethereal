@@ -116,6 +116,7 @@ impl Desk {
     ) -> Result<(), Fault> {
         if querying == DeskQuery::Genesis {
             self.runtime_sync.genesis_in_flight = false;
+            self.ensure_git_subscriptions(turn)?;
         }
         let Answered::Yes(ViewQueried::Answer { payload, .. }) = answered else {
             match querying {

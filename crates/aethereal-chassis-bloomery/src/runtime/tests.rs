@@ -366,7 +366,7 @@ pub mod booting {
     use aethereal_render::Renderer;
     use aethereal_substrate::harness::{Harness, Steps, Unheard};
     use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, InlineBlocking, Unbuilt};
-    use aethereal_tcp::{Tcp, TcpSettings};
+    use aethereal_tcp::Tcp;
     use aethereal_tools::{EngineStatsTool, LogsTool, RecentStallsTool, Toolbox, Tools};
     use aethereal_ui::{BoardReply, DefaultPin, PinName, Screens, ScreensTools, UnpinScreen};
     use aethereal_window::Windows;
@@ -410,25 +410,6 @@ pub mod booting {
         }
     }
 
-    /// The TCP capability, which nothing here dials.
-    impl Bootstrap<Bench> for Tcp {
-        const SECTION: &'static str = "tcp";
-        type Settings = TcpSettings;
-        type Needs = ();
-        type Provides = ();
-
-        async fn bootstrap(
-            settings: TcpSettings,
-            (): (),
-            cx: &mut Bootstrapping<'_, Bench, Self>,
-        ) -> Result<(), Unbuilt> {
-            let config = settings.config().map_err(|why| Unbuilt::Failed(Box::new(why)))?;
-            cx.begin(&(), config)?;
-
-            Ok(())
-        }
-    }
-
     /// One launch of Bloomery's roots, in its order, its wall clock reading `started_millis`, its journal kept in
     /// `vault`: built, and its jobs run inline, but not yet stepped.
     fn launch(vault: Arc<Memory>, started_millis: u64) -> Result<Harness<Bench>, Unheard> {
@@ -452,6 +433,7 @@ pub mod booting {
             .root::<Tcp>()
             .root::<Http>()
             .root::<Journal>()
+            .root::<aethereal_bloomery_tree::git::remote::GitRemote>()
             .root::<aethereal_wasi::Wasi>()
             .root::<SabiSeed>()
             .root::<Driver>()
@@ -464,6 +446,7 @@ pub mod booting {
             .root::<Mcp>()
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
+            .root::<crate::runtime::GitBridge>()
             .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, SourceTools, ScreensTools), Tools>>()
             .root::<ViewerBridge<Board>>()
@@ -2300,6 +2283,7 @@ pub mod booting {
             .root::<Tcp>()
             .root::<Http>()
             .root::<Journal>()
+            .root::<aethereal_bloomery_tree::git::remote::GitRemote>()
             .root::<aethereal_wasi::Wasi>()
             .root::<SabiSeed>()
             .root::<Driver>()
@@ -2312,6 +2296,7 @@ pub mod booting {
             .root::<Mcp>()
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
+            .root::<crate::runtime::GitBridge>()
             .root::<BootProbe>()
             .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, ScreensTools), Tools>>();
@@ -3174,6 +3159,7 @@ pub mod booting {
             .root::<Tcp>()
             .root::<Http>()
             .root::<Journal>()
+            .root::<aethereal_bloomery_tree::git::remote::GitRemote>()
             .root::<aethereal_wasi::Wasi>()
             .root::<SabiSeed>()
             .root::<Driver>()
@@ -3186,6 +3172,7 @@ pub mod booting {
             .root::<Mcp>()
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
+            .root::<crate::runtime::GitBridge>()
             .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, ScreensTools), Tools>>()
             .root::<ViewerBridge<Board>>()
@@ -3285,6 +3272,7 @@ pub mod booting {
             .root::<Tcp>()
             .root::<Http>()
             .root::<Journal>()
+            .root::<aethereal_bloomery_tree::git::remote::GitRemote>()
             .root::<aethereal_wasi::Wasi>()
             .root_with::<SabiSeed>(sabi_settings)
             .root::<Driver>()
@@ -3297,6 +3285,7 @@ pub mod booting {
             .root::<Mcp>()
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
+            .root::<crate::runtime::GitBridge>()
             .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, ScreensTools), Tools>>()
             .root::<ViewerBridge<Board>>()

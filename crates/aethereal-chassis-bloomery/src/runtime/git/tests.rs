@@ -1,18 +1,25 @@
 //! End-to-end integration tests for [`GitBridge`] over real `GitRemote`, `Http`, `Tls` (`ScriptedConnector`),
-//! `Secrets` (`MemorySecretStore`), `Journal` (`Memory`), `StageBus`, and `Tools` — zero external `git` binary and
-//! zero external network.
+//! `Secrets` (`MemorySecretStore`), `Journal` (`Memory`), `Reactors` (`GitView`), and `Tools` — zero external `git`
+//! binary, zero `StageBus`, and zero external network.
 
-use super::GitBridge;
-use aethereal_actor::{ARENA_BYTES, ActorRef, Answered, Services};
+use super::{GitBridge, GitBridgeConfig};
+use aethereal_actor::{ARENA_BYTES, ActorRef, Answered, Beginning, Fault, Services, Turn, actor, path};
+use aethereal_bloomery_git::{
+    ConfigureGitRemote, GitAction, GitActivitySnapshot, GitAnswer, GitPhase, GitPullOutcome, GitPushOutcome, GitQuery,
+    GitRemoteConfig, GitRemoteRecord, GitRemoteRemoved, GitRemoteStatus, GitSyncDirection, GitSynced, PullGitRemote,
+    PushGitRemote, RemoveGitRemote, SubscribeGitActivity, SyncedNames, UnsubscribeGitActivity,
+};
 use aethereal_bloomery_journal::harness::{artifact, commit as commit_batch, log};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
     Append, Appended, Batch, Blob, Cause, GetHead, Head, HeadIs, Journal, JournalConfig, Ref, Symbol, Vault,
 };
-use aethereal_bloomery_stage::{
-    ConfigureGitRemote, GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitRemoteRemoved, GitRemoteStatus,
-    GitSyncDirection, GitSynced, PullGitRemote, PushGitRemote, ReadStageSnapshot, RemoveGitRemote, StageBus,
-    StageBusCommand, StageBusConfig, StageGitAction, StageGitPhase, StageHubSnapshot, SyncedNames,
+use aethereal_bloomery_reactor::harness::ReplayedViews;
+use aethereal_bloomery_reactor::section::view::{self, DeclaredView};
+use aethereal_bloomery_reactor::{
+    QueryView, ReactorBundleCode, ReactorCompiler, ReactorExecutor, ReactorSet, ReactorSettings, Reactors,
+    VIEW_SECTION_NAME, View as _, ViewBundleCode, ViewCompiler, ViewExecutor, ViewQueried, ViewRef, ViewUpdated,
+    ViewWatched, WatchTicket, Watched, from_bare, to_bare,
 };
 use aethereal_bloomery_tree::git::pack::{
     DecodedPack, GitExportOptions, GitLinkPolicy, PackLimits, PackObject, decode_pack, encode_pack, export_pack_range,
@@ -28,19 +35,18 @@ use aethereal_bloomery_tree::{
     BlobWrite, BranchLink, Commit, CommitWrite, LinkTarget, MemoryStore, Name, Node, Tree, TreeWrite,
     land_tree_and_commits,
 };
-use aethereal_data::{Budget, Plain, Str, bounded, from_bytes, to_bytes};
+use aethereal_bloomery_views::{ACTIVE_REACTORS, GitView};
+use aethereal_data::{Bound, Budget, Digest, Ephemeral, Plain, Str, bounded, from_bytes, to_bytes};
 use aethereal_http::{Http, HttpSettings};
 use aethereal_secrets::{
     MemorySecretStore, SecretInput, SecretName, SecretPolicy, SecretRetention, SecretScope, SecretStore,
 };
 use aethereal_substrate::harness::{Asked, Bench, Harness, Jobbed, Steps, Unheard};
-use aethereal_substrate::{Engine, Inline, Jobs};
+use aethereal_substrate::{Engine, Inline, InlineBlocking, Jobs};
 use aethereal_tcp::{Tcp, TcpConfig};
 use aethereal_tls::scripted::{Carrying, Record, ScriptedConnector, Served};
 use aethereal_tls::{Tls, TlsConfig, TlsConnector, TlsSettings};
-use aethereal_tools::{
-    CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Toolbox, ToolboxConfig, Tools, ToolsSettings,
-};
+use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Tools, ToolsSettings};
 use core::num::NonZeroUsize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -68,11 +74,52 @@ fn secret_store() -> MemorySecretStore {
     store
 }
 
+const GIT_VIEWS: &[&DeclaredView] = &[&DeclaredView::of::<GitView>()];
+const GIT_VIEW_ROOM: usize = view::room(GIT_VIEWS);
+const GIT_VIEW_LEN: usize = view::len::<GIT_VIEW_ROOM>(GIT_VIEWS);
+const GIT_VIEW_MANIFEST: [u8; GIT_VIEW_LEN] = view::bytes::<GIT_VIEW_LEN, GIT_VIEW_ROOM>(GIT_VIEWS);
+
+fn leb_u32(mut value: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return out;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn git_view_bundle_wasm() -> Vec<u8> {
+    let name = VIEW_SECTION_NAME.as_bytes();
+    let name_len = u8::try_from(name.len()).expect("section name fits in u8");
+    let contents = [vec![name_len], name.to_vec(), GIT_VIEW_MANIFEST.to_vec()].concat();
+    let size = u32::try_from(contents.len()).expect("section fits in u32");
+    [b"\0asm\x01\0\0\0".to_vec(), vec![0], leb_u32(size), contents].concat()
+}
+
+struct ReplayedGitViews;
+
+impl ViewExecutor for ReplayedGitViews {
+    fn compile(&self, _: Digest, _: &[u8]) -> Result<ViewBundleCode, Str> {
+        Ok(ViewBundleCode::new(ReplayedViews(GIT_VIEWS)))
+    }
+}
+
+impl ReactorExecutor for ReplayedGitViews {
+    fn compile(&self, _: Digest, _: &[u8]) -> Result<ReactorBundleCode, Str> {
+        Err(Str::from_static("no reactors in git test bundle"))
+    }
+}
+
 struct GitRig {
     harness: Harness<Bench>,
     vault: Arc<Memory>,
     tools: ActorRef<Tools>,
-    bus: ActorRef<StageBus>,
+    reactors: ActorRef<Reactors>,
+    bridge: ActorRef<GitBridge>,
     wires: u64,
 }
 
@@ -106,20 +153,39 @@ impl GitRig {
             .add_root::<Tcp>(&(), tcp)
             .and_then(|s| s.add_root::<Http>(&(), HttpSettings::default()))
             .and_then(|s| s.add_root::<Tools>(&(), ToolsSettings::default()))
-            .and_then(|s| s.add_root::<StageBus>(&(), StageBusConfig))
             .expect("core roots register");
         let mut harness = Harness::bare(setup.ready())?;
+        Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
         harness.add_root::<Tls>(&(), TlsConfig::carried(TlsSettings::default(), harness.protocol::<Carrying>()))?;
         let journal = JournalConfig { most_artifact_bytes: 1 << 20, most_batch_events: 64, most_read_entries: 256 };
         harness.add_root::<Journal>(&(), journal)?;
+        let views = Steps::engine(harness.host()).hand(ViewCompiler::new(Arc::new(ReplayedGitViews)));
+        let reactors_compiler = Steps::engine(harness.host()).hand(ReactorCompiler::new(Arc::new(ReplayedGitViews)));
+        let reactor_cfg = ReactorSettings::default()
+            .config()
+            .expect("default reactor settings")
+            .with_compilers(views, reactors_compiler);
+        harness.add_root::<Reactors>(&(), reactor_cfg)?;
         harness.add_root::<GitRemote>(&(), RemoteActorConfig::default())?;
-        harness.add_root::<Toolbox<(GitBridge,), Tools>>(&(), ToolboxConfig::default())?;
+        harness.add_root::<GitBridge>(&(), GitBridgeConfig)?;
         Steps::engine(harness.host()).record_jobs();
 
         let tools = harness.root::<Tools>();
-        let bus = harness.root::<StageBus>();
-        let mut rig = Self { harness, vault, tools, bus, wires: 0 };
+        let reactors = harness.root::<Reactors>();
+        let bridge = harness.root::<GitBridge>();
+        let mut rig = Self { harness, vault, tools, reactors, bridge, wires: 0 };
         rig.settle();
+
+        if log(&mut rig.harness)?.is_empty() {
+            let mut setup_batch = Batch::new();
+            let bundle = setup_batch.stage(&Blob(git_view_bundle_wasm())).expect("stage view bundle");
+            let mut set = ReactorSet::default();
+            set.views.insert(GitView::NAME, ViewRef { bundle, name: GitView::NAME });
+            let set_ref = setup_batch.stage(&set).expect("stage ReactorSet");
+            setup_batch.event(&ACTIVE_REACTORS.move_to(set_ref).into_event(), Cause::Seed).expect("stage head");
+            commit_batch(&mut rig.harness, &setup_batch)?;
+            rig.settle();
+        }
         Ok(rig)
     }
 
@@ -183,13 +249,18 @@ impl GitRig {
         }
     }
 
-    fn stage_snapshot(&mut self) -> Result<StageHubSnapshot, Unheard> {
-        let asked = self.harness.ask(self.bus, &ReadStageSnapshot)?;
+    fn git_view_all(&mut self) -> Result<Vec<GitRemoteRecord>, Unheard> {
+        let query = self.harness.put(to_bare(&GitQuery::All).expect("encode GitQuery"))?;
+        let asked = self.harness.ask(self.reactors, &QueryView { view: GitView::NAME, query })?;
         self.settle();
-        let Answered::Yes(snap) = self.harness.answer(asked)? else {
-            panic!("StageBus did not answer ReadStageSnapshot");
+        let Answered::Yes(ViewQueried::Answer { payload, .. }) = self.harness.answer(asked)? else {
+            panic!("GitView did not answer GitQuery::All");
         };
-        Ok(snap)
+        let bytes = self.harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
+        let GitAnswer::All { remotes } = from_bare::<GitAnswer>(&bytes).expect("decode GitAnswer") else {
+            panic!("expected GitAnswer::All");
+        };
+        Ok(remotes)
     }
 
     fn accept(&mut self) -> Result<ScriptedServer, Unheard> {
@@ -370,16 +441,16 @@ fn configure_git_remote_rejects_embedded_credentials_plaintext_secret_and_unattr
         link_policy: GitLinkPolicy::Refuse,
     })?;
     let outcome = ok.expect("valid remote configures cleanly");
-    let status = outcome.remote.expect("remote status returned");
+    let status = outcome.remote().expect("remote status returned");
     assert_eq!(status.remote_branch.as_str(), MAIN_REF);
-    assert!(status.has_secret);
-    assert_eq!(status.secret_name.as_deref(), Some(SECRET_NAME));
+    assert!(status.has_secret());
+    assert_eq!(status.secret_name(), Some(SECRET_NAME));
 
-    let snap = rig.stage_snapshot()?;
-    let encoded_snap = to_bytes(&snap).expect("snapshot encodes");
+    let view_remotes = rig.git_view_all()?;
+    let encoded_view = to_bytes(&view_remotes).expect("view remotes encode");
     assert!(
-        !encoded_snap.windows(SECRET_VALUE.len()).any(|window| window == SECRET_VALUE),
-        "raw secret bytes must never appear in StageBus snapshot"
+        !encoded_view.windows(SECRET_VALUE.len()).any(|window| window == SECRET_VALUE),
+        "raw secret bytes must never appear in GitView snapshot"
     );
 
     Ok(())
@@ -485,16 +556,16 @@ fn verify_refetch_and_restart_fold(
     let status_out = restarted
         .call_tool(&GitRemoteStatus { head: Str::from_static("project/ichor") })?
         .expect("status after restart succeeds");
-    let restored = status_out.remote.expect("remote config restored from Journal");
+    let restored = status_out.remote().expect("remote config restored from Journal");
     assert_eq!(restored.url.as_str(), REPO_URL);
     assert_eq!(restored.remote_branch.as_str(), MAIN_REF);
     assert_eq!(restored.link_policy, GitLinkPolicy::Materialize);
-    assert!(restored.has_secret);
-    assert_eq!(restored.secret_name.as_deref(), Some(SECRET_NAME));
-    assert_eq!(restored.last_direction, Some(GitSyncDirection::Push));
-    assert_eq!(restored.last_remote_oid, Some(pushed_oid));
-    assert_eq!(restored.last_bloomery_commit, Some(local_commit));
-    assert_eq!(restored.phase, StageGitPhase::Idle);
+    assert!(restored.has_secret());
+    assert_eq!(restored.secret_name(), Some(SECRET_NAME));
+    assert_eq!(restored.last_direction(), Some(GitSyncDirection::Push));
+    assert_eq!(restored.last_remote_oid(), Some(pushed_oid));
+    assert_eq!(restored.last_bloomery_commit(), Some(local_commit));
+    assert_eq!(restored.phase, GitPhase::Idle);
     Ok(())
 }
 
@@ -748,11 +819,73 @@ fn pull_supports_three_way_merge_and_refuses_conflicts_or_non_ff() -> Result<(),
     verify_conflicting_pull_refused(&mut rig, &mut fixture, merged.bloomery_commit, local_blob)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.git_test.observer_config")]
+struct GitObserverConfig;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.git_test.observer_watch")]
+struct ObserverWatch(WatchTicket);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.git_test.observer_unsubscribe")]
+struct ObserverUnsubscribe;
+
+#[derive(Bound)]
+#[kind(name = "bloomery.git_test.observer")]
+struct GitObserver {
+    watch: Ephemeral<Watched<GitView>>,
+    activity: GitActivitySnapshot,
+    activity_pushes: u32,
+}
+
+#[actor(depends(Reactors, GitBridge))]
+impl GitObserver {
+    fn begin(_: GitObserverConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let mut watch = Watched::<GitView>::new();
+        let _ = watch.watch(GitQuery::All, turn, ObserverWatch)?;
+        turn.to(path::<GitBridge>(())).send(&SubscribeGitActivity)?;
+        Ok(Self { watch: Ephemeral::new(watch), activity: GitActivitySnapshot::default(), activity_pushes: 0 })
+    }
+
+    #[answer]
+    fn watched(
+        &mut self,
+        (answered, ObserverWatch(ticket)): (Answered<ViewWatched>, ObserverWatch),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let _ = self.watch.on_watched(ticket, answered, turn)?;
+        Ok(())
+    }
+
+    #[tell]
+    fn updated(&mut self, updated: ViewUpdated, turn: &mut Turn<'_, Self>) {
+        let _ = self.watch.on_updated(&updated, turn);
+    }
+
+    #[tell]
+    fn activity(&mut self, snapshot: GitActivitySnapshot) {
+        self.activity = snapshot;
+        self.activity_pushes = self.activity_pushes.saturating_add(1);
+    }
+
+    #[tell]
+    fn unsubscribe(&mut self, _: ObserverUnsubscribe, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<GitBridge>(())).send(&UnsubscribeGitActivity)?;
+        Ok(())
+    }
+}
+
 #[test]
-fn stage_bus_git_actions_configure_and_remove_live() -> Result<(), Unheard> {
-    // Catches broken wiring between Desk's `StageBusCommand::Git(StageGitAction)` and host `GitBridge`.
+fn direct_git_actions_watched_view_and_activity_subscription_flow() -> Result<(), Unheard> {
+    // Catches broken direct `GitAction` -> `GitBridge` -> `GitView` -> `Watched<GitView>` reactive flow or broken
+    // `SubscribeGitActivity` / `UnsubscribeGitActivity` live activity pushing without `StageBus`.
     let mut rig = GitRig::new()?;
-    let head = Symbol::new("project/stage-flow");
+    rig.harness.add_root::<GitObserver>(&(), GitObserverConfig)?;
+    let observer = rig.harness.root::<GitObserver>();
+    rig.settle();
+
+    let head = Symbol::new("project/direct-flow");
     let config = GitRemoteConfig {
         head,
         url: Str::from_static(REPO_URL),
@@ -763,19 +896,61 @@ fn stage_bus_git_actions_configure_and_remove_live() -> Result<(), Unheard> {
         link_policy: GitLinkPolicy::Skip,
     };
 
-    rig.harness.tell(rig.bus, &StageBusCommand::Git(StageGitAction::Configure(config)))?;
+    rig.harness.tell(rig.bridge, &GitAction::Configure(config))?;
     rig.settle();
-    let snap = rig.stage_snapshot()?;
-    let remote = snap.git_remotes.iter().find(|item| item.head == head).expect("StageBus reflects configured remote");
-    assert_eq!(remote.link_policy, GitLinkPolicy::Skip);
-    assert_eq!(remote.remote_branch.as_str(), MAIN_REF);
 
-    rig.harness.tell(rig.bus, &StageBusCommand::Git(StageGitAction::Remove { head }))?;
+    let Some(GitAnswer::All { remotes }) = rig.harness.state(observer)?.watch.value().cloned() else {
+        panic!("observer Watched<GitView> must hold Ready GitAnswer::All");
+    };
+    let remote =
+        remotes.iter().find(|item| item.config.head == head).expect("Watched<GitView> reflects configured remote");
+    assert_eq!(remote.config.link_policy, GitLinkPolicy::Skip);
+    assert_eq!(remote.config.remote_branch.as_str(), MAIN_REF);
+
+    // Pushing an empty head surfaces transient error directly through `GitActivitySnapshot` (not `GitView`).
+    rig.harness.tell(rig.bridge, &GitAction::Push { head, force: false })?;
     rig.settle();
-    let after_remove = rig.stage_snapshot()?;
-    assert!(after_remove.git_remotes.iter().all(|item| item.head != head), "StageBus reflects remote removal");
+    let live_error = rig
+        .harness
+        .state(observer)?
+        .activity
+        .get(head)
+        .and_then(|entry| entry.error.message().map(str::to_owned))
+        .expect("GitBridge pushes transient failure to activity subscriber");
+    assert!(live_error.contains("no commits to push"), "unexpected error: {live_error}");
 
-    let removed_tool = rig.call_tool(&RemoveGitRemote { head: Str::from_static("project/stage-flow") })?.expect("ok");
+    rig.harness.tell(rig.bridge, &GitAction::Remove { head })?;
+    rig.settle();
+    let Some(GitAnswer::All { remotes: after_remove }) = rig.harness.state(observer)?.watch.value().cloned() else {
+        panic!("observer Watched<GitView> must remain Ready after removal");
+    };
+    assert!(after_remove.iter().all(|item| item.config.head != head), "Watched<GitView> reflects remote removal");
+    assert!(rig.harness.state(observer)?.activity.get(head).is_none(), "removal clears head activity");
+
+    // Unsubscribing stops further activity broadcasts.
+    let pushes_before = rig.harness.state(observer)?.activity_pushes;
+    rig.harness.tell(observer, &ObserverUnsubscribe)?;
+    rig.settle();
+    rig.harness.tell(
+        rig.bridge,
+        &GitAction::Configure(GitRemoteConfig {
+            head,
+            url: Str::from_static("https://user:bad@example.test/org/repo.git"),
+            remote_branch: Str::from_static("main"),
+            secret_name: None,
+            author_name: Str::from_static("Ada Lovelace"),
+            author_email: Str::from_static("ada@example.com"),
+            link_policy: GitLinkPolicy::Refuse,
+        }),
+    )?;
+    rig.settle();
+    assert_eq!(
+        rig.harness.state(observer)?.activity_pushes,
+        pushes_before,
+        "unsubscribed observer receives no more pushes"
+    );
+
+    let removed_tool = rig.call_tool(&RemoveGitRemote { head: Str::from_static("project/direct-flow") })?.expect("ok");
     assert!(!removed_tool.removed);
 
     Ok(())
@@ -829,10 +1004,11 @@ fn entries_after_one_waiting_on_its_schema_fold_behind_it() -> Result<(), Unhear
     commit_batch(&mut rig.harness, &batch)?;
 
     let after_removal = rig.call_tool(&GitRemoteStatus { head: Str::from_static("project/removed") })?;
-    assert_eq!(after_removal.expect("status answers").remote, None, "the removed remote is gone");
+    assert_eq!(after_removal.expect("status answers").remote(), None, "the removed remote is gone");
     let after_sync = rig.call_tool(&GitRemoteStatus { head: Str::from_static("project/synced") })?;
-    let remote = after_sync.expect("status answers").remote.expect("the configured remote stands");
-    assert_eq!(remote.last_bloomery_commit, Some(commit), "the sync is folded");
+    let synced_status = after_sync.expect("status answers");
+    let remote = synced_status.remote().expect("the configured remote stands");
+    assert_eq!(remote.last_bloomery_commit(), Some(commit), "the sync is folded");
 
     Ok(())
 }
@@ -922,9 +1098,9 @@ fn parents_in(pack: &DecodedPack, oid: GitOid) -> Vec<GitOid> {
 /// What the head last synced with the remote as, as the bridge tells it: the commit, and its Git name.
 fn last_synced(rig: &mut GitRig) -> Result<(Option<Ref<Commit>>, Option<GitOid>), Unheard> {
     let status = rig.call_tool(&GitRemoteStatus { head: Str::from_static(SYNCED_HEAD) })?.expect("status answers");
-    let remote = status.remote.expect("the remote is configured");
+    let remote = status.remote().expect("the remote is configured");
 
-    Ok((remote.last_bloomery_commit, remote.last_remote_oid))
+    Ok((remote.last_bloomery_commit(), remote.last_remote_oid()))
 }
 
 #[test]

@@ -5,26 +5,30 @@ use super::driving::{
     THEMES, assert_clean_audit, click_desk_node, click_path, inspect, pick_theme, press_escape, send_sandbox,
     type_into_node,
 };
+use super::git::{commit_bench_batch, deploy_git_view};
 use super::{program, report_demo_stages, run};
 use crate::Desk;
+use crate::runtime::GitBridge;
 use crate::tests::{Bench, desk_of};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_desk::{
     DeskNode, FilesPaneNode, RightPanelNode, SettingsAudioPaneNode, SettingsDaemonsPaneNode, SettingsModalNode,
     SettingsStoragePaneNode, SettingsTab, TitlebarNode,
 };
-use aethereal_bloomery_journal::Symbol;
+use aethereal_bloomery_git::{
+    GitAction, GitLinkPolicy, GitRemoteConfig, GitRemoteConfigured, GitSyncDirection, GitSynced, SyncedNames,
+};
+use aethereal_bloomery_journal::{Batch, Cause, Symbol};
 use aethereal_bloomery_stage::{
     AudioDeviceSelection, AudioInactiveReason, AudioOutputDevice, AudioOutputNotice, AudioOutputStatus,
-    AudioSettingsSnapshot, BlobCategory, BlobCategoryStat, GitRemoteConfig, GitSyncDirection, JournalStorageStats,
-    StageAudioAction, StageAudioSync, StageBus, StageDaemonAction, StageDaemonControlPhase, StageDaemonNotice,
-    StageDaemonRecord, StageDaemonsAvailability, StageDaemonsSnapshot, StageDaemonsSync, StageGitPhase,
-    StageGitRemoteStatus, StageGitSync, StageHibernationPolicy, StageStorageAction, StageStorageSnapshot,
-    StageStorageSync, StorageLocationKind, StorageLocationStat, StorageLocationStatus, SubscribeAudioBridge,
-    SubscribeDaemonsBridge, SubscribeStorageBridge,
+    AudioSettingsSnapshot, BlobCategory, BlobCategoryStat, JournalStorageStats, StageAudioAction, StageAudioSync,
+    StageBus, StageDaemonAction, StageDaemonControlPhase, StageDaemonNotice, StageDaemonRecord,
+    StageDaemonsAvailability, StageDaemonsSnapshot, StageDaemonsSync, StageHibernationPolicy, StageStorageAction,
+    StageStorageSnapshot, StageStorageSync, StorageLocationKind, StorageLocationStat, StorageLocationStatus,
+    SubscribeAudioBridge, SubscribeDaemonsBridge, SubscribeStorageBridge,
 };
 use aethereal_bloomery_tree::git::GitOid;
-use aethereal_bloomery_tree::git::pack::GitLinkPolicy;
+use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_daemons::{
     CodeStatus, DaemonEntry, DaemonId, DaemonState, DependencyRestart, HolderSummary, RestartPolicy, StopMode,
 };
@@ -33,6 +37,7 @@ use aethereal_data::{ActorId, ActorPath, Digest, KeyName, KindName};
 use aethereal_math::Vec2;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{ItemKey, Resize, SandboxAction, Segment, Viewport, assert_screen_clean};
+use std::collections::BTreeMap;
 
 fn resize_window(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, width: u32, height: u32) -> Result<(), Unheard> {
     harness.tell(desk, &Resize { viewport: Viewport::window(width, height, 1.0) })?;
@@ -168,6 +173,7 @@ fn settings_multi_remote_git_manager_manages_remotes_across_projects_and_files_j
     // Catches broken multi-remote listing, target head switching, Edit/Pull/Push/Remove dispatch per card, or broken
     // `Files -> Configure` jump into `Settings -> Git Remotes` pre-targeted to the active branch.
     let mut harness = program()?;
+    deploy_git_view(&mut harness)?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
@@ -245,12 +251,15 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
     // Catches overflow, text clipping, contrast failures, or PopupSurfaceBlend across all 4 themes (`Sumi`,
     // `Obsidian`, `Kuro`, `Washi`), all 3 Settings tabs, and both `1024x700` and `1440x900` viewports.
     let mut harness = program()?;
+    deploy_git_view(&mut harness)?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
+    let bridge = harness.root::<GitBridge>();
 
+    let main_head = Symbol::parse("engine/main").expect("valid symbol");
     let main_cfg = GitRemoteConfig {
-        head: Symbol::parse("engine/main").expect("valid symbol"),
+        head: main_head,
         url: Str::from_static("https://github.com/iamacoffeepot/studio.git"),
         remote_branch: Str::from_static("refs/heads/main"),
         secret_name: Some(Str::from_static("git/github")),
@@ -258,13 +267,10 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
         author_email: Str::from_static("ada@example.com"),
         link_policy: GitLinkPolicy::Refuse,
     };
-    let mut main_status = StageGitRemoteStatus::from_config(&main_cfg);
-    main_status.last_direction = Some(GitSyncDirection::Push);
-    main_status.last_remote_oid =
-        Some(GitOid::parse_hex("19be2e873665155650daef409035f429b945cdfa").expect("valid oid"));
 
+    let pong_head = Symbol::parse("project/1").expect("valid symbol");
     let pong_cfg = GitRemoteConfig {
-        head: Symbol::parse("project/1").expect("valid symbol"),
+        head: pong_head,
         url: Str::from_static("https://github.com/iamacoffeepot/pong.git"),
         remote_branch: Str::from_static("refs/heads/main"),
         secret_name: None,
@@ -272,9 +278,6 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
         author_email: Str::from_static("grace@example.com"),
         link_policy: GitLinkPolicy::Materialize,
     };
-    let mut pong_status = StageGitRemoteStatus::from_config(&pong_cfg);
-    pong_status.phase = StageGitPhase::Idle;
-    pong_status.last_error = Str::from_static("git push failed: non-fast-forward update");
 
     for (viewport_label, width, height) in [("1024x700", 1024, 700), ("1440x900", 1440, 900)] {
         resize_window(&mut harness, desk, width, height)?;
@@ -293,18 +296,40 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabAgentsBtn))?;
             assert_clean_audit(&inspect(&mut harness, desk)?, &format!("{viewport_label} {theme:?} Settings Agents"));
 
-            // Empty Git Remotes state.
-            harness.tell(bus, &StageGitSync { remotes: Vec::new() })?;
-            run(&mut harness, 2);
+            // Empty Git Remotes state (ensure both remotes are removed through `GitBridge` -> `GitView`).
+            harness.tell(bridge, &GitAction::Remove { head: main_head })?;
+            harness.tell(bridge, &GitAction::Remove { head: pong_head })?;
+            run(&mut harness, 4);
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabGitBtn))?;
             assert_clean_audit(
                 &inspect(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Git Remotes (empty)"),
             );
 
-            // Multi-remote list with sync status + error alert.
-            harness.tell(bus, &StageGitSync { remotes: vec![main_status.clone(), pong_status.clone()] })?;
-            run(&mut harness, 2);
+            // Multi-remote list folded by `GitView` + live error alert pushed directly from `GitBridge`.
+            let mut batch = Batch::new();
+            let tree = batch.stage(&Tree::new(BTreeMap::new())).expect("stage tree");
+            let commit = batch
+                .stage(&Commit { tree, parents: Vec::new(), message: Str::from_static("sync\n"), author: None })
+                .expect("stage commit");
+            batch.event(&GitRemoteConfigured { config: main_cfg.clone() }, Cause::Seed).expect("stage main");
+            batch
+                .event(
+                    &GitSynced {
+                        direction: GitSyncDirection::Push,
+                        head: main_head,
+                        remote_oid: GitOid::parse_hex("19be2e873665155650daef409035f429b945cdfa").expect("valid oid"),
+                        bloomery_commit: commit,
+                        updated: true,
+                        names: SyncedNames::Known,
+                    },
+                    Cause::Seed,
+                )
+                .expect("stage synced");
+            batch.event(&GitRemoteConfigured { config: pong_cfg.clone() }, Cause::Seed).expect("stage pong");
+            commit_bench_batch(&mut harness, &batch)?;
+            harness.tell(bridge, &GitAction::Push { head: pong_head, force: false })?;
+            run(&mut harness, 4);
             assert_clean_audit(
                 &inspect(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Git Remotes (multi-remote)"),

@@ -1,14 +1,19 @@
-//! Multi-remote Git manager state, validation, and `StageBus` action helpers for [`Desk`].
+//! Multi-remote Git manager state, `Watched<GitView>` reactive sync, direct `GitBridge` actions/activity, and
+//! validation helpers for [`Desk`].
 
 use crate::Desk;
 use crate::desk_state::SettingsTab;
-use aethereal_actor::{Fault, Turn};
-use aethereal_bloomery_journal::Symbol;
-use aethereal_bloomery_stage::{
-    GitRemoteConfig, GitSyncDirection, HeadRef, StageBusCommand, StageGitAction, StageGitPhase, StageGitRemoteStatus,
+use crate::live::DeskWatch;
+use aethereal_actor::{Answered, Fault, Turn, path};
+use aethereal_bloomery_git::{
+    GitAction, GitActivitySnapshot, GitAnswer, GitBridge, GitErrorState, GitLinkPolicy, GitPhase, GitQuery,
+    GitRemoteConfig, GitRemoteSummary, GitSecretBinding, GitSyncDirection, GitSyncState, SubscribeGitActivity,
     validate_remote_config,
 };
-use aethereal_bloomery_tree::git::pack::GitLinkPolicy;
+use aethereal_bloomery_journal::Symbol;
+use aethereal_bloomery_reactor::{ViewUpdated, ViewWatched, WatchState, WatchTicket, Watched};
+use aethereal_bloomery_stage::HeadRef;
+use aethereal_bloomery_views::GitView;
 use aethereal_data::{Str, text};
 use aethereal_lattice::controls::{SegmentItem, SegmentItems};
 use aethereal_render::text::Colour;
@@ -24,6 +29,15 @@ const POLICY_SEGMENT_SKIP: u32 = 2;
 
 /// Maximum extra branch heads surfaced as quick pills before the `Custom head…` choice.
 const MAX_QUICK_HEAD_OPTIONS: usize = 6;
+
+/// Ephemeral reactive `GitView` watch + direct `GitBridge` live activity cache owned by [`Desk`].
+#[derive(Debug, Default)]
+pub struct GitWorkbenchState {
+    pub watch: Watched<GitView>,
+    pub activity: GitActivitySnapshot,
+    pub activity_subscribed: bool,
+    pub remotes: Vec<GitRemoteSummary>,
+}
 
 /// Typed target selection inside the `Settings -> Git Remotes` add form.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,10 +128,10 @@ impl GitRemoteEditor {
         self.dismissed_errors.retain(|(recorded, _)| *recorded != head);
     }
 
-    fn seed_from_remote(&mut self, remote: &StageGitRemoteStatus) {
+    fn seed_from_remote(&mut self, remote: &GitRemoteSummary) {
         self.url_draft = String::from(remote.url.as_str());
         self.branch_draft = String::from(remote.short_branch());
-        self.secret_name_draft = remote.secret_name.as_deref().map_or_else(String::new, String::from);
+        self.secret_name_draft = remote.secret_name().map_or_else(String::new, String::from);
         self.author_name_draft = String::from(remote.author_name.as_str());
         self.author_email_draft = String::from(remote.author_email.as_str());
         self.link_policy = remote.link_policy;
@@ -151,37 +165,172 @@ fn policy_badge_text(policy: GitLinkPolicy) -> &'static str {
     }
 }
 
-fn format_remote_status(remote: &StageGitRemoteStatus) -> Str {
-    let auth_suffix = if remote.has_secret {
+fn format_remote_status(remote: &GitRemoteSummary) -> Str {
+    let auth_suffix = if remote.has_secret() {
         " · Secret"
     } else {
         ""
     };
     match remote.phase {
-        StageGitPhase::Pulling => text!("Pulling from remote…{auth_suffix}"),
-        StageGitPhase::Pushing => text!("Pushing to remote…{auth_suffix}"),
-        StageGitPhase::Idle => match (remote.last_direction, remote.last_remote_oid) {
-            (Some(direction), Some(oid)) => {
+        GitPhase::Pulling => text!("Pulling from remote…{auth_suffix}"),
+        GitPhase::Pushing => text!("Pushing to remote…{auth_suffix}"),
+        GitPhase::Idle => match remote.sync {
+            GitSyncState::Synced { direction, remote_oid, .. } => {
                 let dir = match direction {
                     GitSyncDirection::Pull => "Pull",
                     GitSyncDirection::Push => "Push",
                 };
-                let full = format!("{oid}");
+                let full = format!("{remote_oid}");
                 let short = &full[..full.len().min(7)];
                 text!("Synced · {dir} · {short}{auth_suffix}")
             }
-            _ => text!("Configured · Not yet synced{auth_suffix}"),
+            GitSyncState::NeverSynced => text!("Configured · Not yet synced{auth_suffix}"),
         },
+    }
+}
+
+fn apply_sandbox_git_action(remotes: &mut Vec<GitRemoteSummary>, action: &GitAction) {
+    match action {
+        GitAction::Configure(config) => match validate_remote_config(config) {
+            Ok(valid) => {
+                if let Some(existing) = remotes.iter_mut().find(|item| item.head == valid.head) {
+                    existing.url = valid.url;
+                    existing.remote_branch = valid.remote_branch;
+                    existing.secret = GitSecretBinding::from_name(valid.secret_name);
+                    existing.author_name = valid.author_name;
+                    existing.author_email = valid.author_email;
+                    existing.link_policy = valid.link_policy;
+                    existing.error = GitErrorState::None;
+                } else {
+                    remotes.push(GitRemoteSummary::from_config(&valid));
+                    remotes.sort_by(|left, right| left.head.as_str().cmp(right.head.as_str()));
+                }
+            }
+            Err(reason) => {
+                if let Some(existing) = remotes.iter_mut().find(|item| item.head == config.head) {
+                    existing.error = GitErrorState::Failed(reason);
+                }
+            }
+        },
+        GitAction::Remove { head } => {
+            remotes.retain(|item| item.head != *head);
+        }
+        GitAction::Pull { head, .. } | GitAction::Push { head, .. } => {
+            if let Some(existing) = remotes.iter_mut().find(|item| item.head == *head) {
+                existing.error = GitErrorState::Failed(Str::from_static(
+                    "Git remote bridge is unavailable in standalone sandbox mode",
+                ));
+            }
+        }
+    }
+}
+
+impl Desk {
+    /// Ensures `Watched<GitView>` and direct `GitBridge` activity subscriptions are active in live mode.
+    ///
+    /// Handles both startup races (when `Desk::begin` runs before `Boot` deploys `GitView`, yielding
+    /// `WatchState::NotDeployed`) and post-upgrade ephemeral cache resets.
+    pub fn ensure_git_subscriptions(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return Ok(());
+        }
+        if !self.drawer_cache.git_state.activity_subscribed {
+            turn.to(path::<GitBridge>(())).send(&SubscribeGitActivity)?;
+            self.drawer_cache.git_state.activity_subscribed = true;
+        }
+        if matches!(self.drawer_cache.git_state.watch.state(), WatchState::Idle | WatchState::NotDeployed) {
+            let _ = self.drawer_cache.git_state.watch.watch(GitQuery::All, turn, DeskWatch::Git)?;
+        }
+        Ok(())
+    }
+
+    /// Processes a `ViewWatched` answer for [`GitView`].
+    pub fn on_git_view_watched(
+        &mut self,
+        ticket: WatchTicket,
+        answered: Answered<ViewWatched>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return Ok(());
+        }
+        let prev_commit = self.active_git_remote().and_then(GitRemoteSummary::last_bloomery_commit);
+        if self.drawer_cache.git_state.watch.on_watched(ticket, answered, turn)? {
+            self.reconcile_git_remotes_changed(prev_commit, turn)?;
+        }
+        Ok(())
+    }
+
+    /// Processes a pushed 1-hop `ViewUpdated` notification from `ViewRunner` for [`GitView`].
+    pub fn on_git_view_updated(&mut self, updated: &ViewUpdated, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return Ok(());
+        }
+        let prev_commit = self.active_git_remote().and_then(GitRemoteSummary::last_bloomery_commit);
+        if self.drawer_cache.git_state.watch.on_updated(updated, turn) {
+            self.reconcile_git_remotes_changed(prev_commit, turn)?;
+        }
+        Ok(())
+    }
+
+    /// Processes a live [`GitActivitySnapshot`] pushed directly from [`GitBridge`].
+    pub fn on_git_activity(&mut self, snapshot: GitActivitySnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return Ok(());
+        }
+        self.drawer_cache.git_state.activity = snapshot;
+        self.rebuild_git_remotes();
+        self.ensure_git_subscriptions(turn)
+    }
+
+    fn rebuild_git_remotes(&mut self) {
+        if self.is_sandbox() {
+            return;
+        }
+        let Some(GitAnswer::All { remotes }) = self.drawer_cache.git_state.watch.value() else {
+            self.drawer_cache.git_state.remotes.clear();
+            return;
+        };
+        let activity = &self.drawer_cache.git_state.activity;
+        self.drawer_cache.git_state.remotes = remotes
+            .iter()
+            .map(|record| GitRemoteSummary::from_record(record, activity.get(record.config.head)))
+            .collect();
+    }
+
+    fn reconcile_git_remotes_changed(
+        &mut self,
+        prev_commit: Option<aethereal_bloomery_journal::Ref<aethereal_bloomery_tree::Commit>>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.rebuild_git_remotes();
+        let next_git_pull = self.active_git_remote().filter(|remote| {
+            remote.last_direction() == Some(GitSyncDirection::Pull) && remote.last_bloomery_commit() != prev_commit
+        });
+        if !self.is_sandbox() && next_git_pull.is_some() {
+            self.request_file_browser_root(turn)?;
+        }
+        Ok(())
+    }
+
+    fn dispatch_git_action(&mut self, action: GitAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            apply_sandbox_git_action(&mut self.drawer_cache.git_state.remotes, &action);
+            return Ok(());
+        }
+        self.ensure_git_subscriptions(turn)?;
+        turn.to(path::<GitBridge>(())).send(&action)?;
+        Ok(())
     }
 }
 
 #[aethereal_ui::events]
 impl Desk {
-    /// Returns the configured [`StageGitRemoteStatus`] for the currently viewed branch in the Files panel, if any.
+    /// Returns the configured [`GitRemoteSummary`] for the currently viewed branch in the Files panel, if any.
     #[must_use]
-    pub fn active_git_remote(&self) -> Option<&StageGitRemoteStatus> {
+    pub fn active_git_remote(&self) -> Option<&GitRemoteSummary> {
         let head = self.file_branch.as_str();
-        self.stage_hub.git_remotes.iter().find(|remote| remote.head.as_str() == head)
+        self.drawer_cache.git_state.remotes.iter().find(|remote| remote.head.as_str() == head)
     }
 
     /// Whether the currently viewed branch has a configured Git remote.
@@ -228,7 +377,7 @@ impl Desk {
     /// Label for the `Pull` button in `FilesPane`.
     #[must_use]
     pub fn git_pull_label(&self) -> &'static str {
-        if self.active_git_remote().is_some_and(|remote| remote.phase == StageGitPhase::Pulling) {
+        if self.active_git_remote().is_some_and(|remote| remote.phase == GitPhase::Pulling) {
             "Pulling…"
         } else {
             "Pull"
@@ -238,7 +387,7 @@ impl Desk {
     /// Label for the `Push` button in `FilesPane`.
     #[must_use]
     pub fn git_push_label(&self) -> &'static str {
-        if self.active_git_remote().is_some_and(|remote| remote.phase == StageGitPhase::Pushing) {
+        if self.active_git_remote().is_some_and(|remote| remote.phase == GitPhase::Pushing) {
             "Pushing…"
         } else {
             "Push"
@@ -263,25 +412,25 @@ impl Desk {
         let Some(remote) = self.active_git_remote() else {
             return Str::empty();
         };
-        let is_empty = remote.last_error.is_empty();
-        let is_dismissed = self.drawer_cache.git_editor.is_error_dismissed(remote.head, remote.last_error.as_str());
-        if is_empty || is_dismissed {
+        let detail = remote.last_error();
+        let is_dismissed = self.drawer_cache.git_editor.is_error_dismissed(remote.head, detail);
+        if detail.is_empty() || is_dismissed {
             Str::empty()
         } else {
-            remote.last_error.clone()
+            Str::copy_str(detail)
         }
     }
 
     /// Whether any Git remote is configured across all projects and heads.
     #[must_use]
     pub fn has_any_git_remotes(&self) -> bool {
-        !self.stage_hub.git_remotes.is_empty()
+        !self.drawer_cache.git_state.remotes.is_empty()
     }
 
     /// Quiet trailing count shown beside `Git Remotes` in the Settings navigation rail.
     #[must_use]
     pub fn settings_git_count_label(&self) -> Str {
-        let count = self.stage_hub.git_remotes.len();
+        let count = self.drawer_cache.git_state.remotes.len();
         if count == 0 {
             Str::empty()
         } else {
@@ -365,8 +514,9 @@ impl Desk {
     /// All configured Git remotes formatted as display cards for `Settings -> Git Remotes`.
     #[must_use]
     pub fn settings_git_remote_items(&self) -> Vec<GitRemoteCardItem> {
-        self.stage_hub
-            .git_remotes
+        self.drawer_cache
+            .git_state
+            .remotes
             .iter()
             .enumerate()
             .map(|(idx, remote)| {
@@ -375,21 +525,21 @@ impl Desk {
                 let target_line = text!("{} · {}", remote.display_remote(), remote.short_branch());
                 let policy_label = Str::from_static(policy_badge_text(remote.link_policy));
                 let status_line = format_remote_status(remote);
-                let pull_label = if remote.phase == StageGitPhase::Pulling {
+                let pull_label = if remote.phase == GitPhase::Pulling {
                     Str::from_static("Pulling…")
                 } else {
                     Str::from_static("Pull")
                 };
-                let push_label = if remote.phase == StageGitPhase::Pushing {
+                let push_label = if remote.phase == GitPhase::Pushing {
                     Str::from_static("Pushing…")
                 } else {
                     Str::from_static("Push")
                 };
-                let dismissed =
-                    self.drawer_cache.git_editor.is_error_dismissed(remote.head, remote.last_error.as_str());
-                let has_error = !remote.last_error.is_empty() && !dismissed;
+                let raw_error = remote.last_error();
+                let dismissed = self.drawer_cache.git_editor.is_error_dismissed(remote.head, raw_error);
+                let has_error = !raw_error.is_empty() && !dismissed;
                 let error_detail = if has_error {
-                    remote.last_error.clone()
+                    Str::copy_str(raw_error)
                 } else {
                     Str::empty()
                 };
@@ -515,14 +665,14 @@ impl Desk {
             .project()
             .map_or_else(|| HeadRef::EngineMain.to_symbol().ok(), |project| HeadRef::Project(project).to_symbol().ok());
         if let Some(head) = preferred {
-            let configured = self.stage_hub.git_remotes.iter().any(|remote| remote.head == head);
+            let configured = self.drawer_cache.git_state.remotes.iter().any(|remote| remote.head == head);
             if !configured {
                 return GitTargetSelection::Known(head);
             }
         }
         for option in self.available_git_head_options() {
             if let GitTargetSelection::Known(head) = option.selection {
-                let configured = self.stage_hub.git_remotes.iter().any(|remote| remote.head == head);
+                let configured = self.drawer_cache.git_state.remotes.iter().any(|remote| remote.head == head);
                 if !configured {
                     return GitTargetSelection::Known(head);
                 }
@@ -616,7 +766,7 @@ impl Desk {
         let Ok(idx) = usize::try_from(index) else {
             return;
         };
-        let Some(remote) = self.stage_hub.git_remotes.get(idx).cloned() else {
+        let Some(remote) = self.drawer_cache.git_state.remotes.get(idx).cloned() else {
             return;
         };
         let editor = &mut self.drawer_cache.git_editor;
@@ -656,7 +806,7 @@ impl Desk {
     pub fn dismiss_git_error(&mut self) {
         if let Some(remote) = self.active_git_remote() {
             let head = remote.head;
-            let message = remote.last_error.clone();
+            let message = Str::copy_str(remote.last_error());
             self.drawer_cache.git_editor.dismiss_error(head, message);
         }
     }
@@ -671,11 +821,11 @@ impl Desk {
         let Ok(idx) = usize::try_from(index) else {
             return;
         };
-        let Some(remote) = self.stage_hub.git_remotes.get(idx) else {
+        let Some(remote) = self.drawer_cache.git_state.remotes.get(idx) else {
             return;
         };
         let head = remote.head;
-        let message = remote.last_error.clone();
+        let message = Str::copy_str(remote.last_error());
         self.drawer_cache.git_editor.dismiss_error(head, message);
     }
 
@@ -706,7 +856,7 @@ impl Desk {
         }
     }
 
-    /// Validates editor drafts and dispatches `StageBusCommand::Git(StageGitAction::Configure(..))`.
+    /// Validates editor drafts and dispatches [`GitAction::Configure`] directly to [`GitBridge`].
     pub fn save_git_config(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let head = match self.resolve_editor_target_head() {
             Ok(sym) => sym,
@@ -730,7 +880,7 @@ impl Desk {
             Ok(valid) => {
                 self.drawer_cache.git_editor.clear_dismissed_error(head);
                 self.drawer_cache.git_editor.reset_to_list();
-                self.send_stage_command(&StageBusCommand::Git(StageGitAction::Configure(valid)), turn)
+                self.dispatch_git_action(GitAction::Configure(valid), turn)
             }
             Err(reason) => {
                 self.drawer_cache.git_editor.local_error = reason;
@@ -739,7 +889,7 @@ impl Desk {
         }
     }
 
-    /// Dispatches `StageBusCommand::Git(StageGitAction::Pull { .. })` for the active `Files` branch.
+    /// Dispatches [`GitAction::Pull`] directly to [`GitBridge`] for the active `Files` branch.
     pub fn trigger_git_pull(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.git_can_sync() {
             return Ok(());
@@ -748,10 +898,10 @@ impl Desk {
             return Ok(());
         };
         self.drawer_cache.git_editor.clear_dismissed_error(head);
-        self.send_stage_command(&StageBusCommand::Git(StageGitAction::Pull { head, fast_forward_only: false }), turn)
+        self.dispatch_git_action(GitAction::Pull { head, fast_forward_only: false }, turn)
     }
 
-    /// Dispatches `StageBusCommand::Git(StageGitAction::Push { .. })` for the active `Files` branch.
+    /// Dispatches [`GitAction::Push`] directly to [`GitBridge`] for the active `Files` branch.
     pub fn trigger_git_push(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.git_can_sync() {
             return Ok(());
@@ -760,15 +910,15 @@ impl Desk {
             return Ok(());
         };
         self.drawer_cache.git_editor.clear_dismissed_error(head);
-        self.send_stage_command(&StageBusCommand::Git(StageGitAction::Push { head, force: false }), turn)
+        self.dispatch_git_action(GitAction::Push { head, force: false }, turn)
     }
 
-    /// Dispatches `StageGitAction::Pull` for the configured remote card at `index`.
+    /// Dispatches [`GitAction::Pull`] directly to [`GitBridge`] for the configured remote card at `index`.
     pub fn pull_git_remote_by_index(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Ok(idx) = usize::try_from(index) else {
             return Ok(());
         };
-        let Some(remote) = self.stage_hub.git_remotes.get(idx) else {
+        let Some(remote) = self.drawer_cache.git_state.remotes.get(idx) else {
             return Ok(());
         };
         if remote.is_busy() {
@@ -776,15 +926,15 @@ impl Desk {
         }
         let head = remote.head;
         self.drawer_cache.git_editor.clear_dismissed_error(head);
-        self.send_stage_command(&StageBusCommand::Git(StageGitAction::Pull { head, fast_forward_only: false }), turn)
+        self.dispatch_git_action(GitAction::Pull { head, fast_forward_only: false }, turn)
     }
 
-    /// Dispatches `StageGitAction::Push` for the configured remote card at `index`.
+    /// Dispatches [`GitAction::Push`] directly to [`GitBridge`] for the configured remote card at `index`.
     pub fn push_git_remote_by_index(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Ok(idx) = usize::try_from(index) else {
             return Ok(());
         };
-        let Some(remote) = self.stage_hub.git_remotes.get(idx) else {
+        let Some(remote) = self.drawer_cache.git_state.remotes.get(idx) else {
             return Ok(());
         };
         if remote.is_busy() {
@@ -792,15 +942,15 @@ impl Desk {
         }
         let head = remote.head;
         self.drawer_cache.git_editor.clear_dismissed_error(head);
-        self.send_stage_command(&StageBusCommand::Git(StageGitAction::Push { head, force: false }), turn)
+        self.dispatch_git_action(GitAction::Push { head, force: false }, turn)
     }
 
-    /// Dispatches `StageGitAction::Remove` for the configured remote card at `index`.
+    /// Dispatches [`GitAction::Remove`] directly to [`GitBridge`] for the configured remote card at `index`.
     pub fn remove_git_remote_by_index(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Ok(idx) = usize::try_from(index) else {
             return Ok(());
         };
-        let Some(remote) = self.stage_hub.git_remotes.get(idx) else {
+        let Some(remote) = self.drawer_cache.git_state.remotes.get(idx) else {
             return Ok(());
         };
         if remote.is_busy() {
@@ -811,16 +961,15 @@ impl Desk {
         if matches!(self.drawer_cache.git_editor.mode, GitEditorMode::Editing { head: editing } if editing == head) {
             self.drawer_cache.git_editor.reset_to_list();
         }
-        self.send_stage_command(&StageBusCommand::Git(StageGitAction::Remove { head }), turn)
+        self.dispatch_git_action(GitAction::Remove { head }, turn)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{GitEditorMode, GitRemoteEditor, GitTargetSelection};
+    use aethereal_bloomery_git::{GitLinkPolicy, GitRemoteConfig, GitRemoteSummary};
     use aethereal_bloomery_journal::Symbol;
-    use aethereal_bloomery_stage::{GitRemoteConfig, StageGitRemoteStatus};
-    use aethereal_bloomery_tree::git::pack::GitLinkPolicy;
     use aethereal_data::Str;
 
     #[test]
@@ -853,10 +1002,10 @@ mod tests {
             author_email: Str::from_static("ada@example.com"),
             link_policy: GitLinkPolicy::Materialize,
         };
-        let status = StageGitRemoteStatus::from_config(&config);
+        let summary = GitRemoteSummary::from_config(&config);
         let mut editor = GitRemoteEditor::default();
 
-        editor.seed_from_remote(&status);
+        editor.seed_from_remote(&summary);
         editor.mode = GitEditorMode::Editing { head };
         editor.local_error = Str::from_static("bad url");
         assert_eq!(editor.url_draft, "https://github.com/org/repo.git");

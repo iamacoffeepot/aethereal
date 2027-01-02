@@ -87,12 +87,13 @@ const TEST_ONLY_WASM_PACKAGES: [&str; 3] =
 
 /// Capability crates a wasm guest names for their mail kinds without their host/GPU side (ADR-0001), plus Ichor crates
 /// packed into the Sabi base.
-const GUEST_NAMED_PACKAGES: [&str; 10] = [
+const GUEST_NAMED_PACKAGES: [&str; 11] = [
     "aethereal-render",
     "aethereal-window",
     "aethereal-pace",
     "aethereal-bloomery-acp",
     "aethereal-bloomery-build",
+    "aethereal-bloomery-git",
     "aethereal-wasi",
     "aethereal-ichor-asset",
     "aethereal-ichor-mesh",
@@ -100,9 +101,9 @@ const GUEST_NAMED_PACKAGES: [&str; 10] = [
     "aethereal-ichor-viewer",
 ];
 
-/// Capability crate whose guest-addressable actor marker lives behind `mail` so view/reactor bundles can still depend
-/// on its bare vocabulary without the actor runtime (ADR-0006, ADR-0065).
-const REACTOR_MAIL_PACKAGE: &str = "aethereal-bloomery-reactor";
+/// Capability crates whose guest-addressable actor marker lives behind `mail` so view/reactor bundles can still depend
+/// on their bare vocabulary without the actor runtime (ADR-0006, ADR-0065, ADR-0068).
+const MAIL_FEATURE_PACKAGES: [&str; 2] = ["aethereal-bloomery-reactor", "aethereal-bloomery-git"];
 
 /// The lint of [`GUEST_NAMED_PACKAGES`] built without `host` as a wasm guest builds them.
 const GUEST_NAMED_LINT: &[&str] = &[
@@ -117,6 +118,8 @@ const GUEST_NAMED_LINT: &[&str] = &[
     "aethereal-bloomery-acp",
     "-p",
     "aethereal-bloomery-build",
+    "-p",
+    "aethereal-bloomery-git",
     "-p",
     "aethereal-wasi",
     "-p",
@@ -200,8 +203,8 @@ pub fn browser_affected(packages: &BTreeSet<String>) -> bool {
         .iter()
         .filter(|name| !(through_screen && **name == SCREEN_GUEST_PACKAGE))
         .any(|name| packages.contains(*name));
-    let reactor_mail = packages.contains(REACTOR_MAIL_PACKAGE);
-    core_browser || guest_named || reactor_mail
+    let mail_feature = MAIL_FEATURE_PACKAGES.iter().any(|name| packages.contains(*name));
+    core_browser || guest_named || mail_feature
 }
 
 impl Job {
@@ -273,12 +276,14 @@ impl Job {
                 },
                 // Capability crates a wasm guest names for their mail kinds without their host/GPU side (ADR-0001).
                 LintStep { args: GUEST_NAMED_LINT, env: NO_ENV },
-                // Reactor mail interface an actor guest addresses without the host runtime (ADR-0006, ADR-0065).
+                // Mail interfaces actor guests address without the host runtime (ADR-0006, ADR-0065, ADR-0068).
                 LintStep {
                     args: &[
                         "clippy",
                         "-p",
-                        REACTOR_MAIL_PACKAGE,
+                        "aethereal-bloomery-reactor",
+                        "-p",
+                        "aethereal-bloomery-git",
                         "--no-default-features",
                         "--features",
                         "mail",
@@ -407,14 +412,18 @@ fn test_steps(scope: &Scope, libraries: &BTreeSet<String>) -> Vec<Step> {
     if !guests.is_empty() {
         commands.push(command(&["nextest", "run"], guests, &["--no-default-features", "--lib"]));
     }
-    let test_reactor_mail = match scope {
-        Scope::Workspace => true,
-        Scope::Packages(packages) => packages.contains(REACTOR_MAIL_PACKAGE),
-    };
-    if test_reactor_mail {
+    let mail_flags: Vec<String> = MAIL_FEATURE_PACKAGES
+        .iter()
+        .filter(|name| match scope {
+            Scope::Workspace => true,
+            Scope::Packages(packages) => packages.contains(**name),
+        })
+        .flat_map(|name| [String::from("-p"), String::from(*name)])
+        .collect();
+    if !mail_flags.is_empty() {
         commands.push(command(
             &["nextest", "run"],
-            vec![String::from("-p"), String::from(REACTOR_MAIL_PACKAGE)],
+            mail_flags,
             &["--no-default-features", "--features", "mail", "--lib"],
         ));
     }

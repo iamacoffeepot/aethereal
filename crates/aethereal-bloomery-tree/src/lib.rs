@@ -69,6 +69,8 @@ pub use merge::{
 };
 pub use navigate::{find_enclosing_link, list, list_links, lookup, lookup_raw, resolve_link_target};
 pub use node::Node;
-pub use store::{BlobRead, BlobWrite, CommitRead, CommitWrite, MemoryError, MemoryStore, TreeRead, TreeWrite};
+pub use store::{
+    BlobRead, BlobWrite, CommitRead, CommitWrite, MemoryError, MemoryStore, TreeCache, TreeRead, TreeWrite,
+};
 pub use text::{Name, NameError, PathError, SymlinkTarget, TreePath};
 pub use tree::Tree;

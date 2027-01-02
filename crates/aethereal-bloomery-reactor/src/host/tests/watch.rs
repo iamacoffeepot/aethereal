@@ -575,3 +575,122 @@ fn watch_on_non_deployed_retired_and_faulted_views_notifies_cleanly() -> Result<
 
     Ok(())
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.watched_client_tag")]
+struct ClientWatchTag(crate::WatchTicket);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.watched_client_cmd")]
+enum ClientCmd {
+    Watch(KeyQuery),
+    Unwatch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.watched_client_cfg")]
+struct ClientConfig;
+
+#[derive(Default)]
+struct ClientSlot {
+    watched: crate::Watched<KeyedCounts<1, 0>>,
+}
+
+#[derive(Bound)]
+#[kind(name = "test.reactor.watched_client")]
+struct WatchedClient {
+    slot: aethereal_data::Ephemeral<ClientSlot>,
+    change_count: u32,
+}
+
+#[actor(key = u64, depends(Reactors))]
+impl WatchedClient {
+    fn begin(_: ClientConfig, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self { slot: aethereal_data::Ephemeral::default(), change_count: 0 })
+    }
+
+    #[tell]
+    fn cmd(&mut self, cmd: ClientCmd, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match cmd {
+            ClientCmd::Watch(query) => {
+                let _ = self.slot.watched.watch(query, turn, ClientWatchTag)?;
+            }
+            ClientCmd::Unwatch => {
+                let _ = self.slot.watched.unwatch(turn)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[answer]
+    fn watched(
+        &mut self,
+        (answered, ClientWatchTag(ticket)): (Answered<ViewWatched>, ClientWatchTag),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if self.slot.watched.on_watched(ticket, answered, turn)? {
+            self.change_count += 1;
+        }
+        Ok(())
+    }
+
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+    fn updated(&mut self, updated: ViewUpdated, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.slot.watched.on_updated(&updated, turn) {
+            self.change_count += 1;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn watched_helper_tracks_live_keyed_view_and_switches_queries_cleanly() -> Result<(), Unheard> {
+    // Catches Watched<V> failing end-to-end against real Reactors + ViewRunner on initial watch, live journal folds,
+    // query re-binding (unwatch old + watch new), or unwatch teardown.
+    let mut harness = fresh()?;
+    let bundle = views_keyed_one();
+    deploy(&mut harness, &Deployment::default().view(KEYED, &bundle))?;
+
+    harness.add_root::<WatchedClient>(&99, ClientConfig)?;
+    settle(&mut harness);
+    let client = harness.keyed::<WatchedClient>(&99);
+
+    harness.tell(client, &ClientCmd::Watch(KeyQuery::Key(1)))?;
+    settle(&mut harness);
+    assert_eq!(harness.state(client)?.slot.watched.value(), Some(&KeyedAnswer { value: 0 }));
+    let changes_after_init = harness.state(client)?.change_count;
+    assert_eq!(changes_after_init, 1);
+
+    // Mutate key 1 -> Watched updates automatically; mutate key 2 -> suppressed cleanly.
+    seed(&mut harness, &[BumpKey { key: 1, by: 5 }])?;
+    assert_eq!(harness.state(client)?.slot.watched.value(), Some(&KeyedAnswer { value: 5 }));
+    assert_eq!(harness.state(client)?.change_count, 2);
+
+    seed(&mut harness, &[BumpKey { key: 2, by: 12 }])?;
+    assert_eq!(harness.state(client)?.slot.watched.value(), Some(&KeyedAnswer { value: 5 }));
+    assert_eq!(harness.state(client)?.change_count, 2);
+
+    // Switch query to key 2 -> automatically unwatches key 1 and receives key 2 value (12).
+    harness.tell(client, &ClientCmd::Watch(KeyQuery::Key(2)))?;
+    settle(&mut harness);
+    assert_eq!(harness.state(client)?.slot.watched.value(), Some(&KeyedAnswer { value: 12 }));
+
+    // Mutating key 1 no longer triggers updates; mutating key 2 does.
+    let changes_on_k2 = harness.state(client)?.change_count;
+    seed(&mut harness, &[BumpKey { key: 1, by: 100 }])?;
+    assert_eq!(harness.state(client)?.change_count, changes_on_k2);
+    seed(&mut harness, &[BumpKey { key: 2, by: 3 }])?;
+    assert_eq!(harness.state(client)?.slot.watched.value(), Some(&KeyedAnswer { value: 15 }));
+    assert_eq!(harness.state(client)?.change_count, changes_on_k2 + 1);
+
+    // Unwatch resets cleanly to Idle and ignores subsequent mutations.
+    harness.tell(client, &ClientCmd::Unwatch)?;
+    settle(&mut harness);
+    assert_eq!(harness.state(client)?.slot.watched.state(), &crate::WatchState::Idle);
+    let changes_after_unwatch = harness.state(client)?.change_count;
+    seed(&mut harness, &[BumpKey { key: 2, by: 50 }])?;
+    assert_eq!(harness.state(client)?.change_count, changes_after_unwatch);
+
+    Ok(())
+}

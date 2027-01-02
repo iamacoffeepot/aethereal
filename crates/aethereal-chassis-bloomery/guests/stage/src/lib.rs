@@ -10,7 +10,6 @@ mod branch;
 pub mod colony;
 mod daemons;
 mod diff;
-mod git;
 pub mod manifest;
 mod review;
 mod roster;
@@ -52,13 +51,6 @@ pub use daemons::{
     StageDaemonsSnapshot, StageDaemonsSync, SubscribeDaemonsBridge,
 };
 pub use diff::{LoadPatchFileDiff, PatchFileDiffLoaded, StagePatchFileDiffResult};
-pub use git::{
-    ConfigureGitRemote, GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved,
-    GitRemoteRemovedOutcome, GitRemoteStatus, GitRemoteStatusOutcome, GitSyncDirection, GitSynced, HEADS_REF_PREFIX,
-    ParsedGitUrl, PullGitRemote, PushGitRemote, RemoveGitRemote, StageGitAction, StageGitPhase, StageGitRemoteStatus,
-    StageGitSync, SubscribeGitBridge, SyncedNames, apply_stage_git_action, normalize_remote_branch, parse_remote_url,
-    validate_author_identity, validate_remote_config, validate_secret_name,
-};
 pub use manifest::{
     ACTIVE_STAGES, AnyEnvelope, Extension, ExtensionInput, MAX_STAGE_LABEL_BYTES, STAGE_SECTION_NAME,
     StageBundleManifest, StageInputForm, StageInputKind, StageInputSpec, StageManifest, StageManifestError, StageSet,
@@ -466,7 +458,6 @@ pub struct StageHubSnapshot {
     pub steering_cadence: SteeringCadence,
     pub available_profiles: Vec<Str>,
     pub runtime_settings: StageAgentRuntimeSettings,
-    pub git_remotes: Vec<StageGitRemoteStatus>,
     pub storage: StageStorageSnapshot,
     pub daemons: StageDaemonsSnapshot,
     pub audio: AudioSettingsSnapshot,
@@ -487,7 +478,6 @@ impl Default for StageHubSnapshot {
             steering_cadence: SteeringCadence::default(),
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
-            git_remotes: Vec::new(),
             storage: StageStorageSnapshot::default(),
             daemons: StageDaemonsSnapshot::default(),
             audio: AudioSettingsSnapshot::default(),
@@ -612,7 +602,6 @@ pub enum StageBusCommand {
     SetThemeDark(bool),
     SetBackdropVisible(bool),
     Agent(StageAgentAction),
-    Git(StageGitAction),
     Viewer(StageViewerAction),
     /// Requests a fresh asynchronous storage and journal statistics scan from host `StorageBridge`.
     RefreshStorageStats,
@@ -844,7 +833,7 @@ type BackdropHearing = (BackdropControl,);
 ///
 /// User stage crates declare `#[actor(..., depends(StageBus as StageGuest))]` and address [`StageBus`] through
 /// `path_as::<StageBus, StageGuest>(())`. Only `StageGuest`'s reliances are frozen into the guest's declared
-/// metadata, so Desk, Queue, Review, Backdrop, Git, and upgrade handlers evolving on [`StageBus`] never break
+/// metadata, so Desk, Queue, Review, Backdrop, and upgrade handlers evolving on [`StageBus`] never break
 /// pre-compiled user stage `.wasm` modules.
 #[protocol(
     SubscribeStage,
@@ -861,7 +850,6 @@ type AgentBridgeHearing = (StageColonyAction,);
 type ColonyDirectiveHearing = (ColonyDeskDirective,);
 type FrameBridgeHearing = (StageFrameUpdate,);
 type QueueBridgeHearing = (StageQueueAction,);
-type GitBridgeHearing = (StageGitAction,);
 type StorageBridgeHearing = (StageStorageAction,);
 type DaemonsBridgeHearing = (StageDaemonAction,);
 type AudioBridgeHearing = (StageAudioAction,);
@@ -998,7 +986,6 @@ pub struct StageBus {
     observers: Subscribers<ObserverHearing>,
     frame_bridges: Subscribers<FrameBridgeHearing>,
     queue_bridges: Subscribers<QueueBridgeHearing>,
-    git_bridges: Subscribers<GitBridgeHearing>,
     storage_bridges: Subscribers<StorageBridgeHearing>,
     daemons_bridges: Subscribers<DaemonsBridgeHearing>,
     audio_bridges: Subscribers<AudioBridgeHearing>,
@@ -1017,7 +1004,6 @@ pub struct StageBus {
     steering_cadence: SteeringCadence,
     available_profiles: Vec<Str>,
     runtime_settings: StageAgentRuntimeSettings,
-    git_remotes: Vec<StageGitRemoteStatus>,
     storage: StageStorageSnapshot,
     daemons: StageDaemonsSnapshot,
     audio: AudioSettingsSnapshot,
@@ -1067,7 +1053,6 @@ impl StageBus {
             steering_cadence: self.steering_cadence,
             available_profiles: self.available_profiles.clone(),
             runtime_settings: self.runtime_settings,
-            git_remotes: self.git_remotes.clone(),
             storage: self.storage.clone(),
             daemons: self.daemons.clone(),
             audio: self.audio.clone(),
@@ -1092,17 +1077,6 @@ impl StageBus {
         if changed.state != ProjectRosterState::Active {
             self.stage_upgrades.remove(&changed.project);
         }
-    }
-
-    fn dispatch_git_action(&mut self, action: &StageGitAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.git_bridges.references().is_empty() {
-            turn.to(&self.git_bridges).send(action)?;
-            return Ok(());
-        }
-        if apply_stage_git_action(&mut self.git_remotes, action) {
-            self.broadcast_snapshot(turn)?;
-        }
-        Ok(())
     }
 
     fn apply_standalone_agent_action(&mut self, agent_action: &StageAgentAction) -> bool {
@@ -1584,7 +1558,6 @@ impl StageBus {
             observers: Subscribers::new(),
             frame_bridges: Subscribers::new(),
             queue_bridges: Subscribers::new(),
-            git_bridges: Subscribers::new(),
             storage_bridges: Subscribers::new(),
             daemons_bridges: Subscribers::new(),
             audio_bridges: Subscribers::new(),
@@ -1603,7 +1576,6 @@ impl StageBus {
             steering_cadence: SteeringCadence::default(),
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
-            git_remotes: Vec::new(),
             storage: StageStorageSnapshot::default(),
             daemons: StageDaemonsSnapshot::default(),
             audio: AudioSettingsSnapshot::default(),
@@ -1765,7 +1737,6 @@ impl StageBus {
         self.steering_cadence = snapshot.steering_cadence;
         self.available_profiles = snapshot.available_profiles;
         self.runtime_settings = snapshot.runtime_settings;
-        self.git_remotes = snapshot.git_remotes;
         self.storage = snapshot.storage;
         self.daemons = snapshot.daemons;
         self.viewer = snapshot.viewer;
@@ -1899,23 +1870,6 @@ impl StageBus {
         let who = *turn.from();
         let _ = self.queue_bridges.subscribe(turn, who);
         Ok(())
-    }
-
-    #[tell]
-    fn subscribe_git_bridge(
-        &mut self,
-        _: SubscribeGitBridge,
-        turn: &mut Turn<'_, Self, Speaks<GitBridgeHearing>>,
-    ) -> Result<(), Fault> {
-        let who = *turn.from();
-        let _ = self.git_bridges.subscribe(turn, who);
-        Ok(())
-    }
-
-    #[tell]
-    fn sync_git(&mut self, sync: StageGitSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.git_remotes = sync.remotes;
-        self.broadcast_snapshot(turn)
     }
 
     #[tell]
@@ -2295,9 +2249,6 @@ impl StageBus {
             StageBusCommand::Agent(action) => {
                 self.dispatch_queue_action(StageQueueAction::Agent(action), turn)?;
             }
-            StageBusCommand::Git(action) => {
-                self.dispatch_git_action(&action, turn)?;
-            }
             StageBusCommand::Viewer(action) => {
                 if !self.viewer_bridges.references().is_empty() {
                     match &action {
@@ -2496,7 +2447,6 @@ impl StageBus {
                 turn.answer(item.held, &result)?;
             }
         }
-        self.git_bridges.ended(&ended);
         self.storage_bridges.ended(&ended);
         self.daemons_bridges.ended(&ended);
         self.audio_bridges.ended(&ended);

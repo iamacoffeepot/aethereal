@@ -85,12 +85,14 @@ pub use view::{
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
 
+use crate::live::DeskWatch;
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, JobId, Portability, Sleep, Slept, Tick, Turn, Upgrades, actor, path,
 };
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, ProfileModels};
+use aethereal_bloomery_git::{GitActivitySnapshot, GitBridge};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, Journal, Ref, Staged};
-use aethereal_bloomery_reactor::{Reactors, ViewQueried};
+use aethereal_bloomery_reactor::{Reactors, ViewQueried, ViewUpdated, ViewWatched};
 use aethereal_bloomery_stage::{
     ProbePinReply, ProjectId, StageBus, StageBusCommand, StageHubSnapshot, StageId, StageRuntimeFault,
     StageUpgradeNotice,
@@ -164,6 +166,7 @@ struct DrawerViewCache {
     archive_undo: ArchiveUndoToast,
     project_open_files: ProjectOpenFiles,
     git_editor: git::GitRemoteEditor,
+    git_state: git::GitWorkbenchState,
     expanded_code_blocks: Vec<(u64, u32)>,
     copied_code_block: CopiedCodeBlock,
     file_diff: diff::FileDiffState,
@@ -825,7 +828,7 @@ impl Desk {
 #[actor(
     parent = Anywhere,
     key = u64,
-    depends(Journal, Reactors, AcpSessions, Tools, StageBus),
+    depends(Journal, Reactors, AcpSessions, Tools, StageBus, GitBridge),
     with(aethereal_ui::screen)
 )]
 impl Desk {
@@ -953,7 +956,7 @@ impl Desk {
             if let DeskWindow::Main(window_id) = window {
                 turn.to(path::<Window>(window_id)).send(&WindowSubscribe)?;
             }
-            Self::connect_runtime(&desk.id, initial_rect, theme.is_dark(), turn)?;
+            desk.connect_runtime(initial_rect, theme.is_dark(), turn)?;
             desk.runtime_sync.genesis_in_flight = true;
             desk.runtime_sync.model_probes.push((Str::from_static("agy"), ModelProbeStatus::Loading));
         }
@@ -1041,7 +1044,6 @@ impl Desk {
         let prev_stage = self.stage_hub.active_stage;
         let next_stage = snapshot.active_stage;
         let prev_active_phase = self.active_agent_summary().map(|a| a.phase);
-        let prev_git_commit = self.active_git_remote().and_then(|remote| remote.last_bloomery_commit);
         for state in &snapshot.stages {
             if let Some(project) = state.id.project() {
                 self.drawer_cache.stage_upgrades.clear_porting(project);
@@ -1056,13 +1058,7 @@ impl Desk {
         }
         self.reconcile_playable_app_tabs(prev_stage, turn)?;
         self.reconcile_standalone_stage_tabs(prev_active_stage_tab, turn)?;
-        let next_git_pull = self.active_git_remote().filter(|remote| {
-            remote.last_direction == Some(aethereal_bloomery_stage::GitSyncDirection::Pull)
-                && remote.last_bloomery_commit != prev_git_commit
-        });
-        if !self.is_sandbox() && next_git_pull.is_some() {
-            self.request_file_browser_root(turn)?;
-        }
+        self.ensure_git_subscriptions(turn)?;
         self.reconcile_pending_draft_bind(turn)?;
         self.reconcile_pending_created_agent(turn)?;
         let live_boot_sync = !self.is_sandbox()
@@ -1189,6 +1185,27 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.on_view_queried(answered, context, turn)
+    }
+
+    #[answer]
+    fn view_watched(
+        &mut self,
+        (answered, context): (Answered<ViewWatched>, DeskWatch),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match context {
+            DeskWatch::Git(ticket) => self.on_git_view_watched(ticket, answered, turn),
+        }
+    }
+
+    #[tell]
+    fn view_updated(&mut self, updated: ViewUpdated, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_git_view_updated(&updated, turn)
+    }
+
+    #[tell]
+    fn git_activity(&mut self, snapshot: GitActivitySnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_git_activity(snapshot, turn)
     }
 
     #[answer]

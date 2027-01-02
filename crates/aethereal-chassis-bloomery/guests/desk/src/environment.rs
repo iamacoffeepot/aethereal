@@ -12,7 +12,7 @@ use aethereal_bloomery_stage::{
     ProjectId, QueuedPatch, ReadStageSnapshot, ResolvedFileViewer, StageAction, StageAgentApplyOutcome, StageBus,
     StageBusCommand, StageControl, StageHubSnapshot, StageId, StagePlayback, StageState, StageTabId, StageViewerAction,
     SteeringCadence, TrajectoryPhase, ViewerCandidate, ViewerDefaultEntry, ViewerKind, ViewerMatcher, WorkerJob,
-    WorkerPhase, apply_stage_agent_action, apply_stage_git_action,
+    WorkerPhase, apply_stage_agent_action,
 };
 use aethereal_bloomery_views::PinTarget;
 use aethereal_data::{Plain, Str, text};
@@ -289,9 +289,6 @@ impl Desk {
                 }
             }
             StageBusCommand::ColonyDirective(_) => {}
-            StageBusCommand::Git(git_action) => {
-                let _ = apply_stage_git_action(&mut self.stage_hub.git_remotes, git_action);
-            }
             StageBusCommand::SetProjectRoster(changed) => {
                 self.stage_hub.project_roster.retain(|entry| entry.project != changed.project);
                 self.stage_hub.project_roster.push(*changed);
