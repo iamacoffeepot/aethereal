@@ -11,7 +11,7 @@ use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{Bound, Str};
 use aethereal_files::{
     ByteRange, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, RangeRead, Unlisted, Unread,
-    Unremoved, Unwritten, Writes,
+    Unremoved, Unwritten, UsageStat, Writes,
 };
 use std::collections::BTreeMap;
 
@@ -87,6 +87,7 @@ answers! {
     FileStat: Unread,
     FilesListed: Unlisted,
     EntriesListed: Unlisted,
+    UsageStat: Unlisted,
     FileWritten: Unwritten,
     FileRemoved: Unremoved,
 }
@@ -112,6 +113,10 @@ pub enum Work {
     },
     ListEntries {
         held: Held<EntriesListed>,
+        prefix: Option<TreePath>,
+    },
+    StatUsage {
+        held: Held<UsageStat>,
         prefix: Option<TreePath>,
     },
     Write {
@@ -186,6 +191,7 @@ impl Call {
             Work::Stat { held, .. } => turn.answer(held, &failure.into())?,
             Work::List { held } => turn.answer(held, &failure.into())?,
             Work::ListEntries { held, .. } => turn.answer(held, &failure.into())?,
+            Work::StatUsage { held, .. } => turn.answer(held, &failure.into())?,
             Work::Write { held, .. } | Work::OpenStaged { held, .. } => turn.answer(held, &failure.into())?,
             Work::Remove { held, .. } => turn.answer(held, &failure.into())?,
         }
@@ -217,6 +223,9 @@ impl Call {
             (Work::List { held }, Answer::Paths(paths)) => turn.answer(held, &FilesListed::Listed { paths })?,
             (Work::ListEntries { held, .. }, Answer::Entries(entries)) => {
                 turn.answer(held, &EntriesListed::Listed { entries })?;
+            }
+            (Work::StatUsage { held, .. }, Answer::Usage { files, bytes }) => {
+                turn.answer(held, &UsageStat::Found { files, bytes })?;
             }
             (Work::Write { held, .. }, Answer::Changed) => turn.answer(held, &FileWritten::Written)?,
             (Work::Remove { held, .. }, Answer::Changed) => turn.answer(held, &FileRemoved::Removed)?,

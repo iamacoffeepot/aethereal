@@ -193,6 +193,8 @@ fn each_request_of_a_mount_reaches_its_actor_with_its_target_and_is_answered_wha
     let entries = harness.ask(files, &beneath)?;
     let day = FileEntry { path: checked("logs/day"), bytes: 12, modified: MADE };
     assert_eq!(harness.answer(entries)?, Answered::Yes(EntriesListed::Listed { entries: vec![day] }));
+    let usage = harness.ask(files, &StatUsage { mount: one.clone(), prefix: Some(checked("logs")) })?;
+    assert_eq!(harness.answer(usage)?, Answered::Yes(UsageStat::Found { files: 1, bytes: 12 }));
 
     let removed = harness.ask(files, &RemoveFile { mount: one.clone(), path: checked("logs/day") })?;
     assert_eq!(harness.answer(removed)?, Answered::Yes(FileRemoved::Removed));
@@ -241,11 +243,13 @@ fn what_a_mount_does_not_allow_is_refused_and_its_actor_asked_nothing() -> Resul
     let removed = harness.ask(files, &RemoveFile { mount: place.clone(), path: checked("file") })?;
     let staged = harness.ask(files, &OpenStaged { mount: place.clone(), path: checked("file") })?;
     let entries = harness.ask(files, &ListEntries { mount: place.clone(), prefix: None })?;
-    let refused = harness.answers((written, removed, staged, entries))?;
+    let usage = harness.ask(files, &StatUsage { mount: place.clone(), prefix: None })?;
+    let refused = harness.answers((written, removed, staged, entries, usage))?;
     assert_eq!(refused.0, Answered::Yes(FileWritten::ReadOnly));
     assert_eq!(refused.1, Answered::Yes(FileRemoved::ReadOnly));
     assert_eq!(refused.2, Answered::Yes(StagedOpened::ReadOnly));
     assert_eq!(refused.3, Answered::Yes(EntriesListed::NotListed));
+    assert_eq!(refused.4, Answered::Yes(UsageStat::NotListed));
 
     unregister(&mut harness, outside)?;
     let entries_only = MountCapabilities { writable: false, listable: false, list_entries: true };
@@ -462,6 +466,11 @@ impl Stalling {
     #[request]
     fn list_entries(&mut self, _: ListEntries) -> Result<EntriesListed, Fault> {
         Ok(EntriesListed::Missing)
+    }
+
+    #[request]
+    fn stat_usage(&mut self, _: StatUsage) -> Result<UsageStat, Fault> {
+        Ok(UsageStat::Missing)
     }
 
     #[request]

@@ -3,8 +3,8 @@
 use crate::{
     Assets, ByteRange, Cache, Code, EntriesListed, FileEntry, FileRead, FileRemoved, FileStat, FileWritten,
     FilesListed, ListEntries, ListFiles, Mount, MountCapabilities, MountCommitStaged, MountDiscardStaged,
-    MountOpenStaged, MountWriteStaged, Part, RangeRead, ReadFile, ReadRange, RemoveFile, Save, StatFile, Unlisted,
-    Unread, Unremoved, Unwritten, WriteFile, Writes,
+    MountOpenStaged, MountWriteStaged, Part, RangeRead, ReadFile, ReadRange, RemoveFile, Save, StatFile, StatUsage,
+    Unlisted, Unread, Unremoved, Unwritten, UsageStat, WriteFile, Writes,
 };
 use aethereal_actor::{Beginning, Bytes, Fault, Turn, WallTime, actor};
 use aethereal_data::{Bound, FilePath, Kind, KindKey};
@@ -184,6 +184,13 @@ impl MemoryMount {
     }
 
     #[request]
+    fn stat_usage(&mut self, stat: StatUsage) -> Result<UsageStat, Fault> {
+        let measured = self.usage(&stat.mount, stat.prefix.as_ref());
+
+        Ok(measured.map_or_else(UsageStat::from, |(files, bytes)| UsageStat::Found { files, bytes }))
+    }
+
+    #[request]
     fn open_staged(&mut self, open: MountOpenStaged) -> Result<FileWritten, Fault> {
         let MountOpenStaged { number, mount, path } = open;
         if let Err(unwritten) = self.check_written(&mount) {
@@ -306,6 +313,31 @@ impl MemoryMount {
         });
 
         Ok(entries.collect())
+    }
+
+    /// How many files and bytes `mount` holds beneath `prefix`, or in all of it with none, counting hidden names too.
+    fn usage(&self, mount: &Mount, prefix: Option<&FilePath>) -> Result<(u64, u64), Unlisted> {
+        let capabilities = self.capabilities.get(&mount.kind()).ok_or(Unlisted::Unavailable)?;
+        if !capabilities.list_entries {
+            return Err(Unlisted::NotListed);
+        }
+
+        let directory = prefix.map_or_else(String::new, |prefix| format!("{prefix}/"));
+        let mut files = 0_u64;
+        let mut bytes = 0_u64;
+        let stored = self.files.get(mount).into_iter().flatten();
+        for (path, kept) in stored {
+            if !path.as_str().starts_with(&directory) {
+                continue;
+            }
+            files = files.saturating_add(1);
+            bytes = bytes.saturating_add(kept.length());
+        }
+        if prefix.is_some() && files == 0 {
+            return Err(Unlisted::Missing);
+        }
+
+        Ok((files, bytes))
     }
 }
 

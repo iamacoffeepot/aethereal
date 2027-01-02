@@ -2,7 +2,7 @@
 
 use crate::{
     EntriesListed, FileMount, FileRemoved, FileWritten, FilesListed, Mount, MountCapabilities, MountInfo,
-    MountRegistered, MountResolved, MountUnregistered, RegisterMount, ResolveMount, StagedOpened,
+    MountRegistered, MountResolved, MountUnregistered, RegisterMount, ResolveMount, StagedOpened, UsageStat,
 };
 use aethereal_actor::{ErasedActorRef, ProtocolRef};
 use aethereal_data::{Bound, Json, KindKey, text};
@@ -171,6 +171,15 @@ impl From<Refused> for FilesListed {
 }
 
 impl From<Refused> for EntriesListed {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::NotAllowed => Self::NotListed,
+            Refused::Unserved => Self::Unavailable,
+        }
+    }
+}
+
+impl From<Refused> for UsageStat {
     fn from(refused: Refused) -> Self {
         match refused {
             Refused::NotAllowed => Self::NotListed,

@@ -4,8 +4,9 @@
 //! An actor asks it with a [`ReadFile`] and is answered a [`FileRead`] once the read is done, with a [`ReadRange`] and
 //! is answered a [`RangeRead`], with a [`StatFile`] and is answered a [`FileStat`], with a [`WriteFile`] and is
 //! answered a [`FileWritten`], with a [`RemoveFile`] and is answered a [`FileRemoved`], with a [`ListFiles`] and is
-//! answered a [`FilesListed`], or with a [`ListEntries`] and is answered an [`EntriesListed`], a [`FileEntry`] for each
-//! file written beneath a prefix. A file written in parts is opened with an [`OpenStaged`], answered a [`Staged`]
+//! answered a [`FilesListed`], with a [`ListEntries`] and is answered an [`EntriesListed`], a [`FileEntry`] for each
+//! file written beneath a prefix, or with a [`StatUsage`] and is answered a [`UsageStat`] with the file count and total
+//! bytes beneath a prefix. A file written in parts is opened with an [`OpenStaged`], answered a [`Staged`]
 //! beneath the root, which is asked each [`WritePart`] and a [`CommitStaged`], or sent a [`DiscardStaged`].
 //!
 //! Each names a set of files by a [`Mount`], a kind and a target of it. An actor that speaks [`FileMount`] serves a
@@ -45,7 +46,7 @@ pub use read::{ByteRange, FileRead, Part, RangeRead, ReadFile, ReadRange, Unread
 pub use remove::{FileRemoved, RemoveFile, Unremoved};
 pub use staged::Staged;
 pub use staging::{CommitStaged, DiscardStaged, OpenStaged, StagedOpened, WritePart};
-pub use stat::{FileStat, StatFile};
+pub use stat::{FileStat, StatFile, StatUsage, UsageStat};
 #[cfg(feature = "tools")]
 pub use tool::{
     FileContents, FileEncoding, FileWrittenOutput, HostReader, ListMountsTool, ListMountsToolConfig, MountInput,

@@ -27,12 +27,14 @@ fn a_change_its_mount_does_not_allow_is_refused_and_leaves_the_file_it_held_from
     let opened = harness.ask(mount, &MountOpenStaged { number: 1, mount: Mount::assets(), path: path() })?;
     let commit = harness.ask(mount, &MountCommitStaged { number: 1 })?;
     let entries = harness.ask(mount, &ListEntries { mount: Mount::assets(), prefix: None })?;
+    let usage = harness.ask(mount, &StatUsage { mount: Mount::assets(), prefix: None })?;
     let paths = harness.ask(mount, &ListFiles { mount: Mount::save() })?;
 
     let read_only = Answered::Yes(FileWritten::ReadOnly);
     assert_eq!(harness.answers((written, opened, commit))?, (read_only.clone(), read_only, FAILED));
     assert_eq!(harness.answer(removed)?, Answered::Yes(FileRemoved::ReadOnly));
     assert_eq!(harness.answer(entries)?, Answered::Yes(EntriesListed::NotListed));
+    assert_eq!(harness.answer(usage)?, Answered::Yes(UsageStat::NotListed));
     assert_eq!(harness.answer(paths)?, Answered::Yes(FilesListed::NotListed));
     assert_eq!(held(&mut harness, Mount::assets(), "tile")?.as_deref(), Some(&b"grass"[..]));
 

@@ -129,6 +129,23 @@ pub enum EntriesListed {
 - **Natively,** a `DiskWorker` walks the mount's directory, with a stack of the directories still to read: it lists each regular file with its length and its modification time, and neither lists nor follows a link, so the walk never leaves the mount or goes round a loop. **In a browser,** a job walks the mount's directory of OPFS, the saves' or the cache's, from the prefix's handle, iterating each directory's handles (`values()`), and reads each file's `size` and `lastModified`; a browser that refuses its storage answers `Unavailable`.
 - **It is a separate request, not a prefix on `ListFiles`.** `ListFiles` lists one level of `Code` by a rule of its own, files ending in `.wasm`, and answers paths alone, from a manifest in a browser; a listing of written files walks the whole tree and answers each file's size and time. One request for both would carry a prefix `Code` ignores and an answer whose sizes and times a module listing has no way to fill from a manifest.
 
+**The total usage of a written mount or prefix is queried without listing every entry.** An actor that displays or enforces storage budgets over a large cache or workspace tree needs the recursive file count and byte total in a single fixed-size answer, without allocating a `Vec<FileEntry>` or exceeding mail's `read_limit`. `StatUsage` is a request of its own beside `ListEntries`, gated by the same `list_entries` capability:
+
+```rust
+turn.to(files).ask(&StatUsage { mount: Mount::cache(), prefix: None }, &Measuring)?;
+
+pub enum UsageStat {
+    Found { files: u64, bytes: u64 },   // count of files and total bytes beneath the prefix; zero of each if empty
+    NotListed,                          // the mount's entries are not listed: answered in the asking turn
+    Missing,                            // no directory of the mount yet, or the prefix names nothing, or a file
+    Unavailable,
+    Failed,
+}
+```
+
+- **True storage usage, bounded reply.** Unlike `ListEntries`, `StatUsage` counts every regular file stored beneath the prefix, including hidden names (such as `.cwasm` cache files) and names no `FilePath` spells, while skipping symlinks and in-flight temporary siblings (`.saving` and `.staging`). Its reply is fixed-size regardless of file count, so it never trips `read_limit`.
+- **Natively,** a `DiskWorker` walks the mount directory from the prefix with an explicit stack of directories, summing regular file counts and `metadata.len()` off the step thread. **In a browser,** a job walks the OPFS directory handles beneath the prefix and sums each file handle's `size`. **In memory and over Merkle branches,** the mount sums stored files or batched blob stats beneath the prefix without reading file bytes.
+
 **A file of a mount that is written is removed as it is written: by an ask of `Files`, in its place among the file's writes.** An actor that keeps a file it no longer needs, such as an entry a cache evicts, must be able to remove it without reaching the host's disk itself, and a removal that overtook a write of the same file would leave the file there though the removal was answered:
 
 ```rust
@@ -184,7 +201,7 @@ cx.begin(&(), FilesConfig::new(RegisterMount::built_in(mount.protocol())))?;
 - **It lists as a host does:** `Code`'s modules by the one rule, and entries without the hidden names a walk leaves out. A path is only a name to it, so it keeps no directories, and a prefix no file is beneath is `Missing`.
 - **Its files are its own bytes, not blobs,** so what it holds is not bounded by the engine's budget for blobs, though each read, and each range of one, is.
 
-**This record builds reading the files a program ships with, whole or a range at a time, stating a file, listing its modules, listing the files that are written, removing a file that is written, and serving a mount from an actor.** What comes after, each its own piece:
+**This record builds reading the files a program ships with, whole or a range at a time, stating a file, measuring recursive mount or prefix usage, listing its modules, listing the files that are written, removing a file that is written, and serving a mount from an actor.** What comes after, each its own piece:
 
 - **Saving**, in the mounts `Save` (built by ADR-0039) and `Config`, which are written: a directory natively, written whole by writing a sibling and renaming it over the file, and OPFS in a browser, whose writable stream replaces a file whole as it is closed. A browser that refuses its storage, as a private window or a sandboxed frame may, answers `Unavailable`.
 - **Listing `Assets`**: a browser lists it from a manifest of the files the program ships, written when the page is built.

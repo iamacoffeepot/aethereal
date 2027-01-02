@@ -8,8 +8,8 @@ use aethereal_data::{Bound, FilePath, Kind, KindKey};
 use aethereal_files::{
     Assets, ByteRange, Cache, Code, EntriesListed, FileEntry, FileRead, FileRemoved, FileStat, FileWritten,
     FilesListed, ListEntries, ListFiles, Mount, MountCapabilities, MountCommitStaged, MountDiscardStaged,
-    MountOpenStaged, MountWriteStaged, Part, RangeRead, ReadFile, ReadRange, RemoveFile, Save, StatFile, Unlisted,
-    Unread, Unwritten, WriteFile, Writes,
+    MountOpenStaged, MountWriteStaged, Part, RangeRead, ReadFile, ReadRange, RemoveFile, Save, StatFile, StatUsage,
+    Unlisted, Unread, Unwritten, UsageStat, WriteFile, Writes,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -285,6 +285,18 @@ impl OverlayMount {
     }
 
     #[request]
+    fn stat_usage(&mut self, stat: StatUsage) -> Result<UsageStat, Fault> {
+        let Some(caps) = self.capabilities.get(&stat.mount.kind()) else {
+            return Ok(Unlisted::Unavailable.into());
+        };
+        if !caps.list_entries {
+            return Ok(Unlisted::NotListed.into());
+        }
+
+        Ok(self.visible_usage(&stat.mount, stat.prefix.as_ref()))
+    }
+
+    #[request]
     fn open_staged(&mut self, open: MountOpenStaged) -> Result<FileWritten, Fault> {
         let MountOpenStaged { number, mount, path } = open;
         if let Err(unwritten) = self.check_written(&mount) {
@@ -418,6 +430,41 @@ impl OverlayMount {
 
         entries.into_values().collect()
     }
+
+    /// Counts visible files and total bytes in `mount` beneath optional directory `prefix`, accounting for overlay
+    /// writes and tombstones without double-counting overwritten base paths.
+    fn visible_usage(&self, mount: &Mount, prefix: Option<&FilePath>) -> UsageStat {
+        let mut files = 0_u64;
+        let mut bytes = 0_u64;
+        let written = self.written.get(mount);
+        let tombstones = self.removed.get(mount);
+        if let Some(base) = self.base_files.get(mount) {
+            for (path, kept) in base {
+                let is_replaced = written.is_some_and(|map| map.contains_key(path));
+                let is_removed = tombstones.is_some_and(|set| set.contains(path));
+                if is_replaced || is_removed || !beneath_prefix(path, prefix) {
+                    continue;
+                }
+
+                files = files.saturating_add(1);
+                bytes = bytes.saturating_add(kept.length());
+            }
+        }
+        if let Some(written) = written {
+            for (path, kept) in written {
+                if !beneath_prefix(path, prefix) {
+                    continue;
+                }
+                files = files.saturating_add(1);
+                bytes = bytes.saturating_add(kept.length());
+            }
+        }
+        if prefix.is_some() && files == 0 {
+            return UsageStat::Missing;
+        }
+
+        UsageStat::Found { files, bytes }
+    }
 }
 
 /// Checks whether `path` falls beneath optional directory `prefix`.
@@ -428,4 +475,94 @@ fn matches_prefix(path: &FilePath, prefix: Option<&FilePath>) -> bool {
     let text = path.as_str();
     let pref = prefix.as_str();
     text == pref || text.strip_prefix(pref).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Checks whether `path` sits strictly beneath directory `prefix`, or anywhere when `prefix` is none.
+fn beneath_prefix(path: &FilePath, prefix: Option<&FilePath>) -> bool {
+    let Some(prefix) = prefix else {
+        return true;
+    };
+
+    path.as_str().strip_prefix(prefix.as_str()).is_some_and(|rest| rest.starts_with('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aethereal_actor::Answered;
+    use aethereal_substrate::Engine;
+    use aethereal_substrate::harness::{Harness, Unheard};
+    use std::num::NonZeroUsize;
+
+    fn path(text: &str) -> FilePath {
+        FilePath::parse(text).unwrap_or_else(|_| panic!("valid test path: {text}"))
+    }
+
+    #[test]
+    fn overlay_stat_usage_merges_writes_overwrites_and_tombstones_without_double_counting() -> Result<(), Unheard> {
+        // Catches an overlay usage walk that double-counts overwritten base files, still counts tombstoned base files,
+        // forgets re-created tombstoned files, treats a file name as a directory prefix, or skips `NotListed` checks.
+        let mut base_files = BTreeMap::new();
+        base_files.insert(
+            Mount::save(),
+            BTreeMap::from([
+                (path("dir/keep.txt"), b"keep".to_vec()),
+                (path("dir/overwrite.txt"), b"old".to_vec()),
+                (path("dir/remove.txt"), b"gone".to_vec()),
+                (path("root.txt"), b"top".to_vec()),
+            ]),
+        );
+        let base = OverlayBaseData {
+            capabilities: OverlayBaseData::default_capabilities(FilesAccess::WritableOverlay),
+            files: base_files,
+        };
+        let tracker = OverlayTracker::new();
+        let mut engine = Engine::new(NonZeroUsize::MIN, 1 << 20, 0, 1 << 20, 0).ready();
+        let given_base = engine.hand(base);
+        let given_tracker = engine.hand(tracker);
+        let mut harness = Harness::bare(engine)?;
+        harness.add_root::<OverlayMount>(&(), OverlayMountConfig { base: given_base, tracker: given_tracker })?;
+        let mount = harness.root::<OverlayMount>();
+
+        let initial = harness.ask(mount, &StatUsage { mount: Mount::save(), prefix: None })?;
+        assert_eq!(harness.answer(initial)?, Answered::Yes(UsageStat::Found { files: 4, bytes: 14 }));
+
+        let overwrite_blob = harness.put(b"new-longer".to_vec())?;
+        let add_blob = harness.put(b"added".to_vec())?;
+        let overwrite = WriteFile {
+            mount: Mount::save(),
+            path: path("dir/overwrite.txt"),
+            bytes: overwrite_blob,
+            how: Writes::Whole,
+        };
+        let added =
+            WriteFile { mount: Mount::save(), path: path("dir/added.txt"), bytes: add_blob, how: Writes::Whole };
+        let remove = RemoveFile { mount: Mount::save(), path: path("dir/remove.txt") };
+        let (w1, w2, rm) = (harness.ask(mount, &overwrite)?, harness.ask(mount, &added)?, harness.ask(mount, &remove)?);
+        assert_eq!(
+            harness.answers((w1, w2, rm))?,
+            (
+                Answered::Yes(FileWritten::Written),
+                Answered::Yes(FileWritten::Written),
+                Answered::Yes(FileRemoved::Removed)
+            )
+        );
+
+        let whole = harness.ask(mount, &StatUsage { mount: Mount::save(), prefix: None })?;
+        let sub = harness.ask(mount, &StatUsage { mount: Mount::save(), prefix: Some(path("dir")) })?;
+        let file_prefix = harness.ask(mount, &StatUsage { mount: Mount::save(), prefix: Some(path("root.txt")) })?;
+        let missing = harness.ask(mount, &StatUsage { mount: Mount::save(), prefix: Some(path("absent")) })?;
+        let empty_cache = harness.ask(mount, &StatUsage { mount: Mount::cache(), prefix: None })?;
+        let code = harness.ask(mount, &StatUsage { mount: Mount::code(), prefix: None })?;
+
+        let answers = harness.answers((whole, sub, file_prefix, missing, empty_cache, code))?;
+        assert_eq!(answers.0, Answered::Yes(UsageStat::Found { files: 4, bytes: 22 }));
+        assert_eq!(answers.1, Answered::Yes(UsageStat::Found { files: 3, bytes: 19 }));
+        assert_eq!(answers.2, Answered::Yes(UsageStat::Missing));
+        assert_eq!(answers.3, Answered::Yes(UsageStat::Missing));
+        assert_eq!(answers.4, Answered::Yes(UsageStat::Found { files: 0, bytes: 0 }));
+        assert_eq!(answers.5, Answered::Yes(UsageStat::NotListed));
+
+        Ok(())
+    }
 }
