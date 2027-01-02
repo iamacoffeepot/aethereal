@@ -19,9 +19,14 @@
 
 pub use aethereal_bloomery_build::Bundle;
 
-use aethereal_bloomery_build::{BaseLayer, LaidBase, SabiToolchain, lay_base};
+use super::freshness::load_sidecar;
+use aethereal_bloomery_build::repack::RepackProcMacro;
+use aethereal_bloomery_build::sidecar::SidecarRecipe;
+use aethereal_bloomery_build::{
+    BaseCrateDigest, BaseHealth, BaseLayer, BaseSources, LaidBase, SabiToolchain, lay_base,
+};
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Ref};
-use aethereal_bloomery_views::{BASE_LAYER, SABI_TOOLCHAIN};
+use aethereal_bloomery_views::{BASE_LAYER, BASE_SOURCES, SABI_TOOLCHAIN};
 use aethereal_data::{Digest, Plain, Str, text};
 use core::fmt::Display;
 use core::str;
@@ -39,7 +44,7 @@ use std::path::{Path, PathBuf};
 pub const MOST_UNPACKED_BYTES: u64 = 1 << 30;
 
 /// The two bytes a gzip stream begins with.
-pub(crate) const GZIP_MAGIC: [u8; 2] = [0x1F, 0x8B];
+pub const GZIP_MAGIC: [u8; 2] = [0x1F, 0x8B];
 
 /// Where Sabi's three programs are read from.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -154,19 +159,51 @@ pub struct Programs {
     pub link: Vec<u8>,
 }
 
+/// Whether a seed also stages a [`BaseSources`] metadata artifact and moves [`BASE_SOURCES`] to it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_seed.base_sources_ref")]
+pub enum BaseSourcesRef {
+    /// No sidecar metadata or degraded base health was recorded for this seed.
+    #[default]
+    Absent,
+    /// The staged [`BaseSources`] reference written beside the seeded [`BaseLayer`].
+    Present(Ref<BaseSources>),
+}
+
+/// Sidecar per-crate digests, proc-macro manifest, and startup health recorded alongside a seeded [`BaseLayer`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeedBaseMetadata {
+    /// Workspace-relative crate directories and their Merkle subtree digests from `<bundle>.sources.toml`.
+    pub crates: Vec<BaseCrateDigest>,
+    /// Workspace procedural macro crates listed in `<bundle>.sources.toml`'s `[repack]` recipe.
+    pub proc_macros: Vec<RepackProcMacro>,
+    /// Startup health of the seeded base layer.
+    pub health: BaseHealth,
+}
+
+impl SeedBaseMetadata {
+    /// Whether this metadata carries sidecar crate digests, proc-macro listings, or non-healthy base health.
+    #[must_use]
+    pub const fn should_record(&self) -> bool {
+        !self.crates.is_empty() || !self.proc_macros.is_empty() || !self.health.is_healthy()
+    }
+}
+
 /// What a seed lays down: each blob to keep first, then one batch of the toolchain and base layer and the heads moved
 /// to them.
 #[derive(Debug)]
 pub struct Seeded {
     /// Each raw blob to keep in the journal before the batch: the programs and the base layer's artifacts.
     pub blobs: Vec<Vec<u8>>,
-    /// The batch: the [`SabiToolchain`] and [`BaseLayer`] artifacts, and the moves of [`SABI_TOOLCHAIN`] and
-    /// [`BASE_LAYER`] to them.
+    /// The batch: the [`SabiToolchain`], [`BaseLayer`], and optional [`BaseSources`] artifacts, and the moves of
+    /// [`SABI_TOOLCHAIN`], [`BASE_LAYER`], and [`BASE_SOURCES`] to them.
     pub batch: Batch,
     /// The toolchain seeded, when one is.
     pub toolchain: Option<Ref<SabiToolchain>>,
     /// The base layer seeded, when one is.
     pub base: Option<Ref<BaseLayer>>,
+    /// The base layer source metadata seeded, when sidecar digests or degraded health are present.
+    pub base_sources: BaseSourcesRef,
 }
 
 /// Lays `programs` and `base` out as the journal keeps them: each blob, and a batch staging the toolchain and the base
@@ -177,6 +214,20 @@ pub struct Seeded {
 ///
 /// Why an artifact or event does not stage, or that neither was given, so there is nothing to seed.
 pub fn seeded(programs: Option<Programs>, base: Option<LaidBase>) -> Result<Seeded, Str> {
+    seeded_with_metadata(programs, base, SeedBaseMetadata::default())
+}
+
+/// Like [`seeded`], additionally staging [`BaseSources`] and moving [`BASE_SOURCES`] when `metadata` carries sidecar
+/// crate digests, proc-macro records, or degraded base health.
+///
+/// # Errors
+///
+/// Why an artifact or event does not stage, or that neither a toolchain nor a base layer was given.
+pub fn seeded_with_metadata(
+    programs: Option<Programs>,
+    base: Option<LaidBase>,
+    metadata: SeedBaseMetadata,
+) -> Result<Seeded, Str> {
     let mut batch = Batch::new();
     let mut blobs = Vec::new();
     let toolchain = match programs {
@@ -190,11 +241,23 @@ pub fn seeded(programs: Option<Programs>, base: Option<LaidBase>) -> Result<Seed
         }
         None => None,
     };
+    let mut base_sources = BaseSourcesRef::Absent;
     let base = match base {
         Some(LaidBase { base, artifacts }) => {
             blobs.extend(artifacts);
             let staged = batch.stage(&base).map_err(unstaged)?;
             batch.event(&BASE_LAYER.move_to(staged).into_event(), Cause::Seed).map_err(unstaged)?;
+            if metadata.should_record() {
+                let sources = BaseSources {
+                    base: staged,
+                    crates: metadata.crates,
+                    proc_macros: metadata.proc_macros,
+                    health: metadata.health,
+                };
+                let staged_sources = batch.stage(&sources).map_err(unstaged)?;
+                batch.event(&BASE_SOURCES.move_to(staged_sources).into_event(), Cause::Seed).map_err(unstaged)?;
+                base_sources = BaseSourcesRef::Present(staged_sources);
+            }
             Some(staged)
         }
         None => None,
@@ -203,7 +266,7 @@ pub fn seeded(programs: Option<Programs>, base: Option<LaidBase>) -> Result<Seed
         return Err(text!("the seed names neither a toolchain nor a base layer"));
     }
 
-    Ok(Seeded { blobs, batch, toolchain, base })
+    Ok(Seeded { blobs, batch, toolchain, base, base_sources })
 }
 
 /// Why the seed did not stage, as text.
@@ -220,7 +283,7 @@ fn unstaged(error: impl Display) -> Str {
     clippy::disallowed_methods,
     reason = "a seed or repacker reads toolchain programs on a blocking worker outside actor turns"
 )]
-pub(crate) fn load_programs(source: &ToolchainSource) -> Result<Programs, Str> {
+pub fn load_programs(source: &ToolchainSource) -> Result<Programs, Str> {
     match source {
         ToolchainSource::Programs(dir) => {
             let read = |name: &str| read_program(Path::new(dir.as_str()), name);
@@ -248,7 +311,7 @@ pub(crate) fn load_programs(source: &ToolchainSource) -> Result<Programs, Str> {
     clippy::disallowed_methods,
     reason = "a seed or repacker reads bundle files on a blocking worker outside actor turns"
 )]
-pub(crate) fn load_bundle_file(path: &Path) -> Result<(Bundle, bool), Str> {
+pub fn load_bundle_file(path: &Path) -> Result<(Bundle, bool), Str> {
     let raw = read_file(path)?;
     let was_gzipped = raw.starts_with(&GZIP_MAGIC);
     let unpacked = unpacked(path, raw)?;
@@ -266,7 +329,7 @@ pub(crate) fn load_bundle_file(path: &Path) -> Result<(Bundle, bool), Str> {
     clippy::disallowed_methods,
     reason = "a repacker reads the sysroot set on a blocking worker outside actor turns"
 )]
-pub(crate) fn load_sysroot_for_compile(source: &SetSource) -> Result<(LibrarySet, BTreeMap<Digest, Vec<u8>>), Str> {
+pub fn load_sysroot_for_compile(source: &SetSource) -> Result<(LibrarySet, BTreeMap<Digest, Vec<u8>>), Str> {
     match source {
         SetSource::Bundle(path) => {
             let (bundle, _) = load_bundle_file(Path::new(path.as_str()))?;
@@ -302,6 +365,15 @@ pub(crate) fn load_sysroot_for_compile(source: &SetSource) -> Result<(LibrarySet
 ///
 /// Why a file does not read, or does not read as the layout it is named as.
 pub fn load(source: &SeedSource) -> Result<Seeded, Str> {
+    load_with_health(source, BaseHealth::Healthy)
+}
+
+/// Reads what `source` names from disk, attaches any `.sources.toml` per-crate digests and `health`, and lays it out.
+///
+/// # Errors
+///
+/// Why a file does not read, or does not read as the layout it is named as.
+pub fn load_with_health(source: &SeedSource, health: BaseHealth) -> Result<Seeded, Str> {
     let programs = match &source.toolchain {
         Some(toolchain) => Some(load_programs(toolchain)?),
         None => None,
@@ -310,8 +382,30 @@ pub fn load(source: &SeedSource) -> Result<Seeded, Str> {
         Some(base) => Some(lay(base, source.triple.clone())?),
         None => None,
     };
+    let metadata = load_base_metadata(source.base.as_ref(), health);
 
-    seeded(programs, base)
+    seeded_with_metadata(programs, base, metadata)
+}
+
+/// Reads `<bundle>.sources.toml` per-crate digests and proc-macro entries beside a configured libraries bundle.
+fn load_base_metadata(base: Option<&BaseSource>, health: BaseHealth) -> SeedBaseMetadata {
+    let Some(SetSource::Bundle(bundle_path)) = base.and_then(|source| source.libraries.as_ref()) else {
+        return SeedBaseMetadata { health, ..SeedBaseMetadata::default() };
+    };
+    let Some(sidecar) = load_sidecar(Path::new(bundle_path.as_str())) else {
+        return SeedBaseMetadata { health, ..SeedBaseMetadata::default() };
+    };
+    let crates = sidecar
+        .crates
+        .into_iter()
+        .filter_map(|(path, hex)| Digest::from_hex(hex.as_str()).map(|tree| BaseCrateDigest { path, tree }))
+        .collect();
+    let proc_macros = match sidecar.recipe {
+        SidecarRecipe::Present(recipe) => recipe.proc_macros,
+        SidecarRecipe::Absent => Vec::new(),
+    };
+
+    SeedBaseMetadata { crates, proc_macros, health }
 }
 
 /// The base layer `source` names, for `triple`: the sysroot's set and the prebuilt libraries' set when one is named,
@@ -429,7 +523,7 @@ fn unpacked(path: &Path, bytes: Vec<u8>) -> Result<Vec<u8>, Str> {
 /// # Errors
 ///
 /// The gzip encoder failed.
-pub(crate) fn gzip_bytes(bytes: &[u8]) -> Result<Vec<u8>, Str> {
+pub fn gzip_bytes(bytes: &[u8]) -> Result<Vec<u8>, Str> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(bytes).map_err(|error| text!("gzip write failed: {error}"))?;
 

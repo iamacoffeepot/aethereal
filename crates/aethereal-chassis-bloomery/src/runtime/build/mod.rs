@@ -16,16 +16,17 @@ mod plan;
 mod seed;
 mod steering;
 #[cfg(test)]
-pub(crate) use seed::tests as seed_tests;
+pub use seed::tests as seed_tests;
 #[cfg(test)]
 mod tests;
 mod tools;
 
 pub use seed::{
     AbiStamp, Appending as SeedAppending, BaseFreshness, BaseRepackOutcome, BaseRepackProgress, BaseRepacker,
-    BaseRepackerConfig, BaseSource, Bundle, CheckBaseFreshness, FreshnessSource, HOST_ABI, Keeping, Laid,
-    MOST_UNPACKED_BYTES, Paging, PrepareSabiSeed, Preparing, Programs, ProgramsFile, RepackSabiBase, Repacking,
-    RunBaseRepack, SabiSeed, SabiSeedConfig, SabiSeedPrepared, SabiSeedReady, SabiSeedSettings, SeedOutcome,
-    SeedSource, SeedStage, Seeded, SetSource, ToolchainSource, WaitSabiSeed, gunzip, load, seeded,
+    BaseRepackerConfig, BaseSource, BaseSourcesRef, Bundle, CheckBaseFreshness, FreshnessSource, HOST_ABI, Keeping,
+    Laid, MOST_UNPACKED_BYTES, Paging, PrepareSabiSeed, Preparing, Programs, ProgramsFile, RepackSabiBase, Repacking,
+    RunBaseRepack, SabiSeed, SabiSeedConfig, SabiSeedPrepared, SabiSeedReady, SabiSeedSettings, SeedBaseMetadata,
+    SeedOutcome, SeedSource, SeedStage, Seeded, SetSource, ToolchainSource, WaitSabiSeed, gunzip, load,
+    load_with_health, seeded, seeded_with_metadata,
 };
 pub use tools::{Appending, BuildTools, BuildToolsConfig, Querying, Reading};

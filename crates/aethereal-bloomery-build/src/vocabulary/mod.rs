@@ -8,7 +8,9 @@ mod review;
 mod steering;
 mod toolchain;
 
-pub use base::{BaseLayer, PrebuiltLibrary, TEST_HARNESS_CRATE_NAME, TestHarness};
+pub use base::{
+    BaseCrateDigest, BaseHealth, BaseLayer, BaseSources, PrebuiltLibrary, TEST_HARNESS_CRATE_NAME, TestHarness,
+};
 pub use events::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted, StepFailed};
 pub use graph::{BuildGraph, CrateDep, CrateNode, CrateType, DepTarget, EnvVar, GraphError, Order};
 pub use review::{

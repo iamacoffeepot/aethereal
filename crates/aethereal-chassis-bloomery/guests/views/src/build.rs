@@ -3,9 +3,10 @@
 //! what is deployed: the commit `engine/deployed` points at, and the builds whose modules its last deploy published.
 
 use crate::{DEPLOYED_SOURCE, MAIN_SOURCE};
+use aethereal_bloomery_build::repack::RepackProcMacro;
 use aethereal_bloomery_build::{
-    BaseLayer, BuildCompleted, BuildFailed, BuildProgress, BuildRecord, BuildRequested, BuildStage, BuildStatus,
-    SabiBlob, SabiToolchain, StepCompleted, StepFailed,
+    BaseCrateDigest, BaseHealth, BaseLayer, BaseSources, BuildCompleted, BuildFailed, BuildProgress, BuildRecord,
+    BuildRequested, BuildStage, BuildStatus, SabiBlob, SabiToolchain, StepCompleted, StepFailed,
 };
 use aethereal_bloomery_journal::{Blob, Entry, Head, HeadMoved, ProjectId, Ref, Seq, Symbol};
 use aethereal_bloomery_program::FaultError;
@@ -20,6 +21,9 @@ pub const SABI_TOOLCHAIN: Head<SabiToolchain> = Head::new(Symbol::new("build/too
 
 /// The head pointing at the [`BaseLayer`] a build requested without naming one compiles against.
 pub const BASE_LAYER: Head<BaseLayer> = Head::new(Symbol::new("build/base"));
+
+/// The head pointing at [`BaseSources`]: per-crate source digests and health metadata for [`BASE_LAYER`].
+pub const BASE_SOURCES: Head<BaseSources> = Head::new(Symbol::new("build/base_sources"));
 
 /// Query asked of [`BuildView`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -153,9 +157,14 @@ pub struct BuildSnapshot {
     /// `DepTarget::Prebuilt`.
     pub prebuilt_crates: Vec<Str>,
     /// The source tree baseline corresponding to the seeded [`BaseLayer`], captured from `engine/deployed` when
-    /// `build/base` was seeded (or at genesis) so `plan_crate_graph` can detect workspace crates modified relative to
-    /// the prebuilt base layer even after subsequent deploys.
+    /// `build/base` was seeded (or at genesis) as a fallback when no per-crate sidecar digests are recorded.
     pub base_tree: Option<Ref<Tree>>,
+    /// Per-crate Merkle subtree digests from the seeded base bundle's `.sources.toml` sidecar, when recorded.
+    pub base_crate_digests: Vec<BaseCrateDigest>,
+    /// Workspace procedural macro crates recorded in the seeded base bundle's `[repack]` recipe, when present.
+    pub base_proc_macros: Vec<RepackProcMacro>,
+    /// Health of the seeded base layer (healthy, or degraded when startup incremental self-repack refused).
+    pub base_health: BaseHealth,
     /// What is deployed, once `engine/deployed` is set.
     pub deployed: Option<Deployment>,
     /// The build the driver works on: the earliest requested of those that have not ended.
@@ -174,6 +183,16 @@ pub struct BuildSnapshot {
 ///
 /// The build driver builds one request at a time, in the order requested, so of the builds that have not ended the
 /// earliest is the one it works on and the rest wait behind it.
+/// Per-crate source digests and health metadata folded from [`BASE_SOURCES`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum BaseSourcesState {
+    /// No sidecar metadata has been recorded for the seeded base layer.
+    #[default]
+    Absent,
+    /// Sidecar metadata recorded for a specific [`BaseLayer`].
+    Recorded(BaseSources),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BuildView {
     toolchain: Option<Ref<SabiToolchain>>,
@@ -183,8 +202,10 @@ pub struct BuildView {
     progress: BuildProgress,
     /// The commit `engine/main` points at.
     main: Option<Ref<Commit>>,
-    /// The source tree baseline matching the seeded [`BaseLayer`].
+    /// The source tree baseline matching the seeded [`BaseLayer`] when no sidecar digests are recorded.
     base_tree: Option<Ref<Tree>>,
+    /// Per-crate source digests and health recorded via [`BASE_SOURCES`].
+    base_sources: BaseSourcesState,
     /// The commit `engine/deployed` points at, and its tree.
     deployed: Option<(Ref<Commit>, Ref<Tree>)>,
     /// The latest deploy recorded.
@@ -197,12 +218,21 @@ impl BuildView {
     /// The snapshot `query` asks for, from what is folded so far.
     #[must_use]
     pub fn snapshot(&self, query: &BuildQuery) -> BuildSnapshot {
+        let (base_crate_digests, base_proc_macros, base_health) = match (&self.base, &self.base_sources) {
+            (Some(base), BaseSourcesState::Recorded(sources)) if sources.base == *base => {
+                (sources.crates.clone(), sources.proc_macros.clone(), sources.health.clone())
+            }
+            _ => (Vec::new(), Vec::new(), BaseHealth::Healthy),
+        };
         let mut snapshot = BuildSnapshot {
             toolchain: self.toolchain,
             base: self.base,
             sysroot_crates: self.sysroot_crates.clone(),
             prebuilt_crates: self.prebuilt_crates.clone(),
             base_tree: self.base_tree,
+            base_crate_digests,
+            base_proc_macros,
+            base_health,
             deployed: self.deployment(),
             ..BuildSnapshot::default()
         };
@@ -344,6 +374,15 @@ impl BuildView {
                     }
                     self.sysroot_crates = layer.sysroot_crate_names();
                     self.prebuilt_crates = layer.prebuilt_crate_names();
+                }
+            }
+            sym if sym == BASE_SOURCES.symbol() => {
+                if let Some(sources_ref) = moved.to.typed::<BaseSources>() {
+                    let sources = env
+                        .read(sources_ref)
+                        .await
+                        .map_err(|error| FaultError::new(text!("the base layer sources do not read: {error:?}")))?;
+                    self.base_sources = BaseSourcesState::Recorded(sources);
                 }
             }
             sym if sym == MAIN_SOURCE.symbol() => {

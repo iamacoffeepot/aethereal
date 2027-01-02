@@ -41,8 +41,8 @@ pub use branch::{
     BranchHead, BranchQuery, BranchSnapshot, BranchView, OWNED_BRANCH_SLOT, OwnedBranch, desk_branch, is_source_head,
 };
 pub use build::{
-    BASE_LAYER, BuildAnalyseOutput, BuildDeployed, BuildEntry, BuildQuery, BuildSnapshot, BuildView, Deployment,
-    SABI_TOOLCHAIN, StagePinLayer, StagePinned,
+    BASE_LAYER, BASE_SOURCES, BuildAnalyseOutput, BuildDeployed, BuildEntry, BuildQuery, BuildSnapshot, BuildView,
+    Deployment, SABI_TOOLCHAIN, StagePinLayer, StagePinned,
 };
 pub use desk::{
     BASELINE_SLOT, DeskId, DeskLife, DeskPrewarm, DeskRequested, DeskSession, DeskSessions, ElementSource,

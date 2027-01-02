@@ -2,6 +2,8 @@
 //! once and laid down as Sabi artifacts in the journal (ADR-0071).
 
 use crate::SabiBlob;
+use crate::repack::{RepackProcMacro, RepackRefusal};
+use aethereal_bloomery_journal::Ref;
 use aethereal_data::{Digest, Migrate, Plain, Str};
 use alloc::vec::Vec;
 
@@ -69,4 +71,71 @@ impl BaseLayer {
     pub fn prebuilt_crate_names(&self) -> Vec<Str> {
         self.libraries.iter().map(|library| library.crate_name.clone()).collect()
     }
+}
+
+/// One workspace crate's Merkle subtree digest recorded in a seeded base bundle's `.sources.toml` sidecar.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build.base_crate_digest")]
+pub struct BaseCrateDigest {
+    /// Workspace-relative crate directory (forward slashes, e.g. `"crates/example-actor"`).
+    pub path: Str,
+    /// BLAKE3 Merkle subtree digest of the crate directory as packed in the base bundle.
+    pub tree: Digest,
+}
+
+/// Health of the seeded Sabi base layer relative to the local workspace at startup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build.base_health")]
+pub enum BaseHealth {
+    /// The seeded base layer matches its packed workspace sources (or was seeded without a local workspace).
+    #[default]
+    Healthy,
+    /// Incremental self-repack could not refresh the base bundle (for example because one or more workspace
+    /// procedural macro crates changed on disk), so builds hitting stale crates require `cargo xtask pack-sabi-base`.
+    Degraded {
+        /// Structured refusal reason reported by incremental self-repack.
+        refusal: RepackRefusal,
+        /// Actionable detail explaining what changed and how to refresh the bundle.
+        detail: Str,
+    },
+    /// Incremental self-repack failed at runtime and fell back to the existing ABI-compatible base bundle.
+    RepackFailed {
+        /// Error detail from the failed repack attempt.
+        detail: Str,
+    },
+}
+
+impl BaseHealth {
+    /// Whether the seeded base layer is healthy.
+    #[must_use]
+    pub const fn is_healthy(&self) -> bool {
+        matches!(self, Self::Healthy)
+    }
+
+    /// Stale workspace procedural macro directories reported by a degraded repack refusal, if any.
+    #[must_use]
+    pub fn stale_proc_macro_dirs(&self) -> &[Str] {
+        match self {
+            Self::Degraded { refusal: RepackRefusal::ProcMacroChanged { crates }, .. } => crates.as_slice(),
+            Self::Healthy | Self::Degraded { .. } | Self::RepackFailed { .. } => &[],
+        }
+    }
+}
+
+/// Per-crate source baseline and health metadata recorded alongside a seeded [`BaseLayer`] (ADR-0071).
+///
+/// Stored under its own head (`build/base_sources`) rather than inside [`BaseLayer`] so existing journals remain
+/// wire-compatible and content-addressed base layer artifacts stay unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "bloomery.build.base_sources")]
+pub struct BaseSources {
+    /// The [`BaseLayer`] artifact these crate digests and health describe.
+    pub base: Ref<BaseLayer>,
+    /// Workspace-relative crate directories and their Merkle subtree digests from `<bundle>.sources.toml`.
+    pub crates: Vec<BaseCrateDigest>,
+    /// Workspace procedural macro crates recorded in `<bundle>.sources.toml`'s `[repack]` recipe.
+    pub proc_macros: Vec<RepackProcMacro>,
+    /// Health of the seeded base layer.
+    #[migrate(default)]
+    pub health: BaseHealth,
 }
