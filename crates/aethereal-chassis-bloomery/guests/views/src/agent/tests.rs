@@ -239,3 +239,20 @@ fn timeline_items_preserve_each_journal_entry_recorded_at_millis() {
     let recorded: Vec<u64> = detail.timeline.iter().map(AgentTimelineItem::recorded_at_millis).collect();
     assert_eq!(recorded, vec![user_millis, tool_millis, reply_millis, compact_millis, handoff_millis, fault_millis]);
 }
+
+#[test]
+fn a_prompt_recorded_after_its_agent_was_stopped_leaves_it_stopped() {
+    // Catches the prompt of a request stopped at once, which the reactor records behind the stop, showing the agent as
+    // running for good: the session has ended, so no turn of it ever completes.
+    let mut view = AgentView::default();
+    create_agent(&mut view, 1, 1, AgentRole::Agent, "Stopped");
+    let session = agent_wire_session_id(AgentId(1).session(1)).expect("session");
+    let cancelled = SessionCancelled { session: session.clone(), reason: Str::empty() };
+    let prompted = UserPrompted { session, content: Str::from_static("go"), attachments: Vec::new() };
+
+    view.fold_entry(&make_entry(3, &cancelled));
+    view.fold_entry(&make_entry(4, &prompted));
+
+    let phase = view.detail(AgentId(1), 0).map(|detail| detail.summary.phase);
+    assert_eq!(phase, Some(AgentPhase::Stopped));
+}

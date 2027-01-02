@@ -342,13 +342,13 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                 }
                 Button {
                     name: agent_open_code_btn,
-                    show: self.has_active_agent(),
-                    style: hairline_text_btn(self.theme, self.is_code_lens_active()) {
+                    show: self.has_active_agent_code(),
+                    style: hairline_text_btn(self.theme, false) {
                         hover_background: self.sidebar_hover_bg(),
                         press_background: self.sidebar_press_bg(),
                     },
-                    click => self.open_active_agent_code_stage(),
-                    Text { style: hairline_text_btn_label(self.theme, self.is_code_lens_active()), "Code" }
+                    click => self.open_active_agent_code(),
+                    Text { style: hairline_text_btn_label(self.theme, false), "Code" }
                 }
                 Button {
                     name: agent_keep_btn,
@@ -562,7 +562,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
         }
         Column {
             name: code_source_strip,
-            show: self.has_active_agent(),
+            show: self.has_active_agent_code(),
             Row { style: code_source_strip(self.theme),
                 Button {
                     name: code_source_file_btn,
@@ -570,7 +570,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                         hover_background: self.sidebar_hover_bg(),
                         press_background: self.sidebar_press_bg(),
                     },
-                    click => self.open_active_agent_code_stage(),
+                    click => self.open_active_agent_code(),
                     Text { style: code_source_file_text(self.theme), "{self.active_code_source_file_short()}" }
                 }
                 Text {

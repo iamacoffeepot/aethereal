@@ -3,6 +3,7 @@
 //! with automatic Live Preview rollback.
 
 use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, ViewCheck, agents, diff, review};
+use crate::runtime::asked::Asked;
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_build::{BuildGraph, BuildStatus};
 use aethereal_bloomery_journal::{Blob, Ref, Seq, StageId};
@@ -11,12 +12,12 @@ use aethereal_bloomery_programs::{
     PlanCrateGraph, PlanMode, PublishBuild, RequestBuild, WaitForBuild,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
-use aethereal_bloomery_stage::{BindStageActor, MergeStatus, StageBus, StageQueueAction, StageRuntimeFault};
+use aethereal_bloomery_stage::{BindStageActor, StageBus, StageQueueAction, StageRuntimeFault};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     BuildQuery, BuildSnapshot, BuildView, MAIN_SOURCE, StagePinLayer, StagePinned, UPSTREAM_SOURCE,
 };
-use aethereal_data::{Budget, KindName, Plain, Str, from_bytes, to_bytes};
+use aethereal_data::{Budget, KindName, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Tools};
 use aethereal_ui::{ListScreens, PinLayer, PinName, PinScreen, PinnedScreen, ScreenList, UnpinScreen};
 
@@ -52,7 +53,7 @@ pub enum ActionStep {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue_bridge.preview_baseline")]
 pub enum PreviewBaseline {
-    /// No custom deployment was active; rollback restores `engine/upstream` with no builds.
+    /// `BuildView` said nothing was deployed; rollback restores `engine/upstream` with no builds.
     Upstream,
     /// A custom commit + build set was active; rollback republishes it.
     Deployed { commit: Ref<Commit>, builds: Vec<Seq> },
@@ -99,9 +100,9 @@ pub enum MergePhase {
     PlanningRebuild { merged_commit: Ref<Commit>, merged_tree: Ref<Tree> },
     RequestingRebuild { merged_commit: Ref<Commit> },
     WaitingRebuild { merged_commit: Ref<Commit>, build: Seq },
-    Publishing { merged_commit: Ref<Commit> },
-    CheckingPin { merged_commit: Ref<Commit>, published_kinds: Vec<KindName>, published_modules: Vec<Ref<Blob>> },
-    Pinning { merged_commit: Ref<Commit>, stage_pin: StagePinned },
+    Publishing,
+    CheckingPin { published_kinds: Vec<KindName>, published_modules: Vec<Ref<Blob>> },
+    Pinning { stage_pin: StagePinned },
 }
 
 /// Review action waiting for `ListTools` to supply the current `Tools` revision.
@@ -298,7 +299,8 @@ pub fn on_tools_listed(
     begin_with_revision(bridge, *revision, pending, turn)
 }
 
-/// Captures the pre-preview deployment from `BuildView` before fetching `Tools` revision for Live Preview.
+/// Captures the pre-preview deployment from `BuildView` before fetching `Tools` revision for Live Preview, or refuses
+/// the preview when it does not read: leaving it would then publish something other than what was deployed.
 pub fn on_baseline_read(
     bridge: &mut QueueBridge,
     answered: Answered<ViewQueried>,
@@ -308,7 +310,17 @@ pub fn on_baseline_read(
         return finish_action(bridge, turn);
     };
 
-    let baseline = decode_preview_baseline(answered, turn);
+    let snapshot = match turn.view_answer::<BuildView>(answered) {
+        Ok(snapshot) => snapshot,
+        Err(why) => {
+            refuse_preview(bridge, patch_id, &why, turn)?;
+            return finish_action(bridge, turn);
+        }
+    };
+    let baseline = snapshot.deployed.map_or(PreviewBaseline::Upstream, |deployed| PreviewBaseline::Deployed {
+        commit: deployed.commit,
+        builds: deployed.builds,
+    });
     bridge.preview_state = PreviewState::Active { baseline, pin: PreviewPin::Unpinned };
 
     fetch_tools_for(bridge, PendingAction::EnterPreview { patch_id, pin }, turn)
@@ -391,6 +403,7 @@ fn start_toggle_preview(bridge: &mut QueueBridge, id: u64, turn: &mut Turn<'_, Q
     let pin = record.pin.clone();
     if matches!(bridge.preview_state, PreviewState::Inactive) {
         let Ok(query) = turn.put(to_bare(&BuildQuery::Overview { recent: 0 })?) else {
+            refuse_preview(bridge, id, &text!("the engine has no room to ask {}", BuildView::NAME), turn)?;
             return Ok(false);
         };
         bridge.action_state = ActionState::CapturingBaseline { patch_id: id, pin };
@@ -400,6 +413,16 @@ fn start_toggle_preview(bridge: &mut QueueBridge, id: u64, turn: &mut Turn<'_, Q
 
     fetch_tools_for(bridge, PendingAction::EnterPreview { patch_id: id, pin }, turn)?;
     Ok(true)
+}
+
+/// Tells the person why the preview of patch `id` was not entered: `why` what is deployed does not read.
+fn refuse_preview(bridge: &QueueBridge, id: u64, why: &Str, turn: &mut Turn<'_, QueueBridge>) -> Result<(), Fault> {
+    let patch = bridge.patches.iter().find(|record| record.patch.id == id);
+    let source = patch.map_or_else(|| text!("preview of patch {id}"), |record| text!("preview {}", record.patch.title));
+    let detail = text!("Not entered, as leaving it could not put back what is deployed now: {why}");
+    turn.to(path::<StageBus>(())).send(&StageRuntimeFault { seq: 0, source, detail })?;
+
+    Ok(())
 }
 
 fn start_discard_patch(bridge: &mut QueueBridge, id: u64, turn: &mut Turn<'_, QueueBridge>) -> Result<bool, Fault> {
@@ -665,10 +688,12 @@ fn mark_previewing(bridge: &mut QueueBridge, patch_id: u64, turn: &mut Turn<'_, 
 
 fn dispatch_publish_rollback(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBridge>) -> Result<(), Fault> {
     let req = match &bridge.preview_state {
+        // No preview was entered, so what is deployed stays.
+        PreviewState::Inactive => return after_publish_rollback(bridge, turn),
         PreviewState::Active { baseline: PreviewBaseline::Deployed { commit, builds }, .. } => {
             PublishBuild { target: DeployTarget::Commit(*commit), builds: builds.clone(), promote: false }
         }
-        PreviewState::Inactive | PreviewState::Active { baseline: PreviewBaseline::Upstream, .. } => PublishBuild {
+        PreviewState::Active { baseline: PreviewBaseline::Upstream, .. } => PublishBuild {
             target: DeployTarget::Head(Str::copy_str(UPSTREAM_SOURCE.symbol().as_str())),
             builds: Vec::new(),
             promote: false,
@@ -732,12 +757,7 @@ fn after_merge_into_main(
 
     let reason = tool_refusal_reason(&answered);
     let Some(merged) = decode_tool_output::<BranchMerged>(answered, turn) else {
-        if let Some(record) = bridge.patches.iter_mut().find(|r| r.patch.id == ctx.patch_id) {
-            record.patch.merge_status = MergeStatus::Overlaps;
-            record.patch.merge_error = reason;
-        }
-        bridge.sync_stage_bus(turn)?;
-        return finish_action(bridge, turn);
+        return fail_merge_patch(bridge, ctx.patch_id, reason, turn);
     };
 
     let merged_commit = merged.into.commit;
@@ -747,7 +767,7 @@ fn after_merge_into_main(
     let crate_dir = ctx.crate_dir.clone();
 
     if merged_tree == branch_tree {
-        bridge.action_state = ctx.into_running_state(MergePhase::Publishing { merged_commit });
+        bridge.action_state = ctx.into_running_state(MergePhase::Publishing);
         let req =
             PublishBuild { target: DeployTarget::Commit(merged_commit), builds: vec![branch_build], promote: false };
         return call_tool(bridge, &req, ActionStep::PublishMerged, turn);
@@ -827,7 +847,7 @@ fn after_wait_merge_rebuild(
         return fail_merge_patch(bridge, ctx.patch_id, Str::from_static("Merge rebuild did not complete"), turn);
     }
 
-    bridge.action_state = ctx.into_running_state(MergePhase::Publishing { merged_commit });
+    bridge.action_state = ctx.into_running_state(MergePhase::Publishing);
     let req = PublishBuild { target: DeployTarget::Commit(merged_commit), builds: vec![build], promote: false };
     call_tool(bridge, &req, ActionStep::PublishMerged, turn)
 }
@@ -851,23 +871,20 @@ fn after_publish_merged(
         return finish_action(bridge, turn);
     };
 
-    let MergePhase::Publishing { merged_commit } = ctx.phase else {
+    if ctx.phase != MergePhase::Publishing {
         return finish_action(bridge, turn);
-    };
+    }
 
     if let Some(pin_spec) = &ctx.pin {
         if resolve_pin_kind(pin_spec, &published.kinds).is_some() {
-            let phase = MergePhase::CheckingPin {
-                merged_commit,
-                published_kinds: published.kinds,
-                published_modules: published.modules,
-            };
+            let phase =
+                MergePhase::CheckingPin { published_kinds: published.kinds, published_modules: published.modules };
             bridge.action_state = ctx.into_running_state(phase);
             return call_tool(bridge, &ListScreens, ActionStep::ListScreensForMerge, turn);
         }
     }
 
-    complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn)
+    complete_merged_patch(bridge, ctx.patch_id, turn)
 }
 
 fn after_list_screens_for_merge(
@@ -883,12 +900,12 @@ fn after_list_screens_for_merge(
         return finish_action(bridge, turn);
     };
 
-    let MergePhase::CheckingPin { merged_commit, published_kinds, published_modules } = ctx.phase.clone() else {
+    let MergePhase::CheckingPin { published_kinds, published_modules } = ctx.phase.clone() else {
         return finish_action(bridge, turn);
     };
 
     let Some(kind) = resolve_pin_kind(&pin_spec, &published_kinds) else {
-        return complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn);
+        return complete_merged_patch(bridge, ctx.patch_id, turn);
     };
 
     let layer = resolve_stage_pin_layer(&pin_spec.name, pin_spec.layer);
@@ -916,11 +933,11 @@ fn after_list_screens_for_merge(
             let _ = turn.to(path::<StageBus>(())).send(&BindStageActor { actor: screen.actor, stage });
         }
         record_stage_pinned(bridge, persisted, turn)?;
-        return complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn);
+        return complete_merged_patch(bridge, ctx.patch_id, turn);
     }
 
     let req = PinScreen { name: pin_spec.name, kind, layer, at: pin_spec.at };
-    bridge.action_state = ctx.into_running_state(MergePhase::Pinning { merged_commit, stage_pin: persisted });
+    bridge.action_state = ctx.into_running_state(MergePhase::Pinning { stage_pin: persisted });
     call_tool(bridge, &req, ActionStep::PinForMerge, turn)
 }
 
@@ -933,7 +950,7 @@ fn after_pin_for_merge(
         return finish_action(bridge, turn);
     };
 
-    let MergePhase::Pinning { merged_commit, stage_pin } = ctx.phase.clone() else {
+    let MergePhase::Pinning { stage_pin } = ctx.phase.clone() else {
         return finish_action(bridge, turn);
     };
 
@@ -957,7 +974,7 @@ fn after_pin_for_merge(
     }
 
     record_stage_pinned(bridge, stage_pin, turn)?;
-    complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn)
+    complete_merged_patch(bridge, ctx.patch_id, turn)
 }
 
 fn record_stage_pinned(
@@ -965,8 +982,7 @@ fn record_stage_pinned(
     pinned: StagePinned,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
-    bridge.pending_events.push_back(PendingJournalEvent::StagePinned(pinned));
-    bridge.pump_journal_append(turn)
+    bridge.record(PendingJournalEvent::StagePinned(pinned), turn)
 }
 
 const fn to_stage_pin_layer(layer: PinLayer) -> StagePinLayer {
@@ -980,7 +996,6 @@ const fn to_stage_pin_layer(layer: PinLayer) -> StagePinLayer {
 fn complete_merged_patch(
     bridge: &mut QueueBridge,
     patch_id: u64,
-    merged_commit: Ref<Commit>,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     bridge.preview_state = PreviewState::Inactive;
@@ -995,7 +1010,6 @@ fn complete_merged_patch(
         record.patch.previewing = false;
     }
 
-    let _ = bridge.recheck_patches_against_main(merged_commit);
     bridge.sync_stage_bus(turn)?;
 
     finish_action(bridge, turn)
@@ -1058,19 +1072,6 @@ fn call_tool<T: ToolSpec<Input = T> + Plain>(
     turn.to(path::<Tools>(())).ask(&request, &step)?;
 
     Ok(())
-}
-
-/// Decodes the current deployment from `BuildView` into a [`PreviewBaseline`].
-fn decode_preview_baseline(answered: Answered<ViewQueried>, turn: &mut Turn<'_, QueueBridge>) -> PreviewBaseline {
-    let Answered::Yes(ViewQueried::Answer { payload, .. }) = answered else {
-        return PreviewBaseline::Upstream;
-    };
-
-    let bytes = turn.read(&payload);
-    from_bytes::<BuildSnapshot>(bytes, &mut Budget::new(INPUT_BYTES)).ok().and_then(|snap| snap.deployed).map_or(
-        PreviewBaseline::Upstream,
-        |deployed| PreviewBaseline::Deployed { commit: deployed.commit, builds: deployed.builds },
-    )
 }
 
 /// Decodes a `Called::Output` tool response into `T`, returning `None` on refusal or decode error.

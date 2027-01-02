@@ -2,13 +2,14 @@
 //! preview loading for [`QueueBridge`].
 
 use super::{ArtifactContext, PendingJournalEvent, QueueBridge};
-use aethereal_actor::{Answered, Fault, Reply, Turn, path};
-use aethereal_bloomery_journal::{ArtifactRead, Batch, Blob, Cause, HeadRef, Journal, ReadArtifact, Ref, Symbol};
+use crate::runtime::asked::Asked;
+use aethereal_actor::{Answered, Fault, Level, Reply, Turn, path};
+use aethereal_bloomery_journal::{ArtifactRead, Batch, Blob, HeadRef, Journal, ReadArtifact, Ref, Symbol};
 use aethereal_bloomery_stage::{
     AttachReviewCard, AudioComparison, AudioComparisonInput, DomainReviewAttached, DomainReviewCard,
     ReviewAudioCommand, ReviewCardAttached, VisualComparison, VisualComparisonInput,
 };
-use aethereal_data::{Budget, Str, from_bytes, text};
+use aethereal_data::{Str, text};
 use aethereal_tools::Called;
 use std::collections::BTreeMap;
 
@@ -133,10 +134,6 @@ pub fn handle_attach_review_card(
     let attached =
         DomainReviewAttached { patch_id: request.patch_id, branch: branch.clone(), commit, card: card.clone() };
 
-    if let Err(why) = batch.event(&attached, Cause::Seed) {
-        return Ok(Reply::Now(Called::Refused(text!("failed to stage DomainReviewAttached event: {why}"))));
-    }
-
     let output = ReviewCardAttached {
         patch_id: request.patch_id,
         branch,
@@ -147,13 +144,12 @@ pub fn handle_attach_review_card(
     };
 
     let (held, later) = turn.hold();
-    bridge.pending_events.push_back(PendingJournalEvent::DomainReviewAttached {
-        batch: Box::new(batch),
+    let attaching = PendingJournalEvent::DomainReviewAttached {
         attached: Box::new(attached),
         held: Some(held),
         output: Box::new(output),
-    });
-    bridge.pump_journal_append(turn)?;
+    };
+    bridge.record_with(batch, attaching, turn)?;
     Ok(Reply::Later(later))
 }
 
@@ -203,13 +199,9 @@ pub fn on_review_audio_blob_read(
     blob: Ref<Blob>,
     turn: &mut Turn<'_, QueueBridge>,
 ) {
-    let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
-        return;
-    };
-    let bytes = turn.read(&payload);
-    let mut budget = Budget::new(bytes.len().saturating_mul(4).max(65_536));
-    if let Ok(decoded) = from_bytes::<Blob>(bytes, &mut budget) {
-        bridge.review_store.loaded_audio_preview = Some((blob, decoded.0.len()));
+    match turn.artifact::<Blob>(blob.digest(), answered) {
+        Ok(audio) => bridge.review_store.loaded_audio_preview = Some((blob, audio.0.len())),
+        Err(why) => turn.log(Level::Warn, format_args!("a review's audio does not read: {why}")),
     }
 }
 

@@ -2,6 +2,7 @@
 //! controls (`ColorPicker`, `ColorSwatchPicker`, `ToastStack`, `ToastQueue`, `Combobox`, `CommandPalette`, rich
 //! `ActionMenu`/`ContextMenu`, and declarative `ShortcutMap`).
 
+use super::driving::{Driver, Screened, inspect, run_frames, send_action};
 use crate::controls::{
     ActionMenu, ColorPicker, ColorPickerState, ColorPresets, Combobox, ComboboxEntries, ComboboxEntry, ComboboxState,
     CommandEntries, CommandEntry, CommandPalette, CommandPaletteState, ContextMenu, MenuChosen, MenuItemSpec,
@@ -24,8 +25,8 @@ use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_ui::prelude::*;
 use aethereal_ui::{
-    InspectScreen, LayoutFindingKind, LayoutSeverity, Outcome, SandboxAction, SandboxInput, ScreenInspected, Shortcut,
-    ShortcutMap, ShortcutStyle, Target, Viewport, rgba,
+    InspectedNode, LayoutFindingKind, LayoutSeverity, Outcome, SandboxAction, ScreenInspected, Shortcut, ShortcutMap,
+    ShortcutStyle, Target, Viewport, assert_focus_shown, rgba,
 };
 use aethereal_window::{
     Button as MouseButton, InitialWindows, Mode, Opening, Over, Pointed, PointerEvent, Surface as WinSurface,
@@ -33,7 +34,6 @@ use aethereal_window::{
 };
 use core::any::Any;
 use core::hint::black_box;
-use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -171,6 +171,12 @@ struct PowerScreen {
     chosen_context: u32,
     shortcut_hits: u32,
     ui: Screen,
+}
+
+impl Screened for PowerScreen {
+    fn screen(&self) -> &Screen {
+        &self.ui
+    }
 }
 
 aethereal_ui::style! {
@@ -602,35 +608,6 @@ fn boot_power(stress_mode: bool) -> Result<(Harness<PowerBench>, ActorRef<PowerS
     Ok((harness, actor, window))
 }
 
-fn run_frames(harness: &mut Harness<PowerBench>, frames: usize) {
-    harness.settle();
-    for _ in 0..frames {
-        harness.advance(Duration::from_millis(16));
-        harness.settle();
-    }
-}
-
-fn inspect(harness: &mut Harness<PowerBench>, actor: ActorRef<PowerScreen>) -> Result<ScreenInspected, Unheard> {
-    let asked = harness.ask(actor, &InspectScreen::default())?;
-    let Answered::Yes(report) = harness.answer(asked)? else {
-        return Err(Unheard::Program(String::from("InspectScreen unanswered")));
-    };
-
-    Ok(report)
-}
-
-fn send_action(
-    harness: &mut Harness<PowerBench>,
-    actor: ActorRef<PowerScreen>,
-    action: SandboxAction,
-) -> Result<(), Unheard> {
-    let asked = harness.ask(actor, &SandboxInput { action })?;
-    let _ = harness.answer(asked)?;
-    run_frames(harness, 3);
-
-    Ok(())
-}
-
 fn parse_key_path(path: &str) -> KeyPath {
     let segments: Vec<Segment> = path
         .split('/')
@@ -666,6 +643,13 @@ fn find_node_rect(report: &ScreenInspected, needle: &str) -> aethereal_math::Rec
         .rect
 }
 
+/// The `ColorPlane`: the tallest interactive node inside the `ColorPicker`, ~224x144px.
+fn find_color_plane(report: &ScreenInspected) -> &InspectedNode {
+    let plane = report.nodes.iter().find(|n| n.interactive && n.rect.width() > 180.0 && n.rect.height() > 100.0);
+
+    plane.expect("ColorPlane interactive node")
+}
+
 fn rect_center(rect: aethereal_math::Rect2) -> Vec2 {
     Vec2::new((rect.min.x + rect.max.x) * 0.5, (rect.min.y + rect.max.y) * 0.5)
 }
@@ -695,7 +679,7 @@ fn power_widgets_pass_ui_sandbox_audit_across_all_themes() -> Result<(), Unheard
 
         // Open Combobox and audit.
         let combo_trigger = find_path_by_text(&base, "PBR Metallic");
-        send_action(&mut harness, actor, SandboxAction::ClickPath { path: combo_trigger })?;
+        send_action(&mut harness, actor, SandboxAction::ClickPath { path: combo_trigger });
         let combo_open = inspect(&mut harness, actor)?;
         assert_clean_strict(&combo_open, &format!("{theme:?} combobox open"));
         assert!(combo_open.nodes.iter().any(|n| n.text.as_str() == "Volumetric Fog"));
@@ -703,12 +687,12 @@ fn power_widgets_pass_ui_sandbox_audit_across_all_themes() -> Result<(), Unheard
             &mut harness,
             actor,
             SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
-        )?;
+        );
 
         // Open CommandPalette (centered modal + scrim) and audit.
         let current = inspect(&mut harness, actor)?;
         let palette_trigger = find_path_by_text(&current, "Command Palette");
-        send_action(&mut harness, actor, SandboxAction::ClickPath { path: palette_trigger })?;
+        send_action(&mut harness, actor, SandboxAction::ClickPath { path: palette_trigger });
         let palette_open = inspect(&mut harness, actor)?;
         assert_clean_strict(&palette_open, &format!("{theme:?} command palette open"));
         assert!(palette_open.nodes.iter().any(|n| n.text.as_str() == "Reload Shaders"));
@@ -716,7 +700,7 @@ fn power_widgets_pass_ui_sandbox_audit_across_all_themes() -> Result<(), Unheard
             &mut harness,
             actor,
             SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
-        )?;
+        );
 
         // Right-click rich ContextMenu and audit (icons, checkmarks, separators, shortcut hints, submenu row).
         let current = inspect(&mut harness, actor)?;
@@ -760,8 +744,27 @@ fn power_widgets_pass_ui_sandbox_audit_across_all_themes() -> Result<(), Unheard
             &mut harness,
             actor,
             SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
-        )?;
+        );
     }
+
+    Ok(())
+}
+
+#[test]
+fn every_power_control_tab_reaches_shows_its_focus() -> Result<(), Unheard> {
+    // Catches a colour plane, or a hue or alpha bar, whose colour the arrows change with nothing showing they will.
+    let (mut harness, actor, _) = boot_power(false)?;
+
+    let report = inspect(&mut harness, actor)?;
+    let plane = find_color_plane(&report).path.clone();
+    let Some((picker, _)) = plane.as_str().rsplit_once('/') else {
+        panic!("the plane stands in its picker: {plane}");
+    };
+
+    let start = SandboxAction::ClickPath { path: plane.clone() };
+    let stops = assert_focus_shown(&mut Driver { harness: &mut harness, actor }, start);
+    assert!(stops.contains(&plane), "Tab comes back to the plane: {stops:?}");
+    assert!(stops[..2].iter().all(|bar| bar.as_str().starts_with(picker)), "from the plane to its bars: {stops:?}");
 
     Ok(())
 }
@@ -773,13 +776,7 @@ fn color_picker_drag_commit_preset_and_toast_actions_work_end_to_end() -> Result
     let (mut harness, actor, window) = boot_power(false)?;
     let report = inspect(&mut harness, actor)?;
 
-    // Locate the ColorPlane (tallest interactive node inside the ColorPicker, ~224x144px).
-    let plane_node = report
-        .nodes
-        .iter()
-        .find(|n| n.interactive && n.rect.width() > 180.0 && n.rect.height() > 100.0)
-        .expect("ColorPlane interactive node")
-        .clone();
+    let plane_node = find_color_plane(&report).clone();
     let plane_entry =
         harness.state(actor)?.ui.hit_entry(&parse_key_path(&plane_node.path)).expect("ColorPlane hit entry");
     let start_pt = Vec2::new(plane_node.rect.min.x + 20.0, plane_node.rect.min.y + 20.0);
@@ -823,14 +820,14 @@ fn color_picker_drag_commit_preset_and_toast_actions_work_end_to_end() -> Result
         .expect("preset swatch button")
         .path
         .clone();
-    send_action(&mut harness, actor, SandboxAction::ClickPath { path: preset_button })?;
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: preset_button });
     assert_eq!(harness.state(actor)?.commit_colour_events, 2);
     assert_eq!(colour_to_srgb_bytes(harness.state(actor)?.picker.colour), [0x2A, 0xD4, 0xC2, 0xFF]);
 
     // Click ToastStack inline "Undo" button -> raises action(1).
     let with_toasts = inspect(&mut harness, actor)?;
     let undo_btn = find_path_by_text(&with_toasts, "Undo");
-    send_action(&mut harness, actor, SandboxAction::ClickPath { path: undo_btn })?;
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: undo_btn });
     assert_eq!(harness.state(actor)?.toast_actions, vec![1]);
 
     // Click ToastStack dismiss "×" button on the topmost toast (id=1) -> raises dismiss(1) and removes that toast.
@@ -842,7 +839,7 @@ fn color_picker_drag_commit_preset_and_toast_actions_work_end_to_end() -> Result
         .expect("topmost toast dismiss button")
         .path
         .clone();
-    send_action(&mut harness, actor, SandboxAction::ClickPath { path: dismiss_btn })?;
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: dismiss_btn });
     assert_eq!(harness.state(actor)?.toast_dismisses, vec![1]);
     assert_eq!(harness.state(actor)?.toasts.len(), 3);
 
@@ -857,7 +854,7 @@ fn combobox_and_command_palette_keyboard_filter_and_escape_work() -> Result<(), 
     // 1. Combobox: open -> click search input -> type "vol" -> Enter -> selects Volumetric Fog (id=2) and closes.
     let base = inspect(&mut harness, actor)?;
     let combo_trigger = find_path_by_text(&base, "PBR Metallic");
-    send_action(&mut harness, actor, SandboxAction::ClickPath { path: combo_trigger })?;
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: combo_trigger });
     let combo_open = inspect(&mut harness, actor)?;
     let search_input = combo_open
         .nodes
@@ -866,20 +863,20 @@ fn combobox_and_command_palette_keyboard_filter_and_escape_work() -> Result<(), 
         .expect("combobox SearchInput")
         .path
         .clone();
-    send_action(&mut harness, actor, SandboxAction::ClickPath { path: search_input })?;
-    send_action(&mut harness, actor, SandboxAction::TypeText { text: text!("vol") })?;
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: search_input });
+    send_action(&mut harness, actor, SandboxAction::TypeText { text: text!("vol") });
     send_action(
         &mut harness,
         actor,
         SandboxAction::Key { code: Str::from_static("Enter"), key: Str::from_static("Enter") },
-    )?;
+    );
     assert_eq!(harness.state(actor)?.combobox.chosen, 2);
     assert!(!inspect(&mut harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Shadow Cascade"));
 
     // 2. CommandPalette: open -> focus search -> ArrowDown -> Enter runs Reload Shaders (id=101) and closes.
     let after_combo = inspect(&mut harness, actor)?;
     let palette_trigger = find_path_by_text(&after_combo, "Command Palette");
-    send_action(&mut harness, actor, SandboxAction::ClickPath { path: palette_trigger.clone() })?;
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: palette_trigger.clone() });
     let palette_open = inspect(&mut harness, actor)?;
     let palette_input = palette_open
         .nodes
@@ -888,22 +885,22 @@ fn combobox_and_command_palette_keyboard_filter_and_escape_work() -> Result<(), 
         .expect("CommandPalette SearchInput")
         .path
         .clone();
-    send_action(&mut harness, actor, SandboxAction::ClickPath { path: palette_input })?;
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: palette_input });
     send_action(
         &mut harness,
         actor,
         SandboxAction::Key { code: Str::from_static("ArrowDown"), key: Str::from_static("ArrowDown") },
-    )?;
+    );
     send_action(
         &mut harness,
         actor,
         SandboxAction::Key { code: Str::from_static("Enter"), key: Str::from_static("Enter") },
-    )?;
+    );
     assert_eq!(harness.state(actor)?.ran_command, 101);
     assert!(!inspect(&mut harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Toggle Grid"));
 
     // Reopen CommandPalette -> focus search -> Escape raises `close` and dismisses modal cleanly.
-    send_action(&mut harness, actor, SandboxAction::ClickPath { path: palette_trigger })?;
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: palette_trigger });
     let reopened = inspect(&mut harness, actor)?;
     let reopened_input = reopened
         .nodes
@@ -912,12 +909,12 @@ fn combobox_and_command_palette_keyboard_filter_and_escape_work() -> Result<(), 
         .expect("CommandPalette SearchInput reopened")
         .path
         .clone();
-    send_action(&mut harness, actor, SandboxAction::ClickPath { path: reopened_input })?;
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: reopened_input });
     send_action(
         &mut harness,
         actor,
         SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
-    )?;
+    );
     assert_eq!(harness.state(actor)?.palette_closes, 1);
     assert!(!inspect(&mut harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Toggle Grid"));
 
@@ -962,13 +959,13 @@ fn rich_context_menu_icons_separators_shortcuts_and_hover_submenu_work() -> Resu
     run_frames(&mut harness, 3);
     let ctx_open = inspect(&mut harness, actor)?;
     let export_pt = rect_center(find_node_rect(&ctx_open, "Export"));
-    send_action(&mut harness, actor, SandboxAction::HoverAt { at: export_pt })?;
+    send_action(&mut harness, actor, SandboxAction::HoverAt { at: export_pt });
     let sub_open = inspect(&mut harness, actor)?;
     assert!(sub_open.nodes.iter().any(|n| n.text.as_str() == "Export PNG"), "hovering Export must open submenu");
     assert_clean_strict(&sub_open, "rich context menu with open hover submenu");
 
     let export_png = find_path_by_text(&sub_open, "Export PNG");
-    send_action(&mut harness, actor, SandboxAction::ClickPath { path: export_png })?;
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: export_png });
     assert_eq!(harness.state(actor)?.chosen_context, 20);
 
     Ok(())
@@ -983,7 +980,7 @@ fn bench_500_entry_combobox_and_command_palette_stress() -> Result<(), Unheard> 
     // 1. Benchmark open 500-entry Combobox.
     let base = inspect(&mut harness, actor)?;
     let combo_trigger = find_path_by_text(&base, "Shader Pipeline #000");
-    send_action(&mut harness, actor, SandboxAction::ClickPath { path: combo_trigger })?;
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: combo_trigger });
     let combo_open = inspect(&mut harness, actor)?;
     assert_clean_strict(&combo_open, "500-entry Combobox open");
     assert!(
@@ -999,12 +996,12 @@ fn bench_500_entry_combobox_and_command_palette_stress() -> Result<(), Unheard> 
         &mut harness,
         actor,
         SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
-    )?;
+    );
 
     // 2. Benchmark open 500-entry CommandPalette.
     let after_combo = inspect(&mut harness, actor)?;
     let palette_trigger = find_path_by_text(&after_combo, "Command Palette");
-    send_action(&mut harness, actor, SandboxAction::ClickPath { path: palette_trigger })?;
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: palette_trigger });
     let palette_open = inspect(&mut harness, actor)?;
     assert_clean_strict(&palette_open, "500-entry CommandPalette open");
     assert!(

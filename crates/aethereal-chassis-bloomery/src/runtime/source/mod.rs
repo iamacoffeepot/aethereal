@@ -10,8 +10,9 @@
 //! the release shipped; `engine/deployed`, the source whose code is live in the library; and each `branch/<name>`, a
 //! desk session's feature branch among them. `merge_branch` reads both heads' histories from the journal, a generation
 //! of commits at a time, and fast-forwards when one holds the other; otherwise it reads the trees a three-way merge
-//! walks, a level at a time ([`MergeStep::beneath`]), merges them with the tree crate's own [`merge_trees`], and
-//! appends the trees it wrote, a merge commit, and the head's move in one batch, or refuses naming every conflict.
+//! walks, a level at a time, merges them ([`Merging`]), and appends the trees it wrote, a merge commit, and the head's
+//! move in one batch, or refuses naming every conflict. Whether a patch is told to merge is the same merge, made over
+//! the vault with nothing kept ([`check_merge`]).
 //!
 //! Every call first places the heads at an exact entry of the log ([`Placing`]). A batch that moves a branch is appended
 //! at that entry; one refused, as another writer's landed first, is sent again when the branch still points where the
@@ -56,6 +57,7 @@ mod cache;
 mod deploy;
 mod diff;
 mod links;
+mod merging;
 mod moving;
 mod search;
 
@@ -64,6 +66,7 @@ use search::{ApplyTreeEditsDone, ApplyTreeEditsJob, ApplyingEdits, SearchTreeDon
 pub use deploy::{linked as linked_build, made_kinds};
 
 pub use cache::Cache;
+pub use merging::check_merge;
 
 use super::asked::Asked;
 use super::placing::{Place, Placing, Reached};
@@ -84,10 +87,7 @@ use aethereal_bloomery_reactor::{
     InspectReactors, QueryView, ReactorSet, Reactors, ReactorsSnapshot, View, ViewName, ViewQueried, to_bare,
 };
 use aethereal_bloomery_stage::{ACTIVE_STAGES, DiffBranch, StageSet};
-use aethereal_bloomery_tree::{
-    Commit, ConflictResolution, MergeResolutionError, MergeStep, Tree, TreeMerge, is_ancestor, merge_base,
-    merge_trees_with_resolutions,
-};
+use aethereal_bloomery_tree::{Commit, ConflictResolution, MergeConflict, Tree};
 use aethereal_bloomery_views::{
     BRANCH_PREFIX, BranchHead, BranchQuery, BranchSnapshot, BranchView, BuildDeployed, BuildQuery, BuildView,
     DEPLOYED_SOURCE, GenesisQuery, GenesisView, LinkBranch, ListLinks, MAIN_SOURCE, OwnedBranch, PROJECT_PREFIX,
@@ -101,8 +101,9 @@ use core::fmt::{Display, Write as _};
 use core::mem;
 use diff::{DiffScope, DiffStage};
 use links::{LinkStage, ListLinksStage, SyncLinksStage, UnlinkStage};
+use merging::{Merged, Merging};
 use moving::{Change, Moving};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The value `result` holds, or a refusal of the call stepped, telling its error.
 macro_rules! or_refuse {
@@ -292,7 +293,7 @@ enum Work {
         into: Symbol,
         resolutions: Vec<ConflictResolution>,
         conflict_policy: MergeConflictPolicy,
-        stage: Box<MergeStage>,
+        stage: MergeStage,
     },
     /// `publish_build`.
     Deploying { request: PublishBuild, stage: Box<DeployStage> },
@@ -343,7 +344,7 @@ impl Work {
     fn restart(&mut self) {
         match self {
             Self::Listing | Self::Creating { .. } | Self::Committing { .. } => {}
-            Self::Merging { stage, .. } => **stage = MergeStage::Heads,
+            Self::Merging { stage, .. } => *stage = MergeStage::Heads,
             Self::Deploying { stage, .. } => **stage = DeployStage::Heads,
             Self::Linking { stage, .. } => **stage = LinkStage::Heads,
             Self::Unlinking { stage, .. } => **stage = UnlinkStage::Heads,
@@ -359,17 +360,24 @@ impl Work {
 enum MergeStage {
     /// Asking `BranchView` where both heads point.
     Heads,
-    /// Reading both histories, `walk` the generation of commits read last, whose parents are read next.
-    History { from: BranchHead, into: BranchHead, cache: Cache, walk: Vec<Ref<Commit>> },
-    /// Reading the directories a three-way merge from `base` walks, `level` the steps whose trees are read next.
-    Trees { from: BranchHead, into: BranchHead, base: Option<Ref<Tree>>, cache: Cache, level: Vec<MergeStep> },
+    /// Reading what the merge wants next.
+    Merging(Box<BranchMerge>),
+}
+
+/// The merge of one branch into another: where both heads point, and the merge of their commits over what was read.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+struct BranchMerge {
+    from: BranchHead,
+    into: BranchHead,
+    merging: Merging,
+    cache: Cache,
 }
 
 impl MergeStage {
     /// The commits and trees the merge reads, while it reads them.
     const fn cache_mut(&mut self) -> Option<&mut Cache> {
         match self {
-            Self::History { cache, .. } | Self::Trees { cache, .. } => Some(cache),
+            Self::Merging(merge) => Some(&mut merge.cache),
             Self::Heads => None,
         }
     }
@@ -505,7 +513,7 @@ fn merging(MergeBranch { from, into, owned_branch, resolutions, conflict_policy 
         }
     }
 
-    Ok(Work::Merging { from: symbol(&from)?, into, resolutions, conflict_policy, stage: Box::new(MergeStage::Heads) })
+    Ok(Work::Merging { from: symbol(&from)?, into, resolutions, conflict_policy, stage: MergeStage::Heads })
 }
 
 /// What `link_branch` asks for, or why it is refused.
@@ -1436,7 +1444,7 @@ fn headed(work: Work, heads: &BranchSnapshot, call: u64, turn: &mut Turn<'_, Sou
             let output = WorkspaceCommitted { head: branch, commit, tree, changed: true };
             Ok(Headed::Append { work, branch, batch: encoded(&batch)?, output: encoded(&output)? })
         }
-        Work::Merging { from, into, resolutions, conflict_policy, stage } if matches!(*stage, MergeStage::Heads) => {
+        Work::Merging { from, into, resolutions, conflict_policy, stage: MergeStage::Heads } => {
             let from = head(heads, from)?;
             let into = head(heads, into)?;
             if from.commit == into.commit {
@@ -1456,14 +1464,15 @@ fn headed(work: Work, heads: &BranchSnapshot, call: u64, turn: &mut Turn<'_, Sou
                     conflicts: Vec::new(),
                 })?));
             }
-            let walk = vec![from.commit, into.commit];
-            let stage = MergeStage::History { from, into, cache: Cache::default(), walk };
+            let merging = Merging::new(from.commit, into.commit);
+            let merge = BranchMerge { from, into, merging, cache: Cache::default() };
+            let stage = MergeStage::Merging(Box::new(merge));
             Ok(Headed::Work(Box::new(Work::Merging {
                 from: from.head,
                 into: into.head,
                 resolutions,
                 conflict_policy,
-                stage: Box::new(stage),
+                stage,
             })))
         }
         Work::Deploying { request, stage } if matches!(*stage, DeployStage::Heads) => {
@@ -1537,7 +1546,7 @@ fn step(work: &mut Work, call: u64, turn: &mut Turn<'_, SourceTools>) -> Result<
     }
 }
 
-/// Steps a merge: its histories read a generation at a time, then the trees it merges a level at a time.
+/// Steps a merge: it asks for what the merge reads next, or comes to what the merge does.
 fn step_merge(
     stage: &mut MergeStage,
     resolutions: &[ConflictResolution],
@@ -1545,129 +1554,87 @@ fn step_merge(
     call: u64,
     turn: &mut Turn<'_, SourceTools>,
 ) -> Result<Next, Fault> {
-    match stage {
-        MergeStage::Heads => Ok(Next::Wait),
-        MergeStage::History { from, into, cache, walk } => {
-            if ask_commits(cache, walk, call, turn)? {
-                return Ok(Next::Wait);
-            }
-            let parents = unread_parents(cache, walk);
-            if !parents.is_empty() {
-                *walk = parents;
-                return Ok(Next::Again);
-            }
+    let MergeStage::Merging(merge) = stage else {
+        return Ok(Next::Wait);
+    };
+    let BranchMerge { from, into, merging, cache } = &mut **merge;
+    let (from, into) = (*from, *into);
 
-            let (from, into) = (*from, *into);
-            if or_refuse!(is_ancestor(cache, from.commit, into.commit)) {
-                if let Some(first) = resolutions.first() {
-                    return Ok(Next::Refuse(text!(
-                        "cannot apply conflict resolution for `{}`: `{}` into `{}` is already up to date with no \
-                         conflicts",
-                        first.path,
-                        from.head,
-                        into.head
-                    )));
-                }
-                return Ok(answered(&BranchMerged {
-                    into,
-                    how: MergeHow::UpToDate,
-                    from: from.commit,
-                    conflicts: Vec::new(),
-                }));
-            }
-            if or_refuse!(is_ancestor(cache, into.commit, from.commit)) {
-                if let Some(first) = resolutions.first() {
-                    return Ok(Next::Refuse(text!(
-                        "cannot apply conflict resolution for `{}`: `{}` into `{}` fast-forwards cleanly with no \
-                         conflicts",
-                        first.path,
-                        from.head,
-                        into.head
-                    )));
-                }
-                let moved = BranchHead { head: into.head, commit: from.commit, tree: from.tree };
-                let mut batch = Batch::new();
-                if let Err(error) =
-                    batch.event(&Head::<Commit>::new(into.head).move_to(from.commit).into_event(), Cause::Seed)
-                {
-                    return Ok(Next::Refuse(unstaged(error)));
-                }
-                let output =
-                    BranchMerged { into: moved, how: MergeHow::FastForward, from: from.commit, conflicts: Vec::new() };
-                return Ok(appended(into.head, &batch, &output));
-            }
-
-            let bases = or_refuse!(merge_base(cache, from.commit, into.commit));
-            if bases.len() > 1 {
+    match or_refuse!(merging.step(cache, resolutions)) {
+        Merged::UnreadCommits(commits) => {
+            ask_commits(cache, commits, call, turn)?;
+            Ok(Next::Wait)
+        }
+        Merged::UnreadTrees(trees) => {
+            ask_trees(cache, trees, call, turn)?;
+            Ok(Next::Wait)
+        }
+        Merged::UpToDate => {
+            if let Some(first) = resolutions.first() {
                 return Ok(Next::Refuse(text!(
-                    "`{}` and `{}` merged each other across, so they have {} merge bases: merge one base into the \
-                     other first",
+                    "cannot apply conflict resolution for `{}`: `{}` into `{}` is already up to date with no conflicts",
+                    first.path,
                     from.head,
-                    into.head,
-                    bases.len()
+                    into.head
                 )));
             }
-            let base = bases.first().and_then(|base| cache.commit(*base)).map(|base| base.tree);
-            let trivial = from.tree == into.tree || base == Some(from.tree) || base == Some(into.tree);
-            let level = if trivial {
-                Vec::new()
-            } else {
-                vec![MergeStep { base, ours: into.tree, theirs: from.tree }]
-            };
-            *stage = MergeStage::Trees { from, into, base, cache: mem::take(cache), level };
-            Ok(Next::Again)
+
+            Ok(answered(&BranchMerged { into, how: MergeHow::UpToDate, from: from.commit, conflicts: Vec::new() }))
         }
-        MergeStage::Trees { from, into, base, cache, level } => {
-            if ask_trees(cache, level, call, turn)? {
-                return Ok(Next::Wait);
+        Merged::FastForward => {
+            if let Some(first) = resolutions.first() {
+                return Ok(Next::Refuse(text!(
+                    "cannot apply conflict resolution for `{}`: `{}` into `{}` fast-forwards cleanly with no conflicts",
+                    first.path,
+                    from.head,
+                    into.head
+                )));
             }
-            let mut beneath = Vec::new();
-            for step in level.iter() {
-                beneath.extend(or_refuse!(step.beneath(cache)));
+            let moved = BranchHead { head: into.head, commit: from.commit, tree: from.tree };
+            let mut batch = Batch::new();
+            if let Err(error) =
+                batch.event(&Head::<Commit>::new(into.head).move_to(from.commit).into_event(), Cause::Seed)
+            {
+                return Ok(Next::Refuse(unstaged(error)));
             }
-            if !beneath.is_empty() {
-                *level = beneath;
-                return Ok(Next::Again);
+            let output =
+                BranchMerged { into: moved, how: MergeHow::FastForward, from: from.commit, conflicts: Vec::new() };
+
+            Ok(appended(into.head, &batch, &output))
+        }
+        Merged::Clean(tree) => Ok(merged(cache, from, into, tree)),
+        Merged::Crossed(bases) => {
+            Ok(Next::Refuse(text!("`{}` and `{}`: {}", from.head, into.head, merging::crossed(bases))))
+        }
+        Merged::Conflicted(conflicts) => Ok(conflicted(from, into, &conflicts, conflict_policy)),
+    }
+}
+
+/// What a merge of `from` into `into` that `conflicts` does, by `policy`: it answers with them, or is refused naming
+/// each.
+fn conflicted(from: BranchHead, into: BranchHead, conflicts: &[MergeConflict], policy: MergeConflictPolicy) -> Next {
+    match policy {
+        MergeConflictPolicy::Report => {
+            let told = |conflict: &MergeConflict| MergeConflictInfo {
+                path: conflict.path.clone(),
+                kind: MergeConflictKind::from_tree_conflict(&conflict.kind),
+            };
+            let conflicts = conflicts.iter().map(told).collect();
+            answered(&BranchMerged { into, how: MergeHow::Conflicted, from: from.commit, conflicts })
+        }
+        MergeConflictPolicy::Refuse => {
+            let mut why = format!(
+                "`{}` and `{}` both changed {} path(s) differently, so nothing moved; settle each on one side and \
+                 merge again:",
+                from.head,
+                into.head,
+                conflicts.len()
+            );
+            for conflict in conflicts {
+                let _ = write!(why, "\n- {} ({})", conflict.path, conflict.kind);
             }
 
-            match merge_trees_with_resolutions(cache, *base, into.tree, from.tree, resolutions) {
-                Ok(TreeMerge::Merged(tree)) => Ok(merged(cache, *from, *into, tree)),
-                Ok(TreeMerge::Conflicted(conflicts)) => match conflict_policy {
-                    MergeConflictPolicy::Report => {
-                        let structured = conflicts
-                            .iter()
-                            .map(|conflict| MergeConflictInfo {
-                                path: conflict.path.clone(),
-                                kind: MergeConflictKind::from_tree_conflict(&conflict.kind),
-                            })
-                            .collect();
-                        Ok(answered(&BranchMerged {
-                            into: *into,
-                            how: MergeHow::Conflicted,
-                            from: from.commit,
-                            conflicts: structured,
-                        }))
-                    }
-                    MergeConflictPolicy::Refuse => {
-                        let mut why = format!(
-                            "`{}` and `{}` both changed {} path(s) differently, so nothing moved; settle each on one \
-                             side and merge again:",
-                            from.head,
-                            into.head,
-                            conflicts.len()
-                        );
-                        for conflict in &conflicts {
-                            let _ = write!(why, "\n- {} ({})", conflict.path, conflict.kind);
-                        }
-                        Ok(Next::Refuse(Str::from_owned(why)))
-                    }
-                },
-                Err(
-                    error @ (MergeResolutionError::DuplicateResolution { .. }
-                    | MergeResolutionError::NotConflicted { .. }
-                    | MergeResolutionError::Tree(_)),
-                ) => Ok(Next::Refuse(text!("{error}"))),
-            }
+            Next::Refuse(Str::from_owned(why))
         }
     }
 }
@@ -1712,7 +1679,7 @@ fn step_deploy(
     turn: &mut Turn<'_, SourceTools>,
 ) -> Result<Next, Fault> {
     if let DeployStage::Sourcing { release, commit, main, cache } = stage {
-        if ask_commits(cache, &[release.source], call, turn)? {
+        if ask_commits(cache, [release.source], call, turn)? {
             return Ok(Next::Wait);
         }
         let plan = match deploy::shipped(release, cache.commit(release.source), *commit, *main, promote) {
@@ -1736,7 +1703,7 @@ fn step_deploy(
     let DeployStage::Tracing { plan, cache, walk } = stage else {
         return Ok(Next::Wait);
     };
-    if ask_commits(cache, walk, call, turn)? {
+    if ask_commits(cache, walk.iter().copied(), call, turn)? {
         return Ok(Next::Wait);
     }
     let Some(target) = cache.commit(plan.commit) else {
@@ -1768,7 +1735,7 @@ fn step_deploy(
         _ => true,
     };
     if !traced {
-        let parents = unread_parents(cache, walk);
+        let parents = cache.unread_parents(walk);
         if parents.is_empty() {
             return Ok(Next::Refuse(deploy_refused(text!(
                 "the commit's history does not hold `engine/main`'s commit, so promoting it would drop commits of \
@@ -1856,18 +1823,16 @@ fn deployed(live: &Live, place: &Place, mut artifacts: DeployArtifacts) -> Resul
     Ok((batch, Told::Done(encoded(&output)?)))
 }
 
-/// Asks the journal for each commit of `walk` not yet read, answering whether it asked for any.
+/// Asks the journal for each of `commits` not yet read, answering whether the call waits for any.
 fn ask_commits(
     cache: &mut Cache,
-    walk: &[Ref<Commit>],
+    commits: impl IntoIterator<Item = Ref<Commit>>,
     call: u64,
     turn: &mut Turn<'_, SourceTools>,
 ) -> Result<bool, Fault> {
-    let mut unread: Vec<Ref<Commit>> = walk.iter().copied().filter(|commit| !cache.has_commit(*commit)).collect();
-    unread.sort_unstable();
-    unread.dedup();
-    for commit in &unread {
-        let reading = Reading { call, wanted: Wanted::Commit(*commit) };
+    let unread: BTreeSet<Ref<Commit>> = commits.into_iter().filter(|commit| !cache.has_commit(*commit)).collect();
+    for commit in unread {
+        let reading = Reading { call, wanted: Wanted::Commit(commit) };
         turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: commit.digest() }, &reading)?;
         cache.asked();
     }
@@ -1875,38 +1840,22 @@ fn ask_commits(
     Ok(!cache.is_settled())
 }
 
-/// Asks the journal for each directory `level`'s steps read not yet read, answering whether it asked for any.
+/// Asks the journal for each of `trees` not yet read, answering whether the call waits for any.
 fn ask_trees(
     cache: &mut Cache,
-    level: &[MergeStep],
+    trees: BTreeSet<Ref<Tree>>,
     call: u64,
     turn: &mut Turn<'_, SourceTools>,
 ) -> Result<bool, Fault> {
-    let mut unread: Vec<Ref<Tree>> =
-        level.iter().flat_map(MergeStep::trees).filter(|tree| !cache.has_tree(*tree)).collect();
-    unread.sort_unstable();
-    unread.dedup();
-    for tree in &unread {
-        let reading = Reading { call, wanted: Wanted::Tree(*tree) };
-        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: tree.digest() }, &reading)?;
-        cache.asked();
+    for tree in trees {
+        if !cache.has_tree(tree) {
+            let reading = Reading { call, wanted: Wanted::Tree(tree) };
+            turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: tree.digest() }, &reading)?;
+            cache.asked();
+        }
     }
 
     Ok(!cache.is_settled())
-}
-
-/// The parents of the commits of `walk` that `cache` does not hold, each once.
-fn unread_parents(cache: &Cache, walk: &[Ref<Commit>]) -> Vec<Ref<Commit>> {
-    let mut parents: Vec<Ref<Commit>> = walk
-        .iter()
-        .filter_map(|commit| cache.commit(*commit))
-        .flat_map(|commit| commit.parents.iter().copied())
-        .filter(|parent| !cache.has_commit(*parent))
-        .collect();
-    parents.sort_unstable();
-    parents.dedup();
-
-    parents
 }
 
 /// Asks the view `view` `query` for the call `call`.

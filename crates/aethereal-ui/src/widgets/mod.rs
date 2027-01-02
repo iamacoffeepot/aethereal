@@ -38,7 +38,7 @@ pub use lightbox::{
 pub use modal::Modal;
 pub use picture::{Picture, PictureFit};
 pub use popup::{Opened, Popped, Popup, Trigger};
-pub use press::Press;
+pub use press::{Press, ring};
 pub use rich::{AtLink, Flow, Link, Reading, Rich};
 pub use scroll::{Drag, Scroll, Scrollbar, Scrolling};
 pub use scrub::{ScrubField, ScrubMode, Scrubbing};

@@ -9,8 +9,10 @@ use super::{
     InspectScreen, InspectedNode, LayoutFinding, LayoutSeverity, NodeVisibility, SandboxAction, SandboxInput,
     SandboxInputApplied, ScreenInspected,
 };
+use crate::fonts::Texts;
 use crate::screen::{Last, Screen};
 use crate::tree::KeyPath;
+use crate::widget::{Draws, Focused, Lit};
 use aethereal_actor::{ProtocolRef, SeatNumber, Seated, Time};
 use aethereal_data::{ActorId, Str};
 use aethereal_math::{Rect2, Vec2};
@@ -125,12 +127,20 @@ pub enum UiInvariantError {
     NodeNotFound { path: Str },
     /// Target node is completely offscreen or has an empty visible rectangle.
     NodeNotVisible { path: Str, visibility: NodeVisibility },
+    /// Nothing was there to take the action, or text was typed with the focus nowhere.
+    NothingHit { action: SandboxAction },
+    /// A click aimed at the node landed on another that covers it.
+    ClickObstructed { path: Str, hit_path: Option<Str> },
     /// Expected an interactive node (`interactive == true`), but it reported `interactive == false`.
     NodeNotInteractive { path: Str },
     /// Moving the pointer over the node center did not hit the node or any of its descendants.
     HoverObstructed { path: Str, hit_path: Option<Str> },
     /// Hovering an interactive node produced neither a non-default cursor nor hover draw/state feedback.
     MissingHoverFeedback { path: Str, hit_path: Str },
+    /// The click meant to give a widget the focus gave none.
+    NothingFocused,
+    /// A widget Tab reaches drew the same with the focus on it as without.
+    FocusNotShown { path: Str },
     /// Disabled node reported `interactive == true` in [`Screen::inspect`].
     DisabledReportedInteractive { path: Str },
     /// Moving over a disabled node displayed a non-default pointer cursor.
@@ -152,6 +162,14 @@ impl fmt::Display for UiInvariantError {
             Self::NodeNotVisible { path, visibility } => {
                 write!(f, "UI invariant failed: node `{path}` is not visible (visibility={visibility:?})")
             }
+            Self::NothingHit { action } => {
+                write!(f, "UI invariant failed: nothing was there to take {action:?}")
+            }
+            Self::ClickObstructed { path, hit_path } => write!(
+                f,
+                "UI invariant failed: clicking `{path}` was obstructed (top hit was {:?})",
+                hit_path.as_deref(),
+            ),
             Self::NodeNotInteractive { path } => {
                 write!(f, "UI invariant failed: node `{path}` reported interactive=false")
             }
@@ -165,6 +183,10 @@ impl fmt::Display for UiInvariantError {
                 "UI invariant failed: interactive node `{path}` (hit `{hit_path}`) gave neither a non-default cursor \
                  nor hover draw/state feedback",
             ),
+            Self::NothingFocused => write!(f, "UI invariant failed: the click to start from gave no widget the focus"),
+            Self::FocusNotShown { path } => {
+                write!(f, "UI invariant failed: node `{path}` takes the focus from Tab and draws nothing to show it")
+            }
             Self::DisabledReportedInteractive { path } => {
                 write!(f, "UI invariant failed: disabled node `{path}` reported interactive=true")
             }
@@ -310,6 +332,48 @@ pub fn assert_no_layout_shift(before: &ScreenInspected, after: &ScreenInspected,
     }
 }
 
+/// Delivers `action` and verifies that it landed: that something was there to take it, that a click or hover aimed at a
+/// path reached that widget or one within it rather than one that covers it, and that typed text had a focused widget
+/// to go to.
+///
+/// [`SandboxInputApplied`] only reports these, so a test that drives a screen without reading it goes on to check a
+/// screen its input never reached.
+pub fn check_lands<D: ScreenDriver + ?Sized>(
+    driver: &mut D,
+    action: SandboxAction,
+) -> Result<SandboxInputApplied, UiInvariantError> {
+    let outcome = driver.drive(action.clone());
+    let reached = |path: &Str| outcome.hit_path.as_ref().is_some_and(|hit| path_is_same_or_descendant(hit, path));
+
+    match action {
+        _ if !outcome.applied => Err(UiInvariantError::NothingHit { action }),
+        SandboxAction::TypeText { .. } if outcome.focused_path.is_none() => {
+            Err(UiInvariantError::NothingHit { action })
+        }
+        SandboxAction::ClickPath { path } if !reached(&path) => {
+            Err(UiInvariantError::ClickObstructed { path, hit_path: outcome.hit_path })
+        }
+        SandboxAction::HoverPath { path } if !reached(&path) => {
+            Err(UiInvariantError::HoverObstructed { path, hit_path: outcome.hit_path })
+        }
+        _ => Ok(outcome),
+    }
+}
+
+/// Delivers `action`, and asserts that it landed where it was aimed.
+///
+/// # Panics
+///
+/// Panics if [`check_lands`] fails for `action`.
+#[track_caller]
+#[allow(clippy::must_use_candidate, reason = "callers may drive a screen without needing the outcome")]
+pub fn assert_lands<D: ScreenDriver + ?Sized>(driver: &mut D, action: SandboxAction) -> SandboxInputApplied {
+    match check_lands(driver, action) {
+        Ok(outcome) => outcome,
+        Err(error) => panic!("{error}"),
+    }
+}
+
 /// Verifies that the visible interactive node at `path` provides tangible hover feedback (non-default cursor,
 /// hover draw invalidation, or widget state transition) when the pointer moves over its center.
 pub fn check_interactive_hover<D: ScreenDriver + ?Sized>(driver: &mut D, path: &str) -> Result<(), UiInvariantError> {
@@ -366,6 +430,45 @@ pub fn check_interactive_hover<D: ScreenDriver + ?Sized>(driver: &mut D, path: &
 pub fn assert_interactive_hover<D: ScreenDriver + ?Sized>(driver: &mut D, path: &str) {
     if let Err(error) = check_interactive_hover(driver, path) {
         panic!("{error}");
+    }
+}
+
+/// Gives the focus to a widget with `start`, a click on one, as a screen with no focus takes no Tab, then presses Tab
+/// until the focus comes back to where it has been, and verifies that each widget it stops at draws otherwise with the
+/// focus than without, as the focus ring ([`ring`](crate::widgets::ring)) does. Returns the stops' paths, in order, so a
+/// caller can say which it expected.
+pub fn check_focus_shown<D: ScreenDriver + ?Sized>(
+    driver: &mut D,
+    start: SandboxAction,
+) -> Result<Vec<Str>, UiInvariantError> {
+    if driver.drive(start).focused_path.is_none() {
+        return Err(UiInvariantError::NothingFocused);
+    }
+
+    let mut stops = Vec::new();
+    loop {
+        let applied = driver.drive(SandboxAction::Key { code: Str::from_static("Tab"), key: Str::from_static("Tab") });
+        let Some(path) = applied.focused_path.filter(|path| !stops.contains(path)) else {
+            return Ok(stops);
+        };
+        if !draws_focus(driver.screen(), path.as_str()) {
+            return Err(UiInvariantError::FocusNotShown { path });
+        }
+        stops.push(path);
+    }
+}
+
+/// Asserts that every widget Tab reaches shows that it has the focus, returning their paths in order.
+///
+/// # Panics
+///
+/// Panics if [`check_focus_shown`] fails.
+#[track_caller]
+#[allow(clippy::must_use_candidate, reason = "callers may assert the focus shows without needing the stops")]
+pub fn assert_focus_shown<D: ScreenDriver + ?Sized>(driver: &mut D, start: SandboxAction) -> Vec<Str> {
+    match check_focus_shown(driver, start) {
+        Ok(stops) => stops,
+        Err(error) => panic!("{error}"),
     }
 }
 
@@ -539,6 +642,32 @@ fn hover_affects_draw_for_str(screen: &Screen, path_str: &str) -> bool {
     };
 
     screen.hover_affects_draw(&key_path)
+}
+
+/// Whether the widget at `path_str`, drawn by itself as it stands, draws otherwise with the focus than without.
+fn draws_focus(screen: &Screen, path_str: &str) -> bool {
+    let Last::Built(tree) = &screen.unkept.last else {
+        return false;
+    };
+    let placed = screen.unkept.placed.iter().find(|(path, _)| path.format_str().as_str() == path_str);
+    let Some((key_path, laid)) = placed else {
+        return false;
+    };
+    let Some(node) = tree.find(key_path) else {
+        return false;
+    };
+    let state = screen.table.held(key_path, node.widget().state_kind()).unwrap_or_default();
+    let mut texts = Texts::default();
+    let mut drawn = |focused| {
+        let mut pieces = Vec::new();
+        let mut measuring = screen.unkept.fonts.measuring(&mut texts, laid.scale);
+        let mut draws = Draws::new(&mut pieces, &mut measuring, focused, Lit::No);
+        node.widget().draw(state, node.style(), laid, &mut draws);
+
+        pieces
+    };
+
+    drawn(Focused::Visible) != drawn(Focused::No)
 }
 
 fn resolved_cursor_at(screen: &Screen, at: Vec2, hit_path: &str) -> Cursor {

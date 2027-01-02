@@ -85,7 +85,7 @@ fn the_sabi_base_holds_the_desk_s_libraries_and_ichor_s() {
 }
 
 /// The directory of each guest: each path the root manifest's `exclude` or `members` lists under a `guests` directory.
-fn guests(workspace: &Path) -> Vec<PathBuf> {
+pub fn guests(workspace: &Path) -> Vec<PathBuf> {
     let root = manifest(workspace);
     let listed = |key: &str| {
         root.get("workspace")

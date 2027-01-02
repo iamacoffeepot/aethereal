@@ -1,13 +1,14 @@
 //! End-to-end `Screen::inspect`, `SandboxInput`, WCAG AA contrast, focus-trap, layout-stability, wheel-zoom,
 //! drag-to-pan, and stepping contract tests for the unified `Palette`-themed [`Lightbox`] across every [`Theme`].
 
+use super::super::driving::{Screened, inspect, run_frames, send_action};
 use super::{
     Lightbox, LightboxAction, LightboxFitMode, LightboxItem, LightboxState, active_control_surface, badge_surface,
     bar_surface, hover_control_surface,
 };
 use crate::palette::{Ink, Opacity, Palette, Surface, Theme};
 use crate::styles::{mono_small, pad, surfaced};
-use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Services, Tick, actor};
+use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Services, Tick, actor};
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::frame::Frame;
@@ -21,15 +22,14 @@ use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline
 use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
 use aethereal_ui::{
-    InspectScreen, LayoutFindingKind, LayoutSeverity, MotionPolicy, SandboxAction, SandboxInput, ScreenInspected,
-    Target, Viewport, assert_no_layout_shift, contrast_ratio,
+    LayoutFindingKind, LayoutSeverity, MotionPolicy, SandboxAction, ScreenInspected, Target, Viewport,
+    assert_no_layout_shift, contrast_ratio,
 };
 use aethereal_window::{
     Button as MouseButton, InitialWindows, Mode, Opening, Over, Pointed, PointerEvent, Surface as WinSurface,
     WindowFeed, Windows,
 };
 use core::any::Any;
-use core::time::Duration;
 use std::sync::Arc;
 
 const WIDTH: u32 = 960;
@@ -142,6 +142,12 @@ struct LightboxTestScreen {
     actions_count: u32,
     last_action: LastAction,
     ui: Screen,
+}
+
+impl Screened for LightboxTestScreen {
+    fn screen(&self) -> &Screen {
+        &self.ui
+    }
 }
 
 aethereal_ui::style! {
@@ -345,35 +351,6 @@ fn boot(standalone: bool) -> Result<(Harness<Bench>, ActorRef<LightboxTestScreen
     Ok((harness, actor))
 }
 
-fn run_frames(harness: &mut Harness<Bench>, frames: usize) {
-    harness.settle();
-    for _ in 0..frames {
-        harness.advance(Duration::from_millis(16));
-        harness.settle();
-    }
-}
-
-fn inspect(harness: &mut Harness<Bench>, actor: ActorRef<LightboxTestScreen>) -> Result<ScreenInspected, Unheard> {
-    let asked = harness.ask(actor, &InspectScreen { focus_path: None, include_non_interactive: true })?;
-    let Answered::Yes(report) = harness.answer(asked)? else {
-        return Err(Unheard::Program(String::from("InspectScreen unanswered")));
-    };
-
-    Ok(report)
-}
-
-fn send_action(
-    harness: &mut Harness<Bench>,
-    actor: ActorRef<LightboxTestScreen>,
-    action: SandboxAction,
-) -> Result<(), Unheard> {
-    let asked = harness.ask(actor, &SandboxInput { action })?;
-    let _ = harness.answer(asked)?;
-    run_frames(harness, 3);
-
-    Ok(())
-}
-
 fn canvas_entry_of(screen: &Screen, report: &ScreenInspected) -> u32 {
     let Some(node) = report.nodes.iter().find(|n| n.name.as_deref() == Some("lightbox-canvas")) else {
         panic!("expected named node `lightbox-canvas`");
@@ -450,7 +427,7 @@ fn modal_blocking_focus_trap_dismissal_and_stepping_hold_in_lattice_lightbox() -
     let closed_report = inspect(&mut harness, actor)?;
     let bg_rect = node_rect(&closed_report, "bg_open_btn");
     let bg_center = (bg_rect.min + bg_rect.max) * 0.5;
-    send_action(&mut harness, actor, SandboxAction::ClickAt { at: bg_center })?;
+    send_action(&mut harness, actor, SandboxAction::ClickAt { at: bg_center });
     assert_eq!(harness.state(actor)?.background_clicks, 1);
 
     harness.tell(actor, &OpenDeck { count: 1, index: 0 })?;
@@ -469,7 +446,7 @@ fn modal_blocking_focus_trap_dismissal_and_stepping_hold_in_lattice_lightbox() -
 
     // Tab must stay trapped inside modal controls and never return to bg-open-btn.
     for _ in 0..8 {
-        send_action(&mut harness, actor, SandboxAction::Key { code: text!("Tab"), key: text!("Tab") })?;
+        send_action(&mut harness, actor, SandboxAction::Key { code: text!("Tab"), key: text!("Tab") });
         let report = inspect(&mut harness, actor)?;
         let focused = report.focused_path.as_deref();
         assert!(focused.is_some(), "Tab inside open Lightbox must focus a modal control");
@@ -483,8 +460,11 @@ fn modal_blocking_focus_trap_dismissal_and_stepping_hold_in_lattice_lightbox() -
 
     // Disabled Prev / Next on single-item deck raise nothing.
     let before_disabled_clicks = harness.state(actor)?.actions_count;
-    send_action(&mut harness, actor, SandboxAction::ClickLabel { text: text!("Next") })?;
-    send_action(&mut harness, actor, SandboxAction::ClickLabel { text: text!("Prev") })?;
+    for disabled in ["lightbox-next", "lightbox-prev"] {
+        // By its place: a label is looked for among what is enabled.
+        let at = node_rect(&single_snapshot, disabled).center();
+        send_action(&mut harness, actor, SandboxAction::ClickAt { at });
+    }
     assert_eq!(harness.state(actor)?.actions_count, before_disabled_clicks);
 
     // Switch to 3-item deck: zero layout shift on tracked controls.
@@ -503,33 +483,33 @@ fn modal_blocking_focus_trap_dismissal_and_stepping_hold_in_lattice_lightbox() -
     // Clicking empty top-bar chrome stays open.
     let top_bar = node_rect(&multi_snapshot, "lightbox-top-bar");
     let top_bar_center = (top_bar.min + top_bar.max) * 0.5;
-    send_action(&mut harness, actor, SandboxAction::ClickAt { at: top_bar_center })?;
+    send_action(&mut harness, actor, SandboxAction::ClickAt { at: top_bar_center });
     assert!(harness.state(actor)?.lightbox.is_open(), "clicking modal chrome bar must stay open");
 
     // Keyboard ArrowRight / ArrowLeft, Prev / Next buttons, and +, -, 1, 0 shortcuts.
-    send_action(&mut harness, actor, SandboxAction::Key { code: text!("ArrowRight"), key: text!("ArrowRight") })?;
+    send_action(&mut harness, actor, SandboxAction::Key { code: text!("ArrowRight"), key: text!("ArrowRight") });
     assert_eq!(harness.state(actor)?.lightbox.active_index, 1);
-    send_action(&mut harness, actor, SandboxAction::Key { code: text!("ArrowRight"), key: text!("ArrowRight") })?;
+    send_action(&mut harness, actor, SandboxAction::Key { code: text!("ArrowRight"), key: text!("ArrowRight") });
     assert_eq!(harness.state(actor)?.lightbox.active_index, 2);
-    send_action(&mut harness, actor, SandboxAction::Key { code: text!("ArrowLeft"), key: text!("ArrowLeft") })?;
+    send_action(&mut harness, actor, SandboxAction::Key { code: text!("ArrowLeft"), key: text!("ArrowLeft") });
     assert_eq!(harness.state(actor)?.lightbox.active_index, 1);
 
-    send_action(&mut harness, actor, SandboxAction::ClickLabel { text: text!("Prev") })?;
+    send_action(&mut harness, actor, SandboxAction::ClickLabel { text: text!("Prev") });
     assert_eq!(harness.state(actor)?.lightbox.active_index, 0);
-    send_action(&mut harness, actor, SandboxAction::ClickLabel { text: text!("Next") })?;
+    send_action(&mut harness, actor, SandboxAction::ClickLabel { text: text!("Next") });
     assert_eq!(harness.state(actor)?.lightbox.active_index, 1);
 
-    send_action(&mut harness, actor, SandboxAction::Key { code: text!("Equal"), key: text!("+") })?;
+    send_action(&mut harness, actor, SandboxAction::Key { code: text!("Equal"), key: text!("+") });
     assert!((harness.state(actor)?.lightbox.zoom - 1.25).abs() < 1.0e-4);
-    send_action(&mut harness, actor, SandboxAction::Key { code: text!("Minus"), key: text!("-") })?;
+    send_action(&mut harness, actor, SandboxAction::Key { code: text!("Minus"), key: text!("-") });
     assert!((harness.state(actor)?.lightbox.zoom - 1.0).abs() < 1.0e-4);
-    send_action(&mut harness, actor, SandboxAction::Key { code: text!("Digit1"), key: text!("1") })?;
+    send_action(&mut harness, actor, SandboxAction::Key { code: text!("Digit1"), key: text!("1") });
     assert_eq!(harness.state(actor)?.lightbox.fit_mode, LightboxFitMode::ActualPixels);
-    send_action(&mut harness, actor, SandboxAction::Key { code: text!("Digit0"), key: text!("0") })?;
+    send_action(&mut harness, actor, SandboxAction::Key { code: text!("Digit0"), key: text!("0") });
     assert_eq!(harness.state(actor)?.lightbox.fit_mode, LightboxFitMode::Fit);
 
     // Clicking background button while open hits the backdrop scrim (closes Lightbox) without clicking bg.
-    send_action(&mut harness, actor, SandboxAction::ClickAt { at: bg_center })?;
+    send_action(&mut harness, actor, SandboxAction::ClickAt { at: bg_center });
     assert_eq!(harness.state(actor)?.background_clicks, 1, "background button must stay inert while modal is open");
     assert!(!harness.state(actor)?.lightbox.is_open(), "outside scrim click must close Lightbox");
     assert_eq!(harness.state(actor)?.last_action, LastAction::Seen(LightboxAction::Closed));
@@ -537,14 +517,14 @@ fn modal_blocking_focus_trap_dismissal_and_stepping_hold_in_lattice_lightbox() -
     // Reopen and dismiss via Close button.
     harness.tell(actor, &OpenDeck { count: 3, index: 0 })?;
     run_frames(&mut harness, 4);
-    send_action(&mut harness, actor, SandboxAction::ClickLabel { text: text!("Close") })?;
+    send_action(&mut harness, actor, SandboxAction::ClickLabel { text: text!("Close") });
     assert!(!harness.state(actor)?.lightbox.is_open());
     assert_eq!(harness.state(actor)?.last_action, LastAction::Seen(LightboxAction::Closed));
 
     // Reopen and dismiss via Escape.
     harness.tell(actor, &OpenDeck { count: 3, index: 0 })?;
     run_frames(&mut harness, 4);
-    send_action(&mut harness, actor, SandboxAction::Key { code: text!("Escape"), key: text!("Escape") })?;
+    send_action(&mut harness, actor, SandboxAction::Key { code: text!("Escape"), key: text!("Escape") });
     assert!(!harness.state(actor)?.lightbox.is_open());
     assert_eq!(harness.state(actor)?.last_action, LastAction::Seen(LightboxAction::Closed));
 
@@ -566,7 +546,7 @@ fn wheel_zoom_drag_pan_and_strict_audit_pass_across_all_four_themes() -> Result<
 
         let canvas_rect = node_rect(&open_report, "lightbox-canvas");
         let canvas_center = (canvas_rect.min + canvas_rect.max) * 0.5;
-        send_action(&mut harness, actor, SandboxAction::WheelAt { at: canvas_center, delta: Vec2::new(0.0, -80.0) })?;
+        send_action(&mut harness, actor, SandboxAction::WheelAt { at: canvas_center, delta: Vec2::new(0.0, -80.0) });
         let expected_zoom = 1.25_f32 * 1.25_f32;
         assert!(
             (harness.state(actor)?.lightbox.zoom - expected_zoom).abs() < 1.0e-3,
@@ -614,7 +594,7 @@ fn standalone_sibling_mounting_audits_cleanly_and_dismisses_on_escape() -> Resul
     );
     assert_clean_lightbox_audit(&report, "Standalone sibling Lightbox open");
 
-    send_action(&mut harness, actor, SandboxAction::Key { code: text!("Escape"), key: text!("Escape") })?;
+    send_action(&mut harness, actor, SandboxAction::Key { code: text!("Escape"), key: text!("Escape") });
     assert!(!harness.state(actor)?.lightbox.is_open(), "Escape must close standalone sibling Lightbox");
 
     Ok(())

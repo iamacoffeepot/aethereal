@@ -14,7 +14,7 @@ use aethereal_bloomery_stage::{
     SteeringCadence, TrajectoryPhase, ViewerCandidate, ViewerDefaultEntry, ViewerKind, ViewerMatcher, WorkerJob,
     WorkerPhase, apply_stage_agent_action, apply_stage_git_action,
 };
-use aethereal_bloomery_views::{DeskRequested, PinTarget};
+use aethereal_bloomery_views::PinTarget;
 use aethereal_data::{Plain, Str, text};
 use aethereal_ui::PinName;
 use core::fmt::Write as _;
@@ -531,18 +531,21 @@ impl Desk {
 
     /// Handles a submitted composer prompt locally in sandbox mode without touching live `Journal` or `AcpSessions`.
     #[allow(clippy::unnecessary_wraps, reason = "matches enqueue_request signature")]
-    pub fn submit_sandbox_prompt(&mut self, requested: &DeskRequested, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn submit_sandbox_prompt(
+        &mut self,
+        prompt: &str,
+        (stroke_count, pin_count): (usize, usize),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
         let now_seconds = turn.wall_time().secs();
         self.wall_now_secs = now_seconds;
-        let pin_count = requested.pins.len();
-        let stroke_count = requested.strokes.len();
         let reply = if pin_count > 0 || stroke_count > 0 {
             text!(
                 "Sandbox echo (isolated, zero live mutations): received prompt with {pin_count} X-ray pin(s) and \
                  {stroke_count} stroke(s)."
             )
         } else {
-            text!("Sandbox echo (isolated, zero live mutations): received `{}`.", requested.text.as_str())
+            text!("Sandbox echo (isolated, zero live mutations): received `{prompt}`.")
         };
         self.end_turn(reply, now_seconds);
         self.sync_chat_clock_timer(turn)?;

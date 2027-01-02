@@ -2,6 +2,7 @@
 //! `TreeView` stress benchmark across every [`Theme`] for the Track D1 studio core widgets: [`NumberField`],
 //! [`Vec2Field`], [`Vec3Field`], [`SegmentedControl`], [`Checkbox`], [`SplitPane`], and [`TreeView`] / [`TreeRow`].
 
+use super::driving::{Driver, Screened, run_frames, send_action};
 use super::{
     Checkbox, NumberField, SegmentItem, SegmentItems, SegmentedControl, SplitCollapse, SplitPane, TreeItem, TreeRow,
     TreeSelect, TreeView, Vec2Field, Vec3Field, tree_scroll_style,
@@ -22,8 +23,8 @@ use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_ui::prelude::*;
 use aethereal_ui::{
-    Axis, SandboxAction, SandboxInput, SandboxInputApplied, ScreenDriver, ScreenInspected, Target, Viewport,
-    assert_disabled_inert, assert_no_layout_shift, assert_screen_clean,
+    Axis, SandboxAction, ScreenDriver, ScreenInspected, Target, Viewport, assert_disabled_inert, assert_focus_shown,
+    assert_lands, assert_no_layout_shift, assert_screen_clean,
 };
 use aethereal_window::{InitialWindows, Mode, Opening, Surface as WinSurface, WindowFeed, WindowId, Windows};
 use core::any::Any;
@@ -162,6 +163,12 @@ struct StudioScreen {
     visible_ids: Vec<RowId>,
     large_labels: Vec<Str>,
     ui: Screen,
+}
+
+impl Screened for StudioScreen {
+    fn screen(&self) -> &Screen {
+        &self.ui
+    }
 }
 
 aethereal_ui::style! {
@@ -557,34 +564,6 @@ fn boot_studio() -> Result<(Harness<StudioBench>, ActorRef<StudioScreen>), Unhea
     Ok((harness, actor))
 }
 
-fn run_frames(harness: &mut Harness<StudioBench>, frames: usize) {
-    harness.settle();
-    for _ in 0..frames {
-        harness.advance(Duration::from_millis(16));
-        harness.settle();
-    }
-}
-
-struct StudioDriver<'a> {
-    harness: &'a mut Harness<StudioBench>,
-    actor: ActorRef<StudioScreen>,
-}
-
-impl ScreenDriver for StudioDriver<'_> {
-    fn screen(&mut self) -> &Screen {
-        &self.harness.state(self.actor).expect("studio screen state").ui
-    }
-
-    fn drive(&mut self, action: SandboxAction) -> SandboxInputApplied {
-        let asked = self.harness.ask(self.actor, &SandboxInput { action }).expect("ask SandboxInput");
-        let Answered::Yes(applied) = self.harness.answer(asked).expect("answer SandboxInput") else {
-            panic!("SandboxInput unanswered");
-        };
-        run_frames(self.harness, 3);
-        applied
-    }
-}
-
 fn center_of(rect: Rect2) -> Vec2 {
     Vec2::new((rect.min.x + rect.max.x) * 0.5, (rect.min.y + rect.max.y) * 0.5)
 }
@@ -608,14 +587,14 @@ fn all_studio_controls_pass_strict_audit_across_every_theme_and_collapse_mode() 
     for theme in Theme::ALL {
         harness.tell(actor, &SetTheme(theme))?;
         run_frames(&mut harness, 3);
-        let mut driver = StudioDriver { harness: &mut harness, actor };
+        let mut driver = Driver { harness: &mut harness, actor };
         let _ = assert_screen_clean(driver.screen());
     }
 
     for collapse in [SplitCollapse::First, SplitCollapse::Second, SplitCollapse::None] {
         harness.tell(actor, &SetCollapse(collapse))?;
         run_frames(&mut harness, 3);
-        let mut driver = StudioDriver { harness: &mut harness, actor };
+        let mut driver = Driver { harness: &mut harness, actor };
         let _ = assert_screen_clean(driver.screen());
     }
 
@@ -629,7 +608,7 @@ fn studio_controls_interactive_contracts_via_sandbox_input() -> Result<(), Unhea
     let (mut harness, actor) = boot_studio()?;
 
     let (base_report, radius_path, disabled_cb_path, wireframe_cb_path, pos_x_rect) = {
-        let mut driver = StudioDriver { harness: &mut harness, actor };
+        let mut driver = Driver { harness: &mut harness, actor };
         let report = assert_screen_clean(driver.screen());
         let radius_path = find_named_path(&report, "radius_field");
         let disabled_cb_path = find_named_path(&report, "disabled_checkbox");
@@ -643,9 +622,8 @@ fn studio_controls_interactive_contracts_via_sandbox_input() -> Result<(), Unhea
 
     // 1. Checkbox toggles on click with zero layout shift; disabled checkbox stays inert.
     {
-        let mut driver = StudioDriver { harness: &mut harness, actor };
-        let clicked = driver.drive(SandboxAction::ClickPath { path: wireframe_cb_path.clone() });
-        assert!(clicked.applied);
+        let mut driver = Driver { harness: &mut harness, actor };
+        assert_lands(&mut driver, SandboxAction::ClickPath { path: wireframe_cb_path.clone() });
         let after_toggle = assert_screen_clean(driver.screen());
         assert_no_layout_shift(&base_report, &after_toggle, &[wireframe_cb_path.as_str()]);
         assert_disabled_inert(&mut driver, disabled_cb_path.as_str());
@@ -655,26 +633,24 @@ fn studio_controls_interactive_contracts_via_sandbox_input() -> Result<(), Unhea
 
     // 2. SegmentedControl selects enabled option on click and ArrowRight skips disabled Intersect.
     {
-        let mut driver = StudioDriver { harness: &mut harness, actor };
-        let clicked = driver.drive(SandboxAction::ClickLabel { text: text!("Subtract") });
-        assert!(clicked.applied);
+        let mut driver = Driver { harness: &mut harness, actor };
+        assert_lands(&mut driver, SandboxAction::ClickLabel { text: text!("Subtract") });
     }
     assert_eq!(harness.state(actor)?.csg_mode, 1);
 
     {
-        let mut driver = StudioDriver { harness: &mut harness, actor };
-        let _ = driver.drive(SandboxAction::Key { code: text!("ArrowRight"), key: text!("ArrowRight") });
+        let mut driver = Driver { harness: &mut harness, actor };
+        assert_lands(&mut driver, SandboxAction::Key { code: text!("ArrowRight"), key: text!("ArrowRight") });
     }
     assert_eq!(harness.state(actor)?.csg_mode, 3, "ArrowRight must skip disabled segment item");
 
     // 3. NumberField click-to-type + Enter commits change + commit; ArrowRight steps by 0.5.
     {
-        let mut driver = StudioDriver { harness: &mut harness, actor };
-        let clicked = driver.drive(SandboxAction::ClickPath { path: radius_path });
-        assert!(clicked.applied);
-        let _ = driver.drive(SandboxAction::TypeText { text: text!("12.75") });
-        let _ = driver.drive(SandboxAction::Key { code: text!("Enter"), key: text!("Enter") });
-        let _ = driver.drive(SandboxAction::Key { code: text!("ArrowRight"), key: text!("ArrowRight") });
+        let mut driver = Driver { harness: &mut harness, actor };
+        assert_lands(&mut driver, SandboxAction::ClickPath { path: radius_path });
+        assert_lands(&mut driver, SandboxAction::TypeText { text: text!("12.75") });
+        assert_lands(&mut driver, SandboxAction::Key { code: text!("Enter"), key: text!("Enter") });
+        assert_lands(&mut driver, SandboxAction::Key { code: text!("ArrowRight"), key: text!("ArrowRight") });
     }
     let state = harness.state(actor)?;
     assert!((state.radius - 13.25).abs() < 1e-4, "expected 13.25 after type+step, got {}", state.radius);
@@ -682,11 +658,10 @@ fn studio_controls_interactive_contracts_via_sandbox_input() -> Result<(), Unhea
 
     // 4. Vec3Field X scrubber click-to-type + Enter updates Vec3.x while preserving y and z.
     {
-        let mut driver = StudioDriver { harness: &mut harness, actor };
-        let clicked = driver.drive(SandboxAction::ClickAt { at: center_of(pos_x_rect) });
-        assert!(clicked.applied);
-        let _ = driver.drive(SandboxAction::TypeText { text: text!("7.5") });
-        let _ = driver.drive(SandboxAction::Key { code: text!("Enter"), key: text!("Enter") });
+        let mut driver = Driver { harness: &mut harness, actor };
+        assert_lands(&mut driver, SandboxAction::ClickAt { at: center_of(pos_x_rect) });
+        assert_lands(&mut driver, SandboxAction::TypeText { text: text!("7.5") });
+        assert_lands(&mut driver, SandboxAction::Key { code: text!("Enter"), key: text!("Enter") });
     }
     let state = harness.state(actor)?;
     assert_eq!(state.position, Vec3::new(7.5, 2.0, 3.0));
@@ -694,9 +669,8 @@ fn studio_controls_interactive_contracts_via_sandbox_input() -> Result<(), Unhea
 
     // 5. TreeRow click selects node 3 ("Cutout Group"), and clicking root chevron collapses its children.
     let root_chevron_path = {
-        let mut driver = StudioDriver { harness: &mut harness, actor };
-        let clicked = driver.drive(SandboxAction::ClickLabel { text: text!("Cutout Group") });
-        assert!(clicked.applied);
+        let mut driver = Driver { harness: &mut harness, actor };
+        assert_lands(&mut driver, SandboxAction::ClickLabel { text: text!("Cutout Group") });
         let report = assert_screen_clean(driver.screen());
         let scroll_path = find_named_path(&report, "outliner_scroll");
         format!("{scroll_path}/#1/1")
@@ -704,9 +678,8 @@ fn studio_controls_interactive_contracts_via_sandbox_input() -> Result<(), Unhea
     assert_eq!(harness.state(actor)?.selected_node, 3);
 
     {
-        let mut driver = StudioDriver { harness: &mut harness, actor };
-        let collapsed = driver.drive(SandboxAction::ClickPath { path: Str::copy_str(&root_chevron_path) });
-        assert!(collapsed.applied);
+        let mut driver = Driver { harness: &mut harness, actor };
+        assert_lands(&mut driver, SandboxAction::ClickPath { path: Str::copy_str(&root_chevron_path) });
         let after_collapse = assert_screen_clean(driver.screen());
         assert!(
             !after_collapse.nodes.iter().any(|node| node.text.as_str() == "Cutout Group"),
@@ -719,11 +692,25 @@ fn studio_controls_interactive_contracts_via_sandbox_input() -> Result<(), Unhea
 }
 
 #[test]
+fn every_studio_control_tab_reaches_shows_its_focus() -> Result<(), Unheard> {
+    // Catches a splitter, or a tree's row, chevron, or badge, that takes the arrows or Space and never says it will.
+    let (mut harness, actor) = boot_studio()?;
+    let mut driver = Driver { harness: &mut harness, actor };
+
+    let stops = assert_focus_shown(&mut driver, SandboxAction::ClickPath { path: text!("0/0/2") });
+
+    assert!(stops.iter().any(|path| path.as_str() == "0/0/2"), "Tab reaches the splitter: {stops:?}");
+    assert!(stops.iter().any(|path| path.as_str().ends_with("/#1/1")), "Tab reaches a tree's chevron: {stops:?}");
+
+    Ok(())
+}
+
+#[test]
 fn split_pane_handle_keyboard_step_and_reset_keep_layout_clean() -> Result<(), Unheard> {
     // Catches splitter handle keyboard step (ArrowRight) or Enter reset failing to update ratio or introducing audit findings.
     let (mut harness, actor) = boot_studio()?;
     let splitter_path = {
-        let mut driver = StudioDriver { harness: &mut harness, actor };
+        let mut driver = Driver { harness: &mut harness, actor };
         let report = assert_screen_clean(driver.screen());
         report
             .nodes
@@ -734,17 +721,17 @@ fn split_pane_handle_keyboard_step_and_reset_keep_layout_clean() -> Result<(), U
             .clone()
     };
     {
-        let mut driver = StudioDriver { harness: &mut harness, actor };
-        let _ = driver.drive(SandboxAction::ClickPath { path: splitter_path });
-        let _ = driver.drive(SandboxAction::Key { code: text!("ArrowRight"), key: text!("ArrowRight") });
+        let mut driver = Driver { harness: &mut harness, actor };
+        assert_lands(&mut driver, SandboxAction::ClickPath { path: splitter_path });
+        assert_lands(&mut driver, SandboxAction::Key { code: text!("ArrowRight"), key: text!("ArrowRight") });
         let _ = assert_screen_clean(driver.screen());
     }
     let ratio_after_step = harness.state(actor)?.split_ratio;
     assert!((ratio_after_step - 0.36).abs() < 1e-4, "expected ratio 0.36 after ArrowRight, got {ratio_after_step}");
 
     {
-        let mut driver = StudioDriver { harness: &mut harness, actor };
-        let _ = driver.drive(SandboxAction::Key { code: text!("Enter"), key: text!("Enter") });
+        let mut driver = Driver { harness: &mut harness, actor };
+        assert_lands(&mut driver, SandboxAction::Key { code: text!("Enter"), key: text!("Enter") });
         let _ = assert_screen_clean(driver.screen());
     }
     assert!((harness.state(actor)?.split_ratio - 0.34).abs() < 1e-4, "Enter on splitter must reset to default_ratio");
@@ -762,7 +749,7 @@ fn bench_1000_row_windowed_tree_view() -> Result<(), Unheard> {
     run_frames(&mut harness, 4);
 
     let inspected = {
-        let mut driver = StudioDriver { harness: &mut harness, actor };
+        let mut driver = Driver { harness: &mut harness, actor };
         assert_screen_clean(driver.screen())
     };
     let scroll_path = find_named_path(&inspected, "outliner_scroll");
@@ -867,6 +854,12 @@ struct TreeWindowScreen {
     labels: Vec<Str>,
     selected_id: u32,
     ui: Screen,
+}
+
+impl Screened for TreeWindowScreen {
+    fn screen(&self) -> &Screen {
+        &self.ui
+    }
 }
 
 aethereal_ui::view! { TreeWindowScreen, ui,
@@ -979,15 +972,11 @@ fn tree_view_in_view_macro_windows_500_rows_automatically() -> Result<(), Unhear
 
     // Wheel down past row 0 and confirm the window slides to mount later items.
     for _ in 0..10 {
-        let asked = harness.ask(
+        send_action(
+            &mut harness,
             actor,
-            &SandboxInput {
-                action: SandboxAction::WheelAt { at: Vec2::new(200.0, 200.0), delta: Vec2::new(0.0, 240.0) },
-            },
-        )?;
-        let _ = harness.answer(asked)?;
-        harness.advance(Duration::from_millis(16));
-        harness.settle();
+            SandboxAction::WheelAt { at: Vec2::new(200.0, 200.0), delta: Vec2::new(0.0, 240.0) },
+        );
     }
     let scrolled = assert_screen_clean(&harness.state(actor)?.ui);
     assert!(

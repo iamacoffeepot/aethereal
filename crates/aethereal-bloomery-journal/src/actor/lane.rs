@@ -90,6 +90,16 @@ impl<C> Lane<C> {
         !is_out && self.queue.is_empty()
     }
 
+    /// What each append the journal has not answered is for, in order: the one out, then those that wait for it.
+    pub fn commits(&self) -> impl Iterator<Item = &C> {
+        let out = match &self.out {
+            Out::Idle => None,
+            Out::Appending(pending) => Some(pending),
+        };
+
+        out.into_iter().chain(&self.queue).map(|pending| &pending.commit)
+    }
+
     /// The next append to send, when one waits and none is out: it is then out until it [`landed`](Self::landed).
     pub fn next_append(&mut self) -> Option<Append> {
         if let Out::Appending(_) = self.out {
@@ -154,7 +164,8 @@ mod tests {
     #[test]
     fn appends_go_one_at_a_time_in_order_and_a_moved_head_sends_the_same_again_at_it() {
         // Catches a second append sent before the first is answered, which could commit a settlement before its
-        // request; a batch lost or reordered when the head moved; and a retry sent at the stale head, forever refused.
+        // request; a batch lost or reordered when the head moved; a retry sent at the stale head, forever refused; and
+        // the append that is out left out of what the lane still holds.
         let (first, second) = batches();
         let mut lane = Lane::default();
         lane.push(first.clone(), For::First);
@@ -162,6 +173,7 @@ mod tests {
 
         assert_eq!(sent(&mut lane), Some((Seq::ZERO, first.clone())));
         assert_eq!(sent(&mut lane), None);
+        assert!(lane.commits().eq(&[For::First, For::Second]));
         assert_eq!(lane.landed(Appended::HeadMoved { actual: Seq::new(4) }), Landed::Retried);
         assert_eq!(sent(&mut lane), Some((Seq::new(4), first)));
         let committed = lane.landed(Appended::Committed { first: Seq::new(5), head: Seq::new(6) });

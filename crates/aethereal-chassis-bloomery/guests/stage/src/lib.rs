@@ -22,8 +22,8 @@ mod viewer;
 
 pub use aethereal_bloomery_agent::{
     AgentControl, AgentLifetime, AgentStatus, AutoTriagePolicy, DEFAULT_AGENT_KIND_NAME, DataLink, DataLinkPatch,
-    HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm, PatchReviewCard,
-    colony_agent_path, is_human_actor_path,
+    HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, MergeStatus, Patch, PatchId, PatchPreviewWasm,
+    PatchReviewCard, colony_agent_path, is_human_actor_path,
 };
 pub use aethereal_bloomery_derive::stage;
 pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, Ref, Seq, StageId, SwarmRunId};
@@ -411,15 +411,6 @@ pub struct WorkerJob {
     pub elapsed_seconds: u32,
 }
 
-/// Merge compatibility indicator for a ready patch in the Patch Queue.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.stage.merge_status")]
-pub enum MergeStatus {
-    #[default]
-    Clean,
-    Overlaps,
-}
-
 /// Exact pre-truncation file and line diff totals for one [`QueuedPatch`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.patch_diff_stats")]
@@ -759,7 +750,6 @@ pub struct VerifiedPatchRegistration {
     pub branch: HeadRef,
     pub crate_dir: Str,
     pub commit: PatchCommitRef,
-    pub parents: Vec<Ref<Commit>>,
     pub base_commit: PatchCommitRef,
     pub base_tree: PatchTreeRef,
     pub tree: Ref<Tree>,
@@ -770,7 +760,8 @@ pub struct VerifiedPatchRegistration {
     pub added_lines: u32,
     pub removed_lines: u32,
     pub diff_lines: Vec<Str>,
-    pub merge_clean: bool,
+    /// Whether the patch merges into its target, whose commit was `base_commit`.
+    pub merge_status: MergeStatus,
     pub cost: CostSummary,
     pub attention: AttentionSummary,
     pub attention_report_json: Str,
@@ -1024,6 +1015,8 @@ pub struct StageBus {
     next_viewer_probe_request: u64,
     pending_viewer_probes: BTreeMap<u64, PendingViewerProbe>,
     stage_upgrades: BTreeMap<ProjectId, StageUpgradeNotice>,
+    /// The last notice of guests kept over an upgrade, told to each observer that comes: none once all are up to date.
+    kept_guests: Vec<Str>,
     project_roster: BTreeMap<ProjectId, ProjectRosterState>,
 }
 
@@ -1605,6 +1598,7 @@ impl StageBus {
             next_viewer_probe_request: 1,
             pending_viewer_probes: BTreeMap::new(),
             stage_upgrades: BTreeMap::new(),
+            kept_guests: Vec::new(),
             project_roster: BTreeMap::new(),
         })
     }
@@ -1830,6 +1824,10 @@ impl StageBus {
             turn.to(who).send(&self.snapshot())?;
             for notice in self.stage_upgrades.values() {
                 turn.to(who).send(notice)?;
+            }
+            if !self.kept_guests.is_empty() {
+                let state = StageUpgradeState::Kept { guests: self.kept_guests.clone() };
+                turn.to(who).send(&StageUpgradeNotice { state })?;
             }
         }
         Ok(())
@@ -2090,7 +2088,7 @@ impl StageBus {
 
     #[tell]
     fn report_stage_upgrade(&mut self, notice: StageUpgradeNotice, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.is_project_put_away(notice.state.stage()) {
+        if notice.state.stage().is_some_and(|stage| self.is_project_put_away(stage)) {
             return Ok(());
         }
         match &notice.state {
@@ -2100,6 +2098,7 @@ impl StageBus {
             StageUpgradeState::Ready { stage } => {
                 self.stage_upgrades.remove(stage);
             }
+            StageUpgradeState::Kept { guests } => self.kept_guests.clone_from(guests),
         }
         turn.to(&self.observers).send(&notice)?;
         Ok(())

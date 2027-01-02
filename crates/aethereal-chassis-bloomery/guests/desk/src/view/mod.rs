@@ -21,7 +21,7 @@ pub use settings_daemons::SettingsDaemonsPaneNode;
 pub use settings_modal::SettingsModalNode;
 pub use settings_storage::SettingsStoragePaneNode;
 pub use settings_viewers::SettingsViewersPaneNode;
-pub use stage::{AgentStageNode, AppStageNode, CodeStageNode, FileStageNode, HistoryStageNode, InboxStageNode};
+pub use stage::{AgentStageNode, AppStageNode, FileStageNode, HistoryStageNode, InboxStageNode};
 pub use titlebar::TitlebarNode;
 
 use crate::Desk;
@@ -108,7 +108,6 @@ aethereal_ui::view! { Desk, ui,
             subview stage::AppStage { show: self.show_app_stage_header() }
             subview stage::FileStage { show: self.show_file_stage_surface() }
             subview stage::HistoryStage { show: self.show_history_stage_surface() }
-            subview stage::CodeStage { show: self.show_code_stage_surface() }
             subview stage::InboxStage { show: self.show_inbox_stage_surface() }
             subview stage::AgentStage { show: self.show_agent_stage_surface() }
             subview right_panel::RightPanel { show: self.right_panel_visible() }

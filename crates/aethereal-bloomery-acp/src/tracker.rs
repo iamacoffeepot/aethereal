@@ -6,9 +6,9 @@
 use crate::mail::RunOutcome;
 use aethereal_bloomery_journal::{Cause, Entry, ErasedRef, Journaled, Seq};
 use aethereal_bloomery_llm::{
-    AcpSessionBound, ExternalSessionId, ProgramBundleUpgraded, SessionCancelled, SessionDriver, SessionFaulted,
-    SessionId, SessionOpened, SessionToolsUpdated, SlotDecl, SlotName, ToolCallSettled, ToolOffer, TurnCompleted,
-    UserPrompted,
+    AcpSessionBound, EarlyCancels, ExternalSessionId, ProgramBundleUpgraded, SessionCancelled, SessionDriver,
+    SessionFaulted, SessionId, SessionOpened, SessionToolsUpdated, SlotDecl, SlotName, ToolCallSettled, ToolOffer,
+    TurnCompleted, UserPrompted,
 };
 use aethereal_bloomery_program::{Fault, Memoized, Requested, Transition, decode};
 use aethereal_data::{Decode, Kind, Plain};
@@ -100,6 +100,7 @@ pub enum Folded {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 pub struct Tracker {
     sessions: BTreeMap<SessionId, Tracked>,
+    early_cancels: EarlyCancels,
     /// Each run a session's call requested, by its request's position, while it runs.
     requests: BTreeMap<Seq, SessionId>,
 }
@@ -127,7 +128,7 @@ impl Tracker {
     /// Folds `entry`, and answers with what it asks of the peer driver.
     pub fn fold(&mut self, entry: &Entry) -> Folded {
         if let Some(opened) = event::<SessionOpened>(entry) {
-            return self.opened(opened);
+            return self.opened(entry, opened);
         }
         if let Some(bound) = event::<AcpSessionBound>(entry) {
             if let Some(tracked) = self.sessions.get_mut(&bound.session) {
@@ -178,14 +179,15 @@ impl Tracker {
             return Folded::Nothing;
         }
         if let Some(cancelled) = event::<SessionCancelled>(entry) {
-            return self.cancelled(cancelled.session);
+            return self.cancelled(entry, cancelled);
         }
 
         Folded::Nothing
     }
 
-    /// A session opened: tracked when an agent drives it, and its first opening alone.
-    fn opened(&mut self, opened: SessionOpened) -> Folded {
+    /// A session opened: tracked when an agent drives it, and its first opening alone. One cancelled before it opened
+    /// is tracked as ended, and asks nothing of the peer driver.
+    fn opened(&mut self, entry: &Entry, opened: SessionOpened) -> Folded {
         if let SessionDriver::Program(_) = opened.driver {
             return Folded::Nothing;
         }
@@ -202,8 +204,13 @@ impl Tracker {
                 .map_or(TrackedExternalSession::Unbound, TrackedExternalSession::Bound),
             SessionDriver::Program(_) => TrackedExternalSession::Unbound,
         };
-        self.sessions.insert(session.clone(), Tracked { opened, phase: Phase::Idle, external_session, slots });
-        Folded::Opened { session }
+        let (phase, folded) = match self.early_cancels.standing_over(&session, entry.cause) {
+            Some(_) => (Phase::Ended, Folded::Nothing),
+            None => (Phase::Idle, Folded::Opened { session: session.clone() }),
+        };
+        self.sessions.insert(session, Tracked { opened, phase, external_session, slots });
+
+        folded
     }
 
     /// Every agent-driven session that is currently idle and ready for prompts or pre-warming.
@@ -287,9 +294,12 @@ impl Tracker {
         Folded::RunEnded { session, request, outcome }
     }
 
-    /// A session is cancelled: it ends, and the peer driver stops it when it had not ended already.
-    fn cancelled(&mut self, session: SessionId) -> Folded {
+    /// A session is cancelled: it ends, and the peer driver stops it when it had not ended already. One not opened yet
+    /// is ended as it opens.
+    fn cancelled(&mut self, entry: &Entry, cancelled: SessionCancelled) -> Folded {
+        let session = cancelled.session.clone();
         let Some(tracked) = self.sessions.get(&session) else {
+            self.early_cancels.keep(entry.seq, cancelled);
             return Folded::Nothing;
         };
         if tracked.phase == Phase::Ended {
@@ -442,6 +452,22 @@ mod tests {
         tracker.fold(&entry(7, &settled, Cause::Entry(Seq::new(6))));
         let slots = tracker.session(&session("peer")).map(Tracked::slots);
         assert_eq!(slots.and_then(|slots| slots.get(&tree)), Some(&SlotDecl::Filled(result)));
+    }
+
+    #[test]
+    fn a_session_cancelled_between_its_request_and_its_opening_opens_ended() {
+        // Catches a cancel passed over as the cancel of no session, so the agent of a request cancelled at once is
+        // started and runs its prompt; and one that outlives its session's request, which ends a session asked anew.
+        let mut tracker = Tracker::default();
+        let cancel = |name| SessionCancelled { session: session(name), reason: Str::empty() };
+
+        assert_eq!(tracker.fold(&entry(2, &cancel("peer"), Cause::Seed)), Folded::Nothing);
+        assert_eq!(tracker.fold(&entry(3, &agent_session("peer"), Cause::Entry(Seq::new(1)))), Folded::Nothing);
+        assert_eq!(tracker.fold(&entry(4, &prompt("peer"), Cause::Entry(Seq::new(1)))), Folded::Nothing);
+
+        tracker.fold(&entry(5, &cancel("anew"), Cause::Seed));
+        let opened = Folded::Opened { session: session("anew") };
+        assert_eq!(tracker.fold(&entry(7, &agent_session("anew"), Cause::Entry(Seq::new(6)))), opened);
     }
 
     #[test]

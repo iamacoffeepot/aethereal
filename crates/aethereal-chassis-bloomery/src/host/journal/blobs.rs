@@ -2,6 +2,7 @@
 #![allow(clippy::disallowed_methods, reason = "the native host's journal owns its directory on disk (ADR-0063)")]
 
 use aethereal_bloomery_journal::{JournalSync, Unkept};
+use aethereal_chassis_headless::whole_file;
 use aethereal_data::Digest;
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -71,7 +72,7 @@ impl Blobs {
         }
         let synced = match self.sync {
             JournalSync::Normal => placed,
-            JournalSync::Full => placed.and_then(|()| sync_dir(&shard_dir)),
+            JournalSync::Full => placed.and_then(|()| whole_file::sync_directory(&shard_dir)),
         };
 
         synced.map_err(|_| Unkept)
@@ -80,7 +81,7 @@ impl Blobs {
     /// Makes `shard` unless it is there, syncing the directory it is in once made under [`JournalSync::Full`].
     fn make_shard(&self, shard: &Path) -> io::Result<()> {
         match fs::create_dir(shard) {
-            Ok(()) if self.sync == JournalSync::Full => sync_dir(&self.directory),
+            Ok(()) if self.sync == JournalSync::Full => whole_file::sync_directory(&self.directory),
             Ok(()) => Ok(()),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
             Err(error) => Err(error),
@@ -135,18 +136,5 @@ fn write_part(part: &Path, bytes: &[u8], sync: JournalSync) -> io::Result<()> {
         written.sync_all()?;
     }
 
-    Ok(())
-}
-
-/// Syncs `directory`, so a file made or renamed in it outlasts a crash.
-#[cfg(unix)]
-fn sync_dir(directory: &Path) -> io::Result<()> {
-    File::open(directory)?.sync_all()
-}
-
-/// Syncs `directory`: a host that is not Unix keeps the rename with the file.
-#[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps)] // One signature for every host, as a unix host's sync can fail.
-fn sync_dir(_: &Path) -> io::Result<()> {
     Ok(())
 }

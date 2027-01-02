@@ -4,7 +4,7 @@ use crate::harness::{Engine, NOW};
 use crate::programs::{FanOut, Looper, OPEN_AT_MILLIS, Throttled};
 use crate::{Opening, completions, open, prompt, session_id, state, turn_inputs};
 use aethereal_actor::WallTime;
-use aethereal_bloomery_journal::{Batch, Cause};
+use aethereal_bloomery_journal::{Batch, Cause, Seq};
 use aethereal_bloomery_llm::{
     ContentBlock, LlmTurnDispatched, LlmTurnReceived, PauseReason, SessionCancelled, SessionPaused,
     SessionRetryRequested, SessionStatus, ToolWaveDispatched, TurnStopReason,
@@ -126,6 +126,28 @@ fn a_cancelled_session_runs_nothing_after_its_cancellation() -> Result<(), Unhea
 
     engine.seed(&[prompt("cancelled", "Read them now.")])?;
     assert_eq!(dispatched(&mut engine, "cancelled")?.len(), 1);
+
+    Ok(())
+}
+
+#[test]
+fn a_session_cancelled_between_its_request_and_its_opening_opens_cancelled() -> Result<(), Unheard> {
+    // Catches a cancel recorded ahead of the opening it is for passed over, so the session opens idle and its provider
+    // is asked for a turn.
+    let mut engine = Engine::new()?;
+    let asked = Cause::Entry(Seq::new(1));
+    let cancelled = SessionCancelled { session: session_id("late"), reason: text!("changed my mind") };
+    engine.seed(&[prompt("another", "The request the opening answers.")])?;
+    engine.seed(&[cancelled])?;
+    let mut batch = Batch::new();
+    let (opened, _) = Opening::of(&[("a.txt", "alpha")]).stage::<FanOut>("late", &mut batch);
+    assert_eq!(batch.event(&opened, asked), Ok(()));
+    assert_eq!(batch.event(&prompt("late", "Read the file."), asked), Ok(()));
+    engine.commit(&batch)?;
+
+    let status = state(&mut engine, "late")?.status();
+    assert_eq!(status, SessionStatus::Cancelled { reason: text!("changed my mind") });
+    assert!(dispatched(&mut engine, "late")?.is_empty());
 
     Ok(())
 }

@@ -21,6 +21,7 @@ mod inbox;
 mod items;
 mod layout;
 mod live;
+mod outgoing;
 pub mod pins;
 mod sabi_view;
 mod sandbox;
@@ -38,9 +39,8 @@ use aethereal_bloomery_views::ListedLink;
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
 pub use canvas::{DockAnchor, ToolMode};
 pub use colony::{
-    AgentColonyMeta, AgentLifecycleState, AgentPersistence, AgentToolSpec, AttentionLevel, CodeSourceState,
-    ColonyCommand, ColonyMoveTargetItem, ColonyNodeId, ColonySettings, ColonyTreeChildItem, CompactionThreshold,
-    EphemeralAutoArchive, IdleCacheTtl, MoveOutcome,
+    AgentCode, AgentLifecycleState, AttentionLevel, CodeSourceState, ColonyCommand, ColonyMoveTargetItem, ColonyNodeId,
+    ColonySettings, ColonyTreeChildItem, CompactionThreshold, EphemeralAutoArchive, IdleCacheTtl, MoveOutcome,
 };
 pub use composer::BUILTIN_SLASH_COMMANDS;
 pub use daemons::DaemonRowItem;
@@ -64,12 +64,10 @@ pub use items::{
     QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame, RecordedSequence, RecordingSession, StageLens,
     ThinkingDot, ToolCallItem,
 };
-pub use live::{
-    DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskModelQuery, DeskQuery, DeskStageMedia, DeskToolCall,
-};
+pub use live::{DeskAppend, DeskArtifactRead, DeskLink, DeskModelQuery, DeskQuery, DeskStageMedia, DeskToolCall};
 pub use pins::HeldPin;
 pub use sandbox::DeskStageSnapshot;
-pub use state::{Activity, DeskState, Placement, Submission, Visibility};
+pub use state::{Activity, DeskState, Placement, Visibility};
 pub use styles::WorkbenchTheme;
 pub use thread::{ChatMessage, ChatPatchRef, ChatRole, MessageSource, Moment, Thread};
 pub use tool_group::{ActivityPill, ActivitySummary, PillTone, Reported, ToolGroup, ToolStatus};
@@ -78,9 +76,9 @@ pub use upgrade::{
     build_stage_port_prompt,
 };
 pub use view::{
-    AgentStageNode, AppStageNode, ChatPaneNode, CodeStageNode, ComposerNode, DeskNode, FileStageNode, FilesPaneNode,
-    HistoryStageNode, InboxPaneNode, InboxStageNode, LensStripNode, ProjectsSidebarNode, RightPanelNode,
-    SettingsDaemonsPaneNode, SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
+    AgentStageNode, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, FileStageNode, FilesPaneNode, HistoryStageNode,
+    InboxPaneNode, InboxStageNode, LensStripNode, ProjectsSidebarNode, RightPanelNode, SettingsDaemonsPaneNode,
+    SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
 };
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
@@ -89,7 +87,7 @@ use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, JobId, Portability, Sleep, Slept, Tick, Turn, Upgrades, actor, path,
 };
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, ProfileModels};
-use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, HeadIs, Journal, Ref, Staged};
+use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, Journal, Ref, Staged};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_bloomery_stage::{
     ProbePinReply, ProjectId, StageBus, StageBusCommand, StageHubSnapshot, StageId, StageRuntimeFault,
@@ -158,7 +156,7 @@ struct DrawerViewCache {
     markup_buffers: Vec<(MarkupBufferKey, StageMarkup)>,
     markup_history: Vec<MarkupHistoryEntry>,
     markup_undone: Vec<MarkupUndoEntry>,
-    pending_open_file: Option<(Str, Option<u32>)>,
+    pending_open_file: Option<(Str, Str)>,
     project_rename: ProjectRenameState,
     project_clicks: ProjectClickTracker,
     archive_undo: ArchiveUndoToast,
@@ -313,6 +311,8 @@ pub struct Desk {
     window_controls: ControlsPlacement,
     #[upgrade(default = DeskId(text!("desk")))]
     pub id: DeskId,
+    #[portable]
+    #[upgrade(required, map = DeskLink::carried)]
     link: DeskLink,
     pub stage_hub: StageHubSnapshot,
     pub queued_messages: Vec<QueuedMessage>,
@@ -1107,8 +1107,8 @@ impl Desk {
     }
 
     #[tell]
-    fn journal_advanced(&mut self, _: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.on_journal_advanced(turn)
+    fn journal_advanced(&mut self, advanced: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_journal_advanced(advanced, turn)
     }
 
     #[tell]
@@ -1122,17 +1122,12 @@ impl Desk {
     }
 
     #[answer]
-    fn head_is(&mut self, (answered, _): (Answered<HeadIs>, DeskHead), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.on_head_is(&answered, turn)
-    }
-
-    #[answer]
     fn appended(
         &mut self,
         (answered, _): (Answered<Appended>, DeskAppend),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.on_appended(&answered, turn)
+        self.on_appended(answered, turn)
     }
 
     #[tell]

@@ -32,7 +32,7 @@ mod tests;
 pub use aethereal_bloomery_agent::AgentBus;
 pub use aethereal_bloomery_backdrop::{BackdropFocus, BackdropStyle, MapperStyle, SetBackdropStyle, VoidBackdrop};
 pub use aethereal_bloomery_desk::{
-    Activity, Desk, DeskRequested, DeskState, PickPin, Placement, RailSide, Stroke, Submission, Visibility,
+    Activity, Desk, DeskRequested, DeskState, PickPin, Placement, RailSide, Stroke, Visibility,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use aethereal_bloomery_pong::Pong;

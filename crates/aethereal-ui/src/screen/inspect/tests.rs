@@ -9,7 +9,7 @@ use crate::tree::{Node, Segment, Tree};
 use crate::widget::{Arrange, Draws, Laid, Stateless, Widget};
 use crate::widgets::{Button, Column, Popup, Scroll, Stack, Text, TextInput, Trigger};
 use aethereal_actor::Time;
-use aethereal_data::Str;
+use aethereal_data::{Str, text};
 use aethereal_math::Vec2;
 use aethereal_render::draw_list::Pointer;
 use aethereal_window::Cursor;
@@ -651,6 +651,40 @@ fn verify_interactive_hover_passes_on_button_and_catches_silent_hit_widget() {
     );
 }
 
+/// A widget that takes the focus and draws nothing, with it or without.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SilentFocusWidget;
+
+impl Widget for SilentFocusWidget {
+    type State = Stateless;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn draw(&self, _: &Stateless, _: &Style, _: &Laid, _: &mut Draws<'_, '_>) {}
+
+    fn focusable(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn verify_focus_shown_stops_at_each_widget_once_and_catches_one_that_shows_nothing() {
+    // Catches a check that stops short of the last widget Tab reaches, or that passes one drawing no ring.
+    let mut s = screen();
+    let button = |place| Node::new(Segment::Place(place), Button::new(Ev::Click(place)), sized(80.0, 24.0), vec![]);
+    let _ = laid(&mut s, column(vec![button(0), button(1)]), &[]);
+
+    let first = || SandboxAction::ClickPath { path: text!("0/0") };
+    assert_eq!(assert_focus_shown(&mut s, first()), ["0/1", "0/0"]);
+
+    let silent = Node::new(Segment::Place(1), SilentFocusWidget, sized(80.0, 24.0), vec![]);
+    let _ = laid(&mut s, column(vec![button(0), silent]), &[]);
+    let err = check_focus_shown(&mut s, first()).expect_err("a widget that hides its focus must fail");
+    assert_eq!(err, UiInvariantError::FocusNotShown { path: text!("0/1") });
+}
+
 #[test]
 fn verify_disabled_inert_passes_on_disabled_button_and_fails_on_enabled_or_leaky_widgets() {
     let mut s = screen();
@@ -779,6 +813,39 @@ fn verify_popup_dismisses_covers_escape_outside_click_pointer_leave_and_refusing
             UiInvariantError::PopupDidNotDismiss { ref path, dismiss: PopupDismiss::Escape } if path.as_str() == "0/1"
         ),
         "expected PopupDidNotDismiss, got: {err:?}",
+    );
+}
+
+#[test]
+fn verify_lands_refuses_a_missing_path_a_covered_widget_and_text_with_no_focus() {
+    // Catches a click that reached nothing, or the modal over what it was aimed at, passing for one that landed, and
+    // text typed at no widget passing for text typed into one.
+    let build = || {
+        let behind = Node::new(Segment::Place(0), Button::new(Ev::Click(1)), sized(80.0, 24.0), vec![]);
+        let anchor = Node::new(Segment::Place(0), Text::new(Str::from_static("a")), sized(40.0, 20.0), vec![]);
+        let content = Node::new(Segment::Place(1), Text::new(Str::from_static("modal")), sized(60.0, 30.0), vec![]);
+        let popup = Node::new(Segment::Place(1), Popup::new().modal(), Style::default(), vec![anchor, content]);
+        column(vec![behind, popup])
+    };
+    let click = |path: &'static str| SandboxAction::ClickPath { path: Str::from_static(path) };
+    let mut screen = screen_with_fonts();
+    let _ = laid(&mut screen, build(), &[]);
+    let _ = laid(&mut screen, build(), &[]);
+
+    assert_eq!(check_lands(&mut screen, click("0/9")), Err(UiInvariantError::NothingHit { action: click("0/9") }));
+
+    let typed = SandboxAction::TypeText { text: Str::from_static("hi") };
+    assert_eq!(check_lands(&mut screen, typed.clone()), Err(UiInvariantError::NothingHit { action: typed }));
+
+    assert_eq!(check_lands(&mut screen, click("0/0")).expect("nothing covers it").hit_path.as_deref(), Some("0/0"));
+    let _ = check_lands(&mut screen, click("0/1")).expect("the popup's anchor opens it");
+    let _ = laid(&mut screen, build(), &[]);
+    assert_eq!(
+        check_lands(&mut screen, click("0/0")),
+        Err(UiInvariantError::ClickObstructed {
+            path: Str::from_static("0/0"),
+            hit_path: Some(Str::from_static("0/1"))
+        })
     );
 }
 

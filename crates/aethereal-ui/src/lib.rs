@@ -189,8 +189,9 @@ pub use screen::{
     Picturing, Placing, PopupDismiss, Prepared, Programming, RowPlaces, Rows, SandboxAction, SandboxInput,
     SandboxInputApplied, Sandboxable, Screen, ScreenDriver, ScreenInspected, Shaping, Target, TextPlacing, TextStats,
     Texting, Texturing, Tipping, Turned, UiInvariantError, Uniforming, Viewport, Whitening, assert_disabled_inert,
-    assert_interactive_hover, assert_no_layout_shift, assert_popup_dismisses, assert_screen_clean,
-    check_disabled_inert, check_interactive_hover, check_no_layout_shift, check_popup_dismisses, check_screen_clean,
+    assert_focus_shown, assert_interactive_hover, assert_lands, assert_no_layout_shift, assert_popup_dismisses,
+    assert_screen_clean, check_disabled_inert, check_focus_shown, check_interactive_hover, check_lands,
+    check_no_layout_shift, check_popup_dismisses, check_screen_clean,
 };
 pub use style::{
     Alignment, Border, Cycle, Distribute, Easing, Edges, Gap, Length, MAX_SPRING_STEP_SECONDS, Motion, MotionPolicy,

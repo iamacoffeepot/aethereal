@@ -5,18 +5,20 @@
 //! 1. Checks `AgentBridge`'s `(tree, crate)` Sabi build index (reusing a cached build in `0`ms, failing fast on a known
 //!    `BuildFailed`, waiting for an in-flight build, or triggering `plan_crate_graph` + `request_build` via `Tools`).
 //! 2. Runs an asynchronous [`VerifyPatchJob`] over `dyn Vault` computing unified diff hunks (`diff_trees_in_vault`),
-//!    commit-ancestry merge cleanliness, and `sabi-cost` / `sabi-attention` evidence evaluation, staging the enriched
-//!    [`Patch`] and diff [`Blob`] artifacts into `Vault`.
+//!    the merge into the target ([`check_merge`]), and `sabi-cost` / `sabi-attention` evidence evaluation, staging the
+//!    enriched [`Patch`] and diff [`Blob`] artifacts into `Vault`.
 //! 3. Delivers typed [`PatchVerified`] back to the requesting actor over `AgentBus`, and when the requester is
 //!    `HumanActor`, projects [`LoadPatch`] + [`VerifiedPatchRegistration`] through [`StageBus`] so `PatchStage`
 //!    (`Apply to main`, `Live Preview`, `Dismiss`, `LoadPatchFileDiff`, `RecordAttentionVerdict`) works seamlessly.
 
 use super::hotswap::{CompletedBuildRecord, FailedBuildRecord, TreeCrateKey, normalize_crate_key};
 use super::{AgentBridge, BridgeToolCallContext};
+use crate::runtime::agent::patch_diff::ShownDiff;
 use crate::runtime::queue::artifacts::{
     BuildAnalyseStep, BuildSabiArtifacts, SabiOutputSlot, decode_sabi_blob_text, plan_output_reads,
 };
 use crate::runtime::queue::sabi::{SabiEvaluation, SabiEvaluator, SabiPatchInput};
+use crate::runtime::source::{Cache, check_merge};
 use aethereal_actor::{Answered, Fault, Job, Level, Runner, Running, Turn, path};
 use aethereal_bloomery_agent::{
     AgentBus, AgentId, DataLinkPatch, DeliverPatchVerified, HeadRef, Patch, PatchId, PatchPreviewWasm, PatchProposal,
@@ -24,27 +26,21 @@ use aethereal_bloomery_agent::{
     ProposalTree, is_human_actor_path,
 };
 use aethereal_bloomery_build::BuildGraph;
-use aethereal_bloomery_journal::{Batch, Blob, Found, KindSchema, Ref, Seq, StageId, Vault};
+use aethereal_bloomery_journal::{Batch, Blob, Found, Ref, Seq, StageId, Vault, stage_batch};
+use aethereal_bloomery_program::unpack;
 use aethereal_bloomery_programs::{BuildQueued, PlanCrateGraph, PlanMode, RequestBuild};
 use aethereal_bloomery_stage::{
-    AttentionSummary, CostSummary, LoadPatch, PatchCommitRef, PatchTreeRef, StageBus, VerifiedPatchPin,
+    AttentionSummary, CostSummary, LoadPatch, MergeStatus, PatchCommitRef, PatchTreeRef, StageBus, VerifiedPatchPin,
     VerifiedPatchRegistration,
 };
 use aethereal_bloomery_test::{IgnorePolicy, ListTests, RunTests, TestCaseOutcome, TestList, TestReport};
 use aethereal_bloomery_tree::programs::{
-    DiffFile, EntryKind, diff_trees_in_vault, dir_has_package_manifest_in_vault, find_edited_crate_dirs_in_vault,
+    EntryKind, diff_trees_in_vault, dir_has_package_manifest_in_vault, find_edited_crate_dirs_in_vault,
     resolve_guest_crate_dir_in_vault,
 };
-use aethereal_bloomery_tree::{Commit, Tree, TreePath};
+use aethereal_bloomery_tree::{Tree, TreePath};
 use aethereal_data::{ActorPath, Budget, Kind, KindId, Plain, Str, from_bytes, text, to_bytes, verify_framed};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Tools};
-use std::collections::BTreeMap;
-
-/// Maximum unified diff display lines carried on a registered patch.
-const MAX_DISPLAY_DIFF_LINES: usize = 600;
-
-/// Maximum commit-parent hops walked when checking merge cleanliness against `target_branch`.
-const MAX_ANCESTRY_HOPS: u32 = 64;
 
 /// Decode budget for vault commits and tool outputs during patch verification.
 const VERIFY_DECODE_BUDGET_BYTES: usize = 2 << 20;
@@ -299,8 +295,8 @@ pub struct VerifyPatchCtx {
     pub verify_id: u64,
 }
 
-/// I/O job computing unified diff, commit-ancestry merge cleanliness, Sabi cost/attention evaluation, and staging the
-/// enriched [`Patch`] and diff [`Blob`] directly into `Vault`.
+/// I/O job computing unified diff, whether the patch merges into its target, Sabi cost/attention evaluation, and
+/// staging the enriched [`Patch`] and diff [`Blob`] directly into `Vault`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.verify_patch_job")]
 pub struct VerifyPatchJob {
@@ -332,8 +328,7 @@ pub struct VerifiedPatchJobOutput {
     pub files_changed: u32,
     pub added_lines: u32,
     pub removed_lines: u32,
-    pub merge_clean: bool,
-    pub parents: Vec<Ref<Commit>>,
+    pub merge_status: MergeStatus,
     pub cost: CostSummary,
     pub attention: AttentionSummary,
     pub attention_report_json: Str,
@@ -356,39 +351,49 @@ impl Job for VerifyPatchJob {
     const RUNNER: Runner = Runner::Io;
 
     async fn run(self, job: &mut Running) -> Result<VerifyPatchJobDone, Fault> {
-        let vault = job.service::<dyn Vault>();
+        let Some(vault) = job.service::<dyn Vault>() else {
+            return Ok(self.failed(text!("the journal's vault is unavailable to verify the patch")));
+        };
+        let verified = self.verify(vault).await;
 
-        let (diff_lines, diff_text, files_changed, added_lines, removed_lines) = if let Some(vault) = vault {
-            match diff_trees_in_vault(
-                vault,
-                self.base_tree.tree(),
-                self.head_tree,
-                None,
-                Some(true),
-                Some(3),
-                Some(48 * 1024),
-            )
-            .await
-            {
-                Ok(diff_out) => format_diff_output(&diff_out.files),
-                Err(_) => (Vec::new(), Str::empty(), 0, 0, 0),
+        Ok(verified.unwrap_or_else(|diagnostic| self.failed(diagnostic)))
+    }
+}
+
+impl VerifyPatchJob {
+    /// That the patch is not verified, as `diagnostic` tells its sender.
+    const fn failed(&self, diagnostic: Str) -> VerifyPatchJobDone {
+        VerifyPatchJobDone::Failed { diagnostic, occurred_at_millis: self.verified_at_millis }
+    }
+
+    /// What the patch comes to over `vault`, or why it could not be verified: a patch is told as verified only with the
+    /// diff its reviewer reads, and once the vault keeps all it cites.
+    async fn verify(&self, vault: &dyn Vault) -> Result<VerifyPatchJobDone, Str> {
+        let diff = diff_trees_in_vault(
+            vault,
+            self.base_tree.tree(),
+            self.head_tree,
+            None,
+            Some(true),
+            Some(3),
+            Some(48 * 1024),
+        )
+        .await
+        .map_err(|error| text!("the patch's diff could not be made: {error}"))?;
+        let shown = ShownDiff::of(&diff.files);
+
+        let merge_status = match (self.head_commit.commit(), self.base_commit.commit()) {
+            (Some(head), Some(target)) => {
+                check_merge(vault, &mut Cache::default(), head, target).await.unwrap_or(MergeStatus::Unknown)
             }
-        } else {
-            (Vec::new(), Str::empty(), 0, 0, 0)
+            _ => MergeStatus::Unknown,
         };
 
-        let (merge_clean, parents) = match (vault, self.head_commit.commit()) {
-            (Some(vault), Some(head_commit)) => {
-                check_merge_cleanliness(vault, head_commit, self.base_commit.commit()).await
-            }
-            _ => (true, Vec::new()),
-        };
-
-        let sabi_artifacts = match (vault, &self.analyse_step) {
-            (Some(vault), VerifyAnalyseStep::Recorded { result, staged }) => {
+        let sabi_artifacts = match &self.analyse_step {
+            VerifyAnalyseStep::Recorded { result, staged } => {
                 load_sabi_artifacts_from_vault(vault, *result, staged).await
             }
-            _ => BuildSabiArtifacts::default(),
+            VerifyAnalyseStep::Absent => BuildSabiArtifacts::default(),
         };
 
         let commit_sha = match self.head_commit.commit() {
@@ -418,24 +423,13 @@ impl Job for VerifyPatchJob {
         };
 
         let mut batch = Batch::new();
-        let diff_blob_payload = Blob(diff_text.as_str().as_bytes().to_vec());
-        let Ok(diff_blob) = batch.stage(&diff_blob_payload) else {
-            return Ok(VerifyPatchJobDone::Failed {
-                diagnostic: Str::from_static("failed to stage patch diff blob"),
-                occurred_at_millis: self.verified_at_millis,
-            });
-        };
-
+        let unwritten = |error| text!("the patch's artifacts do not encode: {error}");
+        let diff_blob = batch.stage(&Blob(shown.text.as_str().as_bytes().to_vec())).map_err(unwritten)?;
         let mut sabi_evidence = Vec::new();
-        if let Some(ledger) = &sabi_artifacts.cost_ledger_text
-            && let Ok(blob_ref) = batch.stage(&Blob(ledger.as_str().as_bytes().to_vec()))
+        for evidence in [&sabi_artifacts.cost_ledger_text, &sabi_artifacts.attention_report_json].into_iter().flatten()
         {
-            sabi_evidence.push(blob_ref.erase());
-        }
-        if let Some(report) = &sabi_artifacts.attention_report_json
-            && let Ok(blob_ref) = batch.stage(&Blob(report.as_str().as_bytes().to_vec()))
-        {
-            sabi_evidence.push(blob_ref.erase());
+            let staged = batch.stage(&Blob(evidence.as_str().as_bytes().to_vec())).map_err(unwritten)?;
+            sabi_evidence.push(staged.erase());
         }
 
         let summary = if self.proposal.summary.as_str().trim().is_empty() {
@@ -455,136 +449,33 @@ impl Job for VerifyPatchJob {
             sabi_evidence,
             preview_wasm: PatchPreviewWasm::Blob(self.wasm),
         };
-        let patch_ref = batch.stage(&patch).map_or(DataLinkPatch::None, DataLinkPatch::Patch);
+        let patch_ref = DataLinkPatch::Patch(batch.stage(&patch).map_err(unwritten)?);
+        stage_batch(vault, batch, self.verified_at_millis)
+            .await
+            .map_err(|error| text!("the patch was not kept: {error}"))?;
 
-        if let Some(vault) = vault {
-            let (artifacts, _, schemas) = batch.into_parts();
-            let schema_by_id: BTreeMap<KindId, KindSchema> =
-                schemas.into_iter().map(|schema| (schema.kind_id, schema)).collect();
-            for artifact in artifacts {
-                let reference = artifact.reference();
-                if let Some(schema) = schema_by_id.get(&reference.kind_id()) {
-                    let _ = vault.stage(schema.clone(), artifact.payload().to_vec(), self.verified_at_millis).await;
-                }
-            }
-        }
-
-        let files_touched = if files_changed == 1 {
-            Str::from_static("1 file")
-        } else {
-            text!("{files_changed} files")
-        };
         let test_clause = format_test_summary_clause(&self.test_summary);
-        let verification_summary = text!(
-            "{files_touched} changed (+{added_lines}/-{removed_lines}), build #{} passed{test_clause}",
-            self.build.value()
-        );
+        let verification_summary = text!("{}, build #{} passed{test_clause}", shown.summary(), self.build.value());
         let attention_report_json = sabi_artifacts.attention_report_json.unwrap_or_else(Str::empty);
 
         Ok(VerifyPatchJobDone::Verified(Box::new(VerifiedPatchJobOutput {
             patch_ref,
             patch,
-            diff_text,
-            diff_lines,
-            files_touched,
-            files_changed,
-            added_lines,
-            removed_lines,
-            merge_clean,
-            parents,
+            files_touched: shown.files_touched(),
+            files_changed: shown.files,
+            added_lines: shown.added_lines,
+            removed_lines: shown.removed_lines,
+            diff_text: shown.text,
+            diff_lines: shown.lines,
+            merge_status,
             cost,
             attention,
             attention_report_json,
             verification_summary,
-            test_summary: self.test_summary,
+            test_summary: self.test_summary.clone(),
             verified_at_millis: self.verified_at_millis,
         })))
     }
-}
-
-fn format_diff_output(files: &[DiffFile]) -> (Vec<Str>, Str, u32, u32, u32) {
-    let mut lines = Vec::new();
-    let mut full = String::new();
-    let mut files_changed: u32 = 0;
-    let mut added_lines: u32 = 0;
-    let mut removed_lines: u32 = 0;
-    let mut hunk_lines_used: usize = 0;
-
-    for file in files {
-        if file.kind == EntryKind::Directory {
-            continue;
-        }
-        files_changed = files_changed.saturating_add(1);
-        added_lines = added_lines.saturating_add(file.added_lines);
-        removed_lines = removed_lines.saturating_add(file.removed_lines);
-        let path = file.path.as_str();
-        let header = text!("diff --git a/{path} b/{path}");
-        full.push_str(header.as_str());
-        full.push('\n');
-        lines.push(header);
-        if file.binary {
-            let line = Str::from_static("@@ -0,0 +0,0 @@ binary file changed");
-            full.push_str(line.as_str());
-            full.push('\n');
-            lines.push(line);
-            continue;
-        }
-        if let Some(patch) = &file.patch {
-            for line in patch.as_str().lines() {
-                full.push_str(line);
-                full.push('\n');
-                if hunk_lines_used < MAX_DISPLAY_DIFF_LINES {
-                    lines.push(Str::copy_str(line));
-                    hunk_lines_used = hunk_lines_used.saturating_add(1);
-                }
-            }
-        }
-    }
-    (lines, Str::from_owned(full), files_changed, added_lines, removed_lines)
-}
-
-async fn check_merge_cleanliness(
-    vault: &dyn Vault,
-    head_commit: Ref<Commit>,
-    base_commit: Option<Ref<Commit>>,
-) -> (bool, Vec<Ref<Commit>>) {
-    let Some(target) = base_commit else {
-        return (true, Vec::new());
-    };
-    if head_commit == target {
-        return (true, Vec::new());
-    }
-    let mut ancestors = Vec::new();
-    let mut frontier = vec![head_commit];
-    let mut hops_left = MAX_ANCESTRY_HOPS;
-    while hops_left > 0 {
-        let Some(current) = frontier.pop() else {
-            break;
-        };
-        hops_left = hops_left.saturating_sub(1);
-        let Ok(Found::Found(stored)) = vault.read_artifact(current.digest()).await else {
-            continue;
-        };
-        let Ok(payload) = verify_framed(&stored.framed, current.digest(), Commit::KEY, KindId::of::<Commit>()) else {
-            continue;
-        };
-        let Ok(commit) = from_bytes::<Commit>(payload, &mut Budget::new(VERIFY_DECODE_BUDGET_BYTES)) else {
-            continue;
-        };
-        for parent in commit.parents {
-            if parent == target {
-                if !ancestors.contains(&parent) {
-                    ancestors.push(parent);
-                }
-                return (true, ancestors);
-            }
-            if !ancestors.contains(&parent) {
-                ancestors.push(parent);
-                frontier.push(parent);
-            }
-        }
-    }
-    (false, ancestors)
 }
 
 async fn load_sabi_artifacts_from_vault(
@@ -599,7 +490,10 @@ async fn load_sabi_artifacts_from_vault(
     let Ok(payload) = verify_framed(&stored.framed, result_blob.digest(), Blob::KEY, KindId::of::<Blob>()) else {
         return collected;
     };
-    let reads = plan_output_reads(payload, staged);
+    let Ok(framed_result) = unpack::<Blob>(payload) else {
+        return collected;
+    };
+    let reads = plan_output_reads(&framed_result, staged);
     for (slot, digest) in reads {
         let Ok(Found::Found(blob_stored)) = vault.read_artifact(digest).await else {
             continue;
@@ -607,7 +501,10 @@ async fn load_sabi_artifacts_from_vault(
         let Ok(blob_payload) = verify_framed(&blob_stored.framed, digest, Blob::KEY, KindId::of::<Blob>()) else {
             continue;
         };
-        let decoded = decode_sabi_blob_text(blob_payload);
+        let Ok(framed) = unpack::<Blob>(blob_payload) else {
+            continue;
+        };
+        let decoded = decode_sabi_blob_text(&framed);
         match slot {
             SabiOutputSlot::CostLedger => collected.cost_ledger_text = decoded,
             SabiOutputSlot::CostSurvey => collected.cost_survey_text = decoded,
@@ -1270,8 +1167,7 @@ impl AgentBridge {
                     files_changed,
                     added_lines,
                     removed_lines,
-                    merge_clean,
-                    parents,
+                    merge_status,
                     cost,
                     attention,
                     attention_report_json,
@@ -1291,7 +1187,7 @@ impl AgentBridge {
                         verification_summary,
                         open_hotspots,
                         discharged_count,
-                        merge_clean,
+                        merge_status,
                         test_summary,
                         verified_at_millis,
                     },
@@ -1318,7 +1214,6 @@ impl AgentBridge {
                         branch: patch.source_branch.clone(),
                         crate_dir,
                         commit: meta.head_commit,
-                        parents,
                         base_commit: meta.base_commit,
                         base_tree: meta.base_tree,
                         tree: head_tree,
@@ -1329,7 +1224,7 @@ impl AgentBridge {
                         added_lines,
                         removed_lines,
                         diff_lines,
-                        merge_clean,
+                        merge_status,
                         cost,
                         attention,
                         attention_report_json,
@@ -2345,13 +2240,16 @@ fn cap_text_bytes(input: &str, max_bytes: usize) -> Str {
 
 #[cfg(test)]
 mod tests {
-    use super::{DetectCrateDirDone, DetectCrateDirJob, DetectTestCratesDone, DetectTestCratesJob};
-    use aethereal_bloomery_agent::ProposalCrateTarget;
-    use aethereal_bloomery_journal::memory::Memory;
-    use aethereal_bloomery_journal::{Batch, Blob, Ref, Seq, Vault};
-    use aethereal_bloomery_stage::PatchTreeRef;
+    use super::{
+        DetectCrateDirDone, DetectCrateDirJob, DetectTestCratesDone, DetectTestCratesJob, VerifyAnalyseStep,
+        VerifyPatchJob, VerifyPatchJobDone,
+    };
+    use aethereal_bloomery_agent::{AgentId, HeadRef, PatchId, PatchProposal, PatchTestSummary, ProposalCrateTarget};
+    use aethereal_bloomery_journal::memory::{Broken, Memory};
+    use aethereal_bloomery_journal::{Batch, Blob, Ref, Seq, StageId, Vault, stage_batch};
+    use aethereal_bloomery_stage::{PatchCommitRef, PatchTreeRef};
     use aethereal_bloomery_tree::{Name, Node, Tree};
-    use aethereal_data::text;
+    use aethereal_data::{EncodeError, Str, text};
     use core::future::Future;
     use core::pin::pin;
     use core::task::{Context, Poll, Waker};
@@ -2485,5 +2383,80 @@ mod tests {
             DetectTestCratesDone::Crates(vec![text!("crates/desk-guest")]),
             "absent base tree should fall back to explicit CrateDir when it holds a package manifest"
         );
+    }
+
+    /// A tree of the one file `lib.rs`, of `contents`.
+    fn tree_of(batch: &mut Batch, contents: &str) -> Result<Ref<Tree>, EncodeError> {
+        let file = batch.stage(&Blob(contents.as_bytes().to_vec()))?;
+        let mut tree = Tree::empty();
+        let name = Name::parse("lib.rs").unwrap_or_else(|error| panic!("`lib.rs` is a name: {error:?}"));
+        tree.entries.insert(name, Node::File(file));
+
+        batch.stage(&tree)
+    }
+
+    /// The verifying, over `vault`, of a patch that makes `head` of `base`.
+    fn verify(vault: &dyn Vault, base: Ref<Tree>, head: Ref<Tree>) -> Result<VerifyPatchJobDone, Str> {
+        let wasm = Batch::new().stage(&Blob(Vec::new())).map_err(|error| text!("{error}"))?;
+        let job = VerifyPatchJob {
+            patch_id: PatchId::new(1),
+            author: AgentId::new(1),
+            stage: StageId::Void,
+            proposal: PatchProposal::new(HeadRef::DeskAgent(AgentId::new(1)), text!("Speed")),
+            head_tree: head,
+            head_commit: PatchCommitRef::Absent,
+            base_tree: PatchTreeRef::At(base),
+            base_commit: PatchCommitRef::Absent,
+            build: Seq::new(1),
+            wasm,
+            crate_target: text!("demo"),
+            analyse_step: VerifyAnalyseStep::Absent,
+            test_summary: PatchTestSummary::NoTests,
+            verified_at_millis: 1,
+        };
+
+        pollster::block_on(job.verify(vault))
+    }
+
+    #[test]
+    fn a_patch_of_a_file_too_large_to_diff_is_verified_and_says_so() -> Result<(), EncodeError> {
+        // Catches a file the diff shows no line of refused outright, so a patch that adds one is never verified.
+        let mut batch = Batch::new();
+        let (base, head) = (tree_of(&mut batch, "one\n")?, tree_of(&mut batch, &"x".repeat(17 << 20))?);
+        let vault = Memory::default();
+        assert_eq!(pollster::block_on(stage_batch(&vault, batch, 0)), Ok(()));
+
+        let verified = verify(&vault, base, head);
+        let Ok(VerifyPatchJobDone::Verified(output)) = verified else {
+            panic!("the patch is verified: {verified:?}");
+        };
+        let note = "diff --git a/lib.rs b/lib.rs\n@@ -0,0 +0,0 @@ binary or oversized file changed\n";
+        assert_eq!(output.diff_text.as_str(), note);
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_patch_is_verified_only_with_its_diff_and_once_it_is_kept() -> Result<(), EncodeError> {
+        // Catches a diff that could not be made told as one of no file, and a patch the vault did not keep told as
+        // verified, each of which a person then approves.
+        let mut batch = Batch::new();
+        let (base, head) = (tree_of(&mut batch, "one\n")?, tree_of(&mut batch, "two\n")?);
+        let vault = Memory::default();
+
+        let undiffed = verify(&vault, base, head);
+        assert!(undiffed.as_ref().is_err_and(|why| why.starts_with("the patch's diff")), "{undiffed:?}");
+        // Nothing is read for the diff of a tree with itself, so only the keeping of the patch fails.
+        let unkept = verify(&Broken, base, base);
+        assert!(unkept.as_ref().is_err_and(|why| why.starts_with("the patch was not kept")), "{unkept:?}");
+
+        assert_eq!(pollster::block_on(stage_batch(&vault, batch, 0)), Ok(()));
+        let verified = verify(&vault, base, head);
+        let Ok(VerifyPatchJobDone::Verified(output)) = verified else {
+            panic!("the patch is verified: {verified:?}");
+        };
+        assert_eq!(output.verification_summary.as_str(), "1 file changed (+1/-1), build #1 passed");
+
+        Ok(())
     }
 }

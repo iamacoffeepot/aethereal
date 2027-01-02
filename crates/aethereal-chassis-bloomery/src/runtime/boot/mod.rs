@@ -1,51 +1,53 @@
-//! Bloomery's last root: seeds a fresh journal from a genesis [`Release`](super::Release), refreshes stale bundled
-//! guest `.wasm` blobs (`RELEASE_HEAD`, `ACTIVE_REACTORS`, and open-session tool bundles) when an upgraded host boots
-//! against an existing journal, records [`Booted`], and restores deployed user stages onto `Library` and `Screens`
-//! (ADR-0064, ADR-0071).
+//! Bloomery's last root: seeds a fresh journal from a genesis [`Release`](super::Release), installs the guests an
+//! upgraded host bundles into an existing journal wherever the user deployed none of their own (`RELEASE_HEAD`,
+//! `ACTIVE_REACTORS`, `ACTIVE_STAGES`, `ACTIVE_AGENTS`, and open-session tool bundles; Bloomery ADR-0003), records
+//! [`Booted`], and restores deployed user stages onto `Library` and `Screens` (ADR-0064, ADR-0071).
 
 mod deploys;
+mod guests;
 mod rebuild;
 mod restore;
 mod scan;
+#[cfg(all(test, feature = "bundled"))]
+mod tests;
 mod trial;
 
 pub use self::deploys::{DeployedScreenTried, DeploysKept, TrialOutcome};
+use self::guests::{GuestRead, GuestReads};
 use self::rebuild::{
     ActiveRebuild, CheckingBuildView, PendingStageRebuild, RebuildToolStep, WaitingSabiSeed, has_sabi_build_tools,
 };
 use self::restore::ActiveRestore;
 use self::scan::{JournalScanState, ReleaseHead, RestoredStageGroup};
 use self::trial::{LookingAtScreen, ScreenTrials};
-use super::asked::Asked as _;
 use super::build::{CheckBaseFreshness, FreshnessSource, SabiSeed, SabiSeedReady, SeedOutcome, WaitSabiSeed};
 use super::release::{
     BundledRefreshPrepared, GenesisPrepared, GenesisPreparer, GenesisPreparerConfig, GenesisSource,
-    PrepareBundledRefresh, PrepareGenesis, Release, ReleaseVersion, embedded_source_pack,
+    PrepareBundledRefresh, PrepareGenesis, ReleaseVersion, embedded_source_pack,
 };
 use super::source::made_kinds;
 use super::viewer::{AwaitStageSet, StageSetSettled, ViewerBridge};
 use crate::splash::{self, BootError, UpdateBootSplash};
 use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, Slept, Spawn, Turn, actor, path};
-use aethereal_bloomery_agent::AgentSet;
 use aethereal_bloomery_effects::https::HttpsEffects;
 use aethereal_bloomery_effects::library::LibraryEffects;
 use aethereal_bloomery_effects::lifecycle::Booted;
 use aethereal_bloomery_effects::tools::ToolsEffects;
 use aethereal_bloomery_journal::{
-    Advanced, Append, Appended, ArtifactRead, Batch, Cause, EntriesRead, Entry, Journal, ReadArtifact, ReadEntries,
-    Ref, Seq, Stage as StageArtifact, StagePayload, Staged,
+    Advanced, Append, Appended, ArtifactRead, Batch, Cause, EntriesRead, Entry, Journal, ReadEntries, Seq,
+    Stage as StageArtifact, StagePayload, Staged,
 };
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_bloomery_stage::{
-    ProjectId, ProjectRosterChanged, ProjectRosterState, StageBus, StageRuntimeFault, StageSet, SubscribeProjectRoster,
+    ProjectId, ProjectRosterChanged, ProjectRosterState, StageBus, StageRuntimeFault, SubscribeProjectRoster,
     SyncProjectRoster,
 };
 use aethereal_bloomery_views::{DeskId, DeskPrewarm, DeskSession};
 use aethereal_data::text;
 use aethereal_data::{
-    Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema,
-    Shape, Str, Writer, from_bytes, to_bytes,
+    Bound, Boundary, Budget, Decode, DecodeError, Digest, Encode, EncodeError, Field, Kind, KindName, Plain, Reader,
+    Schema, Shape, Str, Writer, from_bytes, to_bytes,
 };
 use aethereal_library::{BytesPublished, Library};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
@@ -130,13 +132,12 @@ pub enum Reading {
     SessionDeploys,
 }
 
-/// Context kept while reading an artifact from `Journal` (either the active [`Release`] or a deployed stage `.wasm`).
+/// Context kept while reading an artifact from `Journal`: one that tells the user's guests from the binary's, or a
+/// deployed stage `.wasm`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.reading_artifact")]
 pub enum ReadingArtifact {
-    Release,
-    StageSet,
-    AgentSet,
+    Guests { read: GuestRead, digest: Digest },
     RestoreModule { generation: u32, index: u32 },
     RebuildGraph { generation: u32 },
     RebuildModule { generation: u32, index: u32 },
@@ -224,12 +225,8 @@ pub enum Stage {
     SyncingTools,
     /// Scanning the journal for [`RELEASE_HEAD`](super::RELEASE_HEAD), `ACTIVE_REACTORS`, `DEPLOYED_SOURCE`, and persisted stage pins.
     ScanningJournal { started_millis: u64, since: Seq },
-    /// Reading the current [`Release`] artifact from `Journal` to compare bundled guest hashes.
-    ReadingRelease { started_millis: u64, head: Seq, release: Ref<Release> },
-    /// Reading the current [`StageSet`] artifact from `Journal` ahead of bundled guest refresh.
-    ReadingStageSet { started_millis: u64, head: Seq, stages_digest: aethereal_data::Digest },
-    /// Reading the current [`AgentSet`] artifact from `Journal` ahead of bundled guest refresh.
-    ReadingAgentSet { started_millis: u64, head: Seq, agents_digest: aethereal_data::Digest },
+    /// Reading the live guests and what was last installed from `Journal`, ahead of the bundled guests' refresh.
+    ReadingGuests { started_millis: u64, head: Seq },
     /// Preparing the genesis source tree, commit, release, and batch on the host CPU runner.
     PreparingGenesis { started_millis: u64, head: Seq },
     /// Staging genesis file and `.wasm` blobs in the journal ahead of the atomic genesis append.
@@ -305,8 +302,7 @@ pub struct Boot<D = ()> {
     scan: JournalScanState,
     pending_blobs: Vec<Bytes>,
     genesis_batch: GenesisBatch,
-    pending_refresh_release: Option<Release>,
-    pending_refresh_stages: Option<StageSet>,
+    guest_reads: GuestReads,
     pending_restores: Vec<RestoredStageGroup>,
     /// The stages of projects put away before this launch, each restored once its project is brought back.
     shelved_restores: BTreeMap<ProjectId, RestoredStageGroup>,
@@ -344,8 +340,7 @@ impl<D> Schema for Boot<D> {
             Field { name: "scan", shape: JournalScanState::SHAPE },
             Field { name: "pending_blobs", shape: Vec::<Bytes>::SHAPE },
             Field { name: "genesis_batch", shape: GenesisBatch::SHAPE },
-            Field { name: "pending_refresh_release", shape: Option::<Release>::SHAPE },
-            Field { name: "pending_refresh_stages", shape: Option::<StageSet>::SHAPE },
+            Field { name: "guest_reads", shape: GuestReads::SHAPE },
             Field { name: "pending_restores", shape: Vec::<RestoredStageGroup>::SHAPE },
             Field { name: "shelved_restores", shape: BTreeMap::<ProjectId, RestoredStageGroup>::SHAPE },
             Field { name: "published_kinds", shape: BTreeSet::<KindName>::SHAPE },
@@ -374,8 +369,7 @@ where
     JournalScanState: Encode<B>,
     Vec<Bytes>: Encode<B>,
     GenesisBatch: Encode<B>,
-    Option<Release>: Encode<B>,
-    Option<StageSet>: Encode<B>,
+    GuestReads: Encode<B>,
     Vec<RestoredStageGroup>: Encode<B>,
     BTreeMap<ProjectId, RestoredStageGroup>: Encode<B>,
     BTreeSet<KindName>: Encode<B>,
@@ -396,8 +390,7 @@ where
         self.scan.encode(out)?;
         self.pending_blobs.encode(out)?;
         self.genesis_batch.encode(out)?;
-        self.pending_refresh_release.encode(out)?;
-        self.pending_refresh_stages.encode(out)?;
+        self.guest_reads.encode(out)?;
         self.pending_restores.encode(out)?;
         self.shelved_restores.encode(out)?;
         self.published_kinds.encode(out)?;
@@ -420,8 +413,7 @@ where
     JournalScanState: Decode<B>,
     Vec<Bytes>: Decode<B>,
     GenesisBatch: Decode<B>,
-    Option<Release>: Decode<B>,
-    Option<StageSet>: Decode<B>,
+    GuestReads: Decode<B>,
     Vec<RestoredStageGroup>: Decode<B>,
     BTreeMap<ProjectId, RestoredStageGroup>: Decode<B>,
     BTreeSet<KindName>: Decode<B>,
@@ -443,8 +435,7 @@ where
             scan: JournalScanState::decode(input)?,
             pending_blobs: Vec::<Bytes>::decode(input)?,
             genesis_batch: GenesisBatch::decode(input)?,
-            pending_refresh_release: Option::<Release>::decode(input)?,
-            pending_refresh_stages: Option::<StageSet>::decode(input)?,
+            guest_reads: GuestReads::decode(input)?,
             pending_restores: Vec::<RestoredStageGroup>::decode(input)?,
             shelved_restores: BTreeMap::<ProjectId, RestoredStageGroup>::decode(input)?,
             published_kinds: BTreeSet::<KindName>::decode(input)?,
@@ -521,8 +512,7 @@ impl<D: DefaultPins> Boot<D> {
             scan: JournalScanState::default(),
             pending_blobs: Vec::new(),
             genesis_batch: GenesisBatch::Empty,
-            pending_refresh_release: None,
-            pending_refresh_stages: None,
+            guest_reads: GuestReads::default(),
             pending_restores: Vec::new(),
             shelved_restores: BTreeMap::new(),
             published_kinds: BTreeSet::new(),
@@ -683,14 +673,11 @@ impl<D: DefaultPins> Boot<D> {
             turn.to(path::<StageBus>(())).send(&SyncProjectRoster { entries: put_away })?;
         }
 
-        if let ReleaseHead::At(release_ref) = self.scan.release_head {
+        if self.scan.heads.release != ReleaseHead::Unset {
             self.pending_blobs.clear();
             self.genesis_batch = GenesisBatch::Empty;
             if cfg!(feature = "bundled") {
-                turn.to(path::<Journal>(()))
-                    .ask(&ReadArtifact { digest: release_ref.digest() }, &ReadingArtifact::Release)?;
-                self.stage = Stage::ReadingRelease { started_millis, head, release: release_ref };
-                return Ok(());
+                return self.read_guests(started_millis, head, turn);
             }
             return self.append_booted(started_millis, head, turn);
         }
@@ -719,7 +706,7 @@ impl<D: DefaultPins> Boot<D> {
         Ok(())
     }
 
-    /// Result of reading an artifact from `Journal`: either the active [`Release`] or one deployed stage `.wasm` blob.
+    /// Result of reading an artifact from `Journal`, for the bundled guests' refresh, a restore, or a rebuild.
     #[answer]
     fn artifact_read(
         &mut self,
@@ -727,79 +714,7 @@ impl<D: DefaultPins> Boot<D> {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match which {
-            ReadingArtifact::Release => {
-                let Stage::ReadingRelease { started_millis, head, release } = self.stage else {
-                    return Ok(());
-                };
-                let current_release = match turn.artifact::<Release>(release.digest(), answered) {
-                    Ok(release_value) => Some(release_value),
-                    Err(why) => {
-                        turn.log(
-                            Level::Warn,
-                            format_args!("could not read active Release artifact for refresh check: {why}"),
-                        );
-                        None
-                    }
-                };
-                if let Some(stages_digest) = self.scan.active_stages.digest() {
-                    turn.to(path::<Journal>(()))
-                        .ask(&ReadArtifact { digest: stages_digest }, &ReadingArtifact::StageSet)?;
-                    self.pending_refresh_release = current_release;
-                    self.stage = Stage::ReadingStageSet { started_millis, head, stages_digest };
-                    return Ok(());
-                }
-                if let Some(agents_digest) = self.scan.active_agents.digest() {
-                    turn.to(path::<Journal>(()))
-                        .ask(&ReadArtifact { digest: agents_digest }, &ReadingArtifact::AgentSet)?;
-                    self.pending_refresh_release = current_release;
-                    self.pending_refresh_stages = None;
-                    self.stage = Stage::ReadingAgentSet { started_millis, head, agents_digest };
-                    return Ok(());
-                }
-                self.spawn_bundled_refresh(started_millis, head, current_release, None, None, turn)
-            }
-            ReadingArtifact::StageSet => {
-                let Stage::ReadingStageSet { started_millis, head, stages_digest } = self.stage else {
-                    return Ok(());
-                };
-                let current_stages = match turn.artifact::<StageSet>(stages_digest, answered) {
-                    Ok(stages_value) => Some(stages_value),
-                    Err(why) => {
-                        turn.log(
-                            Level::Warn,
-                            format_args!("could not read active StageSet artifact for refresh check: {why}"),
-                        );
-                        None
-                    }
-                };
-                if let Some(agents_digest) = self.scan.active_agents.digest() {
-                    turn.to(path::<Journal>(()))
-                        .ask(&ReadArtifact { digest: agents_digest }, &ReadingArtifact::AgentSet)?;
-                    self.pending_refresh_stages = current_stages;
-                    self.stage = Stage::ReadingAgentSet { started_millis, head, agents_digest };
-                    return Ok(());
-                }
-                let release = self.pending_refresh_release.take();
-                self.spawn_bundled_refresh(started_millis, head, release, current_stages, None, turn)
-            }
-            ReadingArtifact::AgentSet => {
-                let Stage::ReadingAgentSet { started_millis, head, agents_digest } = self.stage else {
-                    return Ok(());
-                };
-                let release = self.pending_refresh_release.take();
-                let current_stages = self.pending_refresh_stages.take();
-                let current_agents = match turn.artifact::<AgentSet>(agents_digest, answered) {
-                    Ok(agents_value) => Some(agents_value),
-                    Err(why) => {
-                        turn.log(
-                            Level::Warn,
-                            format_args!("could not read active AgentSet artifact for refresh check: {why}"),
-                        );
-                        None
-                    }
-                };
-                self.spawn_bundled_refresh(started_millis, head, release, current_stages, current_agents, turn)
-            }
+            ReadingArtifact::Guests { read, digest } => self.handle_guest_read(read, digest, answered, turn),
             ReadingArtifact::RestoreModule { generation, index } => {
                 self.handle_restore_module_read(generation, index, answered, turn)
             }
@@ -841,7 +756,10 @@ impl<D: DefaultPins> Boot<D> {
             return Ok(());
         };
         match answered {
-            Answered::Yes(BundledRefreshPrepared::UpToDate) => self.append_booted(started_millis, head, turn),
+            Answered::Yes(BundledRefreshPrepared::UpToDate { kept }) => {
+                self.tell_kept_guests(kept, turn)?;
+                self.append_booted(started_millis, head, turn)
+            }
             Answered::Yes(BundledRefreshPrepared::Refresh {
                 blobs,
                 batch,
@@ -850,7 +768,9 @@ impl<D: DefaultPins> Boot<D> {
                 refreshed_stages,
                 refreshed_agents,
                 upgraded_programs,
+                kept,
             }) => {
+                self.tell_kept_guests(kept, turn)?;
                 turn.log(
                     Level::Info,
                     format_args!(
@@ -1303,37 +1223,34 @@ impl<D: DefaultPins> Boot<D> {
         Ok(())
     }
 
-    /// Asks the journal to append [`Booted`] of `started_millis` at `expect_head`.
+    /// Prepares what installs this binary's guests, off the step thread, from what was read of the journal's.
     fn spawn_bundled_refresh(
         &mut self,
         started_millis: u64,
         head: Seq,
-        current_release: Option<Release>,
-        current_stages: Option<StageSet>,
-        current_agents: Option<AgentSet>,
+        reads: GuestReads,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Ok(preparer) = turn.spawn::<GenesisPreparer>(&(), GenesisPreparerConfig) else {
             return self.append_booted(started_millis, head, turn);
         };
-        turn.to(preparer).ask(
-            &PrepareBundledRefresh {
-                current_release,
-                current_active: self.scan.active_reactors.digest(),
-                current_stages,
-                current_active_stages: self.scan.active_stages.digest(),
-                current_agents,
-                current_active_agents: self.scan.active_agents.digest(),
-                keeps_deploys: self.scan.deploys.is_keeping(),
-                version: ReleaseVersion::current(),
-                started_millis,
-            },
-            &PreparingRefresh,
-        )?;
+        let GuestReads { release, live, installed, facts, .. } = reads;
+        let refresh = PrepareBundledRefresh {
+            current_release: release,
+            live,
+            installed,
+            facts,
+            keeps_deploys: self.scan.deploys.is_keeping(),
+            version: ReleaseVersion::current(),
+            started_millis,
+        };
+        turn.to(preparer).ask(&refresh, &PreparingRefresh)?;
         self.stage = Stage::PreparingBundledRefresh { started_millis, head };
+
         Ok(())
     }
 
+    /// Asks the journal to append [`Booted`] of `started_millis` at `expect_head`.
     fn append_booted(&mut self, started_millis: u64, expect_head: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let mut batch = Batch::new();
         if !self.scan.deploys.is_keeping() {

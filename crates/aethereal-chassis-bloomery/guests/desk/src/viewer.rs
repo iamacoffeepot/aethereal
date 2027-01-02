@@ -18,7 +18,7 @@ use core::time::Duration;
 
 /// Maximum bytes rendered in the built-in `Hex` fallback view (64 KiB = 4,096 rows of 16 bytes) so huge
 /// files remain smooth inside Desk's virtualized scroll list.
-const MAX_HEX_PREVIEW_BYTES: usize = 64 * 1024;
+pub const MAX_HEX_PREVIEW_BYTES: usize = 64 * 1024;
 
 /// Ask context correlating an in-flight [`ProbeActiveViewerPin`] with the dropped `:pin_N:` id on `Desk`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -133,23 +133,11 @@ pub fn format_viewer_scope(scope: ViewerDefaultScope) -> Str {
     }
 }
 
-/// Builds 16-byte hex + ASCII rows from loaded file lines for the instant built-in `Hex` view.
+/// Builds 16-byte hex + ASCII rows of a file's `bytes`, up to the first [`MAX_HEX_PREVIEW_BYTES`], for the instant
+/// built-in `Hex` view.
 #[must_use]
-pub fn format_hex_dump_lines(lines: &[Str]) -> Vec<HexDumpLineItem> {
-    let mut raw = Vec::new();
-    for (idx, line) in lines.iter().enumerate() {
-        if raw.len() >= MAX_HEX_PREVIEW_BYTES {
-            break;
-        }
-        let remaining = MAX_HEX_PREVIEW_BYTES.saturating_sub(raw.len());
-        let bytes = line.as_str().as_bytes();
-        let take = bytes.len().min(remaining);
-        raw.extend_from_slice(&bytes[..take]);
-        if idx + 1 < lines.len() && raw.len() < MAX_HEX_PREVIEW_BYTES {
-            raw.push(b'\n');
-        }
-    }
-
+pub fn format_hex_dump(bytes: &[u8]) -> Vec<HexDumpLineItem> {
+    let raw = &bytes[..bytes.len().min(MAX_HEX_PREVIEW_BYTES)];
     if raw.is_empty() {
         return vec![HexDumpLineItem {
             number: 0,
@@ -251,11 +239,12 @@ impl Desk {
         HeadRef::Branch(Str::copy_str(trimmed.strip_prefix("branch/").unwrap_or(trimmed)))
     }
 
-    /// Returns the host-resolved viewer state matching the currently focused open file tab, if any.
+    /// Returns the host-resolved viewer state matching the currently focused open file tab, if any: a diff tab has none,
+    /// as a viewer shows the file and not the change to it.
     #[must_use]
     pub fn active_resolved_file_viewer(&self) -> Option<&ResolvedFileViewer> {
         let active_target = self.stage_hub.viewer.active_target.as_ref()?;
-        let active_tab = self.active_open_file_tab()?;
+        let active_tab = self.active_open_file_tab().filter(|tab| !tab.diff_mode.is_diff())?;
         if active_target.stage == self.active_stage_id() && active_target.path.as_str() == active_tab.path.as_str() {
             Some(active_target)
         } else {
@@ -359,8 +348,8 @@ impl Desk {
         if !self.show_file_hex_view() {
             return Vec::new();
         }
-        let lines = self.active_open_file_tab().map_or(self.file_open_lines.as_slice(), |tab| tab.lines.as_slice());
-        format_hex_dump_lines(lines)
+
+        self.active_open_file_tab().map_or_else(Vec::new, |tab| format_hex_dump(&tab.head))
     }
 
     /// Notifies host `ViewerBridge` that the currently focused open file tab is active in `PaneId::PRIMARY`.

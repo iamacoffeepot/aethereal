@@ -10,8 +10,8 @@
 //! marks the enclosing member for, and a change to a member it is built from, which must reach the enclosing member's
 //! dependents through the graph, as `aethereal-actor` and `aethereal-data` do because the chassis depends on them too.
 
-use crate::affected::invariants::source;
 use crate::affected::invariants::workspace::{Members, Selections, package_root};
+use crate::source::walk;
 use guppy::graph::{DependencyDirection, PackageMetadata};
 use std::iter;
 
@@ -38,8 +38,7 @@ fn a_change_that_rebuilds_a_nested_member_selects_what_its_enclosing_member_s_ch
                 .filter(|package| package.in_workspace() && package.id() != inner.id())
                 .collect();
 
-            let changes = source::walk(inner_root)
-                .files
+            let changes = walk::files(inner_root)
                 .into_iter()
                 .chain(built_from.iter().map(|package| package.manifest_path().as_std_path().to_path_buf()));
             for changed in changes {

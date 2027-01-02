@@ -252,11 +252,11 @@ pub struct StageColonyToolResult {
 pub enum ColonyDeskDirective {
     /// Focus `agent_id`'s Chat pane and show the quiet `<- Back to Inbox` return bar when `from_label` is non-empty.
     FocusAgentChat { agent_id: AgentId, from_label: Str },
-    /// Focus `agent_id`'s Code Stage tab in the center well.
+    /// Open the source file of `agent_id`'s code in a file tab.
     FocusAgentCode { agent_id: AgentId },
     /// Focus the Chat pane of the agent living at logical [`ActorPath`] `path`.
     FocusActorChat { path: ActorPath, from_label: Str },
-    /// Focus the Code Stage tab of the agent living at logical [`ActorPath`] `path`.
+    /// Open the source file of the code of the agent living at logical [`ActorPath`] `path` in a file tab.
     FocusActorCode { path: ActorPath },
     /// Open `Human`'s programmable mailbox actor source (`HumanActor`'s `human.rs`).
     OpenHumanCode,

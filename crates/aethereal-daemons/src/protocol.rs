@@ -92,7 +92,7 @@ pub struct StartDaemon(pub DaemonSpec);
 pub enum StartResult {
     /// Daemon began cleanly and is now live at `path`.
     Started { path: ActorPath },
-    /// Launch was refused without leaving a running daemon.
+    /// Launch was refused, and every daemon this request had started is stopped again.
     Refused(StartRefused),
 }
 
@@ -137,7 +137,8 @@ pub struct StartBatch(pub Vec<DaemonSpec>);
 pub enum BatchResult {
     /// Every daemon in the batch began cleanly; `paths` matches the input spec order.
     Started { paths: Vec<ActorPath> },
-    /// The batch was refused upfront or failed during one of its startup waves.
+    /// The batch was refused upfront, or failed during one of its startup waves and what it had started is stopped
+    /// again.
     Refused(BatchRefused),
 }
 

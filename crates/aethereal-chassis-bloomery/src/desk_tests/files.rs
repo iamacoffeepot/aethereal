@@ -7,7 +7,12 @@
 //! 4. Code-to-Chat `+` line pinning in `FileStage` attaching `path:line` + code snippet to the Chat composer.
 //! 5. Strict 4-theme (`Sumi`, `Obsidian`, `Kuro`, `Washi`) `Screen::inspect` layout/contrast verification.
 
-use super::{key, report_demo_stages, run};
+use super::colony::colony_agent;
+use super::driving::{
+    THEMES, assert_clean_audit, click_button_containing, click_desk_node, click_path, inspect, press_escape,
+    send_sandbox, type_into_node, wear,
+};
+use super::{report_demo_stages, run};
 use crate::Desk;
 use crate::runtime::SourceTools;
 use crate::tests::{Bench, BenchRendererSettings, BenchWindowsSettings, TestHost, desk_of};
@@ -15,8 +20,8 @@ use aethereal_acp::Acp;
 use aethereal_actor::{ActorRef, Answered, Prepare, Render, Services, Tick};
 use aethereal_bloomery_acp::AcpSessions;
 use aethereal_bloomery_desk::{
-    DeskNode, DrawerTab, FileStageNode, FilesPaneNode, FilesPanelMode, LensStripNode, ProjectsSidebarNode,
-    RightPanelNode, SettingsModalNode, StageLens, TitlebarNode,
+    DeskNode, DiffLineKind, DrawerTab, FileStageNode, FilesPaneNode, FilesPanelMode, LensStripNode,
+    ProjectsSidebarNode, RightPanelNode, SettingsModalNode, StageLens,
 };
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
@@ -25,8 +30,9 @@ use aethereal_bloomery_journal::{
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{QueryView, Reactors, View as _, ViewQueried};
 use aethereal_bloomery_stage::{
-    BinaryKindBadge, BuiltinViewer, PaneId, ProjectId, ResolvedFileViewer, StageBus, StageId, StageViewerSnapshot,
-    StageViewerSync, ViewerCandidate, ViewerKind, ViewerMatcher,
+    AgentId, AgentLifetime, AgentStatus, BinaryKindBadge, BuiltinViewer, ColonyDeskDirective, PaneId, ProjectId,
+    ResolvedFileViewer, StageBus, StageBusCommand, StageColonyAgent, StageColonySnapshot, StageColonySync, StageId,
+    StageViewerSnapshot, StageViewerSync, ViewerCandidate, ViewerKind, ViewerMatcher,
 };
 use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput};
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
@@ -40,106 +46,17 @@ use aethereal_render::Renderer;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Host, Inline, InlineBlocking};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Toolbox, Tools};
-use aethereal_ui::{InspectScreen, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected};
-use aethereal_window::{ControlsPlacement, KeyEvent, Windows};
+use aethereal_ui::{ItemKey, LayoutFindingKind, SandboxAction, Segment};
+use aethereal_window::{ControlsPlacement, Windows};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
-    Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
-}
-
-fn send_sandbox(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    action: SandboxAction,
-) -> Result<aethereal_ui::SandboxInputApplied, Unheard> {
-    let asked = harness.ask(desk, &SandboxInput { action })?;
-    let Answered::Yes(applied) = harness.answer(asked)? else {
-        return Err(Unheard::Program(String::from("SandboxInput unanswered")));
-    };
-    run(harness, 2);
-    Ok(applied)
-}
-
-fn click_path(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, path: &str) -> Result<(), Unheard> {
-    let applied = send_sandbox(harness, desk, SandboxAction::ClickPath { path: Str::copy_str(path) })?;
-    assert!(applied.applied, "expected click on `{path}` to apply");
-    Ok(())
-}
-
-fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: DeskNode) -> Result<(), Unheard> {
-    click_path(harness, desk, node.path().format_str().as_str())
-}
-
-fn type_into_node(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    node: DeskNode,
-    value: &str,
-) -> Result<(), Unheard> {
-    click_desk_node(harness, desk, node)?;
-    let applied = send_sandbox(harness, desk, SandboxAction::TypeText { text: Str::copy_str(value) })?;
-    assert!(applied.applied, "expected TypeText `{value}` to apply");
-    Ok(())
-}
-
-fn click_button_containing(
-    harness: &mut Harness<Bench>,
-    desk: ActorRef<Desk>,
-    prefix: &str,
-    label_substr: &str,
-) -> Result<String, Unheard> {
-    let report = inspect(harness, desk)?;
-    let matched = report
-        .nodes
-        .iter()
-        .filter(|node| {
-            node.path.starts_with(prefix) && node.interactive && !node.is_scroll && node.text.contains(label_substr)
-        })
-        .max_by_key(|node| node.path.len())
-        .map(|node| node.path.clone());
-    let Some(text_path) = matched else {
-        let preview: Vec<_> = report
-            .nodes
-            .iter()
-            .filter(|n| n.path.starts_with(prefix) && !n.text.is_empty())
-            .map(|n| format!("{}={:?}", n.path, n.text))
-            .collect();
-        return Err(Unheard::Program(format!(
-            "no node under `{prefix}` containing `{label_substr}`; candidates: {preview:?}"
-        )));
-    };
-    let applied = send_sandbox(harness, desk, SandboxAction::ClickPath { path: text_path.clone() })?;
-    assert!(applied.applied, "click on `{text_path}` (`{label_substr}`) did not apply");
-    Ok(text_path.to_string())
-}
-
-fn assert_clean_audit(report: &ScreenInspected, label: &str) {
-    let errors: Vec<_> = report.findings.iter().filter(|finding| finding.severity == LayoutSeverity::Error).collect();
-    assert!(errors.is_empty(), "{label}: expected zero Screen::inspect errors, got: {errors:?}");
-    let blends: Vec<_> =
-        report.findings.iter().filter(|finding| finding.kind == LayoutFindingKind::PopupSurfaceBlend).collect();
-    assert!(blends.is_empty(), "{label}: expected zero PopupSurfaceBlend findings, got: {blends:?}");
-}
-
 fn audit_all_four_themes(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, label: &str) -> Result<(), Unheard> {
-    let themes = [
-        ("Sumi", SettingsModalNode::ThemeSumiBtn),
-        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
-        ("Kuro", SettingsModalNode::ThemeKuroBtn),
-        ("Washi", SettingsModalNode::ThemeWashiBtn),
-    ];
-    for (theme_name, theme_btn) in themes {
-        click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(harness, desk, DeskNode::settings(theme_btn))?;
-        key(
-            harness,
-            KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
-        )?;
-        run(harness, 2);
+    for theme in THEMES {
+        wear(harness, desk, theme)?;
+        press_escape(harness)?;
         let report = inspect(harness, desk)?;
-        assert_clean_audit(&report, &format!("{theme_name} ({label})"));
+        assert_clean_audit(&report, &format!("{theme:?} ({label})"));
     }
     Ok(())
 }
@@ -545,7 +462,7 @@ fn multi_file_tabs_tree_search_changed_and_line_pinning_end_to_end() -> Result<(
         .map(|n| n.path.clone())
         .collect();
     assert_eq!(close_buttons.len(), 4, "all 4 open file tabs must render closable × buttons");
-    click_path(&mut harness, desk, close_buttons[3].as_str())?;
+    send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: close_buttons[3].clone() })?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.open_file_tab_count(), 3);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::File, "closing active tab focuses neighbor file tab");
@@ -563,6 +480,151 @@ fn multi_file_tabs_tree_search_changed_and_line_pinning_end_to_end() -> Result<(
     assert_eq!(harness.state(desk)?.open_file_tab_count(), 3, "Project 1's 3 open file tabs must be restored");
 
     audit_all_four_themes(&mut harness, desk, "multi-file tabs + Tree/Search/Changed + FileStage")?;
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn a_diff_tab_numbers_its_rows_by_the_file_tints_them_and_pins_the_line_it_shows() -> Result<(), Unheard> {
+    // Catches a changed row numbered and pinned by its place in the diff, so the agent is pointed at another line of the
+    // file; a change shown in the ink of what stayed; and the file's own viewer standing in its diff's tab.
+    const DECK: &str = "src/deck.rs";
+
+    let mut harness = program_with_source_tools(true)?;
+    mount_branch_view(&mut harness)?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let before: String = (1..=40).map(|line| format!("// line {line}\n")).collect();
+    let after = before.replace("// line 30\n", "// line thirty\n// and a half\n");
+    let _ = commit_branch_files(&mut harness, "engine/main", &[(DECK, &before)])?;
+    let _ = commit_branch_files(&mut harness, "project/1", &[(DECK, &after)])?;
+    wait_for_branch_heads(&mut harness, &["engine/main", "project/1"])?;
+
+    let sidebar_prefix = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList).path().format_str();
+    let bus = harness.root::<StageBus>();
+    harness.tell(bus, &StageBusCommand::SelectStage(StageId::Void))?;
+    run(&mut harness, 3);
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
+    harness.settle_blocking();
+    run(&mut harness, 6);
+    click_button_containing(&mut harness, desk, sidebar_prefix.as_str(), "Pong")?;
+    run(&mut harness, 6);
+    let mode_prefix = DeskNode::files(FilesPaneNode::FilesModeSegment).path().format_str();
+    click_button_containing(&mut harness, desk, mode_prefix.as_str(), "Changed")?;
+    run(&mut harness, 6);
+    let diff_prefix = DeskNode::files(FilesPaneNode::FilesDiffList).path().format_str();
+    click_button_containing(&mut harness, desk, diff_prefix.as_str(), "deck.rs")?;
+    run(&mut harness, 3);
+
+    let row = |state: &Desk, text: &str| {
+        let rows = state.file_line_items();
+        rows.into_iter().find(|row| row.text.as_str() == text).unwrap_or_else(|| panic!("the diff has a row `{text}`"))
+    };
+    let (added, removed) = (row(harness.state(desk)?, "+// and a half"), row(harness.state(desk)?, "-// line 30"));
+    let pin = DeskNode::FileStage(FileStageNode::FileStageScroll)
+        .path()
+        .child(Segment::Item(ItemKey::new(added.number)))
+        .child(Segment::Place(0));
+    click_path(&mut harness, desk, &pin)?;
+    run(&mut harness, 3);
+    let pinned = harness.state(desk)?;
+    assert_eq!(pinned.pins[0].source.as_ref().map(|source| source.line), Some(31));
+    assert!(pinned.state.draft().contains(":file/src/deck.rs:L31:"), "{:?}", pinned.state.draft());
+
+    assert_eq!((added.diff, added.gutter.as_str()), (DiffLineKind::Added, " 31"));
+    assert_eq!((removed.diff, removed.gutter.as_str()), (DiffLineKind::Removed, " 30"));
+    assert_ne!(added.runs[0].colour, removed.runs[0].colour);
+
+    harness.tell(bus, &StageViewerSync { snapshot: resolved_character(DECK) })?;
+    run(&mut harness, 3);
+    assert!(!harness.state(desk)?.is_actor_file_viewer_active(), "a viewer shows the file, not the change to it");
+
+    audit_all_four_themes(&mut harness, desk, "diff tab")
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn the_hex_view_shows_the_bytes_of_the_file_and_not_of_the_text_made_of_it() -> Result<(), Unheard> {
+    // Catches a binary file's dump being of the sentence its text view says in its place, and a text file's being of its
+    // lines joined again, each carriage return lost.
+    let mut harness = program_with_source_tools(true)?;
+    mount_branch_view(&mut harness)?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let files = [("noise.dat", vec![0x00, 0xff, 0x13, 0x80]), ("notes.txt", b"a\r\nb".to_vec())];
+    let _ = commit_branch_bytes(&mut harness, "project/1", &files)?;
+    wait_for_branch_heads(&mut harness, &["project/1"])?;
+    let sidebar_prefix = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList).path().format_str();
+    click_button_containing(&mut harness, desk, sidebar_prefix.as_str(), "Pong")?;
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
+    harness.settle_blocking();
+    run(&mut harness, 6);
+
+    let bus = harness.root::<StageBus>();
+    let tree_prefix = DeskNode::files(FilesPaneNode::FilesTreeList).path().format_str();
+    for (file, hex, ascii) in [("noise.dat", "00 ff 13 80", "...."), ("notes.txt", "61 0d 0a 62", "a..b")] {
+        click_button_containing(&mut harness, desk, tree_prefix.as_str(), file)?;
+        run(&mut harness, 4);
+        let mut snapshot = resolved_character(file);
+        let Some(target) = &mut snapshot.active_target else {
+            panic!("the character is resolved");
+        };
+        target.selected = ViewerKind::Builtin(BuiltinViewer::Hex);
+        harness.tell(bus, &StageViewerSync { snapshot })?;
+        run(&mut harness, 3);
+
+        let rows = harness.state(desk)?.file_hex_line_items();
+        let shown: Vec<(&str, &str)> = rows.iter().map(|row| (row.hex.as_str(), row.ascii.as_str())).collect();
+        assert_eq!(shown, [(hex, ascii)], "{file}");
+    }
+
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn an_agent_s_code_opens_as_the_file_on_the_branch_it_runs_from() -> Result<(), Unheard> {
+    // Catches a path or a body made up from the agent's name, an agent's own edits shown as `engine/main` has them, and
+    // the code of an agent that follows its parent's branch opened from `engine/main`.
+    const MEDIC: &str = "crates/agents/src/medic.rs";
+
+    let mut harness = program_with_source_tools(true)?;
+    mount_branch_view(&mut harness)?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let own = HeadRef::DeskAgent(AgentId::new(2));
+    let _ = commit_branch_files(&mut harness, "engine/main", &[(MEDIC, "pub struct Medic;\n")])?;
+    let _ = commit_branch_files(&mut harness, own.to_ref_name().as_str(), &[(MEDIC, "pub struct FastMedic;\n")])?;
+    wait_for_branch_heads(&mut harness, &["engine/main", own.to_ref_name().as_str()])?;
+
+    let (lifetime, status) = (AgentLifetime::Persistent, AgentStatus::Resting);
+    let agents = vec![
+        colony_agent((1, None), lifetime, status, MEDIC),
+        StageColonyAgent { code_branch: Some(own), ..colony_agent((2, None), lifetime, status, MEDIC) },
+        StageColonyAgent {
+            inherited_from: Some(AgentId::new(2)),
+            ..colony_agent((3, Some(2)), lifetime, status, MEDIC)
+        },
+    ];
+    let bus = harness.root::<StageBus>();
+    let snapshot = StageColonySnapshot { revision: 1, agents, ..Default::default() };
+    harness.tell(bus, &StageColonySync { snapshot })?;
+    run(&mut harness, 3);
+
+    for (agent, line) in [(1, "pub struct Medic;"), (2, "pub struct FastMedic;"), (3, "pub struct FastMedic;")] {
+        let directive = ColonyDeskDirective::FocusAgentCode { agent_id: AgentId::new(agent) };
+        harness.tell(bus, &StageBusCommand::ColonyDirective(directive))?;
+        harness.settle_blocking();
+        run(&mut harness, 6);
+
+        let state = harness.state(desk)?;
+        assert_eq!(state.active_lens(), StageLens::File);
+        assert_eq!(state.file_open_path(), Some(MEDIC));
+        let lines = state.file_line_items();
+        assert_eq!(lines.first().map(|shown| shown.text.as_str()), Some(line), "agent {agent}");
+    }
+    assert_eq!(harness.state(desk)?.open_file_tab_count(), 2, "one tab for each branch's file");
+
     Ok(())
 }
 
@@ -778,21 +840,12 @@ layer = "board"
     assert_eq!(readme_row.kind_badge, BinaryKindBadge::None);
 
     // 1. Strict 4-theme audit of the `Files` tree with binary kind badges rendered on the right.
-    let themes = [
-        ("Sumi", SettingsModalNode::ThemeSumiBtn),
-        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
-        ("Kuro", SettingsModalNode::ThemeKuroBtn),
-        ("Washi", SettingsModalNode::ThemeWashiBtn),
-    ];
-    for (name, theme_btn) in themes {
-        click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        run(&mut harness, 2);
-        click_desk_node(&mut harness, desk, DeskNode::SettingsModal(theme_btn))?;
-        run(&mut harness, 2);
+    for theme in THEMES {
+        wear(&mut harness, desk, theme)?;
         click_desk_node(&mut harness, desk, DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn))?;
         run(&mut harness, 2);
         let report = inspect(&mut harness, desk)?;
-        assert_clean_audit(&report, &format!("Files tree with binary kind badges ({name})"));
+        assert_clean_audit(&report, &format!("Files tree with binary kind badges ({theme:?})"));
     }
 
     // 2. Clicking `bloom.toml` opens it as a plain UTF-8 text tab.

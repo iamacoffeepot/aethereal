@@ -15,6 +15,7 @@ use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::Colour;
 use aethereal_ui::__private::CarryTag;
 use aethereal_ui::prelude::*;
+use aethereal_ui::widgets::ring;
 use aethereal_ui::{
     Arrange, Axis, Draws, Element, Event, Hears, Input, Key, KeyCode, Laid, Node, Pointing, Raised, Raises, Raising,
     Segment, Style, Used, Widget,
@@ -156,7 +157,7 @@ impl<E: Event> Widget for SplitterHandle<E> {
         Arrange::Leaf
     }
 
-    fn draw(&self, state: &Splitting, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+    fn draw(&self, state: &Splitting, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
         let rect = laid.rect;
         let scale = laid.scale;
         let seam_thick = (SEAM_PIXELS * scale).max(1.0);
@@ -190,7 +191,7 @@ impl<E: Event> Widget for SplitterHandle<E> {
             self.seam_colour
         } else if matches!(state.drag, SplitDrag::Dragging { .. }) {
             self.active_colour
-        } else if state.hovered {
+        } else if state.hovered || draws.focus_visible() {
             self.hover_colour
         } else {
             self.handle_colour
@@ -201,6 +202,7 @@ impl<E: Event> Widget for SplitterHandle<E> {
             [Fill { area: seam_rect, colour: self.seam_colour }, Fill { area: handle_rect, colour: grip_colour }],
             laid.clip,
         );
+        ring(style, laid, draws);
     }
 
     fn pointer(&self, _: &Splitting) -> Pointer {

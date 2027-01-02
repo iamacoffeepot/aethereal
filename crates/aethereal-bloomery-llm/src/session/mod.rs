@@ -6,10 +6,12 @@
 //! committed, and the reactor applies each event it emits to the state the view answered it, so what it decides next
 //! is what the view will hold.
 
+mod early;
 mod reactor;
 mod state;
 mod view;
 
+pub use early::EarlyCancels;
 pub use reactor::SessionReactor;
 pub use state::{
     CallState, SessionMetrics, SessionState, SessionStatus, Terminal, ToolOutcome, ToolRound, ToolUse, WaveCall,

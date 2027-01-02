@@ -45,12 +45,15 @@ impl<D: DefaultPins> Boot<D> {
             self.active_restore = ActiveRestore::Idle;
             return self.finish_foreground_boot(turn);
         };
-        if group.modules.is_empty() {
-            return self.start_restore_or_finish(turn);
-        }
-
         self.restore_generation = self.restore_generation.saturating_add(1);
         let generation = self.restore_generation;
+        if group.modules.is_empty() {
+            // What stands in for its modules is live, so its screens are pinned at once.
+            self.stage = Stage::RestoringStages;
+            let pins = group.pins.clone();
+            return self.pump_restore_pins(generation, group, pins, Vec::new(), turn);
+        }
+
         for (index, module) in (0_u32..).zip(&group.modules) {
             turn.to(path::<Journal>(())).ask(
                 &ReadArtifact { digest: module.digest() },

@@ -3,12 +3,12 @@
 use super::artifacts::BuildAnalyseStep;
 use super::{MAX_RECENT_STEPS, MainCommitHead, QueueBridge, WorkerOrigin, WorkerRecord, review};
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted, StepFailed};
-use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, ProjectId, Ref, StageId};
+use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, ProjectId, StageId};
 use aethereal_bloomery_llm::{
     SessionCancelled, SessionFaulted, ToolCallInput, ToolCallSettled, ToolWaveDispatched, TurnCompleted, UserPrompted,
 };
 use aethereal_bloomery_reactor::{ReactorFault, ViewFault};
-use aethereal_bloomery_stage::{DomainReviewAttached, MergeStatus, StageRuntimeFault, WorkerJob, WorkerPhase};
+use aethereal_bloomery_stage::{DomainReviewAttached, StageRuntimeFault, WorkerJob, WorkerPhase};
 use aethereal_bloomery_tree::Commit;
 use aethereal_bloomery_views::{AgentCreated, AgentScope, MAIN_SOURCE, StagePinned};
 use aethereal_data::{KindId, SchemaNodes, Str, text};
@@ -30,7 +30,7 @@ impl QueueBridge {
             .on(|event: ToolCallSettled| self.on_tool_settled(entry, &event))
             .on(|event: TurnCompleted| self.on_turn_completed(entry, &event))
             .on(|event: SessionFaulted| self.on_session_faulted(entry, &event))
-            .on(|event: SessionCancelled| self.on_session_cancelled(&event))
+            .on(|event: SessionCancelled| self.on_session_cancelled(entry, event))
             .on(|event: BuildRequested| self.on_build_requested(entry, &event))
             .on(|event: StepCompleted| self.on_step_completed(entry, &event))
             .on(|event: StepFailed| self.on_step_failed(entry, &event))
@@ -90,6 +90,11 @@ impl QueueBridge {
     }
 
     fn on_user_prompted(&mut self, entry: &Entry, prompted: UserPrompted) -> bool {
+        // A prompt cancelled before it was recorded is never run, so nothing would ever end its card.
+        if self.early_cancels.standing_over(&prompted.session, entry.cause).is_some() {
+            return false;
+        }
+
         if self.agent_view.has_session(&prompted.session) {
             if let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_session(&prompted.session)) {
                 record.started_at_millis = entry.recorded_at_millis;
@@ -199,9 +204,10 @@ impl QueueBridge {
         true
     }
 
-    fn on_session_cancelled(&mut self, cancelled: &SessionCancelled) -> bool {
+    fn on_session_cancelled(&mut self, entry: &Entry, cancelled: SessionCancelled) -> bool {
         let before = self.workers.len();
         self.workers.retain(|w| !w.origin.has_session(&cancelled.session));
+        self.early_cancels.keep(entry.seq, cancelled);
         self.workers.len() != before
     }
 
@@ -307,24 +313,12 @@ impl QueueBridge {
         let Some(new_main) = moved.to.typed::<Commit>() else {
             return false;
         };
-        self.main_commit = MainCommitHead::At(new_main);
-        self.recheck_patches_against_main(new_main)
-    }
-
-    pub fn recheck_patches_against_main(&mut self, main_commit: Ref<Commit>) -> bool {
-        let mut changed = false;
-        for record in &mut self.patches {
-            let next = if record.commit == main_commit || record.parents.contains(&main_commit) {
-                MergeStatus::Clean
-            } else {
-                MergeStatus::Overlaps
-            };
-            if record.patch.merge_status != next {
-                record.patch.merge_status = next;
-                changed = true;
-            }
+        if self.main_commit == MainCommitHead::At(new_main) {
+            return false;
         }
-        changed
+        self.main_commit = MainCommitHead::At(new_main);
+
+        self.doubt_merges()
     }
 }
 

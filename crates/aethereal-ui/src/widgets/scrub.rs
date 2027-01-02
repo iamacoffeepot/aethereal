@@ -7,10 +7,14 @@
 //! to the pre-edit value, `Tab` commits and passes focus onward). Double-clicking when `reset_value` is set resets
 //! immediately and emits `change` and `commit`. With focus, arrow keys step the value (`Shift` for `0.1×`) and `Enter`
 //! begins inline typing.
+//!
+//! What is typed inline is a [`TextInput`]'s, laid in the value's place and keeping its [`Editing`] here: its moves,
+//! deletes, selection, clipboard, history, and composing text are the text input's own, and the field adds only which
+//! characters a number takes and how the typing ends.
 
 use super::press::{Press, drop_ring, ring, shade};
+use super::text_input::{Editing, TextInput};
 use crate::DRAG_THRESHOLD;
-use crate::edit::{Edit, Selecting};
 use crate::fonts::Measuring;
 use crate::input::{
     DefaultWith, Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raises, Raising, Used, is_carry_tag,
@@ -20,7 +24,7 @@ use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Quad, Sample, TextDraw
 use aethereal_data::{Plain, Str};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
-use aethereal_render::text::{Align, Colour, Outline, Run, Wrap};
+use aethereal_render::text::{Align, Colour, Font, Outline, Run, Wrap};
 use aethereal_window::{Button, Cursor};
 use core::mem;
 
@@ -51,14 +55,8 @@ const PIP_GAP_PIXELS: f32 = 4.0;
 /// Height of the subtle bounded-range fill strip along the bottom edge, in logical pixels.
 const FILL_BAR_HEIGHT_PIXELS: f32 = 2.0;
 
-/// Caret bar thickness in logical pixels while editing inline.
-const CARET_WIDTH_PIXELS: f32 = 1.0;
-
 /// Alpha multiplier for the bounded-range progress strip.
 const FILL_BAR_STRENGTH: f32 = 0.28;
-
-/// Alpha multiplier for the selection highlight while editing inline.
-const SELECTION_STRENGTH: f32 = 0.30;
 
 /// Minimum difference required to consider a numeric value changed.
 const VALUE_EPSILON: f32 = 1.0e-6;
@@ -100,8 +98,8 @@ pub enum ScrubMode {
     Pressed { press_x_pixels: f32, start_value: f32, last_x_pixels: f32 },
     /// Actively scrubbing horizontally after crossing [`DRAG_THRESHOLD`].
     Scrubbing { last_x_pixels: f32, accumulated: f32, start_value: f32, last_emitted: f32 },
-    /// Inline numeric text editor active.
-    Editing { text: String, caret: u32, anchor: u32, original_value: f32, just_entered: bool },
+    /// Inline typing active, `editing` a text input's own state with the text typed so far as its last edit.
+    Editing { editing: Editing, original_value: f32, just_entered: bool },
 }
 
 impl<E> ScrubField<E> {
@@ -243,63 +241,66 @@ impl<E> ScrubField<E> {
         draws.quad(solid_quad(bar_rect, laid.clip, Colour { alpha: accent.alpha * FILL_BAR_STRENGTH, ..accent }, 0.0));
     }
 
-    fn draw_prefix(
-        &self,
-        style: &Style,
-        laid: &Laid,
-        (em, line, text_y): (f32, f32, f32),
-        draws: &mut Draws<'_, '_>,
-    ) -> f32 {
+    /// How far into the content box the prefix label starts, past its accent pip.
+    fn prefix_inset(&self, scale: f32) -> f32 {
+        if self.prefix_colour.is_some() {
+            PIP_GAP_PIXELS.mul_add(scale, pip_width(scale))
+        } else {
+            0.0
+        }
+    }
+
+    /// The line the value stands on, past the prefix and centred down the content box, its text set in `font` at `em`.
+    fn value_line(&self, (font, em): (Font, f32), laid: &Laid, measuring: &mut Measuring<'_>) -> Rect2 {
+        let content = laid.content;
+        let line = measuring.line(font, em).unwrap_or(em * 1.35);
+        let top = content.min.y + ((content.height() - line) * 0.5).max(0.0);
+        let mut left = content.min.x;
+        if !self.prefix.is_empty() {
+            let prefix = [Run::new(self.prefix.clone(), Colour::WHITE)];
+            let width = measuring.text(font, em, &prefix, Wrap::None).map_or(em * 0.7, |measured| measured.width);
+            left += self.prefix_inset(laid.scale) + PREFIX_GAP_PIXELS.mul_add(laid.scale, width);
+        }
+
+        Rect2 { min: Vec2::new(left, top), max: Vec2::new(content.max.x.max(left), top + line) }
+    }
+
+    fn draw_prefix(&self, style: &Style, laid: &Laid, (em, value): (f32, Rect2), draws: &mut Draws<'_, '_>) {
         let content = laid.content;
         let scale = laid.scale;
-        let mut value_min_x = content.min.x;
         if self.prefix.is_empty() {
-            return value_min_x;
+            return;
         }
         if let Some(pip_colour) = self.prefix_colour {
-            let pip_width = (PIP_WIDTH_PIXELS * scale).max(1.0);
-            let pip_height = (content.height() * 0.65).max(line * 0.7).min(content.height());
+            let pip_width = pip_width(scale);
+            let pip_height = (content.height() * 0.65).max(value.height() * 0.7).min(content.height());
             let pip_y = content.min.y + ((content.height() - pip_height) * 0.5).max(0.0);
-            let pip_rect = Rect2::from_origin_size(Vec2::new(value_min_x, pip_y), Vec2::new(pip_width, pip_height));
+            let pip_rect = Rect2::from_origin_size(Vec2::new(content.min.x, pip_y), Vec2::new(pip_width, pip_height));
             draws.quad(solid_quad(pip_rect, laid.clip, pip_colour, pip_width * 0.5));
-            value_min_x += PIP_GAP_PIXELS.mul_add(scale, pip_width);
         }
         let prefix_colour = self.prefix_colour.unwrap_or(style.colour);
-        let prefix_runs = vec![Run::new(self.prefix.clone(), prefix_colour)];
-        let prefix_width = draws
-            .measuring()
-            .text(style.font, em, &prefix_runs, Wrap::None)
-            .map_or(em * 0.7, |measured| measured.width);
         draws.text(TextDraw {
-            at: Vec2::new(value_min_x, text_y),
+            at: Vec2::new(content.min.x + self.prefix_inset(scale), value.min.y),
             clip: content.intersection(laid.clip),
             font: style.font,
             size: em,
             wrap: Wrap::None,
             align: Align::Left,
             outline: Outline::None,
-            runs: prefix_runs,
+            runs: vec![Run::new(self.prefix.clone(), prefix_colour)],
         });
-        value_min_x + PREFIX_GAP_PIXELS.mul_add(scale, prefix_width)
     }
 
-    fn draw_readout(
-        &self,
-        style: &Style,
-        laid: &Laid,
-        (value_min_x, value_clip): (f32, Rect2),
-        (em, text_y): (f32, f32),
-        draws: &mut Draws<'_, '_>,
-    ) {
+    fn draw_readout(&self, style: &Style, laid: &Laid, (em, value): (f32, Rect2), draws: &mut Draws<'_, '_>) {
+        let value_clip = Rect2 { min: Vec2::new(value.min.x, laid.content.min.y), max: laid.content.max };
         let shown = self.display_text();
         let runs = vec![Run::new(Str::copy_str(&shown), style.colour)];
         let text_width =
             draws.measuring().text(style.font, em, &runs, Wrap::None).map_or(0.0, |measured| measured.width);
-        let available = (laid.content.max.x - value_min_x).max(0.0);
-        let x = (value_min_x + (available - text_width).max(0.0)).max(value_min_x);
+        let x = value.min.x + (value.width() - text_width).max(0.0);
         draws.text(TextDraw {
-            at: Vec2::new(x, text_y),
-            clip: value_clip,
+            at: Vec2::new(x, value.min.y),
+            clip: value_clip.intersection(laid.clip),
             font: style.font,
             size: em,
             wrap: Wrap::None,
@@ -310,45 +311,9 @@ impl<E> ScrubField<E> {
     }
 }
 
-fn draw_editing(
-    style: &Style,
-    scale: f32,
-    (value_min_x, value_clip): (f32, Rect2),
-    (em, line, text_y): (f32, f32, f32),
-    edit: &Edit,
-    draws: &mut Draws<'_, '_>,
-) {
-    let runs = vec![Run::new(Str::copy_str(&edit.text), style.colour)];
-    if let Ok(carets) = draws.measuring().carets(style.font, em, &runs, Wrap::None) {
-        if edit.selects() {
-            let (start, end) = edit.selected();
-            let (_, start_x) = carets.place_of(start);
-            let (_, end_x) = carets.place_of(end);
-            let sel_rect = Rect2::from_origin_size(
-                Vec2::new(value_min_x + start_x, text_y),
-                Vec2::new((end_x - start_x).max(0.0), line),
-            );
-            let sel_colour = Colour { alpha: style.colour.alpha * SELECTION_STRENGTH, ..style.colour };
-            draws.quad(solid_quad(sel_rect, value_clip, sel_colour, 0.0));
-        }
-        let (_, caret_x) = carets.place_of(edit.caret);
-        let caret_width = (CARET_WIDTH_PIXELS * scale).max(1.0);
-        let caret_rect =
-            Rect2::from_origin_size(Vec2::new(value_min_x + caret_x, text_y), Vec2::new(caret_width, line));
-        draws.quad(solid_quad(caret_rect, value_clip, style.colour, 0.0));
-    }
-    if !edit.text.is_empty() {
-        draws.text(TextDraw {
-            at: Vec2::new(value_min_x, text_y),
-            clip: value_clip,
-            font: style.font,
-            size: em,
-            wrap: Wrap::None,
-            align: Align::Left,
-            outline: Outline::None,
-            runs,
-        });
-    }
+/// How wide the accent pip is at `scale`, in pixels.
+fn pip_width(scale: f32) -> f32 {
+    (PIP_WIDTH_PIXELS * scale).max(1.0)
 }
 
 const fn solid_quad(rect: Rect2, clip: Rect2, colour: Colour, radius: f32) -> Quad {
@@ -384,23 +349,41 @@ impl<E: Event> ScrubField<E> {
         }
     }
 
-    fn enter_editing(&self, mode: &mut ScrubMode, select_all: bool, just_entered: bool) {
+    /// Begins inline typing with the whole value selected, so what is typed next goes in its place.
+    fn enter_editing(&self, mode: &mut ScrubMode, just_entered: bool) {
         let text = format_editable(self.value, self.precision);
-        let end = kept_offset(text.len());
-        let anchor = if select_all {
-            0
-        } else {
-            end
-        };
-        *mode = ScrubMode::Editing { text, caret: end, anchor, original_value: self.value, just_entered };
+        let caret = u32::try_from(text.len()).unwrap_or(u32::MAX);
+        let editing = Editing { caret, edited: text, ..Editing::default() };
+        *mode = ScrubMode::Editing { editing, original_value: self.value, just_entered };
+    }
+
+    /// The text input the value is typed in, standing on `text`.
+    fn typing(&self, text: &str) -> TextInput<E> {
+        TextInput::new(text, self.change)
+    }
+
+    /// Hands the text input the value is typed in to `take`, with its state and input laid in the value's place. What
+    /// it raises is dropped: its text stays in its state, and the field raises a number once it is committed.
+    fn reach_typing<T>(
+        &self,
+        editing: &mut Editing,
+        input: &mut Input<'_, '_>,
+        take: impl FnOnce(&TextInput<E>, &mut Editing, &mut Input<'_, '_>) -> T,
+    ) -> T {
+        let typing = self.typing(&editing.edited);
+        let laid = *input.laid();
+        let set = (input.style().font, input.style().font_size * laid.scale);
+        let value = self.value_line(set, &laid, input.measuring());
+
+        input.within(value, |input| take(&typing, editing, input))
     }
 
     fn commit_editing(&self, mode: &mut ScrubMode, input: &mut Input<'_, '_>) {
         let previous = mem::take(mode);
-        let ScrubMode::Editing { text, original_value, .. } = previous else {
+        let ScrubMode::Editing { editing, original_value, .. } = previous else {
             return;
         };
-        let Some(parsed) = parse_number(&text) else {
+        let Some(parsed) = parse_number(&editing.edited) else {
             return;
         };
         let next = self.clamped(parsed);
@@ -428,15 +411,17 @@ impl<E: Event> ScrubField<E> {
             }
         }
 
-        if let ScrubMode::Editing { text, caret, anchor, just_entered, .. } = &mut state.mode {
+        if let ScrubMode::Editing { editing, just_entered, .. } = &mut state.mode {
             *just_entered = false;
-            let end = kept_offset(text.len());
-            *caret = end;
-            *anchor = if presses >= 2 {
-                0
+            // A number is one word with its sign and its point, so a double click takes the line, where a text input
+            // would take the digits on one side of the point.
+            let presses = if presses >= 2 {
+                3
             } else {
-                end
+                1
             };
+            let pressing = Pointing::Down { at, button: Button::Main, presses };
+            self.reach_typing(editing, input, |typing, editing, input| typing.pointed(editing, pressing, input));
             return;
         }
 
@@ -489,7 +474,11 @@ impl<E: Event> ScrubField<E> {
                     self.emit_change(next, input);
                 }
             }
-            ScrubMode::Idle | ScrubMode::Editing { .. } => {}
+            ScrubMode::Editing { editing, .. } => {
+                let moving = Pointing::Moved { at };
+                self.reach_typing(editing, input, |typing, editing, input| typing.pointed(editing, moving, input));
+            }
+            ScrubMode::Idle => {}
         }
     }
 
@@ -513,21 +502,15 @@ impl<E: Event> ScrubField<E> {
                 Used::Used
             }
             Some(KeyCode::Enter | KeyCode::NumpadEnter) => {
-                self.enter_editing(mode, true, false);
+                self.enter_editing(mode, false);
                 Used::Used
             }
             Some(KeyCode::Backspace | KeyCode::Delete) => {
-                *mode = ScrubMode::Editing {
-                    text: String::new(),
-                    caret: 0,
-                    anchor: 0,
-                    original_value: self.value,
-                    just_entered: false,
-                };
-                Used::Used
+                self.enter_editing(mode, false);
+                self.key_editing(mode, key, input)
             }
             _ if key.types() && key.key.chars().all(is_numeric_char) => {
-                self.enter_editing(mode, true, false);
+                self.enter_editing(mode, false);
                 Used::Used
             }
             _ => Used::Passed,
@@ -535,11 +518,10 @@ impl<E: Event> ScrubField<E> {
     }
 
     fn key_editing(&self, mode: &mut ScrubMode, key: &Key, input: &mut Input<'_, '_>) -> Used {
-        let ScrubMode::Editing { text, caret, anchor, just_entered, .. } = mode else {
+        let ScrubMode::Editing { editing, just_entered, .. } = mode else {
             return Used::Passed;
         };
         *just_entered = false;
-        let held = key.held;
         match key.key_code() {
             Some(KeyCode::Enter | KeyCode::NumpadEnter) => {
                 self.commit_editing(mode, input);
@@ -553,78 +535,9 @@ impl<E: Event> ScrubField<E> {
                 self.commit_editing(mode, input);
                 Used::Passed
             }
-            Some(KeyCode::KeyA) if held.command() => {
-                *anchor = 0;
-                *caret = kept_offset(text.len());
-                Used::Used
-            }
-            Some(KeyCode::KeyC) if held.command() => {
-                let edit = Edit::new(text, usize_offset(*caret), usize_offset(*anchor));
-                if edit.selects() {
-                    input.copy(String::from(edit.selection()));
-                }
-                Used::Used
-            }
-            Some(KeyCode::KeyX) if held.command() => {
-                let edit = Edit::new(text, usize_offset(*caret), usize_offset(*anchor));
-                if edit.selects() {
-                    input.cut(String::from(edit.selection()));
-                }
-                Used::Used
-            }
-            Some(KeyCode::KeyV) if held.command() => {
-                input.paste();
-                Used::Used
-            }
-            _ => edit_navigation_key(text, caret, anchor, key),
+            _ => self.reach_typing(editing, input, |typing, editing, input| typing.key(editing, key, input)),
         }
     }
-}
-
-fn edit_navigation_key(text: &mut String, caret: &mut u32, anchor: &mut u32, key: &Key) -> Used {
-    let selecting = if key.held.shift {
-        Selecting::Extend
-    } else {
-        Selecting::Collapse
-    };
-    let mut edit = Edit::new(text, usize_offset(*caret), usize_offset(*anchor));
-    match key.key_code() {
-        Some(KeyCode::Backspace) => {
-            let target = edit.back(edit.caret);
-            edit.delete(target);
-        }
-        Some(KeyCode::Delete) => {
-            let target = edit.forward(edit.caret);
-            edit.delete(target);
-        }
-        Some(KeyCode::ArrowLeft) => {
-            let target = if selecting == Selecting::Collapse && edit.selects() {
-                edit.selected().0
-            } else {
-                edit.back(edit.caret)
-            };
-            edit.move_to(target, selecting);
-        }
-        Some(KeyCode::ArrowRight) => {
-            let target = if selecting == Selecting::Collapse && edit.selects() {
-                edit.selected().1
-            } else {
-                edit.forward(edit.caret)
-            };
-            edit.move_to(target, selecting);
-        }
-        Some(KeyCode::Home) => edit.move_to(0, selecting),
-        Some(KeyCode::End) => {
-            let end = edit.text.len();
-            edit.move_to(end, selecting);
-        }
-        _ if key.types() => return Used::Used,
-        _ => return Used::Passed,
-    }
-    *text = edit.text;
-    *caret = kept_offset(edit.caret);
-    *anchor = kept_offset(edit.anchor);
-    Used::Used
 }
 
 impl<E: Event> Widget for ScrubField<E> {
@@ -655,22 +568,18 @@ impl<E: Event> Widget for ScrubField<E> {
     }
 
     fn draw(&self, state: &Scrubbing, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
-        let content = laid.content;
         let em = style.font_size * laid.scale;
-        let line = draws.measuring().line(style.font, em).unwrap_or(em * 1.35);
-        let text_y = content.min.y + ((content.height() - line) * 0.5).max(0.0);
+        let value = self.value_line((style.font, em), laid, draws.measuring());
 
         self.draw_fill_bar(state, style, laid, draws);
-        let value_min_x = self.draw_prefix(style, laid, (em, line, text_y), draws);
-        let value_clip = Rect2 { min: Vec2::new(value_min_x, content.min.y), max: content.max }.intersection(laid.clip);
-
+        self.draw_prefix(style, laid, (em, value), draws);
         match &state.mode {
-            ScrubMode::Editing { text, caret, anchor, .. } => {
-                let edit = Edit::new(text, usize_offset(*caret), usize_offset(*anchor));
-                draw_editing(style, laid.scale, (value_min_x, value_clip), (em, line, text_y), &edit, draws);
+            ScrubMode::Editing { editing, .. } => {
+                let within = Laid { content: value, ..*laid };
+                self.typing(&editing.edited).draw(editing, style, &within, draws);
             }
             ScrubMode::Idle | ScrubMode::Pressed { .. } | ScrubMode::Scrubbing { .. } => {
-                self.draw_readout(style, laid, (value_min_x, value_clip), (em, text_y), draws);
+                self.draw_readout(style, laid, (em, value), draws);
             }
         }
 
@@ -724,15 +633,21 @@ impl<E: Event> Widget for ScrubField<E> {
             Pointing::Left => state.hovered = false,
             Pointing::Down { at, button: Button::Main, presses } => self.pointed_down(state, at, presses, input),
             Pointing::Moved { at } => self.pointed_moved(state, at, input),
-            Pointing::Up { button: Button::Main, over, .. } => match mem::take(&mut state.mode) {
+            Pointing::Up { button: Button::Main, over, .. } => match &mut state.mode {
                 ScrubMode::Pressed { .. } => {
+                    state.mode = ScrubMode::Idle;
                     if over {
-                        self.enter_editing(&mut state.mode, true, true);
+                        self.enter_editing(&mut state.mode, true);
                     }
                 }
-                ScrubMode::Scrubbing { last_emitted, .. } => self.emit_commit(last_emitted, input),
-                ScrubMode::Editing { text, caret, anchor, original_value, just_entered } => {
-                    state.mode = ScrubMode::Editing { text, caret, anchor, original_value, just_entered };
+                ScrubMode::Scrubbing { last_emitted, .. } => {
+                    self.emit_commit(*last_emitted, input);
+                    state.mode = ScrubMode::Idle;
+                }
+                ScrubMode::Editing { editing, .. } => {
+                    self.reach_typing(editing, input, |typing, editing, input| {
+                        typing.pointed(editing, pointing, input)
+                    });
                 }
                 ScrubMode::Idle => {}
             },
@@ -762,7 +677,7 @@ impl<E: Event> Widget for ScrubField<E> {
         }
     }
 
-    fn typed(&self, state: &mut Scrubbing, chars: &str, _: &mut Input<'_, '_>) {
+    fn typed(&self, state: &mut Scrubbing, chars: &str, input: &mut Input<'_, '_>) {
         if self.disabled {
             return;
         }
@@ -770,27 +685,25 @@ impl<E: Event> Widget for ScrubField<E> {
         if filtered.is_empty() && !chars.is_empty() {
             return;
         }
-        if matches!(state.mode, ScrubMode::Idle) {
-            if filtered.is_empty() {
-                return;
-            }
-            let end = kept_offset(filtered.len());
-            state.mode = ScrubMode::Editing {
-                text: filtered,
-                caret: end,
-                anchor: end,
-                original_value: self.value,
-                just_entered: false,
-            };
+        if matches!(state.mode, ScrubMode::Idle) && !filtered.is_empty() {
+            self.enter_editing(&mut state.mode, false);
+        }
+        if let ScrubMode::Editing { editing, just_entered, .. } = &mut state.mode {
+            *just_entered = false;
+            self.reach_typing(editing, input, |typing, editing, input| typing.typed(editing, &filtered, input));
+        }
+    }
+
+    fn composing(&self, state: &mut Scrubbing, text: &str, caret: u32, input: &mut Input<'_, '_>) {
+        if self.disabled {
             return;
         }
-        if let ScrubMode::Editing { text, caret, anchor, just_entered, .. } = &mut state.mode {
+        if matches!(state.mode, ScrubMode::Idle) && !text.is_empty() {
+            self.enter_editing(&mut state.mode, false);
+        }
+        if let ScrubMode::Editing { editing, just_entered, .. } = &mut state.mode {
             *just_entered = false;
-            let mut edit = Edit::new(text, usize_offset(*caret), usize_offset(*anchor));
-            edit.typed(&filtered);
-            *text = edit.text;
-            *caret = kept_offset(edit.caret);
-            *anchor = kept_offset(edit.anchor);
+            self.reach_typing(editing, input, |typing, editing, input| typing.composing(editing, text, caret, input));
         }
     }
 
@@ -853,30 +766,41 @@ fn parse_number(raw: &str) -> Option<f32> {
     parsed.is_finite().then_some(parsed)
 }
 
-fn usize_offset(offset: u32) -> usize {
-    usize::try_from(offset).unwrap_or(usize::MAX)
-}
-
-fn kept_offset(offset: usize) -> u32 {
-    u32::try_from(offset).unwrap_or(u32::MAX)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{ScrubField, ScrubMode, Scrubbing, format_display, format_editable};
     use crate::fonts::{Fonts, Texts};
     use crate::input::{Held, Input, Key, Pointing, Raised, Used};
     use crate::style::Style;
-    use crate::widget::{Laid, Span, Widget};
-    use aethereal_data::Str;
+    use crate::widget::{Draws, Focused, Laid, Lit, Piece, Span, Widget};
+    use aethereal_data::{Str, text};
     use aethereal_math::{Rect2, Vec2};
     use aethereal_render::draw_list::Pointer;
+    use aethereal_render::font::Font as FontFile;
+    use aethereal_render::text::{Colour, Face, Font, Run, Wrap};
     use aethereal_window::{Button, Cursor};
+
+    /// The renderer's own monospace font, so each character is as wide as the next.
+    const MONO: &[u8] = include_bytes!("../../../aethereal-render/fonts/IBMPlexMono-Regular.ttf");
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Ev {
         Change,
         Commit,
+    }
+
+    fn fonts() -> Fonts {
+        let Ok(font) = FontFile::read(MONO) else {
+            panic!("the renderer's monospace font reads");
+        };
+        let mut fonts = Fonts::default();
+        fonts.read(Face::regular(Font::Mono), font.metrics().clone(), Vec::new());
+
+        fonts
+    }
+
+    fn style() -> Style {
+        Style { font: Font::Mono, font_size: 15.0, ..Style::default() }
     }
 
     fn laid() -> Laid {
@@ -885,10 +809,10 @@ mod tests {
     }
 
     fn run_point(field: &ScrubField<Ev>, state: &mut Scrubbing, pointing: Pointing, held: Held) -> Vec<Raised<Ev>> {
-        let fonts = Fonts::default();
+        let fonts = fonts();
         let mut texts = Texts::default();
         let mut measuring = fonts.measuring(&mut texts, 1.0);
-        let style = Style::default();
+        let style = style();
         let mut raised = Vec::new();
         let mut clips = Vec::new();
         let mut selecting = Vec::new();
@@ -905,10 +829,10 @@ mod tests {
         key: &str,
         held: Held,
     ) -> (Used, Vec<Raised<Ev>>) {
-        let fonts = Fonts::default();
+        let fonts = fonts();
         let mut texts = Texts::default();
         let mut measuring = fonts.measuring(&mut texts, 1.0);
-        let style = Style::default();
+        let style = style();
         let mut raised = Vec::new();
         let mut clips = Vec::new();
         let mut selecting = Vec::new();
@@ -921,10 +845,10 @@ mod tests {
     }
 
     fn run_typed(field: &ScrubField<Ev>, state: &mut Scrubbing, text: &str) {
-        let fonts = Fonts::default();
+        let fonts = fonts();
         let mut texts = Texts::default();
         let mut measuring = fonts.measuring(&mut texts, 1.0);
-        let style = Style::default();
+        let style = style();
         let mut raised = Vec::new();
         let mut clips = Vec::new();
         let mut selecting = Vec::new();
@@ -933,16 +857,135 @@ mod tests {
     }
 
     fn run_blur(field: &ScrubField<Ev>, state: &mut Scrubbing) -> Vec<Raised<Ev>> {
-        let fonts = Fonts::default();
+        let fonts = fonts();
         let mut texts = Texts::default();
         let mut measuring = fonts.measuring(&mut texts, 1.0);
-        let style = Style::default();
+        let style = style();
         let mut raised = Vec::new();
         let mut clips = Vec::new();
         let mut selecting = Vec::new();
         let mut input = Input::new(&style, laid(), &mut measuring, (&mut raised, &mut clips, &mut selecting));
         field.blurred(state, &mut input);
         raised.into_iter().filter_map(|item| item.typed::<Ev>().ok()).collect()
+    }
+
+    fn run_composing(field: &ScrubField<Ev>, state: &mut Scrubbing, text: &str) {
+        let fonts = fonts();
+        let mut texts = Texts::default();
+        let mut measuring = fonts.measuring(&mut texts, 1.0);
+        let style = style();
+        let mut raised = Vec::new();
+        let mut clips = Vec::new();
+        let mut selecting = Vec::new();
+        let mut input = Input::new(&style, laid(), &mut measuring, (&mut raised, &mut clips, &mut selecting));
+        field.composing(state, text, 0, &mut input);
+    }
+
+    /// Where the `column`th character of the text being typed starts in a field with no prefix, as a pointer meets it.
+    fn at_column(column: f32) -> Vec2 {
+        let fonts = fonts();
+        let mut texts = Texts::default();
+        let digit = [Run::new(text!("0"), Colour::WHITE)];
+        let Ok(measured) = fonts.measuring(&mut texts, 1.0).text(Font::Mono, 15.0, &digit, Wrap::None) else {
+            panic!("a digit is measured");
+        };
+
+        Vec2::new(measured.width * column, 13.0)
+    }
+
+    /// The text selected of what is typed in `state`, its caret, and the whole of it.
+    fn typing(state: &Scrubbing) -> (String, usize, String) {
+        let ScrubMode::Editing { editing, .. } = &state.mode else {
+            panic!("the field is typed in: {state:?}");
+        };
+        let (caret, anchor) = (usize::try_from(editing.caret), usize::try_from(editing.anchor));
+        let (Ok(caret), Ok(anchor)) = (caret, anchor) else {
+            panic!("the caret stands in the text: {state:?}");
+        };
+        let selected = &editing.edited[caret.min(anchor)..caret.max(anchor)];
+
+        (String::from(selected), caret, editing.edited.clone())
+    }
+
+    #[test]
+    fn a_press_while_typing_puts_the_caret_there_and_a_drag_selects() {
+        // Catches a press in the number's digits sending the caret to its end, a drag across them selecting nothing,
+        // and a place measured from the field's edge rather than the value's.
+        let pressed = |at| Pointing::Down { at, button: Button::Main, presses: 1 };
+        let released = |at| Pointing::Up { at, button: Button::Main, over: true };
+        let field = ScrubField::new(12.5, Ev::Change);
+        let mut state = Scrubbing::default();
+        let _ = run_key(&field, &mut state, "Enter", "Enter", Held::default());
+
+        let _ = run_point(&field, &mut state, pressed(at_column(2.0)), Held::default());
+        assert_eq!(typing(&state), (String::new(), 2, String::from("12.5")));
+
+        let raised = run_point(&field, &mut state, Pointing::Moved { at: at_column(4.0) }, Held::default());
+        let _ = run_point(&field, &mut state, released(at_column(4.0)), Held::default());
+        let _ = run_point(&field, &mut state, Pointing::Moved { at: at_column(0.0) }, Held::default());
+        assert!(raised.is_empty());
+        assert_eq!(typing(&state), (String::from(".5"), 4, String::from("12.5")));
+
+        let twice = Pointing::Down { at: at_column(3.0), button: Button::Main, presses: 2 };
+        let _ = run_point(&field, &mut state, twice, Held::default());
+        assert_eq!(typing(&state).0, "12.5");
+
+        let prefixed = ScrubField { prefix: text!("X"), ..field };
+        let _ = run_point(&prefixed, &mut state, pressed(at_column(2.0)), Held::default());
+        assert_eq!(typing(&state).1, 0);
+    }
+
+    #[test]
+    fn the_keys_of_a_text_input_edit_the_number() {
+        // Catches a field with keys of its own again: a word's delete taking one character, and an undo lost.
+        let control = Held { control: true, ..Held::default() };
+        let field = ScrubField::new(12.75, Ev::Change).commit(Ev::Commit);
+        let mut state = Scrubbing::default();
+        let _ = run_key(&field, &mut state, "Enter", "Enter", Held::default());
+        let _ = run_key(&field, &mut state, "End", "End", Held::default());
+
+        let _ = run_key(&field, &mut state, "Backspace", "Backspace", control);
+        assert_eq!(typing(&state).2, "12.");
+        let _ = run_key(&field, &mut state, "KeyZ", "z", control);
+        assert_eq!(typing(&state).2, "12.75");
+
+        let _ = run_key(&field, &mut state, "Home", "Home", Held::default());
+        let _ = run_key(&field, &mut state, "Delete", "Delete", Held::default());
+        let (_, raised) = run_key(&field, &mut state, "Enter", "Enter", Held::default());
+        assert_eq!(raised, vec![Raised::Number(Ev::Change, 2.75), Raised::Number(Ev::Commit, 2.75)]);
+    }
+
+    #[test]
+    fn what_an_input_method_composes_shows_in_the_field_and_commits_in_place_of_the_value() {
+        // Catches a composition heard and never drawn, and one begun on a resting field lost with no typing begun.
+        let field = ScrubField::new(4.0, Ev::Change);
+        let mut state = Scrubbing::default();
+
+        run_composing(&field, &mut state, "");
+        assert_eq!(state.mode, ScrubMode::Idle);
+
+        run_composing(&field, &mut state, "12");
+        assert!(drawn(&field, &state).contains("12"));
+
+        run_composing(&field, &mut state, "");
+        run_typed(&field, &mut state, "12");
+        assert_eq!(drawn(&field, &state), "12");
+    }
+
+    /// The texts `field` draws as `state` stands, one after another.
+    fn drawn(field: &ScrubField<Ev>, state: &Scrubbing) -> String {
+        let fonts = fonts();
+        let mut texts = Texts::default();
+        let mut measuring = fonts.measuring(&mut texts, 1.0);
+        let mut pieces = Vec::new();
+        let mut draws = Draws::new(&mut pieces, &mut measuring, Focused::Visible, Lit::No);
+        field.draw(state, &style(), &laid(), &mut draws);
+        let runs = pieces.iter().filter_map(|piece| match piece {
+            Piece::Text(text) => Some(&text.runs),
+            _ => None,
+        });
+
+        runs.flatten().map(|run| run.text.as_str()).collect()
     }
 
     #[test]
@@ -1004,7 +1047,9 @@ mod tests {
             Held::default(),
         );
         assert_eq!(field.pointer(&state), Pointer::Blocks(Cursor::Text));
-        assert!(matches!(state.mode, ScrubMode::Editing { ref text, anchor: 0, .. } if text == "4.25"));
+        assert!(
+            matches!(&state.mode, ScrubMode::Editing { editing, .. } if editing.edited == "4.25" && editing.anchor == 0)
+        );
 
         run_typed(&field, &mut state, "12.5");
         let (used, events) = run_key(&field, &mut state, "Enter", "Enter", Held::default());

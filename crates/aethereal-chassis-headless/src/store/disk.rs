@@ -1,6 +1,7 @@
 //! What the native stockroom does to the disk, each blocking on its thread (ADR-0039, ADR-0040, ADR-0054).
 #![allow(clippy::disallowed_methods, reason = "the native host's store owns its directory on disk (ADR-0039)")]
 
+use crate::whole_file;
 use aethereal_data::Digest;
 use aethereal_store::{Copied, LaunchCopy, NamesFile, RecordFile, Shelf, Uncopied, Unkept, module_file};
 use std::collections::BTreeSet;
@@ -78,7 +79,7 @@ pub fn copy(root: &Path, path: &Path, most_bytes: u64, number: u64) -> Result<Co
         let placed = if is_kept {
             fs::remove_file(&part)
         } else {
-            fs::rename(&part, &entry).and_then(|()| sync_dir(&entries))
+            fs::rename(&part, &entry).and_then(|()| whole_file::sync_directory(&entries))
         };
         placed.map(|()| Copied { hash, bytes }).map_err(|_| Uncopied::Failed)
     });
@@ -194,41 +195,12 @@ pub fn write(root: &Path, records: &[RecordFile], names: &[u8]) -> Result<(), Un
     write_whole(&root.join(NAMES), names).map_err(|_| Unkept)
 }
 
-/// Writes `bytes` to a file beside `file`, syncs it, renames it over `file`, and syncs the directory, so a crash
-/// leaves the old or the new.
+/// Writes `bytes` as the whole of `file`, by way of a part beside it, so a crash leaves the old or the new.
 fn write_whole(file: &Path, bytes: &[u8]) -> io::Result<()> {
-    let directory = file.parent().ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?;
     let mut part = OsString::from(file);
     part.push(PART);
-    let part = PathBuf::from(part);
-    let placed = write_part(&part, bytes).and_then(|()| fs::rename(&part, file));
-    if placed.is_err() {
-        let _ = fs::remove_file(&part);
-    }
-    placed?;
 
-    sync_dir(directory)
-}
-
-/// Writes `bytes` to `part` and syncs it to the disk.
-fn write_part(part: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut written = File::create(part)?;
-    written.write_all(bytes)?;
-
-    written.sync_all()
-}
-
-/// Syncs `directory`, so a rename in it outlasts a crash.
-#[cfg(unix)]
-fn sync_dir(directory: &Path) -> io::Result<()> {
-    File::open(directory)?.sync_all()
-}
-
-/// Syncs `directory`: a host that is not Unix keeps the rename with the file.
-#[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps)] // One signature for every host, as a unix host's sync can fail.
-fn sync_dir(_: &Path) -> io::Result<()> {
-    Ok(())
+    whole_file::replace(file, Path::new(&part), bytes)
 }
 
 /// Removes the bytes and the record of each of `hashes` from the store at `root`. One already gone is not missed;
@@ -359,7 +331,7 @@ fn place_one(source: &Path, code: &Path, file: &Path, hash: Digest) -> io::Resul
     }
     placed?;
 
-    sync_dir(code)
+    whole_file::sync_directory(code)
 }
 
 /// Removes each of the launch copies `copies` from `running/`, and the `Code` of each launch `codes` numbers, with all

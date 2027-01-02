@@ -85,6 +85,7 @@ To spawn heterogeneous daemons without forcing a single config or key type acros
   - Builds the dependency DAG across singleton `parent = Daemons` edges (plus any explicit ordering edges for instanced daemons).
   - Rejects cycles (`BatchRefused::Cycle`) and missing external dependencies upfront before spawning anything.
   - Spawns wave-by-wave across steps: wave 0 starts daemons whose dependencies are already live, waits one step for `Table` to fold them in (also catching any immediate `begin()` trap before dependents spawn), then starts wave 1, and so on. Answers `Reply::Later` once all waves are live (or reports the failing wave).
+- **A refused start leaves nothing it started.** When one daemon of a `StartBatch`, or of a `Start` with missing dependencies, is refused, or one already started ends before the rest have, `Daemons` stops every daemon that request started, as a publish does: the last wave first, under `StopMode::Force`, answering `Refused` once they have ended. It stops only those. A daemon that ran before the request keeps running, and one an administrator had stopped is marked stopped again. A publish, a `Start`, and a `StartBatch` are one start (`StartOp`), told apart only by who is answered.
 
 ### 4. Supervision, Restart Policies, and Crash-Loop Protection
 

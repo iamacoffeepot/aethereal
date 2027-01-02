@@ -10,8 +10,8 @@ use aethereal_bloomery_journal::{
     Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, HeadRef, Journal, JournalSettings, Ref, Seq,
 };
 use aethereal_bloomery_proof::{
-    CrateRoot, ProofClaim, ProofEvidence, ProofHealth, ProofKey, ProofKind, ProofSatisfaction, ProofScope,
-    ProofVerdict, ProverKind,
+    CrateRoot, ProofClaim, ProofEvidence, ProofHealth, ProofKey, ProofKind, ProofRecorded, ProofSatisfaction,
+    ProofScope, ProofVerdict, ProverKind,
 };
 use aethereal_bloomery_reactor::{
     InspectReactors, ReactorRootPhase, ReactorSet, ReactorSettings, Reactors, ReactorsSnapshot, View, ViewName, ViewRef,
@@ -22,7 +22,7 @@ use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{Str, text, to_bytes};
-use aethereal_substrate::harness::{Harness, Steps as _, Unheard};
+use aethereal_substrate::harness::{Asked, Harness, Steps as _, Unheard};
 use aethereal_substrate::{EngineSettings, Host as _};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolOutput, ToolSpec, Toolbox, Tools};
 use std::collections::BTreeMap;
@@ -71,6 +71,13 @@ fn call_tool<S: ToolSpec>(
     harness: &mut Harness<Headless>,
     input: &S::Input,
 ) -> Result<Result<S::Output, Str>, Unheard> {
+    let asked = ask_tool::<S>(harness, input)?;
+
+    tool_answer::<S>(harness, asked)
+}
+
+/// Asks the tool `S` `input` once it is offered, its answer left on its way.
+fn ask_tool<S: ToolSpec>(harness: &mut Harness<Headless>, input: &S::Input) -> Result<Asked<Called>, Unheard> {
     let tools = harness.root::<Tools>();
     let revision = harness.wait_until(|harness| {
         let listed = harness.ask(tools, &ListTools)?;
@@ -83,7 +90,15 @@ fn call_tool<S: ToolSpec>(
 
     let blob = harness.put(to_bytes(input)?)?;
     let request = CallTool { tool: Str::from_static(S::NAME), input: blob, caller: Caller::Owner, revision };
-    let asked = harness.ask(tools, &request)?;
+
+    harness.ask(tools, &request)
+}
+
+/// What the tool `S` answered `asked`: its output, or why it refused.
+fn tool_answer<S: ToolSpec>(
+    harness: &mut Harness<Headless>,
+    asked: Asked<Called>,
+) -> Result<Result<S::Output, Str>, Unheard> {
     let Answered::Yes(called) = harness.answer(asked)? else {
         panic!("Tools answers {}", S::NAME);
     };
@@ -276,6 +291,36 @@ fn proof_tools_record_passes_detects_flakes_and_queries_tree_and_head() -> Resul
             .expect("query_proofs without required keys succeeds");
     assert_eq!(unchecked.check, ProofRequirementCheck::NotRequested);
     assert_eq!(unchecked.proofs.entries.len(), 2);
+
+    Ok(())
+}
+
+#[test]
+fn proofs_recorded_at_once_are_every_one_recorded() -> Result<(), Unheard> {
+    // Catches proofs appended side by side at one head, each overtaken by the others until one runs out of retries and
+    // is refused, though nothing else writes the log.
+    let scratch = Scratch::new("proof-tools-burst");
+    let mut harness = build_harness(&scratch)?;
+    let key = ProofKey {
+        scope: ProofScope::Crate(CrateRoot::RepoRoot),
+        kind: ProofKind::Build,
+        prover: ProverKind::BloomerySabi,
+    };
+    let claims = vec![ProofClaim { key, verdict: ProofVerdict::Passed, duration_millis: 25 }];
+    let mut batch = Batch::new();
+    let tree = batch.stage(&Tree::default()).expect("stage tree");
+    let first = ProofRecorded { tree, claims: claims.clone(), evidence: ProofEvidence::None };
+    batch.event(&first, Cause::Seed).expect("stage the first proof");
+    commit(&mut harness, &batch)?;
+    let input = RecordProof { tree, claims, evidence: ProofEvidence::None };
+
+    let mut asked = Vec::new();
+    for _ in 0..16 {
+        asked.push(ask_tool::<RecordProof>(&mut harness, &input)?);
+    }
+    for asked in asked {
+        tool_answer::<RecordProof>(&mut harness, asked)?.expect("the proof is recorded");
+    }
 
     Ok(())
 }

@@ -12,9 +12,9 @@ mod verify;
 
 pub use verify::{
     AuditLevel, DEFAULT_LAYOUT_SHIFT_TOLERANCE_PIXELS, LayoutShift, LayoutShiftKind, PopupDismiss, ScreenDriver,
-    UiInvariantError, assert_disabled_inert, assert_interactive_hover, assert_no_layout_shift, assert_popup_dismisses,
-    assert_screen_clean, check_disabled_inert, check_interactive_hover, check_no_layout_shift, check_popup_dismisses,
-    check_screen_clean,
+    UiInvariantError, assert_disabled_inert, assert_focus_shown, assert_interactive_hover, assert_lands,
+    assert_no_layout_shift, assert_popup_dismisses, assert_screen_clean, check_disabled_inert, check_focus_shown,
+    check_interactive_hover, check_lands, check_no_layout_shift, check_popup_dismisses, check_screen_clean,
 };
 
 use super::Screen;

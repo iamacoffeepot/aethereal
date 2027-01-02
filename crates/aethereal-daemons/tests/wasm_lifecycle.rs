@@ -284,6 +284,36 @@ fn start_daemon_auto_starts_transitive_deps_and_start_batch_rejects_cycles() -> 
 }
 
 #[test]
+fn a_refused_start_stops_what_it_started_and_nothing_that_ran_before() -> Result<(), Unheard> {
+    // Catches a start refused in a later wave that answers and leaves the daemons of the earlier waves running under
+    // supervision, where a publish stops them; and one that stops a daemon it found running with those it started.
+    let mut env = Env::new("daemons_start_rollback")?;
+    let failing = DaemonSpec::singleton(LeafDaemon::NAME).with_config(json(r#"{"fail_in_begin":true}"#));
+    let running = |env: &mut Env| -> Result<Vec<DaemonId>, Unheard> {
+        let daemons = env.list_daemons()?.daemons;
+        Ok(daemons.into_iter().map(|daemon| DaemonId { kind: daemon.kind, key: daemon.key }).collect())
+    };
+
+    // `LeafDaemon`'s two missing dependencies are started a wave each ahead of it, and then it is refused.
+    let refused = env.start_daemon(failing.clone())?;
+    assert!(matches!(refused, StartResult::Refused(StartRefused::BeginFailed(_))), "{refused:?}");
+    assert_eq!(running(&mut env)?, [], "the dependencies started for a refused daemon are stopped");
+
+    let batch = vec![failing.clone(), DaemonSpec::singleton(DependentDaemon::NAME)];
+    let singleton = DaemonId::singleton(SingletonDaemon::NAME);
+    let started = env.start_daemon(DaemonSpec::singleton(SingletonDaemon::NAME))?;
+    assert!(matches!(started, StartResult::Started { .. }), "{started:?}");
+    let BatchResult::Refused(BatchRefused::SpecRefused { daemon, reason }) = env.start_batch(batch)? else {
+        panic!("a batch whose last wave fails is refused");
+    };
+    assert_eq!(daemon, DaemonId::singleton(LeafDaemon::NAME));
+    assert!(matches!(reason, StartRefused::BeginFailed(_)), "{reason:?}");
+    assert_eq!(running(&mut env)?, [singleton], "the batch's own daemon is stopped, and the one it found is not");
+
+    Ok(())
+}
+
+#[test]
 fn restart_policies_backoff_and_crash_loop_circuit_breaker() -> Result<(), Unheard> {
     // Catches broken `Permanent` backoff/circuit-breaker tripping to `Faulted`, `Transient` restarting on clean close,
     // or `Temporary` auto-restarting after trap.
@@ -868,6 +898,13 @@ fn administratively_stopped_daemon_stays_stopped_across_publishes_until_explicit
     assert!(env.find_daemon(&DaemonId::singleton(SingletonDaemon::NAME))?.is_none());
     assert!(env.find_daemon(&DaemonId::singleton(DependentDaemon::NAME))?.is_none());
     assert!(env.find_daemon(&DaemonId::singleton(LeafDaemon::NAME))?.is_none());
+
+    // A start that is refused, and undone, leaves them stopped as they were.
+    let failing = DaemonSpec::singleton(LeafDaemon::NAME).with_config(json(r#"{"fail_in_begin":true}"#));
+    assert!(matches!(env.start_daemon(failing)?, StartResult::Refused(StartRefused::BeginFailed(_))));
+    let fourth = env.publish_bytes_raw(SAMPLE_WASM_V2)?;
+    assert!(matches!(fourth, BytesPublished::Published { publish: 4, .. }), "{fourth:?}");
+    assert!(env.find_daemon(&DaemonId::singleton(SingletonDaemon::NAME))?.is_none());
 
     // Explicit `StartDaemon(LeafDaemon)` clears the administrative stop flags and brings up all three in wave order.
     let StartResult::Started { path } = env.start_daemon(DaemonSpec::singleton(LeafDaemon::NAME))? else {

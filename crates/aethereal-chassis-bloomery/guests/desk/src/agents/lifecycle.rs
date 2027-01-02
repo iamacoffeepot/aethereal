@@ -456,7 +456,7 @@ impl Desk {
         } else {
             super::timeline::auto_title_from_prompt(title_prompt.as_str())
         };
-        let (archetype_name, system_prompt) = self.resolve_archetype_prompt(&draft.archetype);
+        let (_, system_prompt) = self.resolve_archetype_prompt(&draft.archetype);
         let known_max_agent_id = self.stage_hub.agents.iter().map(|agent| agent.id).max().unwrap_or(AgentId::MAIN);
         let scope = match draft.project {
             StageId::Void => StageAgentScope::General,
@@ -467,9 +467,7 @@ impl Desk {
         self.drawer_cache.colony.pending_select_created_agent = Some(crate::colony::PendingCreatedAgent {
             prev_max_id: known_max_agent_id.raw(),
             title: title.clone(),
-            archetype: archetype_name,
             scope,
-            persistence: crate::colony::AgentPersistence::Persistent,
         });
         if !draft.project.is_void() {
             self.ensure_project_expanded(draft.project);

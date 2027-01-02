@@ -5,11 +5,11 @@ mod breath;
 mod rules;
 
 use crate::failure::Failure;
+use crate::source::walk;
 use rules::{Rule, Violation};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::iter;
 use std::path::{Path, PathBuf};
 use toml::Value;
 use toml::map::Map;
@@ -194,34 +194,9 @@ fn read_usize(table: &Map<String, Value>, key: &str) -> usize {
 }
 
 fn scanned_rust_files(root: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = SCANNED.iter().flat_map(|directory| rust_files(&root.join(directory))).collect();
+    let mut files: Vec<PathBuf> =
+        SCANNED.iter().flat_map(|directory| walk::rust_files(&root.join(directory))).collect();
     files.sort();
-    files
-}
-
-fn rust_files(root: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
-
-    while let Some(directory) = pending.pop() {
-        let Ok(entries) = fs::read_dir(&directory) else {
-            continue;
-        };
-
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                let is_target = path.file_name().is_some_and(|name| name == "target");
-                if !is_target {
-                    pending.push(path);
-                }
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
-                files.push(path);
-            }
-        }
-    }
-
-    files.extend(iter::empty::<PathBuf>());
     files
 }
 

@@ -4,6 +4,7 @@
 use super::{DeskArtifactRead, DeskQuery, DeskToolCall};
 use crate::desk_state::{FileIndexRoot, OpenFile, OpenFileDiffMode};
 use crate::drawer::{PeekedKindKey, PeekedSchemaType};
+use crate::viewer::MAX_HEX_PREVIEW_BYTES;
 use crate::{Desk, DeskNode, FileEntry, FileStageNode, FilesPanelMode, StageLens};
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Ref};
@@ -19,6 +20,7 @@ use aethereal_bloomery_views::{
 use aethereal_data::{Budget, Str, envelope_to_pretty_json, from_bytes, text};
 use aethereal_tools::{CallTool, Called, Caller, ToolSpec as _, Tools};
 use core::str;
+use std::sync::Arc;
 
 const MAX_INDEXED_FILES: usize = 8192;
 const MAX_INDEXED_DIRS: u32 = 2048;
@@ -120,16 +122,56 @@ impl Desk {
         Ok(())
     }
 
-    /// Opens or focuses `full_path` (optionally jumping to `target_line`), using cached blob refs or walking the active
-    /// branch's Merkle tree from its root when indexing has not yet reached `full_path`.
+    /// Opens or focuses `full_path` of the branch shown in `Files` (optionally jumping to `target_line`).
     pub fn open_file_path_at_line(
         &mut self,
         full_path: Str,
         target_line: Option<u32>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        self.open_file_on_branch(self.file_branch.clone(), full_path, target_line, turn)
+    }
+
+    /// Opens or focuses `full_path` as `branch` has it, whichever branch `Files` shows, loading the branches first when
+    /// that one is not known yet.
+    pub fn open_branch_file(&mut self, branch: Str, full_path: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.branch_root(&branch).is_some() {
+            self.open_file_on_branch(branch, full_path, None, turn)?;
+        } else {
+            self.open_file_tab_with_lines(
+                branch.clone(),
+                full_path.clone(),
+                Vec::new(),
+                None,
+                OpenFileDiffMode::File,
+                turn,
+            )?;
+            self.drawer_cache.pending_open_file = Some((branch, full_path));
+            self.request_file_browser_root(turn)?;
+        }
+
+        self.sync_stage_rect(turn)
+    }
+
+    /// The root of `branch`'s tree, if its head is known.
+    fn branch_root(&self, branch: &Str) -> Option<Ref<Tree>> {
+        if *branch == self.file_branch {
+            return self.active_file_branch_root();
+        }
+
+        self.file_branches.iter().find(|(name, _)| name == branch).map(|(_, tree)| *tree)
+    }
+
+    /// Opens or focuses `full_path` of `branch` (optionally jumping to `target_line`), using the blob refs indexed of
+    /// the branch in `Files` or walking the Merkle tree from its root when indexing has not reached `full_path`.
+    fn open_file_on_branch(
+        &mut self,
+        branch: Str,
+        full_path: Str,
+        target_line: Option<u32>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
         let project = self.active_stage_id();
-        let branch = self.file_branch.clone();
         if let Some(existing_id) =
             self.drawer_cache.project_open_files.find_existing(project, branch.as_str(), full_path.as_str(), false)
         {
@@ -145,11 +187,13 @@ impl Desk {
             }
         }
 
-        if let Some(blob) = self.find_cached_blob_for_path(full_path.as_str()) {
+        let indexed = branch == self.file_branch;
+        if let Some(blob) = self.find_cached_blob_for_path(full_path.as_str()).filter(|_| indexed) {
             return self.request_file_artifact(full_path, blob, target_line, turn);
         }
 
-        let Some(branch_root) = self.active_file_branch_root() else {
+        let Some(branch_root) = self.branch_root(&branch) else {
+            self.file_status = text!("No branch `{branch}`");
             return Ok(());
         };
         let remaining = full_path.clone();
@@ -431,6 +475,7 @@ impl Desk {
                 if let Some(tab) = self.drawer_cache.project_open_files.active_tab_mut(project) {
                     tab.total_lines = total_lines;
                     tab.remaining_lines = remaining_lines;
+                    tab.head = Arc::from(&blob.0[..blob.0.len().min(MAX_HEX_PREVIEW_BYTES)]);
                     tab.rendered_as_json = rendered_as_json;
                     tab.binary_kind = binary_kind;
                 }
@@ -856,8 +901,8 @@ impl Desk {
         if self.files_panel_mode == FilesPanelMode::Search && !self.project_search_query.as_str().trim().is_empty() {
             self.request_project_search(turn)?;
         }
-        if let Some((pending_path, pending_line)) = self.drawer_cache.pending_open_file.take() {
-            self.open_file_path_at_line(pending_path, pending_line, turn)?;
+        if let Some((branch, path)) = self.drawer_cache.pending_open_file.take() {
+            self.open_file_on_branch(branch, path, None, turn)?;
         }
         Ok(())
     }

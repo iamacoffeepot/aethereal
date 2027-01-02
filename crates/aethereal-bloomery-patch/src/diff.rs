@@ -2,7 +2,7 @@
 //! [`Rope`] blocks for O(1) `RopeText` rendering (ADR-0062).
 
 use aethereal_bloomery_desk_ui::DiffLineKind;
-use aethereal_bloomery_desk_ui::review::{DiffLine, DiffReader};
+use aethereal_bloomery_desk_ui::review::{DiffLine, PlacedDiffReader};
 use aethereal_data::{Plain, Rope, Str, text};
 
 /// Aggregate file and line-change counts computed from a unified diff.
@@ -121,9 +121,7 @@ pub fn parse_unified_diff(source: &Rope) -> ParsedDiff {
     let mut active_chunk: Option<ChunkBuilder> = None;
     let mut next_section_id = 1_u64;
     let mut next_chunk_id = 1_u64;
-    let mut old_line = 0_u32;
-    let mut new_line = 0_u32;
-    let mut reader = DiffReader::default();
+    let mut reader = PlacedDiffReader::default();
     let mut total_added = 0_u32;
     let mut total_removed = 0_u32;
 
@@ -134,7 +132,7 @@ pub fn parse_unified_diff(source: &Rope) -> ParsedDiff {
         };
         let owned = line_rope.to_str();
         let raw = owned.as_str().trim_end_matches(['\r', '\n']);
-        let read = reader.read(raw);
+        let (read, place) = reader.read(raw);
 
         if let Some(file_path) = parse_git_diff_header(raw) {
             flush_chunk(&mut active_chunk, &mut current_chunks);
@@ -147,8 +145,6 @@ pub fn parse_unified_diff(source: &Rope) -> ParsedDiff {
                 &mut current_chunks,
             );
             current_path = file_path;
-            old_line = 0;
-            new_line = 0;
             continue;
         }
 
@@ -165,37 +161,18 @@ pub fn parse_unified_diff(source: &Rope) -> ParsedDiff {
             current_path = Str::from_static("Patch diff");
         }
 
-        let (kind, line_number) = match read {
-            DiffLine::Hunk { old_start, new_start } => {
-                old_line = old_start;
-                new_line = new_start;
-                (DiffLineKind::Hunk, None)
-            }
+        match read {
             DiffLine::Added => {
                 current_added = current_added.saturating_add(1);
                 total_added = total_added.saturating_add(1);
-                let num = (new_line > 0).then_some(new_line);
-                new_line = new_line.saturating_add(1);
-                (DiffLineKind::Added, num)
             }
             DiffLine::Removed => {
                 current_removed = current_removed.saturating_add(1);
                 total_removed = total_removed.saturating_add(1);
-                let num = (old_line > 0).then_some(old_line);
-                old_line = old_line.saturating_add(1);
-                (DiffLineKind::Removed, num)
             }
-            DiffLine::Header | DiffLine::Context => {
-                let num = (new_line > 0).then_some(new_line);
-                if old_line > 0 {
-                    old_line = old_line.saturating_add(1);
-                }
-                if new_line > 0 {
-                    new_line = new_line.saturating_add(1);
-                }
-                (DiffLineKind::Context, num)
-            }
-        };
+            DiffLine::Header | DiffLine::Hunk { .. } | DiffLine::Context => {}
+        }
+        let (kind, line_number) = (read.kind(), place.shown());
 
         let can_append = match &active_chunk {
             Some(builder) => builder.kind == kind && kind != DiffLineKind::Hunk,
@@ -288,14 +265,14 @@ mod tests {
              --- a/src/lib.rs\n\
              +++ b/src/lib.rs\n\
              @@ -10,3 +10,4 @@\n\
-              pub fn tick() {\n\
+             \x20pub fn tick() {\n\
              -    old_step();\n\
              +    new_step();\n\
              +    log_step();\n\
-              }\n\
+             \x20}\n\
              diff --git a/src/ui.rs b/src/ui.rs\n\
              @@ -1,1 +1,2 @@\n\
-              const A: u32 = 1;\n\
+             \x20const A: u32 = 1;\n\
              +const B: u32 = 2;\n",
         );
         rope.freeze();

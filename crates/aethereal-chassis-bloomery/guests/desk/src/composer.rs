@@ -9,20 +9,20 @@ use crate::desk_state::{
     MarkupUndoEntry, StageMarkup,
 };
 use crate::items::{
-    AttachmentChipItem, CHIP_PAYLOAD_MASK, ChatItem, ChatPatchChipItem, ChatSegmentItem, PIN_CHIP_TAG, QueuedMessage,
+    AttachmentChipItem, CHIP_PAYLOAD_MASK, ChatItem, ChatPatchChipItem, ChatSegmentItem, PIN_CHIP_TAG,
     QueuedMessageItem, REC_CHIP_TAG, STROKE_CHIP_TAG, StageLens, ThinkingDot, clamp_chip_label, format_exact_utc,
     format_time_ago, pin_chip_preview, recording_chip_preview, strip_one_token_from_draft, strip_token_from_draft,
     stroke_chip_preview, tool_call_items,
 };
 use crate::tool_group::PillTone;
 use crate::{ComposerNode, CopiedCodeBlock, Desk, DeskNode};
-use aethereal_actor::{Fault, Tick, Turn};
+use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::canvas::{self, ToolMode};
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::thinking;
 use aethereal_bloomery_desk_ui::thread::{ChatMessage, ChatRole, MessageSource};
 use aethereal_bloomery_stage::{ProjectId, ProjectRosterState, StageBusCommand, StageId};
-use aethereal_bloomery_views::{DeskRequested, PinTarget, Stroke, format_attachment_badge, format_markup_prompt};
+use aethereal_bloomery_views::{PinTarget, Stroke, format_attachment_badge};
 use aethereal_data::{Str, text};
 use aethereal_lattice::icons::Icon;
 use aethereal_render::text::Colour;
@@ -842,14 +842,27 @@ impl Desk {
     pub fn try_local_slash_command(&mut self, turn: &mut Turn<'_, Self>) -> Result<bool, Fault> {
         let trimmed_owned = Str::copy_str(self.state.draft().trim());
         let trimmed = trimmed_owned.as_str();
-        if trimmed.eq_ignore_ascii_case("/compact") {
+        let compacts = trimmed.eq_ignore_ascii_case("/compact");
+        let hibernates = trimmed.eq_ignore_ascii_case("/hibernate");
+
+        // Either would end the running turn's session under it, so the line stays to be sent once the turn is over.
+        if (compacts || hibernates) && self.is_active_chat_running() {
+            let now_secs = turn.wall_time().secs();
+            self.wall_now_secs = now_secs;
+            self.thread.notice(
+                text!("`{trimmed}` waits for an idle agent. Stop this turn or let it end, then send it again."),
+                now_secs,
+            );
+            return Ok(true);
+        }
+        if compacts {
             self.state.type_line(String::new());
             self.draft_doc = Document::default();
             self.chat_open = true;
             self.trigger_compact(turn)?;
             return Ok(true);
         }
-        if trimmed.eq_ignore_ascii_case("/hibernate") {
+        if hibernates {
             self.state.type_line(String::new());
             self.draft_doc = Document::default();
             self.chat_open = true;
@@ -997,98 +1010,6 @@ impl Desk {
             return Ok(true);
         }
         Ok(false)
-    }
-
-    /// Pops and dispatches the front queued outbound message once an active turn settles naturally.
-    pub fn dispatch_next_queued(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(front) = self.queued_messages.first() else {
-            return Ok(());
-        };
-        if self.link.mark_queued_capture_dispatch(front.id) {
-            return Ok(());
-        }
-        let next = self.queued_messages.remove(0);
-        self.dispatch_queued_message(next, turn)
-    }
-
-    /// Dispatches one [`QueuedMessage`] immediately as the active turn.
-    pub fn dispatch_queued_message(&mut self, next: QueuedMessage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let now_secs = turn.wall_time().secs();
-        self.wall_now_secs = now_secs;
-        self.state.begin_waiting(next.text.clone());
-        let _ = self.thread.asked(next.text.clone(), next.attachments.clone(), now_secs);
-        self.sync_chat_clock_timer(turn)?;
-        if let ActiveAgent::Draft(draft_id) = self.active_agent {
-            let base_content = self.outbound_request_text(&next.text);
-            let outbound_prompt = format_markup_prompt(
-                &base_content,
-                self.ui.logical_size(),
-                &next.strokes,
-                &next.pins,
-                &next.pin_sources,
-                &next.pin_viewers,
-                &[],
-            );
-            self.chat_open = true;
-            self.sent_attachments = next.attachments;
-            self.tool = ToolMode::None;
-            turn.subscribe::<Tick>();
-            self.initialize_draft_on_first_send(draft_id, &next.text, &outbound_prompt, next.media, turn)?;
-            return Ok(());
-        }
-        if let Some(agent_id) = self.active_agent.agent_id() {
-            let sources = next
-                .pin_sources
-                .iter()
-                .map(|entry| aethereal_ui::SourceLocation {
-                    file: entry.source.file.clone(),
-                    line: entry.source.line,
-                    style: entry.source.style.clone(),
-                })
-                .collect();
-            let base_content = self.outbound_request_text(&next.text);
-            let content = format_markup_prompt(
-                &base_content,
-                self.ui.logical_size(),
-                &next.strokes,
-                &next.pins,
-                &next.pin_sources,
-                &next.pin_viewers,
-                &[],
-            );
-            self.chat_open = true;
-            self.sent_attachments = next.attachments;
-            self.tool = ToolMode::None;
-            turn.subscribe::<Tick>();
-            self.presubscribe_agent_prompt_session(agent_id, turn)?;
-            let action =
-                aethereal_bloomery_stage::StageAgentAction::Prompt { agent_id, content, media: next.media, sources };
-            self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
-            return Ok(());
-        }
-        let session = match self.request_session(turn)? {
-            Ok(session) => session,
-            Err(refused) => {
-                self.thread.notice(text!("**This desk cannot open a session:** {refused}"), now_secs);
-                self.state.settle();
-                self.sync_chat_clock_timer(turn)?;
-                return Ok(());
-            }
-        };
-        let requested = DeskRequested {
-            session,
-            text: self.outbound_request_text(&next.text),
-            viewport: self.ui.logical_size(),
-            strokes: next.strokes,
-            pins: next.pins,
-            media: next.media,
-            pin_sources: next.pin_sources,
-            pin_viewers: next.pin_viewers,
-        };
-        self.chat_open = true;
-        self.sent_attachments = next.attachments;
-        turn.subscribe::<Tick>();
-        self.enqueue_request(requested, turn)
     }
 }
 

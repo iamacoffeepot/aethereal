@@ -8,7 +8,7 @@ use aethereal_bloomery_agent::{
     AgentBus, AgentBusConfig, AgentBusEvent, AgentControl, AgentEvent, AgentId, AgentIdentity, AgentMail,
     AgentSessionId, AgentStateRestore, AgentStatus, AgentToolsSnapshot, BroadcastEvent, CodeSource, CompactionPolicy,
     DataLink, DataLinkPatch, DeliverIdentity, DeliverMail, DeliverPatchVerified, DeliverStateRestore, DeliverTimer,
-    DeliverTurnDone, HeadRef, HumanInbox, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm,
+    DeliverTurnDone, HeadRef, HumanInbox, InboxEntryId, InboxEntryKind, MergeStatus, Patch, PatchId, PatchPreviewWasm,
     PatchProposal, PatchReviewCard, PatchTestSummary, PatchVerificationOutcome, PatchVerified, ReadAgentTools,
     SessionScope, SubscribeColonyBridge, SupervisionScope, TimerToken, ToolsEndpoint, TurnDone, is_human_actor_path,
 };
@@ -1758,7 +1758,7 @@ fn default_agent_send_patch_and_human_actor_receiver_verification_and_bounce() -
                     verification_summary: Str::from_static("1 file changed (+1/-0), 3 tests passed"),
                     open_hotspots: 0,
                     discharged_count: 0,
-                    merge_clean: true,
+                    merge_status: MergeStatus::Clean,
                     test_summary: PatchTestSummary::Passed { passed: 3, ignored: 0 },
                     verified_at_millis: 12_000,
                 },

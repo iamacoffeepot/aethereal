@@ -2,6 +2,7 @@
 
 use crate::Desk;
 use crate::desk_state::{FilesPanelMode, OpenFile, OpenFileTab, OpenFileTabId};
+use crate::diff::diff_line_items;
 use crate::inbox::{patch_diff_totals, queue_patch_domain_badge};
 use crate::items::{
     DrawerTab, FileBranchItem, FileEntry, FileLineItem, FileLinkRow, FileSearchMatchItem, FileTreeRow, OpenFileTabItem,
@@ -10,9 +11,9 @@ use crate::items::{
 use crate::sabi_view::{override_count_label, queue_patch_sabi_meta};
 use crate::{DeskNode, FileStageNode, FilesPaneNode};
 use aethereal_actor::{Fault, Turn};
-use aethereal_bloomery_desk_ui::marks;
-use aethereal_bloomery_desk_ui::review::count_changes;
+use aethereal_bloomery_desk_ui::review::{DiffLineKind, count_changes};
 use aethereal_bloomery_desk_ui::syntax;
+use aethereal_bloomery_desk_ui::{PillTone, marks};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_stage::{
     BinaryKindBadge, MergeStatus, QueuedPatch, StageInputKind, StageManifest, SteeringCadence, WorkerPhase,
@@ -485,6 +486,12 @@ impl Desk {
 
     /// Recomputes cached Files-tab syntax-highlighted lines and Markdown blocks whenever the open file or theme changes.
     pub fn refresh_file_view_cache(&mut self) {
+        if self.active_open_file_tab().is_some_and(|tab| tab.diff_mode.is_diff()) {
+            self.drawer_cache.file_line_items = diff_line_items(&self.file_open_lines, self.theme);
+            self.drawer_cache.file_markdown_blocks = Blocks::default();
+            return self.refresh_file_search_cache();
+        }
+
         let active_line = self.active_open_file_tab().and_then(|tab| tab.active_line).map(u64::from);
         let rendered_as_json = self.active_open_file_tab().is_some_and(|tab| tab.rendered_as_json);
         let lang = if rendered_as_json {
@@ -502,6 +509,8 @@ impl Desk {
                 let is_active_line = active_line == Some(number);
                 FileLineItem {
                     number,
+                    source_line: u32::try_from(number).ok(),
+                    diff: DiffLineKind::Context,
                     gutter: text!("{:>width$}", idx + 1, width = gutter_width),
                     text: line.clone(),
                     runs: syntax::highlight_line(line.as_str(), lang, self.theme),
@@ -558,10 +567,16 @@ impl Desk {
             if let Some((start, end)) = matcher.find_first(line.text.as_str()) {
                 line.matched = true;
                 let line_number = (idx + 1) as u64;
+                let shown = line.gutter.as_str().trim();
+                let line_label = if shown.is_empty() {
+                    Str::empty()
+                } else {
+                    text!("L{shown}")
+                };
                 found.push(FileSearchMatchItem {
                     index: found.len() as u64,
                     line_number,
-                    line_label: text!("L{line_number}"),
+                    line_label,
                     snippet: build_match_snippet(line.text.as_str(), start, end),
                     active: false,
                 });
@@ -1536,7 +1551,11 @@ impl Desk {
             .filtered_patches()
             .into_iter()
             .map(|patch: &QueuedPatch| {
-                let clean = patch.merge_status == MergeStatus::Clean && patch.merge_error.is_empty();
+                let (merge_tone, merge_label) = if patch.merge_error.is_empty() {
+                    merge_mark(patch.merge_status)
+                } else {
+                    (PillTone::Warning, text!("Merge failed"))
+                };
                 let reviewing = self
                     .stage_hub
                     .viewer
@@ -1564,14 +1583,8 @@ impl Desk {
                     stage_label: stage_display_name(patch.stage, &self.stage_hub.stages),
                     title: patch.title.clone(),
                     files_touched: patch.files_touched.clone(),
-                    clean,
-                    merge_label: Str::from_static(if !patch.merge_error.is_empty() {
-                        "Merge failed"
-                    } else if clean {
-                        "Clean"
-                    } else {
-                        "Overlaps"
-                    }),
+                    merge_tone,
+                    merge_label,
                     added_label: text!("+{added}"),
                     removed_label: text!("-{removed}"),
                     has_diff_stats: added > 0 || removed > 0,
@@ -1606,13 +1619,15 @@ impl Desk {
             } else {
                 loaded.patch.summary.clone()
             };
+            // What the colony holds of a patch does not say whether it merges.
+            let (merge_tone, merge_label) = merge_mark(MergeStatus::Unknown);
             items.push(PatchItem {
                 id: pid,
                 stage_label: stage_display_name(owner_project, &self.stage_hub.stages),
                 title,
                 files_touched: text!("{}", loaded.patch.source_branch),
-                clean: true,
-                merge_label: Str::from_static("Clean"),
+                merge_tone,
+                merge_label,
                 added_label: text!("+{added}"),
                 removed_label: text!("-{removed}"),
                 has_diff_stats: added > 0 || removed > 0,
@@ -1626,6 +1641,16 @@ impl Desk {
             });
         }
         items
+    }
+}
+
+/// How a patch card marks `status`: a tone that claims neither way until the merge was made, and its words.
+fn merge_mark(status: MergeStatus) -> (PillTone, Str) {
+    match status {
+        MergeStatus::Unknown => (PillTone::Neutral, text!("Merge unknown")),
+        MergeStatus::Checking => (PillTone::Neutral, text!("Checking merge")),
+        MergeStatus::Clean => (PillTone::Success, text!("Clean")),
+        MergeStatus::Overlaps => (PillTone::Warning, text!("Overlaps")),
     }
 }
 

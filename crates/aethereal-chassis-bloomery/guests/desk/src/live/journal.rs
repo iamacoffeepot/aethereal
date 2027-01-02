@@ -1,39 +1,68 @@
-//! Sequential CAS journal append lane, turn cancellation, and journal-advance coalescing for [`Desk`].
+//! [`Desk`]'s appends to the journal, in the order the person asked for them, turn cancellation, and journal-advance
+//! coalescing.
 
-use super::{AppendPhase, CapturePhase, DeskAppend, DeskHead, PendingJournalEvent, SessionLink};
+use super::{CapturePhase, DeskAppend, Outbound, SessionLink};
 use crate::Desk;
 use crate::desk_state::ActiveAgent;
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
-use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Seq};
-use aethereal_bloomery_llm::SessionCancelled;
+use aethereal_bloomery_journal::{Advanced, Appended, Batch, Cause, Journal, Journaled, Landed};
+use aethereal_bloomery_llm::{SessionCancelled, SessionId};
 use aethereal_bloomery_stage::{StageAgentPhase, StageBusCommand};
 use aethereal_bloomery_views::{DeskLife, DeskRequested};
-use aethereal_data::{Str, to_bytes};
+use aethereal_data::{Encode, Kind, Str, text, to_bytes};
 
 impl Desk {
-    /// Enqueues `requested` onto [`Desk`]'s journal append lane and kicks off `GetHead` when idle.
+    /// Appends `requested` to the journal behind what the desk appended before it.
     ///
     /// In sandbox mode (`Frame::Texture`), echoes locally in memory without mutating live `Journal` or `AcpSessions`.
     pub fn enqueue_request(&mut self, requested: DeskRequested, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_sandbox() {
-            return self.submit_sandbox_prompt(&requested, turn);
+            let marks = (requested.strokes.len(), requested.pins.len());
+            return self.submit_sandbox_prompt(&requested.text, marks, turn);
         }
         self.link.auth_notice_shown = false;
-        self.enqueue_journal_event(PendingJournalEvent::Requested(requested), turn)
+        let outbound = Outbound::Request { session: requested.session.clone() };
+        self.record(&requested, outbound, turn)
     }
 
-    /// Enqueues a [`SessionCancelled`] event onto [`Desk`]'s journal append lane.
-    fn enqueue_cancel(&mut self, cancelled: SessionCancelled, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.enqueue_journal_event(PendingJournalEvent::Cancelled(cancelled), turn)
+    /// Appends `session`'s cancel behind what the desk appended before it: a request of the session still on its way
+    /// stands before its cancel in the log, so the cancel stops it.
+    fn enqueue_cancel(
+        &mut self,
+        session: SessionId,
+        reason: &'static str,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let cancelled = SessionCancelled { session, reason: Str::from_static(reason) };
+        self.record(&cancelled, Outbound::Cancel, turn)
     }
 
-    /// Pushes `event` onto the sequential journal append lane and kicks off `GetHead` when idle.
-    fn enqueue_journal_event(&mut self, event: PendingJournalEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.link.pending.push(event);
-        if self.link.append_phase == AppendPhase::Idle {
-            self.link.append_phase = AppendPhase::ReadingHead;
-            turn.to(path::<Journal>(())).ask(&GetHead, &DeskHead)?;
+    /// Queues `event` for `outbound` in the desk's lane, and sends the lane's next append.
+    fn record<K: Kind + Encode<Journaled>>(
+        &mut self,
+        event: &K,
+        outbound: Outbound,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let mut batch = Batch::new();
+        if let Err(error) = batch.event(event, Cause::Seed) {
+            self.unrecorded(&outbound, &text!("{error}"), turn);
+            return Ok(());
         }
+        match turn.put(to_bytes(&batch)?) {
+            Ok(batch) => self.link.lane.push(batch, outbound),
+            Err(refused) => self.unrecorded(&outbound, &text!("the engine had no room for it: {refused:?}"), turn),
+        }
+
+        self.pump(turn)
+    }
+
+    /// Sends the lane's next append, when one waits and none is out.
+    fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(append) = self.link.lane.next_append() else {
+            return Ok(());
+        };
+        turn.to(path::<Journal>(())).ask(&append, &DeskAppend)?;
 
         Ok(())
     }
@@ -61,7 +90,6 @@ impl Desk {
             self.link.capture_phase = CapturePhase::Idle;
             self.clear_submitted_markup();
         }
-        self.link.pending.retain(|event| matches!(event, PendingJournalEvent::Cancelled(_)));
 
         let was_running = self.is_active_chat_running();
         match self.active_agent {
@@ -85,7 +113,7 @@ impl Desk {
                 };
                 if !self.is_sandbox() {
                     if let Some(session) = session_to_cancel {
-                        self.enqueue_cancel(SessionCancelled { session, reason: Str::from_static(reason) }, turn)?;
+                        self.enqueue_cancel(session, reason, turn)?;
                     }
                 }
             }
@@ -102,83 +130,48 @@ impl Desk {
         Ok(())
     }
 
-    /// Handles `Journal::GetHead` reply: stages and appends the front queued journal event.
-    pub fn on_head_is(&mut self, answered: &Answered<HeadIs>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Answered::Yes(HeadIs { head }) = answered else {
-            self.link.append_phase = AppendPhase::Idle;
-            self.link.pending.clear();
-            return Ok(());
+    /// Handles `Journal::Append`'s reply: one refused is told and dropped alone, and the lane's next append goes out.
+    pub fn on_appended(&mut self, answered: Answered<Appended>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let appended = match answered {
+            Answered::Yes(appended) => appended,
+            Answered::No(unanswered) => {
+                turn.log(Level::Warn, format_args!("the journal did not answer the desk's append: {unanswered:?}"));
+                Appended::Failed
+            }
         };
-        self.send_front_append(*head, turn)
-    }
-
-    /// Handles `Journal::Append` reply: retries on `HeadMoved`, advances the queue on `Committed`.
-    pub fn on_appended(&mut self, answered: &Answered<Appended>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        match answered {
-            Answered::Yes(Appended::Committed { .. }) => {
-                if !self.link.pending.is_empty() {
-                    self.link.pending.remove(0);
-                }
-                if self.link.pending.is_empty() {
-                    self.link.append_phase = AppendPhase::Idle;
-                } else {
-                    self.link.append_phase = AppendPhase::ReadingHead;
-                    turn.to(path::<Journal>(())).ask(&GetHead, &DeskHead)?;
-                }
-            }
-            Answered::Yes(Appended::HeadMoved { actual }) => {
-                return self.send_front_append(*actual, turn);
-            }
-            Answered::Yes(refused) => {
-                turn.log(Level::Warn, format_args!("desk request append refused: {refused:?}"));
-                self.link.append_phase = AppendPhase::Idle;
-                self.link.pending.clear();
-            }
-            Answered::No(_) => {
-                self.link.append_phase = AppendPhase::Idle;
-                self.link.pending.clear();
-            }
+        if let Landed::Refused { commit, appended } = self.link.lane.landed(appended) {
+            self.unrecorded(&commit, &text!("the journal refused it: {appended:?}"), turn);
         }
 
-        Ok(())
+        self.pump(turn)
     }
 
-    /// Encodes the front queued journal event into a `Batch` and asks `Journal` to append it at `expect_head`.
-    fn send_front_append(&mut self, expect_head: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(pending) = self.link.pending.first() else {
-            self.link.append_phase = AppendPhase::Idle;
-            return Ok(());
-        };
-        let mut batch = Batch::new();
-        let encoded_event = match pending {
-            PendingJournalEvent::Requested(requested) => batch.event(requested, Cause::Seed),
-            PendingJournalEvent::Cancelled(cancelled) => batch.event(cancelled, Cause::Seed),
-        };
-        if let Err(error) = encoded_event {
-            turn.log(Level::Error, format_args!("desk journal event encode failed: {error}"));
-            self.link.append_phase = AppendPhase::Idle;
-            self.link.pending.clear();
-            return Ok(());
+    /// Logs that `outbound` is not in the journal, as `why` says, and tells the person in the chat it is from: a
+    /// request never recorded gets no reply, so the chat stops waiting for one.
+    fn unrecorded(&mut self, outbound: &Outbound, why: &Str, turn: &mut Turn<'_, Self>) {
+        turn.log(Level::Error, format_args!("the desk's {outbound:?} was not recorded: {why}"));
+        if !self.active_agent.is_main() {
+            return;
         }
-        let Ok(encoded) = to_bytes(&batch) else {
-            self.link.append_phase = AppendPhase::Idle;
-            self.link.pending.clear();
-            return Ok(());
-        };
-        let Ok(handle) = turn.put(encoded) else {
-            self.link.append_phase = AppendPhase::Idle;
-            self.link.pending.clear();
-            return Ok(());
-        };
-        self.link.append_phase = AppendPhase::Appending;
-        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch: handle }, &DeskAppend)?;
 
-        Ok(())
+        let now_seconds = turn.wall_time().secs();
+        match outbound {
+            Outbound::Request { session } => {
+                self.thread.notice(text!("**This message was not sent:** {why}"), now_seconds);
+                if self.link.session.is_latest(session) && self.is_waiting() {
+                    self.end_turn(Str::empty(), now_seconds);
+                }
+            }
+            Outbound::Cancel => {
+                self.thread.notice(text!("**The agent was not told to stop:** {why}"), now_seconds);
+            }
+        }
     }
 
     /// Handles `Journal`'s `Advanced` notification by refreshing [`GenesisView`](aethereal_bloomery_views::GenesisView), coalescing bursts while one query
     /// is already in flight.
-    pub fn on_journal_advanced(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn on_journal_advanced(&mut self, advanced: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.link.lane.advanced(advanced.head);
         self.query_genesis(turn)
     }
 }

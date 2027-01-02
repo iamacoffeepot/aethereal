@@ -25,9 +25,9 @@ pub use mail::{
 };
 pub use settings::{JournalConfig, JournalSettings, JournalSync};
 pub use vault::{
-    ArtifactKindStats, Decision, EntryPage, Found, Kept, Stored, StoredStat, Unkept, Vault, VaultAppending,
+    ArtifactKindStats, Decision, EntryPage, Found, Kept, Stored, StoredStat, Unkept, Unstaged, Vault, VaultAppending,
     VaultDescribing, VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging,
-    VaultReadingStats, VaultStating, VaultStatingMany, VaultStats, VaultTracing,
+    VaultReadingStats, VaultStating, VaultStatingMany, VaultStats, VaultTracing, stage_batch,
 };
 
 #[cfg(any(test, feature = "memory"))]

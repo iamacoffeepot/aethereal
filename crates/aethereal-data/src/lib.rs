@@ -40,6 +40,7 @@ mod plain;
 mod rope;
 mod schema;
 mod shared_str;
+pub mod url;
 
 pub use boundary::{Bare, Boundary, Decode, Element, Encode, Reader, Writer};
 pub use bounded_str::BoundedStr;

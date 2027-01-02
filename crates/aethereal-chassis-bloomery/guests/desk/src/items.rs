@@ -1,6 +1,7 @@
 //! View-model item types, attachment chip previews, and pure formatting helpers for [`Desk`](crate::Desk).
 
 use crate::pins::HeldPin;
+use aethereal_bloomery_desk_ui::DiffLineKind;
 use aethereal_bloomery_desk_ui::code::CodeLineItem;
 use aethereal_bloomery_desk_ui::tool_group::{ActivityPill, PillTone, ToolGroup, ToolStatus};
 use aethereal_bloomery_journal::{Blob, Ref};
@@ -86,8 +87,6 @@ pub enum StageLens {
     History,
     /// Full-width Stage Well source and Markdown viewer for the active workspace file.
     File,
-    /// Full-width Stage Well Rust source editor/viewer for one agent's `codeBranch` (Bloomery ADR-0007 §2.4).
-    Code { agent_id: AgentId },
     /// Full-width Stage Well view of `HumanActor`'s `Inbox` (Bloomery ADR-0006 §2.4).
     Inbox,
 }
@@ -219,7 +218,11 @@ pub struct FileLinkRow {
 /// View projection for one numbered line of an open file in the Main-Stage File Viewer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileLineItem {
+    /// Its place among the lines the tab shows, from one.
     pub number: u64,
+    /// The line of the file it is, which a pin on it names: none for a row of a diff that is no line of the file.
+    pub source_line: Option<u32>,
+    pub diff: DiffLineKind,
     pub gutter: Str,
     pub text: Str,
     pub runs: Vec<Run>,
@@ -340,7 +343,8 @@ pub struct PatchItem {
     pub stage_label: Str,
     pub title: Str,
     pub files_touched: Str,
-    pub clean: bool,
+    /// The tone its merge mark is drawn in: neutral when nothing is claimed of whether it merges.
+    pub merge_tone: PillTone,
     pub merge_label: Str,
     pub added_label: Str,
     pub removed_label: Str,

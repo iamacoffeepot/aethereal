@@ -63,7 +63,7 @@ pub use ids::{
 };
 pub use schedule::{ScheduledCall, Wave, plan_waves};
 pub use session::{
-    InFlight, InFlightRole, SessionAnswer, SessionMetrics, SessionQuery, SessionReactor, SessionState, SessionStatus,
-    SessionView,
+    EarlyCancels, InFlight, InFlightRole, SessionAnswer, SessionMetrics, SessionQuery, SessionReactor, SessionState,
+    SessionStatus, SessionView,
 };
 pub use tool::{OutputBinding, SlotDecl, ToolOffer};

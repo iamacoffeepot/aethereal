@@ -20,6 +20,7 @@ pub use stream::{RemoteStreamFramer, ResponseFraming};
 use crate::protocol::{AgentProfileName, ClientCapabilities};
 use crate::stdio::AcpEvents;
 use aethereal_actor::ProtocolRef;
+use aethereal_data::url::{Url, UrlRefused};
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_http::{HostName, Peer, SecretAuth};
 use aethereal_secrets::SecretName;
@@ -45,6 +46,13 @@ impl RemoteScheme {
     #[must_use]
     pub const fn is_tls(self) -> bool {
         matches!(self, Self::Https | Self::Wss)
+    }
+
+    /// The scheme a URL names `name`, in any case.
+    fn named(name: &str) -> Option<Self> {
+        let named = [("http", Self::Http), ("https", Self::Https), ("ws", Self::Ws), ("wss", Self::Wss)];
+
+        named.into_iter().find(|(spelled, _)| spelled.eq_ignore_ascii_case(name)).map(|(_, scheme)| scheme)
     }
 
     /// Default TCP port for this scheme.
@@ -76,10 +84,8 @@ pub struct RemoteEndpoint {
 pub enum RemoteEndpointError {
     /// Endpoint did not begin with `http://`, `https://`, `ws://`, or `wss://`.
     UnsupportedScheme,
-    /// Host portion was empty or invalid for HTTP `Host`.
-    InvalidHost,
-    /// Explicit `:port` suffix was not a valid `u16`.
-    InvalidPort,
+    /// It is no URL of a server, or one that carries a credential, which goes by name in `auth_secret` instead.
+    Url(UrlRefused),
     /// `auth_secret` was not a valid `SecretName`.
     InvalidSecretName(Str),
     /// `auth_secret` was supplied with a non-TLS endpoint (`http://` or `ws://`), refusing cleartext credential send.
@@ -90,8 +96,10 @@ impl fmt::Display for RemoteEndpointError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedScheme => write!(f, "remote ACP endpoint must use http://, https://, ws://, or wss://"),
-            Self::InvalidHost => write!(f, "remote ACP endpoint host is missing or invalid"),
-            Self::InvalidPort => write!(f, "remote ACP endpoint port is not a valid u16"),
+            Self::Url(UrlRefused::Credential) => {
+                write!(f, "remote ACP endpoint {}: name a secret as its auth_secret instead", UrlRefused::Credential)
+            }
+            Self::Url(refused) => write!(f, "remote ACP endpoint {refused}"),
             Self::InvalidSecretName(why) => write!(f, "invalid remote ACP auth secret name: {}", why.as_str()),
             Self::InsecureAuth => {
                 write!(f, "remote ACP auth_secret requires an https:// or wss:// endpoint (refusing cleartext secret)")
@@ -105,60 +113,16 @@ impl Error for RemoteEndpointError {}
 impl RemoteEndpoint {
     /// Parses `url` and optional `auth_secret` name into a validated [`RemoteEndpoint`].
     pub fn parse(url: &str, auth_secret: Option<&str>) -> Result<Self, RemoteEndpointError> {
-        let trimmed = url.trim();
-        let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
-            (RemoteScheme::Https, rest)
-        } else if let Some(rest) = trimmed.strip_prefix("http://") {
-            (RemoteScheme::Http, rest)
-        } else if let Some(rest) = trimmed.strip_prefix("wss://") {
-            (RemoteScheme::Wss, rest)
-        } else if let Some(rest) = trimmed.strip_prefix("ws://") {
-            (RemoteScheme::Ws, rest)
-        } else {
-            return Err(RemoteEndpointError::UnsupportedScheme);
-        };
-
-        let (authority, path_and_query) = rest.find('/').map_or((rest, "/"), |idx| (&rest[..idx], &rest[idx..]));
-        if authority.is_empty() {
-            return Err(RemoteEndpointError::InvalidHost);
-        }
-
-        let (host_raw, port) = if let Some(bracketed) = authority.strip_prefix('[') {
-            let Some(close) = bracketed.find(']') else {
-                return Err(RemoteEndpointError::InvalidHost);
-            };
-            let host_slice = &bracketed[..close];
-            let after = &bracketed[close + 1..];
-            let port = if let Some(port_raw) = after.strip_prefix(':') {
-                port_raw.parse::<u16>().map_err(|_| RemoteEndpointError::InvalidPort)?
-            } else if after.is_empty() {
-                scheme.default_port()
-            } else {
-                return Err(RemoteEndpointError::InvalidHost);
-            };
-            (host_slice, port)
-        } else if let Some((host_slice, port_raw)) = authority.rsplit_once(':') {
-            let port = port_raw.parse::<u16>().map_err(|_| RemoteEndpointError::InvalidPort)?;
-            (host_slice, port)
-        } else {
-            (authority, scheme.default_port())
-        };
-
-        if host_raw.is_empty() || host_raw.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
-            return Err(RemoteEndpointError::InvalidHost);
-        }
-        let host = HostName::try_from_str(host_raw).map_err(|_| RemoteEndpointError::InvalidHost)?;
-
-        let (path_raw, query_raw) = match path_and_query.split_once('?') {
-            Some((p, q)) => (p, q),
-            None => (path_and_query, ""),
-        };
-        let path = if path_raw.is_empty() {
+        let parsed = Url::parse(url.trim()).map_err(RemoteEndpointError::Url)?;
+        let scheme = RemoteScheme::named(parsed.scheme).ok_or(RemoteEndpointError::UnsupportedScheme)?;
+        let host = HostName::try_from_str(parsed.host).map_err(|_| RemoteEndpointError::Url(UrlRefused::Host))?;
+        let port = parsed.port.unwrap_or_else(|| scheme.default_port());
+        let path = if parsed.path.is_empty() {
             Str::from_static("/")
         } else {
-            Str::copy_str(path_raw)
+            Str::copy_str(parsed.path)
         };
-        let query = Str::copy_str(query_raw);
+        let query = Str::copy_str(parsed.query.unwrap_or_default());
 
         let parsed_secret = match auth_secret.map(str::trim).filter(|s| !s.is_empty()) {
             None => None,
