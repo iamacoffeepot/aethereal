@@ -106,7 +106,7 @@ wasmtime = { version = "=48.0.12", default-features = false, features = ["cranel
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
 # `Boot`'s tests run the journal over a vault in memory, which a second launch is handed what the first kept (ADR-0063).
-aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["harness", "memory"] }
 aethereal-render = { path = "../aethereal-render", features = ["harness"] }
 # The Git bridge's tests play the server it fetches from and pushes to (ADR-0068).
 aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["scripted"] }

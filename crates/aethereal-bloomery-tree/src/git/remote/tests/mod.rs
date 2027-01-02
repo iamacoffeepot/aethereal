@@ -8,13 +8,11 @@ mod push;
 use super::{GitRemote, GitRemoteConfig, RemoteTarget};
 use crate::git::GitOid;
 use crate::git::scripted::{Request, advertisement, pkt_lines, response, side_band};
-use aethereal_actor::{ActorRef, Answered, Services};
+use aethereal_actor::{ActorRef, Services};
+use aethereal_bloomery_journal::harness::head;
 use aethereal_bloomery_journal::memory::Memory;
-use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, BYTES_PER_WRITTEN, Batch, EntriesRead, Entry, Journal, JournalConfig, ReadArtifact,
-    ReadEntries, Ref, Seq, Vault,
-};
-use aethereal_data::{Budget, Kind, KindId, Plain, Str, bounded, from_bytes, to_bytes};
+use aethereal_bloomery_journal::{Append, Appended, Batch, Journal, JournalConfig, Vault};
+use aethereal_data::{Str, bounded, to_bytes};
 use aethereal_http::{HeaderName, Http, HttpSettings, Peer, SecretAuth};
 use aethereal_secrets::{
     MemorySecretStore, SecretInput, SecretName, SecretPolicy, SecretRetention, SecretScope, SecretStore,
@@ -156,53 +154,13 @@ impl Rig {
         Ok(Server(served))
     }
 
-    /// Every entry of the journal's log.
-    fn log(&mut self) -> Result<Vec<Entry>, Unheard> {
-        let journal = self.harness.root::<Journal>();
-        let asked = self.harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 256 })?;
-        let Answered::Yes(EntriesRead::Read { entries, .. }) = self.harness.answer(asked)? else {
-            panic!("the journal reads its log");
-        };
-        let bytes = self.harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
-
-        Ok(from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 22))?)
-    }
-
-    /// The position of the log's last entry.
-    fn head(&mut self) -> Result<Seq, Unheard> {
-        Ok(self.log()?.last().map_or(Seq::ZERO, |entry| entry.seq))
-    }
-
     /// Asks the journal to append `batch` after its head, without waiting for its answer.
     fn append(&mut self, batch: &Batch) -> Result<Asked<Appended>, Unheard> {
-        let expect_head = self.head()?;
+        let expect_head = head(&mut self.harness)?;
         let batch = self.harness.put(to_bytes(batch)?)?;
         let journal = self.harness.root::<Journal>();
 
         self.harness.ask(journal, &Append { expect_head, batch })
-    }
-
-    /// Appends `batch` after the journal's head, and answers with the head after it.
-    fn commit(&mut self, batch: &Batch) -> Result<Seq, Unheard> {
-        let asked = self.append(batch)?;
-        let Answered::Yes(Appended::Committed { head, .. }) = self.harness.answer(asked)? else {
-            panic!("the batch commits");
-        };
-
-        Ok(head)
-    }
-
-    /// The artifact `reference` names, as the journal keeps it.
-    fn artifact<K: Kind + Plain>(&mut self, reference: Ref<K>) -> Result<K, Unheard> {
-        let journal = self.harness.root::<Journal>();
-        let asked = self.harness.ask(journal, &ReadArtifact { digest: reference.digest() })?;
-        let Answered::Yes(ArtifactRead::Found { kind_key, kind_id, payload }) = self.harness.answer(asked)? else {
-            panic!("the journal keeps {:?}", reference.digest());
-        };
-        assert_eq!((kind_key, kind_id), (K::KEY, KindId::of::<K>()), "the artifact is kept as its kind");
-        let bytes = self.harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
-
-        Ok(from_bytes::<K>(&bytes, &mut Budget::new(bytes.len().saturating_mul(BYTES_PER_WRITTEN)))?)
     }
 }
 

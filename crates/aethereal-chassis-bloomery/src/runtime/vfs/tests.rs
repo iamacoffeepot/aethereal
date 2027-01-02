@@ -1,14 +1,14 @@
 //! [`JournalMount`] over the journal and the bundled `BranchView`, asked through `Files` and through the engine's tools,
 //! as an agent of the hub asks it (ADR-0032, ADR-0068).
 
-use super::bench::{answer, append, deploy_branch_view, head};
+use super::bench::{answer, deploy_branch_view};
 use super::{BranchMount, HostWriteTool, JournalMount, JournalMountSettings, MOST_MEASURED};
 use crate::tests::{Bench, run};
 use aethereal_actor::{ActorRef, Actors, Beginning, Fault, Prepare, Render, Services, Tick, WallTime, actor};
+use aethereal_bloomery_journal::harness::{artifact, commit as commit_batch, head, log_after};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
-    ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Head, HeadMoved, Journal, JournalSettings, ReadArtifact,
-    ReadEntries, Ref, Seq, Symbol, Vault,
+    Batch, Blob, Cause, Head, HeadMoved, Journal, JournalSettings, Ref, Seq, Symbol, Vault,
 };
 use aethereal_bloomery_reactor::Reactors;
 use aethereal_bloomery_tree::{BranchLink, Commit, LinkTarget, Name, Node, Tree};
@@ -143,13 +143,15 @@ fn put(harness: &mut Harness<Bench>, mount: &Mount, at: &str, bytes: &[u8]) -> R
 }
 
 /// Commits `tree`, staged in `batch`, as the first commit of `branch`, as a writer other than the mount does.
-fn commit(harness: &mut Harness<Bench>, mut batch: Batch, branch: &str, tree: Ref<Tree>) -> Result<(), Unheard> {
+fn commit_branch(harness: &mut Harness<Bench>, mut batch: Batch, branch: &str, tree: Ref<Tree>) -> Result<(), Unheard> {
     let commit = Commit { tree, parents: Vec::new(), message: text!("seeded"), author: None };
     let commit = batch.stage(&commit)?;
     let head = Head::<Commit>::new(Symbol::parse(branch).expect("the test's branch is a symbol"));
     batch.event(&head.move_to(commit).into_event(), Cause::Seed)?;
 
-    append(harness, &batch)
+    commit_batch(harness, &batch)?;
+
+    Ok(())
 }
 
 /// Commits a tree of one file, `file`, to `branch`.
@@ -158,35 +160,18 @@ fn commit_file(harness: &mut Harness<Bench>, branch: &str, file: &str, bytes: &[
     let blob = batch.stage(&Blob(bytes.to_vec()))?;
     let tree = batch.stage(&Tree::new(BTreeMap::from([(name(file), Node::File(blob))])))?;
 
-    commit(harness, batch, branch, tree)
+    commit_branch(harness, batch, branch, tree)
 }
 
 /// The commits each entry after `since` moved `branch` to, in order.
 fn moves(harness: &mut Harness<Bench>, branch: &str, since: Seq) -> Result<Vec<Ref<Commit>>, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadEntries { since, limit: 256 })?;
-    let EntriesRead::Read { entries, .. } = answer(harness, asked)? else {
-        panic!("the log is read");
-    };
-    let bytes = harness.read(&entries).unwrap_or_default();
-    let page = from_bytes::<Vec<Entry>>(bytes, &mut Budget::new(READ_BYTES))?;
+    let entries = log_after(harness, since)?;
     let schemas = BTreeMap::new();
-    let moved =
-        page.iter().filter_map(|entry| entry.dispatch(&schemas).on(|moved: HeadMoved| moved).finish().into_handled());
+    let moved = entries
+        .iter()
+        .filter_map(|entry| entry.dispatch(&schemas).on(|moved: HeadMoved| moved).finish().into_handled());
 
     Ok(moved.filter(|moved| moved.symbol.as_str() == branch).filter_map(|moved| moved.to.typed()).collect())
-}
-
-/// The artifact `reference` names.
-fn artifact<K: Plain>(harness: &mut Harness<Bench>, reference: Ref<K>) -> Result<K, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadArtifact { digest: reference.digest() })?;
-    let ArtifactRead::Found { payload, .. } = answer(harness, asked)? else {
-        panic!("the journal keeps the artifact");
-    };
-    let bytes = harness.read(&payload).unwrap_or_default();
-
-    Ok(from_bytes(bytes, &mut Budget::new(READ_BYTES))?)
 }
 
 /// What the engine's tool `tool` answers its owner's `input`: its output, or why it refused.
@@ -447,7 +432,7 @@ fn files_are_read_through_a_link_and_never_written_through_one() -> Result<(), U
         (name("own"), Node::File(hero)),
     ]);
     let tree = batch.stage(&Tree::new(entries))?;
-    commit(&mut harness, batch, "branch/linking", tree)?;
+    commit_branch(&mut harness, batch, "branch/linking", tree)?;
     let mount = branch("branch/linking");
 
     for at in ["linked/models/hero.obj", "one.obj"] {
@@ -621,7 +606,7 @@ fn a_listing_of_more_files_than_one_batch_measures_lists_them_all() -> Result<()
         entries.insert(name(&format!("f{count:05}")), Node::File(blob));
     }
     let tree = batch.stage(&Tree::new(entries))?;
-    commit(&mut harness, batch, "branch/many", tree)?;
+    commit_branch(&mut harness, batch, "branch/many", tree)?;
 
     let listed = files(&mut harness, &ListEntries { mount: branch("branch/many"), prefix: None })?;
     let EntriesListed::Listed { entries } = listed else {
@@ -640,7 +625,7 @@ fn commit_link(harness: &mut Harness<Bench>, branch: &str, linked: &str) -> Resu
     let upstream = batch.stage(&Tree::new(BTreeMap::from([(name("hero.obj"), Node::File(hero))])))?;
     let tree = batch.stage(&Tree::new(BTreeMap::from([(name(linked), link(LinkTarget::Tree(upstream)))])))?;
 
-    commit(harness, batch, branch, tree)
+    commit_branch(harness, batch, branch, tree)
 }
 
 #[test]

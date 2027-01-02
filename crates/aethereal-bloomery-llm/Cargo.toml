@@ -31,7 +31,7 @@ aethereal-bloomery-effects = { path = "../aethereal-bloomery-effects", features 
 aethereal-secrets = { path = "../aethereal-secrets", features = ["memory"] }
 aethereal-tcp = { path = "../aethereal-tcp" }
 aethereal-tls = { path = "../aethereal-tls", features = ["scripted"] }
-aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["harness", "memory"] }
 aethereal-bloomery-program = { path = "../aethereal-bloomery-program", features = ["harness"] }
 aethereal-bloomery-reactor = { path = "../aethereal-bloomery-reactor", features = ["harness"] }
 aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree" }

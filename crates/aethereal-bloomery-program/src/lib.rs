@@ -53,6 +53,7 @@ mod verify;
 mod wire;
 
 pub use aethereal_bloomery_derive::program;
+pub use aethereal_bloomery_journal::decode;
 #[cfg(feature = "driver")]
 pub use driver::{
     Appending, BundleDescribed, Call, Called, CompileProgramBundle, CompiledProgramBundle, Compiling, DescribeBundle,
@@ -64,7 +65,7 @@ pub use driver::{
 pub use effect::{
     ClockNow, ClockTime, ClockUntil, Effect, EffectDecodeError, EffectError, decode_effect_request, encode_effect_reply,
 };
-pub use env::{Env, ReadError, decode};
+pub use env::{Env, ReadError};
 pub use event::{Fault, FaultReason, Memoized, Mode, ProgramRef, Requested, Transition};
 pub use fold::{FoldError, Memo, Pending};
 pub use manifest::{

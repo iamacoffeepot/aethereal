@@ -11,10 +11,10 @@
 use crate::programs::{anthropic_bundle, providers_bundle, tools_bundle};
 use aethereal_actor::{Answered, Service, Services, WallTime};
 use aethereal_bloomery_effects::https::{HttpsEffects, HttpsEffectsConfig};
+use aethereal_bloomery_journal::harness::{artifact, commit, log};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Head, Journal, JournalSettings, Journaled,
-    ReadArtifact, ReadEntries, Ref, Seq, Symbol, Vault,
+    Batch, Blob, Cause, Entry, Head, Journal, JournalSettings, Journaled, Ref, Symbol, Vault,
 };
 use aethereal_bloomery_llm::{SessionAnswer, SessionQuery, SessionReactor, SessionView};
 use aethereal_bloomery_program::harness::ReplayedPrograms;
@@ -30,9 +30,7 @@ use aethereal_bloomery_reactor::{
     ReactorSet, ReactorSettings, Reactors, SubscriptionSet, VIEW_SECTION_NAME, View, ViewBundleCode, ViewCompiler,
     ViewExecutor, ViewFoldStep, ViewQueried, ViewQueryReply, ViewRef, matches_subscriptions,
 };
-use aethereal_data::{
-    Bare, Budget, Decode, Digest, Encode, Kind, KindId, Reader, Str, Writer, bounded, from_bytes, text, to_bytes,
-};
+use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, Reader, Str, Writer, bounded, text};
 use aethereal_http::{Http, HttpSettings};
 use aethereal_secrets::SecretStore;
 use aethereal_substrate::harness::{Harness, Jobbed, Steps, Unheard, desk};
@@ -275,14 +273,7 @@ impl Engine {
 
     /// Appends `batch` at the head as it is, which commits, and steps until nothing is left to run.
     pub fn commit(&mut self, batch: &Batch) -> Result<(), Unheard> {
-        let journal = self.harness.root::<Journal>();
-        let expect_head = self.log()?.last().map_or(Seq::ZERO, |entry| entry.seq);
-        let batch = self.harness.put(to_bytes(batch)?)?;
-        let asked = self.harness.ask(journal, &Append { expect_head, batch })?;
-        let Answered::Yes(appended) = self.harness.answer(asked)? else {
-            panic!("the journal answers every append");
-        };
-        assert!(matches!(appended, Appended::Committed { .. }), "the batch commits, not {appended:?}");
+        commit(&mut self.harness, batch)?;
         self.settle();
 
         Ok(())
@@ -329,21 +320,7 @@ impl Engine {
 
     /// Every entry of the log.
     pub fn log(&mut self) -> Result<Vec<Entry>, Unheard> {
-        let journal = self.harness.root::<Journal>();
-        let mut entries: Vec<Entry> = Vec::new();
-        loop {
-            let since = entries.last().map_or(Seq::ZERO, |entry| entry.seq);
-            let asked = self.harness.ask(journal, &ReadEntries { since, limit: 64 })?;
-            let Answered::Yes(EntriesRead::Read { entries: page, .. }) = self.harness.answer(asked)? else {
-                panic!("the journal reads its log");
-            };
-            let bytes = self.harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
-            let page = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 24))?;
-            if page.is_empty() {
-                return Ok(entries);
-            }
-            entries.extend(page);
-        }
+        log(&mut self.harness)
     }
 
     /// The events of `K` in the log, each with its entry.
@@ -353,18 +330,7 @@ impl Engine {
 
     /// The artifact `reference` names, as the journal keeps it.
     pub fn artifact<K: Kind + Decode<Journaled>>(&mut self, reference: Ref<K>) -> Result<K, Unheard> {
-        let journal = self.harness.root::<Journal>();
-        let asked = self.harness.ask(journal, &ReadArtifact { digest: reference.digest() })?;
-        let Answered::Yes(ArtifactRead::Found { kind_id, payload, .. }) = self.harness.answer(asked)? else {
-            panic!("the journal keeps the artifact");
-        };
-        assert_eq!(kind_id, KindId::of::<K>(), "the artifact is of the kind its reference says");
-        let bytes = self.harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
-        let Ok(artifact) = decode::<K>(&bytes) else {
-            panic!("the artifact reads");
-        };
-
-        Ok(artifact)
+        artifact(&mut self.harness, reference)
     }
 
     /// The bare bytes the live session view answers `query` with.

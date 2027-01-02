@@ -49,7 +49,7 @@ vault = ["programs", "aethereal-bloomery-journal/actor"]
 aethereal-actor = { path = "../aethereal-actor" }
 aethereal-bloomery-program = { path = "../aethereal-bloomery-program", features = ["harness"] }
 # The remote's tests run it beside the journal over a vault in memory (ADR-0063).
-aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["harness", "memory"] }
 # The remote's tests lend the client a secret from a store in memory (ADR-0067).
 aethereal-secrets = { path = "../aethereal-secrets", features = ["memory"] }
 # The remote's tests run the roots on a bare engine, carrying TLS connections over wires whose server the test plays

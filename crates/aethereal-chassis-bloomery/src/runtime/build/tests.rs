@@ -19,9 +19,10 @@ use aethereal_bloomery_build::{
     BaseLayer, BuildCompleted, BuildDriver, BuildDriverSettings, BuildFailed, BuildGraph, BuildRequested, BuildStage,
     BuildStatus, CrateNode, CrateType, SabiToolchain, StepCompleted,
 };
+use aethereal_bloomery_journal::harness::{commit, head};
 use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadBinding, HeadIs, Heads as LogHeads,
-    Journal, JournalSettings, ReadEntries, Ref, Seq, Symbol,
+    Batch, Blob, Cause, EntriesRead, Entry, Head, HeadBinding, Heads as LogHeads, Journal, JournalSettings,
+    ReadEntries, Ref, Seq, Symbol,
 };
 use aethereal_bloomery_programs::{
     BranchMerged, BuildPublished, BuildQueued, BuildStatus as ReadBuilds, CommitWorkspace, CreateBranch, DeployTarget,
@@ -390,34 +391,6 @@ fn seeding(harness: &mut Harness<Headless>) -> Result<SeedOutcome, Unheard> {
         SeedStage::Done(outcome) => Ok(Some(outcome.clone())),
         _ => Ok(None),
     })
-}
-
-/// The log's head.
-fn head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &GetHead)?;
-    let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
-        panic!("the journal answers its head");
-    };
-
-    Ok(head)
-}
-
-/// Appends `batch` at the head, retrying if a background reactor commits between `GetHead` and `Append`.
-fn commit(harness: &mut Harness<Headless>, batch: &Batch) -> Result<(), Unheard> {
-    let journal = harness.root::<Journal>();
-    let mut expect_head = head(harness)?;
-    for _ in 0..8 {
-        let bytes = harness.put(to_bytes(batch)?)?;
-        let asked = harness.ask(journal, &Append { expect_head, batch: bytes })?;
-        match harness.answer(asked)? {
-            Answered::Yes(Appended::Committed { .. }) => return Ok(()),
-            Answered::Yes(Appended::HeadMoved { actual }) => expect_head = actual,
-            other => panic!("the batch commits: {other:?}"),
-        }
-    }
-
-    panic!("the batch did not commit after concurrent head moves");
 }
 
 fn name(text: &str) -> Name {

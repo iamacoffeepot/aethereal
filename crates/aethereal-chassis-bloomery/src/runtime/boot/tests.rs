@@ -6,17 +6,18 @@ use crate::runtime::release::{
 };
 use crate::runtime::tests::booting::{
     BootProbe, append, booted, deploy_module, journal_deploy, launch_with_boot, launch_with_rebuild_stub, launched,
-    log, read_artifact, versioned,
+    versioned,
 };
 use crate::runtime::{ACTIVE_REACTORS, BootSettings, RELEASE_HEAD, Release, Stage, TREE_PROGRAMS_KEY};
 use crate::tests::Bench;
 use aethereal_bloomery_effects::lifecycle::Booted;
+use aethereal_bloomery_journal::harness::{artifact, log};
 use aethereal_bloomery_journal::memory::Memory;
-use aethereal_bloomery_journal::{Batch, Blob, Cause, Entry, Head, HeadBinding, HeadMoved, Heads};
+use aethereal_bloomery_journal::{Batch, Blob, Cause, Entry, Head, HeadBinding, HeadMoved, Heads, Journaled};
 use aethereal_bloomery_reactor::{ReactorSet, ViewName, ViewRef};
 use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet};
 use aethereal_bloomery_tree::{Commit, Tree};
-use aethereal_data::{FixedStr, Kind, KindName, Plain, text};
+use aethereal_data::{Decode, FixedStr, Kind, KindName, text};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::DefaultPin;
 use std::collections::BTreeMap;
@@ -27,7 +28,7 @@ fn key(name: &str) -> FixedStr<64> {
 }
 
 /// What `head` points at in `harness`'s journal.
-fn pointed<K: Kind + Plain>(harness: &mut Harness<Bench>, head: Head<K>) -> Result<K, Unheard> {
+fn pointed<K: Kind + Decode<Journaled>>(harness: &mut Harness<Bench>, head: Head<K>) -> Result<K, Unheard> {
     let mut heads = Heads::new();
     for entry in &log(harness)? {
         heads.apply(entry).expect("the head folds");
@@ -36,7 +37,7 @@ fn pointed<K: Kind + Plain>(harness: &mut Harness<Bench>, head: Head<K>) -> Resu
         panic!("the head is set");
     };
 
-    read_artifact(harness, reference)
+    artifact(harness, reference)
 }
 
 fn head_moves(entries: &[Entry]) -> usize {

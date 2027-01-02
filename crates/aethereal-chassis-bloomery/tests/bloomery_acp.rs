@@ -19,16 +19,16 @@ use aethereal_bloomery_acp::{
     AcpSessions, AcpSessionsSettings, AcpStack, AcpStreamEvent, AcpStreamEvents, AcpTurnTelemetry, Refusal,
     ReportedModels, StreamEvent, SubscribeStream, defaults,
 };
+use aethereal_bloomery_journal::harness::{artifact, commit, events, log};
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, BYTES_PER_WRITTEN, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs,
-    HeadMoved, Journal, JournalSettings, Journaled, ReadArtifact, ReadEntries, Ref, Seq, Symbol,
+    BYTES_PER_WRITTEN, Batch, Blob, Cause, Entry, Head, HeadMoved, JournalSettings, Journaled, Ref, Seq, Symbol,
 };
 use aethereal_bloomery_llm::{
     AgentProfileName, BuilderError, MediaRef, MediaType, SessionAnswer, SessionBuilder, SessionCancelled,
     SessionFaulted, SessionId, SessionQuery, SessionState, SessionStatus, SessionView, SlotName, ToolCallSettled,
     ToolName, TurnCompleted, UserPrompted, field,
 };
-use aethereal_bloomery_program::{DriverSettings, Fault, Memoized, Program, ProgramRef, Requested, decode};
+use aethereal_bloomery_program::{DriverSettings, Fault, Memoized, Program, ProgramRef, Requested};
 use aethereal_bloomery_reactor::{
     QueryView, Reactor, ReactorRef, ReactorSet, ReactorSettings, Reactors, View, ViewQueried, ViewRef,
 };
@@ -40,8 +40,8 @@ use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::is_gone;
 use aethereal_data::{
-    Bare, Budget, Decode, Encode, JsonView, Kind, KindId, Reader, Str, Writer, base64, from_bytes, read_json, text,
-    to_bytes, write_json_string,
+    Bare, Budget, Decode, Encode, JsonView, Kind, KindId, Reader, Str, Writer, base64, read_json, text,
+    write_json_string,
 };
 use aethereal_guest_session_program::{DONE, EDIT_ARGUMENTS, FILE, READ_ARGUMENTS, REWRITTEN, Scripted};
 use aethereal_guest_session_reactor::{SLOT, WORKSPACE, Workflow};
@@ -729,36 +729,6 @@ fn bundle(path: &str) -> Vec<u8> {
     wasm
 }
 
-/// The log's head, as the journal answers it.
-fn head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &GetHead)?;
-    let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
-        panic!("the journal answers its head");
-    };
-
-    Ok(head)
-}
-
-/// Appends `batch` at the head, retrying at the head it moved to while others append beside it, and answers with the
-/// position of its first entry.
-fn commit(harness: &mut Harness<Headless>, batch: &Batch) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    loop {
-        let expect_head = head(harness)?;
-        let bytes = harness.put(to_bytes(batch)?)?;
-        let asked = harness.ask(journal, &Append { expect_head, batch: bytes })?;
-        let Answered::Yes(appended) = harness.answer(asked)? else {
-            panic!("the journal answers every append");
-        };
-        match appended {
-            Appended::Committed { first, .. } => return Ok(first),
-            Appended::HeadMoved { .. } => {}
-            refused => panic!("the journal commits the batch, not {refused:?}"),
-        }
-    }
-}
-
 /// Commits the one event `event`, caused by `cause`, and answers with its position.
 fn record<K: Kind + Encode<Journaled>>(
     harness: &mut Harness<Headless>,
@@ -768,37 +738,7 @@ fn record<K: Kind + Encode<Journaled>>(
     let mut batch = Batch::new();
     batch.event(event, cause)?;
 
-    commit(harness, &batch)
-}
-
-/// Every entry of the log.
-fn log(harness: &mut Harness<Headless>) -> Result<Vec<Entry>, Unheard> {
-    let journal = harness.root::<Journal>();
-    let mut entries: Vec<Entry> = Vec::new();
-    loop {
-        let since = entries.last().map_or(Seq::ZERO, |entry| entry.seq);
-        let asked = harness.ask(journal, &ReadEntries { since, limit: 64 })?;
-        let page = match harness.answer(asked)? {
-            Answered::Yes(EntriesRead::Read { entries: page, .. }) => page,
-            Answered::Yes(EntriesRead::Failed) => panic!("the journal reads its log: its read failed"),
-            Answered::No(why) => panic!("the journal reads its log: it was not answered, {why:?}"),
-        };
-        let bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
-        let page = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 24))?;
-        if page.is_empty() {
-            return Ok(entries);
-        }
-        entries.extend(page);
-    }
-}
-
-/// The events of `K` in `entries`, each with its position and cause.
-fn events<K: Kind + Decode<Journaled>>(entries: &[Entry]) -> Vec<(Seq, Cause, K)> {
-    entries
-        .iter()
-        .filter(|entry| entry.kind_key == K::KEY)
-        .filter_map(|entry| Some((entry.seq, entry.cause, decode::<K>(&entry.payload).ok()?)))
-        .collect()
+    Ok(commit(harness, &batch)?.first)
 }
 
 /// The log, once `done` holds of it, the harness stepping the host until it does or the wait is spent.
@@ -808,21 +748,6 @@ fn logged(harness: &mut Harness<Headless>, mut done: impl FnMut(&[Entry]) -> boo
 
         Ok(done(&entries).then_some(entries))
     })
-}
-
-/// The artifact `reference` names, as the journal keeps it.
-fn artifact<K: Kind + Decode<Journaled>>(harness: &mut Harness<Headless>, reference: Ref<K>) -> Result<K, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadArtifact { digest: reference.digest() })?;
-    let Answered::Yes(ArtifactRead::Found { payload, .. }) = harness.answer(asked)? else {
-        panic!("the journal keeps the artifact");
-    };
-    let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
-    let Ok(value) = decode::<K>(&bytes) else {
-        panic!("the artifact reads as its kind");
-    };
-
-    Ok(value)
 }
 
 /// The text of the file `name` in the tree `tree`, as the journal keeps it.

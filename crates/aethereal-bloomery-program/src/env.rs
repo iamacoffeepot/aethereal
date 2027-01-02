@@ -3,8 +3,8 @@
 
 use crate::run::{Ask, Exchange, Wants};
 use crate::{FaultError, FetchedBatch, ProgramMode, Pure, ReadBatch, ResumeInput, Step};
-use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, Batch, ErasedRef, Journaled, Ref};
-use aethereal_data::{Budget, Decode, DecodeError, Encode, EncodeError, Kind, Reader};
+use aethereal_bloomery_journal::{Batch, ErasedRef, Journaled, Ref, decode};
+use aethereal_data::{Decode, DecodeError, Encode, EncodeError, Kind};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -171,20 +171,6 @@ fn read_one<K: Kind + Decode<Journaled>>(reference: Ref<K>, payload: Option<Vec<
     let payload = payload.ok_or(ReadError::Missing(erased))?;
 
     decode(&payload).map_err(|error| ReadError::Decode { reference: erased, error })
-}
-
-/// The `K` that the plain bytes `payload` hold, read at [`Journaled`] as they were written, within the budget a value
-/// read back from its bytes is allowed.
-pub fn decode<K: Decode<Journaled>>(payload: &[u8]) -> Result<K, DecodeError> {
-    let mut budget = Budget::new(payload.len().saturating_mul(BYTES_PER_WRITTEN));
-    let mut reader = Reader::<Journaled>::new(payload, &mut budget, ());
-    let value = K::decode(&mut reader)?;
-    let trailing = reader.input().len();
-    if trailing != 0 {
-        return Err(DecodeError::TrailingBytes { count: trailing });
-    }
-
-    Ok(value)
 }
 
 /// Why a read did not give the artifact it named (ADR-0064).

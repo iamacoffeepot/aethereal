@@ -12,9 +12,8 @@ use aethereal_actor::Answered;
 use aethereal_bloomery_build::{
     BaseLayer, BuildCompleted, BuildGraph, BuildRequested, CrateNode, CrateType, SabiToolchain,
 };
-use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, JournalSettings, Ref, Seq,
-};
+use aethereal_bloomery_journal::harness::{commit, head};
+use aethereal_bloomery_journal::{Batch, Blob, Cause, JournalSettings, Ref, Seq};
 use aethereal_bloomery_reactor::{
     ReactorRootPhase, ReactorSet, ReactorSettings, ReactorsSnapshot, View, ViewDeploymentStatus, ViewRef,
     ViewRuntimeStatus,
@@ -45,26 +44,6 @@ fn build_harness(dir: &Scratch) -> Result<Harness<Headless>, Unheard> {
             .root::<Tools>()
             .root::<Toolbox<(ReactorTools,), Tools>>(),
     )
-}
-
-fn journal_head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &GetHead)?;
-    let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
-        panic!("journal answers GetHead");
-    };
-    Ok(head)
-}
-
-fn commit(harness: &mut Harness<Headless>, batch: &Batch) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let expect_head = journal_head(harness)?;
-    let bytes = harness.put(to_bytes(batch)?)?;
-    let asked = harness.ask(journal, &Append { expect_head, batch: bytes })?;
-    let Answered::Yes(Appended::Committed { first, .. }) = harness.answer(asked)? else {
-        panic!("batch commits");
-    };
-    Ok(first)
 }
 
 fn call_tool<S: ToolSpec>(
@@ -143,7 +122,7 @@ fn stage_completed_build(
     let graph = batch.stage(&dummy_graph(name))?;
     let request = BuildRequested { target: target.clone(), tree, toolchain, base, graph };
     batch.event(&request, Cause::Seed)?;
-    let build_seq = commit(harness, &batch)?;
+    let build_seq = commit(harness, &batch)?.first;
 
     let mut done_batch = Batch::new();
     let module = done_batch.stage(&Blob(wasm))?;
@@ -184,7 +163,7 @@ fn wait_snapshot(
 }
 
 fn wait_views_caught_up(harness: &mut Harness<Headless>) -> Result<ReactorsSnapshot, Unheard> {
-    let head = journal_head(harness)?;
+    let head = head(harness)?;
     wait_snapshot(harness, |snapshot| {
         snapshot.phase == ReactorRootPhase::Feeding
             && snapshot.barrier_seq >= head

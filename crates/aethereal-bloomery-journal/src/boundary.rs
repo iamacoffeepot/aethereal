@@ -1,7 +1,7 @@
 //! `Journaled`: the boundary that collects what a value cites as it is encoded (ADR-0063).
 
-use crate::ErasedRef;
-use aethereal_data::{Boundary, Element};
+use crate::{BYTES_PER_WRITTEN, ErasedRef};
+use aethereal_data::{Boundary, Budget, Decode, DecodeError, Element, Reader};
 use alloc::vec::Vec;
 
 /// The boundary an event or artifact is written across into the journal (ADR-0063).
@@ -135,6 +135,20 @@ impl Cite for Citations<'_> {
 /// `Bare`'s writer: plain data keeps no citations, so a reference is plain data.
 impl Cite for () {
     fn cite(&mut self, _: ErasedRef) {}
+}
+
+/// The `K` that the plain bytes `payload` hold, read at [`Journaled`] as they were written, within the budget a value
+/// read back from its bytes is allowed.
+pub fn decode<K: Decode<Journaled>>(payload: &[u8]) -> Result<K, DecodeError> {
+    let mut budget = Budget::new(payload.len().saturating_mul(BYTES_PER_WRITTEN));
+    let mut reader = Reader::<Journaled>::new(payload, &mut budget, ());
+    let value = K::decode(&mut reader)?;
+    let trailing = reader.input().len();
+    if trailing != 0 {
+        return Err(DecodeError::TrailingBytes { count: trailing });
+    }
+
+    Ok(value)
 }
 
 #[cfg(test)]

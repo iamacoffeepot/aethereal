@@ -6,9 +6,8 @@ use super::{ProofQueryOutput, ProofRequirementCheck, ProofTarget, ProofTools, Qu
 use crate::host::{NativeJournal, NativeReactors};
 use crate::runtime::release::{ACTIVE_REACTORS, MAIN_SOURCE, bundled_views_wasm};
 use aethereal_actor::Answered;
-use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, HeadRef, Journal, JournalSettings, Ref, Seq,
-};
+use aethereal_bloomery_journal::harness::commit;
+use aethereal_bloomery_journal::{Batch, Blob, Cause, HeadRef, JournalSettings, Ref, Seq};
 use aethereal_bloomery_proof::{
     CrateRoot, ProofClaim, ProofEvidence, ProofHealth, ProofKey, ProofKind, ProofRecorded, ProofSatisfaction,
     ProofScope, ProofVerdict, ProverKind,
@@ -43,28 +42,6 @@ fn build_harness(dir: &Scratch) -> Result<Harness<Headless>, Unheard> {
             .root::<Tools>()
             .root::<Toolbox<(ProofTools,), Tools>>(),
     )
-}
-
-fn journal_head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &GetHead)?;
-    let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
-        panic!("journal answers GetHead");
-    };
-
-    Ok(head)
-}
-
-fn commit(harness: &mut Harness<Headless>, batch: &Batch) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let expect_head = journal_head(harness)?;
-    let bytes = harness.put(to_bytes(batch)?)?;
-    let asked = harness.ask(journal, &Append { expect_head, batch: bytes })?;
-    let Answered::Yes(Appended::Committed { head, .. }) = harness.answer(asked)? else {
-        panic!("batch commits");
-    };
-
-    Ok(head)
 }
 
 fn call_tool<S: ToolSpec>(
@@ -178,7 +155,7 @@ fn deploy_proof_and_branch_views(
         message: text!("seed tree"),
     })?;
     batch.event(&MAIN_SOURCE.move_to(commit_ref).into_event(), Cause::Seed)?;
-    let target_seq = commit(harness, &batch)?;
+    let target_seq = commit(harness, &batch)?.head;
 
     wait_views_caught_up(harness, &[ProofView::NAME, BranchView::NAME], target_seq)?;
 

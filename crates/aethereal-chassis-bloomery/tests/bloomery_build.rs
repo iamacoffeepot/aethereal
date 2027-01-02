@@ -9,21 +9,18 @@
     reason = "the tests lay out their journal's directory and read the Sabi toolchain they are pointed at"
 )]
 
-use aethereal_actor::Answered;
 use aethereal_bloomery_build::sabi::{from_sabi, to_sabi};
 use aethereal_bloomery_build::{
     BaseLayer, BuildCompleted, BuildDriver, BuildDriverSettings, BuildFailed, BuildGraph, BuildRequested, BuildStage,
     CrateDep, CrateNode, CrateType, DepTarget, LaidBase, SabiToolchain, StepCompleted, lay_base,
 };
-use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, JournalSettings,
-    ReadArtifact, ReadEntries, Ref, Seq,
-};
+use aethereal_bloomery_journal::harness::{artifact, commit, events, log};
+use aethereal_bloomery_journal::{Batch, Blob, Cause, JournalSettings, Ref, Seq};
 use aethereal_bloomery_tree::{Name, Node, Tree, TreePath};
 use aethereal_chassis_bloomery::host::NativeJournal;
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
-use aethereal_data::{Budget, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Str, text};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use aethereal_wasi::{Wasi, WasiSettings};
@@ -349,78 +346,6 @@ fn engine(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
     )
 }
 
-/// The log's head.
-fn head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &GetHead)?;
-    let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
-        panic!("the journal answers its head");
-    };
-
-    Ok(head)
-}
-
-/// Appends `batch` at the head, retrying as the driver appends beside it, and answers with its first entry's position.
-fn commit(harness: &mut Harness<Headless>, batch: &Batch) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    loop {
-        let expect_head = head(harness)?;
-        let bytes = harness.put(to_bytes(batch)?)?;
-        let asked = harness.ask(journal, &Append { expect_head, batch: bytes })?;
-        let Answered::Yes(appended) = harness.answer(asked)? else {
-            panic!("the journal answers every append");
-        };
-        match appended {
-            Appended::Committed { first, .. } => return Ok(first),
-            Appended::HeadMoved { .. } => {}
-            refused => panic!("the journal commits the batch, not {refused:?}"),
-        }
-    }
-}
-
-/// Every entry of the log.
-fn log(harness: &mut Harness<Headless>) -> Result<Vec<Entry>, Unheard> {
-    let journal = harness.root::<Journal>();
-    let mut entries: Vec<Entry> = Vec::new();
-    loop {
-        let since = entries.last().map_or(Seq::ZERO, |entry| entry.seq);
-        let asked = harness.ask(journal, &ReadEntries { since, limit: 64 })?;
-        let Answered::Yes(EntriesRead::Read { entries: page, .. }) = harness.answer(asked)? else {
-            panic!("the journal reads its log");
-        };
-        let bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
-        let page = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 28))?;
-        if page.is_empty() {
-            return Ok(entries);
-        }
-        entries.extend(page);
-    }
-}
-
-/// The events of `K` in `entries`, each with its position and cause.
-fn events<K: Kind + Plain>(entries: &[Entry]) -> Vec<(Seq, Cause, K)> {
-    entries
-        .iter()
-        .filter(|entry| entry.kind_id == KindId::of::<K>())
-        .filter_map(|entry| {
-            let event = from_bytes::<K>(&entry.payload, &mut Budget::new(1 << 28)).ok()?;
-            Some((entry.seq, entry.cause, event))
-        })
-        .collect()
-}
-
-/// The artifact `reference` names.
-fn artifact<K: Kind + Plain>(harness: &mut Harness<Headless>, reference: Ref<K>) -> Result<K, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadArtifact { digest: reference.digest() })?;
-    let Answered::Yes(ArtifactRead::Found { payload, .. }) = harness.answer(asked)? else {
-        panic!("the journal keeps the artifact");
-    };
-    let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
-
-    Ok(from_bytes::<K>(&bytes, &mut Budget::new(1 << 28))?)
-}
-
 /// How the build at `build` ended, once it has.
 enum Ended {
     Completed(BuildCompleted),
@@ -592,7 +517,7 @@ impl<'a> Request<'a> {
         };
         batch.event(&requested, Cause::Seed)?;
 
-        commit(harness, &batch)
+        Ok(commit(harness, &batch)?.first)
     }
 }
 

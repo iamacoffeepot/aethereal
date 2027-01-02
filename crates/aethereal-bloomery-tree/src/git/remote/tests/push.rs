@@ -14,6 +14,7 @@ use crate::{
     BlobWrite, BranchLink, Commit, CommitWrite, LinkTarget, MemoryStore, Node, SymlinkTarget, Tree, TreeWrite,
 };
 use aethereal_actor::Answered;
+use aethereal_bloomery_journal::harness::commit;
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Head, Ref, Symbol};
 use aethereal_data::{Budget, Str, from_bytes};
 use aethereal_substrate::harness::{Asked, Unheard};
@@ -107,7 +108,7 @@ fn seed(rig: &mut Rig) -> Result<Seeded, Unheard> {
     let second = seeder.commit(second_tree, &[first], "Second\n");
     let moved = Head::<Commit>::new(Symbol::new("main")).move_to(second).into_event();
     assert_eq!(seeder.batch.event(&moved, Cause::Seed), Ok(()));
-    rig.commit(&seeder.batch)?;
+    commit(&mut rig.harness, &seeder.batch)?;
 
     Ok(Seeded { store: seeder.store, first, second })
 }
@@ -315,7 +316,7 @@ fn a_large_tree_pushes_on_blocking_run_via_batched_reads() -> Result<(), Unheard
     let tip = seeder.commit(kept_tree, &[], "300 files\n");
     let moved = Head::<Commit>::new(Symbol::new("main")).move_to(tip).into_event();
     assert_eq!(seeder.batch.event(&moved, Cause::Seed), Ok(()));
-    rig.commit(&seeder.batch)?;
+    commit(&mut rig.harness, &seeder.batch)?;
 
     let asked = rig.harness.ask(rig.remote, &push(None, tip, false))?;
     let mut server = advertise(&mut rig, None)?;
@@ -350,7 +351,7 @@ fn a_push_applies_link_policy_and_explicit_identity_override() -> Result<(), Unh
     let tip = seeder.commit(root_tree, &[], "Commit with link\n");
     let moved = Head::<Commit>::new(Symbol::new("main")).move_to(tip).into_event();
     assert_eq!(seeder.batch.event(&moved, Cause::Seed), Ok(()));
-    rig.commit(&seeder.batch)?;
+    commit(&mut rig.harness, &seeder.batch)?;
 
     // 1. Refuse policy fails before dialing.
     let refused_ask = rig.harness.ask(rig.remote, &push(None, tip, false))?;

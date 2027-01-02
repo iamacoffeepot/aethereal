@@ -2,20 +2,17 @@
 //! them natively, so each effect reaches the handler relayed by the driver itself, and the journal a test commits each
 //! run's request to and reads what it came to from (ADR-0063, ADR-0064).
 
-use aethereal_actor::Answered;
 use aethereal_actor::Cancels;
-use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Journal, Journaled, ReadArtifact,
-    ReadEntries, Ref, Seq,
-};
+use aethereal_bloomery_journal::harness::{artifact_of, commit, events, log};
+use aethereal_bloomery_journal::{Batch, Blob, Cause, Journaled, Ref, Seq};
 use aethereal_bloomery_program::harness::ReplayedPrograms;
 use aethereal_bloomery_program::section::Declared;
 use aethereal_bloomery_program::{
     CompiledProgramBundle, Driver, DriverSettings, EffectCall, ExecutionLimits, ExecutionStep, Executor, Fault,
     FaultReason, Program, ProgramBundleCode, ProgramCompiler, Requested, ResumeInput, SECTION_NAME, StartRequest,
-    Suspended, SuspendedRun, Transition, unpack,
+    Suspended, SuspendedRun, Transition,
 };
-use aethereal_data::{Budget, Digest, Encode, EncodeError, Kind, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Decode, Digest, Encode, EncodeError, Kind, Str, text};
 use aethereal_substrate::InlineBlocking;
 use aethereal_substrate::harness::{Bench, Harness, Jobbed, Steps, Unheard};
 use std::sync::Arc;
@@ -141,18 +138,6 @@ pub fn settle(harness: &mut Harness<Bench>) {
     }
 }
 
-/// Every entry of the log.
-pub fn log(harness: &mut Harness<Bench>) -> Result<Vec<Entry>, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 64 })?;
-    let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(asked)? else {
-        panic!("the journal reads its log");
-    };
-    let bytes = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
-
-    Ok(from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 20))?)
-}
-
 /// Commits a request to run `P` on `input`, beside the bundle of `programs`, and answers with the request's position.
 pub fn run<P: Program<Input: Encode<Journaled>>>(
     harness: &mut Harness<Bench>,
@@ -175,43 +160,25 @@ pub fn run_staged<P: Program<Input: Encode<Journaled>>>(
         panic!("the bundle and the input stage");
     };
     assert_eq!(batch.event(&Requested::for_program::<P>(bundle, input), Cause::Seed), Ok(()));
-    let expect_head = log(harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
-    let batch = harness.put(to_bytes(&batch)?)?;
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &Append { expect_head, batch })?;
-    let Answered::Yes(Appended::Committed { .. }) = harness.answer(asked)? else {
-        panic!("the request commits");
-    };
 
-    Ok(log(harness)?.last().map_or(Seq::ZERO, |entry| entry.seq))
+    Ok(commit(harness, &batch)?.first)
 }
 
 /// The event of `K` the request at `request` caused, once every run has settled.
-pub fn caused<K: Kind + Plain>(harness: &mut Harness<Bench>, request: Seq) -> Result<Option<K>, Unheard> {
+pub fn caused<K: Kind + Decode<Journaled>>(harness: &mut Harness<Bench>, request: Seq) -> Result<Option<K>, Unheard> {
     settle(harness);
-    let caused = log(harness)?
-        .into_iter()
-        .find(|entry| entry.kind_key == K::KEY && entry.cause == Cause::Entry(request))
-        .map(|entry| from_bytes::<K>(&entry.payload, &mut Budget::new(1 << 16)))
-        .transpose()?;
+    let caused = events::<K>(&log(harness)?).into_iter().find(|(_, cause, _)| *cause == Cause::Entry(request));
 
-    Ok(caused)
+    Ok(caused.map(|(.., event)| event))
 }
 
 /// What the run the request at `request` asked for made: its result, read back from the journal.
-pub fn result<R: Kind + Plain>(harness: &mut Harness<Bench>, request: Seq) -> Result<R, Unheard> {
+pub fn result<R: Kind + Decode<Journaled>>(harness: &mut Harness<Bench>, request: Seq) -> Result<R, Unheard> {
     let Some(transition) = caused::<Transition>(harness, request)? else {
         panic!("the run made its result");
     };
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadArtifact { digest: transition.result.digest() })?;
-    let Answered::Yes(ArtifactRead::Found { kind_key, payload, .. }) = harness.answer(asked)? else {
-        panic!("the journal keeps the run's result");
-    };
-    assert_eq!(kind_key, R::KEY);
-    let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
 
-    Ok(unpack::<R>(&bytes)?)
+    artifact_of(harness, transition.result)
 }
 
 /// Why the run the request at `request` asked for failed.

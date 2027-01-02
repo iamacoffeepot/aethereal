@@ -236,7 +236,9 @@ fn seed_bumps(harness: &mut Harness<Desk>, values: &[u32]) -> Result<(), Unheard
     for &by in values {
         batch.event(&Bump { by }, Cause::Seed)?;
     }
-    commit(harness, &batch)
+    commit(harness, &batch)?;
+
+    Ok(())
 }
 
 fn query_total(harness: &mut Harness<Desk>) -> Result<u64, Unheard> {
