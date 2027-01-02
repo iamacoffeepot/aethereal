@@ -38,7 +38,11 @@ pub use aethereal_bloomery_desk_ui::{DiffLineKind, code, marks, styles, syntax, 
 use aethereal_bloomery_desk_ui::{canvas, state, thread};
 use aethereal_bloomery_views::ListedLink;
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
-pub use audio::AudioDeviceRowItem;
+pub use audio::{
+    AUDIO_PREFS_FORMAT_VERSION, AUDIO_PREFS_PATH, AudioDeviceRowItem, AudioPrefsDocument, AudioPrefsLoadPhase,
+    AudioPrefsWritePhase, AudioWatchPhase, DeskAudioState, ReadingAudioPrefs, WritingAudioPrefs, decode_audio_prefs,
+    encode_audio_prefs,
+};
 pub use canvas::{DockAnchor, ToolMode};
 pub use colony::{
     AgentCode, AgentLifecycleState, AttentionLevel, CodeSourceState, ColonyCommand, ColonyMoveTargetItem, ColonyNodeId,
@@ -96,6 +100,7 @@ use crate::live::DeskWatch;
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Fault, JobId, Portability, Sleep, Slept, Tick, Turn, Upgrades, actor, path,
 };
+use aethereal_audio::{Audio, AudioSettingsSnapshot};
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, ProfileModels};
 use aethereal_bloomery_agent::{Colony, ColonySnapshot, ColonyToolResult};
 use aethereal_bloomery_git::{GitActivitySnapshot, GitBridge};
@@ -108,7 +113,7 @@ use aethereal_bloomery_stage::{
 use aethereal_bloomery_tree::Tree;
 use aethereal_daemons::{DaemonEvent, DaemonList, Daemons, DaemonsQuery, RestartResult, StopResult};
 use aethereal_data::{Bound, Ephemeral};
-use aethereal_files::{Files, UsageStat};
+use aethereal_files::{FileRead, FileWritten, Files, UsageStat};
 use aethereal_math::Vec2;
 use aethereal_render::frame::Frame;
 use aethereal_render::inspect::{EntryDescribed, Inspected};
@@ -359,6 +364,8 @@ pub struct Desk {
     daemons_control: DaemonsControlBinding,
     #[upgrade(reset)]
     pub daemons: DaemonsState,
+    #[upgrade(reset)]
+    pub audio: DeskAudioState,
 }
 
 #[aethereal_ui::events]
@@ -536,6 +543,7 @@ impl Desk {
         self.settings_open = false;
         self.drawer_cache.git_editor.reset_to_list();
         self.close_daemons_subscription(turn)?;
+        self.close_audio_subscription(turn)?;
         self.settle_focus();
 
         Ok(())
@@ -832,6 +840,7 @@ impl Desk {
     key = u64,
     depends(
         Files,
+        Audio,
         Journal,
         Reactors,
         AcpSessions,
@@ -953,6 +962,7 @@ impl Desk {
             storage: StorageState::default(),
             daemons_control: DaemonsControlBinding::ReadOnly,
             daemons: DaemonsState::default(),
+            audio: DeskAudioState::default(),
         };
         let initial_rect = desk.computed_stage_rect();
         desk.stage_rect_sync = StageRectSync::from_rect(initial_rect);
@@ -965,6 +975,7 @@ impl Desk {
                 turn.to(path::<Window>(window_id)).send(&WindowSubscribe)?;
             }
             desk.connect_runtime(initial_rect, theme.is_dark(), turn)?;
+            desk.start_audio_prefs_load(turn)?;
             desk.runtime_sync.genesis_in_flight = true;
             desk.runtime_sync.model_probes.push((Str::from_static("agy"), ModelProbeStatus::Loading));
         }
@@ -1341,6 +1352,29 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.on_daemon_stopped(id, answered, turn)
+    }
+
+    #[tell]
+    fn audio_settings_snapshot(&mut self, snapshot: AudioSettingsSnapshot) {
+        self.on_audio_settings_snapshot(snapshot);
+    }
+
+    #[answer]
+    fn audio_prefs_read(
+        &mut self,
+        (answered, _): (Answered<FileRead>, ReadingAudioPrefs),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_audio_prefs_read(answered, turn)
+    }
+
+    #[answer]
+    fn audio_prefs_written(
+        &mut self,
+        (answered, _): (Answered<FileWritten>, WritingAudioPrefs),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_audio_prefs_written(answered, turn)
     }
 }
 

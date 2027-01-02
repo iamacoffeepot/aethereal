@@ -47,10 +47,10 @@ mod native {
         NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors, NativeTestRunner,
     };
     use aethereal_chassis_bloomery::runtime::{
-        AudioBridgeSettings, AudioOutputBridge, BloomeryEnvironments, BloomeryEnvironmentsSettings, Boot, BuildTools,
-        Colony, ColonyRuntime, EnvironmentScreenTools, EnvironmentTools, GitBridge, HostWriteTool, JournalMount,
-        JournalMountSettings, MOST_BLOB_BYTES, ProofTools, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed,
-        SabiSeedSettings, SourceTools, Viewers, ViewersSettings,
+        BloomeryEnvironments, BloomeryEnvironmentsSettings, Boot, BuildTools, Colony, ColonyRuntime,
+        EnvironmentScreenTools, EnvironmentTools, GitBridge, HostWriteTool, JournalMount, JournalMountSettings,
+        MOST_BLOB_BYTES, ProofTools, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed, SabiSeedSettings,
+        SourceTools, Viewers, ViewersSettings,
     };
     use aethereal_chassis_bloomery::{AgentBus, BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -303,14 +303,10 @@ mod native {
                 let mut config = ready.configuration()?;
                 let journal = JournalSettings::take(&mut config, "journal")?;
                 let viewer = ViewersSettings::from_journal(&journal);
-                let audio_bridge = AudioBridgeSettings::from_journal(&journal);
                 let mut beside_journal = Overlay::new("beside the journal");
                 beside_journal.set(&parts, &format!("viewer.prefs_path={}", viewer.prefs_path))?;
                 let mount = JournalMountSettings::from_journal(&journal);
-                let program = ready
-                    .layer(beside_journal)
-                    .root_with::<JournalMount>(mount)
-                    .root_with::<AudioOutputBridge>(audio_bridge);
+                let program = ready.layer(beside_journal).root_with::<JournalMount>(mount);
                 Launched::Ran(program.run()?)
             }
             Invoked::Help(text) | Invoked::Describe(text) => {

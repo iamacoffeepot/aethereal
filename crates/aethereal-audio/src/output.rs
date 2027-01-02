@@ -1,8 +1,8 @@
 //! Portable (`#![no_std]`) audio output device selection, live status, and master output control vocabulary
 //! (ADR-0073 §6).
 //!
-//! These types are shared cleanly across `aethereal-chassis-desktop`, `aethereal-bloomery-stage`,
-//! `aethereal-bloomery-desk`, and `aethereal-chassis-bloomery` without duplicating schemas across crates.
+//! These types are shared cleanly across `aethereal-chassis-desktop`, `aethereal-bloomery-desk`, and
+//! `aethereal-chassis-bloomery` without duplicating schemas across crates.
 
 use aethereal_data::{Plain, Str};
 use alloc::vec::Vec;
@@ -148,6 +148,20 @@ pub enum AudioOutputCommand {
     /// Clear any active operational notice.
     DismissNotice,
 }
+
+/// Subscribe to live [`AudioSettingsSnapshot`] pushes from [`Audio`](crate::Audio).
+///
+/// `Audio` pushes the current snapshot (attaching `Service<dyn AudioOutputHost>` on first demand, or falling back
+/// cleanly to [`AudioSettingsSnapshot::default`] when no host audio output service is installed) and broadcasts every
+/// subsequent update until [`UnsubscribeAudioOutput`] is sent or the subscriber ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.audio.subscribe_audio_output")]
+pub struct SubscribeAudioOutput;
+
+/// Unsubscribe from live [`AudioSettingsSnapshot`] pushes from [`Audio`](crate::Audio).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.audio.unsubscribe_audio_output")]
+pub struct UnsubscribeAudioOutput;
 
 /// Clamps finite master output gain into `0.0..=1.0` and maps non-finite values (`NaN`, infinities) to exact `0.0`.
 #[must_use]

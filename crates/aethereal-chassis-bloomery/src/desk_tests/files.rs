@@ -76,6 +76,7 @@ fn program_with_source_tools(with_guests: bool) -> Result<Harness<Bench>, Unhear
         .root::<Journal>()
         .root::<aethereal_bloomery_tree::git::remote::GitRemote>()
         .root::<aethereal_files::Files>()
+        .root::<aethereal_audio::Audio>()
         .root::<Library>()
         .root::<aethereal_daemons::Daemons>()
         .root::<Driver>()

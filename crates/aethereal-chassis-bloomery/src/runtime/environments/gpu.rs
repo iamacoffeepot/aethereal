@@ -6,6 +6,7 @@ use super::{
 };
 use aethereal_acp::{Acp, AcpSettings};
 use aethereal_actor::{Guests, Service, Table};
+use aethereal_audio::{Audio, AudioBridge, AudioConfig, AudioOutputFeedConfig, MixerConfig};
 use aethereal_bloomery_acp::{AcpSessions, AcpSessionsSettings};
 use aethereal_bloomery_agent::{Colony, ColonyConfig};
 use aethereal_bloomery_git::{GitBridge, GitBridgeConfig};
@@ -199,6 +200,19 @@ impl CapabilityProvider for BloomeryScreensProvider {
         builder
             .add_root::<Daemons>(&(), DaemonsSettings::default())
             .map_err(|refused| ProviderError::Failed(text!("could not start child Daemons root: {refused:?}")))?;
+        let (audio_bridge, _audio_sink) = AudioBridge::pair(MixerConfig::default());
+        let audio_sample_rate = audio_bridge.sample_rate_hertz();
+        let audio_bridge = builder.hand(audio_bridge);
+        builder
+            .add_root::<Audio>(
+                &(),
+                AudioConfig {
+                    bridge: audio_bridge,
+                    sample_rate_hertz: audio_sample_rate,
+                    output_feed: AudioOutputFeedConfig::Detached,
+                },
+            )
+            .map_err(|refused| ProviderError::Failed(text!("could not start child Audio root: {refused:?}")))?;
         builder
             .add_root::<StageBus>(&(), StageBusConfig)
             .map_err(|refused| ProviderError::Failed(text!("could not start child StageBus root: {refused:?}")))?;

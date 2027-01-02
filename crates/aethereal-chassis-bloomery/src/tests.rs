@@ -7,7 +7,7 @@ use aethereal_actor::{
     ActorRef, Beginning, Fault, Prepare, ProtocolRef, Render, Services, Tick, Turn, actor, child, path,
 };
 use aethereal_actor::{Requests, Service};
-use aethereal_audio::{AudioAssetStore, AudioSink};
+use aethereal_audio::{Audio, AudioAssetStore, AudioOutputHost, AudioSink};
 use aethereal_bloomery_desk::{ComposerNode, DaemonsControlBinding, DeskNode, GrantDaemonsControl, RightPanelNode};
 use aethereal_data::Plain;
 use aethereal_data::{ActorId, ActorPath, Bound, Kind, PathSegment, text};
@@ -469,29 +469,34 @@ impl TestHost {
 
 /// Boots the native test host with `VoidBackdrop` and `Desk` laid out to `SURFACE`.
 pub fn program() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(false, false, false, false, ControlsPlacement::Right)
+    boot_bench(false, false, false, false, ControlsPlacement::Right, None)
+}
+
+/// Boots the native test host with an installed `Service<dyn AudioOutputHost>` for end-to-end `Desk <-> Audio` tests.
+pub fn program_with_audio_host(audio_host: Arc<dyn AudioOutputHost>) -> Result<Harness<Bench>, Unheard> {
+    boot_bench(false, false, false, false, ControlsPlacement::Right, Some(audio_host))
 }
 
 /// Boots the native test host with Wasmtime guests and without granting `DaemonsControl` (read-only daemon mode).
 pub fn program_with_guests_read_only_daemons() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(true, false, false, true, ControlsPlacement::Right)
+    boot_bench(true, false, false, true, ControlsPlacement::Right, None)
 }
 
 /// Boots the native test host with `QueueBridge` attached to `StageBus` and `Tools` for end-to-end Review tests.
 pub fn program_with_queue_bridge() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(false, false, true, false, ControlsPlacement::Right)
+    boot_bench(false, false, true, false, ControlsPlacement::Right, None)
 }
 
 /// Boots the native test host with an explicit host OS window-control placement (`Left` for macOS, `Right` elsewhere).
 pub fn program_with_controls(controls: ControlsPlacement) -> Result<Harness<Bench>, Unheard> {
-    boot_bench(false, false, false, false, controls)
+    boot_bench(false, false, false, false, controls, None)
 }
 
 /// Boots the native test host with a real headless GPU adapter so `Renderer` executes real WGSL shaders and
 /// GPU-picking `InspectPixel` readbacks. Returns `Ok(None)` where there is no GPU adapter and a run may skip for it
 /// ([`gpu::primary`]).
 pub fn program_gpu() -> Result<Option<Harness<Bench>>, Unheard> {
-    let mut harness = boot_bench(false, true, false, false, ControlsPlacement::Right)?;
+    let mut harness = boot_bench(false, true, false, false, ControlsPlacement::Right, None)?;
     if harness.host().kept().gpu.is_none() {
         return Ok(None);
     }
@@ -500,7 +505,7 @@ pub fn program_gpu() -> Result<Option<Harness<Bench>>, Unheard> {
 
 /// Boots the native test host with a Wasmtime guest runtime so `Reactors` and `Daemons` can execute real WASM guests.
 pub fn program_with_guests() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(true, false, false, false, ControlsPlacement::Right)
+    boot_bench(true, false, false, false, ControlsPlacement::Right, None)
 }
 
 fn boot_bench(
@@ -509,6 +514,7 @@ fn boot_bench(
     with_queue_bridge: bool,
     read_only_daemons: bool,
     controls: ControlsPlacement,
+    audio_host: Option<Arc<dyn AudioOutputHost>>,
 ) -> Result<Harness<Bench>, Unheard> {
     use crate::runtime::QueueBridge;
     use aethereal_acp::Acp;
@@ -533,6 +539,7 @@ fn boot_bench(
         .root_with::<Windows>(BenchWindowsSettings { controls })
         .root_with::<Renderer>(BenchRendererSettings { real_gpu })
         .root::<aethereal_files::Files>()
+        .root::<Audio>()
         .root::<Library>()
         .root::<Tools>()
         .root::<Daemons>()
@@ -567,7 +574,10 @@ fn boot_bench(
             .map_err(|error| Unheard::Program(error.to_string()))?
     };
     let mut harness = Harness::over(built)?;
-    let services = Services::none().with::<dyn Vault>(Arc::new(Memory::default()));
+    let mut services = Services::none().with::<dyn Vault>(Arc::new(Memory::default()));
+    if let Some(host) = audio_host {
+        services = Service::<dyn AudioOutputHost>::of(host).added_to(services);
+    }
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     run(&mut harness, 3);

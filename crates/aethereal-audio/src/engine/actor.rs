@@ -5,6 +5,7 @@ use crate::engine::bridge::AudioCommand;
 use crate::engine::mixer_engine::MixerConfig;
 use crate::engine::mp3::{encode_mp3, is_supported_mp3_sample_rate};
 use crate::engine::offline::{encode_wav_f32, encode_wav_pcm16, render_score_offline, render_score_tracks_offline};
+use crate::engine::output_host::AudioOutputHost;
 use crate::engine::reverb::{ConvolverIr, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_REVERB_PARTITION_FRAMES};
 use crate::engine::sfz::{SampleBank, SampleLoadError, parse_sfz, resolve_sample_path};
 use crate::engine::timeline::CompiledScore;
@@ -16,16 +17,22 @@ use crate::mail::{
     SubscribeTelemetry, TrackCreated, UnloadInstrument, UnsubscribeTelemetry,
 };
 use crate::mixer::{MasterBus, SetMasterBus, SetTrackStrip, TrackStrip};
-use crate::root::{Audio, AudioConfig, Bouncing, BouncingAudio, LoadingInstrument, LoadingReverb};
+use crate::output::{AudioOutputCommand, AudioSettingsSnapshot, SubscribeAudioOutput, UnsubscribeAudioOutput};
+use crate::root::{
+    Audio, AudioConfig, AudioOutputFeedConfig, AudioOutputJobContext, AudioOutputSource, Bouncing, BouncingAudio,
+    LoadingInstrument, LoadingReverb, PendingOutputFeed,
+};
 use crate::score::{LoadScore, Score, ScrubMode, ScrubSlice, SetTransport};
 use aethereal_actor::{
-    Answered, Beginning, Ended, Fault, Given, Job, Later, Level, Resource, Runner, Running, Speaks, Subscribers, Tick,
-    Turn,
+    Answered, Beginning, Ended, Fault, Given, Guard, Job, Later, Level, Resource, Runner, Running, Speaks, Subscribers,
+    Tick, Turn,
 };
-use aethereal_data::{Bound, Budget, Str, from_bytes, text};
-use alloc::collections::{BTreeMap, BTreeSet};
+use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text};
+use aethereal_substrate::Feed;
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::mem;
 use core::str;
 
 /// Maximum serialized score payload budget accepted by [`LoadScore`].
@@ -41,6 +48,75 @@ struct TrackEntry {
     instrument: Option<InstrumentId>,
 }
 
+/// Attachment lifecycle of [`Audio`]'s connection to `Service<dyn AudioOutputHost>`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum OutputHostPhase {
+    /// No subscriber has requested output observation yet.
+    #[default]
+    Unattached,
+    /// Initial [`AttachAudioOutputJob`] is queued or running.
+    Attaching,
+    /// Initial snapshot (or graceful inactive fallback) has been read and listener installed if available.
+    Attached,
+}
+
+/// Serialized off-thread job execution state for `Service<dyn AudioOutputHost>` work items.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum OutputJobPhase {
+    #[default]
+    Idle,
+    Running,
+}
+
+/// Monotonically updated snapshot cache for [`Audio`]'s host audio output controller.
+#[derive(Debug, Default, Clone, PartialEq)]
+enum CachedOutputSnapshot {
+    #[default]
+    Unset,
+    Cached(AudioSettingsSnapshot),
+}
+
+impl CachedOutputSnapshot {
+    fn current_or_default(&self) -> AudioSettingsSnapshot {
+        match self {
+            Self::Unset => AudioSettingsSnapshot::default(),
+            Self::Cached(snapshot) => snapshot.clone(),
+        }
+    }
+
+    fn update_if_newer(&mut self, snapshot: AudioSettingsSnapshot) -> bool {
+        match self {
+            Self::Unset => {
+                *self = Self::Cached(snapshot);
+                true
+            }
+            Self::Cached(existing) => {
+                if snapshot.revision < existing.revision {
+                    return false;
+                }
+                if snapshot.revision == existing.revision && snapshot == *existing {
+                    return false;
+                }
+                *existing = snapshot;
+                true
+            }
+        }
+    }
+}
+
+/// Serialized work item executed against `Service<dyn AudioOutputHost>` off the actor turn thread.
+#[derive(Debug, Clone, PartialEq)]
+enum OutputWorkItem {
+    Attach,
+    Apply(AudioOutputCommand),
+}
+
+/// Host feed handle passed through [`AudioConfig`] so [`Audio`] can register a reactive change listener on
+/// `Service<dyn AudioOutputHost>` when the first output subscriber attaches.
+pub struct AudioSnapshotFeed(pub Arc<Feed<AudioSettingsSnapshot>>);
+
+impl Resource for AudioSnapshotFeed {}
+
 /// Host-side state kept behind a [`Handle`](aethereal_actor::Handle) by [`Audio`].
 pub struct AudioState {
     sample_rate_hertz: u32,
@@ -55,6 +131,10 @@ pub struct AudioState {
     reverbs: BTreeMap<ReverbId, Arc<ConvolverIr>>,
     last_scrub_beat_micros: Option<u64>,
     active_scrub_notes: Vec<(TrackId, u8)>,
+    output_host_phase: OutputHostPhase,
+    output_job_phase: OutputJobPhase,
+    pending_output_work: VecDeque<OutputWorkItem>,
+    cached_output_snapshot: CachedOutputSnapshot,
 }
 
 impl Resource for AudioState {}
@@ -74,6 +154,10 @@ impl AudioState {
             reverbs: BTreeMap::new(),
             last_scrub_beat_micros: None,
             active_scrub_notes: Vec::new(),
+            output_host_phase: OutputHostPhase::Unattached,
+            output_job_phase: OutputJobPhase::Idle,
+            pending_output_work: VecDeque::new(),
+            cached_output_snapshot: CachedOutputSnapshot::Unset,
         }
     }
 
@@ -372,10 +456,76 @@ impl Job for BounceAudioJob {
     }
 }
 
+/// Optional boot feed transferred into [`AttachAudioOutputJob`].
+#[derive(Bound)]
+#[kind(name = "aether.audio.pending_feed_arg")]
+enum PendingFeedArg {
+    Detached,
+    Attached(Given<AudioSnapshotFeed>),
+}
+
+/// One-shot compute job attaching [`Audio`]'s reactive [`Feed<AudioSettingsSnapshot>`] listener to
+/// `Service<dyn AudioOutputHost>` and reading the initial snapshot (falling back cleanly to
+/// [`AudioSettingsSnapshot::default`] on headless or browser hosts that provide no `AudioOutputHost`).
+#[derive(Bound)]
+#[kind(name = "aether.audio.attach_output_job")]
+struct AttachAudioOutputJob {
+    feed: PendingFeedArg,
+}
+
+impl Job for AttachAudioOutputJob {
+    type Done = AudioSettingsSnapshot;
+    const RUNNER: Runner = Runner::Compute;
+
+    async fn run(self, job: &mut Running) -> Result<AudioSettingsSnapshot, Fault> {
+        let taken_feed = match self.feed {
+            PendingFeedArg::Detached => None,
+            PendingFeedArg::Attached(given) => job.take(given).ok(),
+        };
+        let Some(host) = job.service::<dyn AudioOutputHost>() else {
+            return Ok(AudioSettingsSnapshot::default());
+        };
+        if let Some(feed_resource) = taken_feed {
+            let feed = Arc::clone(&feed_resource.0);
+            host.set_change_listener(Arc::new(move |snapshot| {
+                let _ = feed.push(snapshot);
+            }));
+        }
+
+        Ok(host.snapshot())
+    }
+}
+
+/// Off-thread compute job executing one [`AudioOutputCommand`] against `Service<dyn AudioOutputHost>`.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.audio.apply_output_job")]
+struct ApplyAudioOutputJob {
+    command: AudioOutputCommand,
+}
+
+impl Job for ApplyAudioOutputJob {
+    type Done = AudioSettingsSnapshot;
+    const RUNNER: Runner = Runner::Compute;
+
+    async fn run(self, job: &mut Running) -> Result<AudioSettingsSnapshot, Fault> {
+        let Some(host) = job.service::<dyn AudioOutputHost>() else {
+            return Ok(AudioSettingsSnapshot::default());
+        };
+
+        Ok(host.apply(self.command))
+    }
+}
+
 impl Audio {
     /// Initializes [`Audio`], adopting its boot-handed [`AudioBridge`](crate::AudioBridge) and subscribing to [`Tick`].
     pub fn handle_begin(config: AudioConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let bridge = turn.take(config.bridge)?;
+        let (output_source, pending_output_feed) = match config.output_feed {
+            AudioOutputFeedConfig::Detached => (AudioOutputSource::Detached, PendingOutputFeed::None),
+            AudioOutputFeedConfig::Attached { source, feed } => {
+                (AudioOutputSource::Attached(turn.take(source)?), PendingOutputFeed::Ready(turn.take(feed)?))
+            }
+        };
         let state = turn.keep(AudioState::new(config.sample_rate_hertz))?;
         turn.subscribe::<Tick>();
 
@@ -383,11 +533,20 @@ impl Audio {
             bridge,
             state,
             subscribers: Subscribers::new(),
+            output_subscribers: Subscribers::new(),
+            output_source,
+            pending_output_feed,
             pending_bounces: BTreeMap::new(),
             pending_audio_bounces: BTreeMap::new(),
             pending_instruments: BTreeMap::new(),
             pending_reverbs: BTreeMap::new(),
         })
+    }
+
+    /// Number of actors currently subscribed to live [`AudioSettingsSnapshot`] updates.
+    #[must_use]
+    pub fn output_subscriber_count(&self) -> usize {
+        self.output_subscribers.references().len()
     }
 
     /// Drains retired `Arc` assets off the audio thread and publishes latest [`AudioTelemetry`] to subscribers.
@@ -793,9 +952,179 @@ impl Audio {
         Ok(())
     }
 
-    /// Drops ended subscribers from the telemetry broadcast list.
+    /// Registers a subscriber for live [`AudioSettingsSnapshot`] pushes, attaching `Service<dyn AudioOutputHost>` on
+    /// first demand and pushing the current snapshot cleanly.
+    pub fn handle_subscribe_audio_output(
+        &mut self,
+        _: SubscribeAudioOutput,
+        turn: &mut Turn<'_, Self, Speaks<(AudioSettingsSnapshot,)>>,
+    ) -> Result<(), Fault> {
+        let subscriber = *turn.from();
+        self.output_subscribers.subscribe(turn, subscriber);
+
+        let immediate_snapshot = {
+            let state = turn.open(&mut self.state)?;
+            match state.output_host_phase {
+                OutputHostPhase::Attached => Some(state.cached_output_snapshot.current_or_default()),
+                OutputHostPhase::Attaching => None,
+                OutputHostPhase::Unattached => {
+                    state.output_host_phase = OutputHostPhase::Attaching;
+                    state.pending_output_work.push_back(OutputWorkItem::Attach);
+                    None
+                }
+            }
+        };
+
+        if let Some(snapshot) = immediate_snapshot {
+            turn.to(subscriber).send(&snapshot)?;
+        } else {
+            self.pump_output_work(turn)?;
+        }
+
+        Ok(())
+    }
+
+    /// Removes the sender from [`AudioSettingsSnapshot`] subscribers so closed settings panes receive zero idle pushes.
+    pub fn handle_unsubscribe_audio_output(
+        &mut self,
+        _: UnsubscribeAudioOutput,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let sender = turn.sender();
+        self.output_subscribers.unsubscribe(sender);
+
+        Ok(())
+    }
+
+    /// Queues one [`AudioOutputCommand`] for serialized off-thread execution against `Service<dyn AudioOutputHost>`,
+    /// coalescing bursty slider `SetMasterGain` and duplicate `RefreshDevices` requests cleanly.
+    pub fn handle_apply_audio_output(
+        &mut self,
+        command: AudioOutputCommand,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        {
+            let state = turn.open(&mut self.state)?;
+            match (&command, state.pending_output_work.back_mut()) {
+                (
+                    AudioOutputCommand::SetMasterGain(_),
+                    Some(OutputWorkItem::Apply(AudioOutputCommand::SetMasterGain(slot))),
+                ) => {
+                    if let AudioOutputCommand::SetMasterGain(next) = command {
+                        *slot = next;
+                    }
+                }
+                (
+                    AudioOutputCommand::RefreshDevices,
+                    Some(OutputWorkItem::Apply(AudioOutputCommand::RefreshDevices)),
+                ) => {}
+                _ => {
+                    state.pending_output_work.push_back(OutputWorkItem::Apply(command));
+                }
+            }
+        }
+
+        self.pump_output_work(turn)
+    }
+
+    /// Accepts reactive [`AudioSettingsSnapshot`] pushes brought from [`Audio`]'s own host `Source` and broadcasts
+    /// monotonic updates to active output subscribers.
+    pub fn handle_host_output_snapshot(
+        &mut self,
+        snapshot: AudioSettingsSnapshot,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let is_brought = turn.sender() == turn.me().into();
+        if !is_brought {
+            return Ok(());
+        }
+
+        let updated = {
+            let state = turn.open(&mut self.state)?;
+            state.cached_output_snapshot.update_if_newer(snapshot.clone())
+        };
+        if updated && !self.output_subscribers.references().is_empty() {
+            turn.to(&self.output_subscribers).send(&snapshot)?;
+        }
+
+        Ok(())
+    }
+
+    /// Completes one serialized `Service<dyn AudioOutputHost>` attach or apply job, updates the cached snapshot,
+    /// broadcasts to active subscribers, and pumps the next queued command if any.
+    pub fn handle_audio_output_job_done(
+        &mut self,
+        (answered, context): (Answered<AudioSettingsSnapshot>, AudioOutputJobContext),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let broadcast = {
+            let state = turn.open(&mut self.state)?;
+            state.output_job_phase = OutputJobPhase::Idle;
+            match context {
+                AudioOutputJobContext::Attaching => {
+                    state.output_host_phase = OutputHostPhase::Attached;
+                    if let Answered::Yes(snapshot) = answered {
+                        let _ = state.cached_output_snapshot.update_if_newer(snapshot);
+                    } else if matches!(state.cached_output_snapshot, CachedOutputSnapshot::Unset) {
+                        let _ = state.cached_output_snapshot.update_if_newer(AudioSettingsSnapshot::default());
+                    }
+                    Some(state.cached_output_snapshot.current_or_default())
+                }
+                AudioOutputJobContext::Applying => match answered {
+                    Answered::Yes(snapshot) => {
+                        if state.cached_output_snapshot.update_if_newer(snapshot) {
+                            Some(state.cached_output_snapshot.current_or_default())
+                        } else {
+                            None
+                        }
+                    }
+                    Answered::No(_) => None,
+                },
+            }
+        };
+
+        if let Some(snapshot) = broadcast {
+            if !self.output_subscribers.references().is_empty() {
+                turn.to(&self.output_subscribers).send(&snapshot)?;
+            }
+        }
+
+        self.pump_output_work(turn)
+    }
+
+    fn pump_output_work<F: Guard<Self>>(&mut self, turn: &mut Turn<'_, Self, F>) -> Result<(), Fault> {
+        let next_item = {
+            let state = turn.open(&mut self.state)?;
+            if state.output_job_phase == OutputJobPhase::Running {
+                return Ok(());
+            }
+            let Some(item) = state.pending_output_work.pop_front() else {
+                return Ok(());
+            };
+            state.output_job_phase = OutputJobPhase::Running;
+            item
+        };
+
+        match next_item {
+            OutputWorkItem::Attach => {
+                let feed = match mem::replace(&mut self.pending_output_feed, PendingOutputFeed::None) {
+                    PendingOutputFeed::None => PendingFeedArg::Detached,
+                    PendingOutputFeed::Ready(handle) => PendingFeedArg::Attached(turn.give(handle)?),
+                };
+                let _ = turn.run(&AttachAudioOutputJob { feed }, &AudioOutputJobContext::Attaching)?;
+            }
+            OutputWorkItem::Apply(command) => {
+                let _ = turn.run(&ApplyAudioOutputJob { command }, &AudioOutputJobContext::Applying)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Drops ended subscribers from the telemetry and audio output broadcast lists.
     pub fn handle_ended(&mut self, ended: &Ended, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.subscribers.ended(ended);
+        self.output_subscribers.ended(ended);
 
         Ok(())
     }

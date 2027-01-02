@@ -1,5 +1,6 @@
 //! Host bootstrap wiring for the [`Audio`] root actor (ADR-0029, ADR-0034, ADR-0073 §1, §5).
 
+use crate::engine::actor::AudioSnapshotFeed;
 use crate::engine::asset_store::AudioAssetStore;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::engine::asset_store::FsAudioAssetStore;
@@ -8,12 +9,12 @@ use crate::engine::mixer_engine::{
     DEFAULT_MAX_BLOCK_FRAMES, DEFAULT_MAX_TRACKS, DEFAULT_MAX_VOICES, DEFAULT_SAMPLE_RATE_HERTZ, MixerConfig,
 };
 use crate::engine::reverb::{DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_REVERB_PARTITION_FRAMES};
-use crate::root::{Audio, AudioConfig};
+use crate::output::AudioSettingsSnapshot;
+use crate::root::{Audio, AudioConfig, AudioOutputFeedConfig};
 use aethereal_actor::Service;
 use aethereal_data::Plain;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Serves, Unbuilt};
 use alloc::string::String;
-#[cfg(not(target_arch = "wasm32"))]
 use alloc::sync::Arc;
 
 /// Configuration section `audio` for bootstrapping [`Audio`] on any host chassis.
@@ -70,7 +71,13 @@ impl<H: Host + Serves<AudioSink> + Serves<Service<dyn AudioAssetStore>>> Bootstr
     async fn bootstrap(settings: AudioSettings, (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
         let (bridge, sink) = AudioBridge::pair(settings.mixer_config());
         let bridge = cx.hand(bridge);
-        let config = AudioConfig { bridge, sample_rate_hertz: settings.sample_rate_hertz };
+        let (output_source, output_feed) = cx.source::<AudioSettingsSnapshot>();
+        let output_feed = cx.hand(AudioSnapshotFeed(Arc::new(output_feed)));
+        let config = AudioConfig {
+            bridge,
+            sample_rate_hertz: settings.sample_rate_hertz,
+            output_feed: AudioOutputFeedConfig::Attached { source: output_source, feed: output_feed },
+        };
         #[cfg(not(target_arch = "wasm32"))]
         if !settings.assets_dir.is_empty() {
             let store = FsAudioAssetStore::new(settings.assets_dir);

@@ -3,18 +3,21 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::asset_store::TempAssetDir;
 use crate::{
-    AllNotesOff, AssetKey, Audio, AudioAssetStore, AudioExportFormat, AudioRefused, AudioSettings, AudioSink,
-    AudioTelemetry, BounceAudio, BounceAudioOutcome, BounceWav, BounceWavOutcome, CreateTrack, LoadInstrument,
-    LoadInstrumentOutcome, LoadReverbIr, LoadReverbOutcome, LoadScore, MasterBus, MemoryAudioAssetStore, Mp3Bitrate,
-    NoteOff, NoteOn, Pedal, PedalKind, Score, ScoreNote, ScoreTrack, ScrubMode, ScrubSlice, SetMasterBus,
-    SetTrackStrip, SetTransport, SubscribeTelemetry, TempoPoint, TrackCreated, TrackId, TrackStrip, TransportCommand,
-    UnloadInstrument, decode_wav, encode_wav_pcm16,
+    AllNotesOff, AssetKey, Audio, AudioAssetStore, AudioDeviceSelection, AudioExportFormat, AudioInactiveReason,
+    AudioOutputCommand, AudioOutputDevice, AudioOutputHost, AudioOutputNotice, AudioOutputStatus, AudioRefused,
+    AudioSettings, AudioSettingsSnapshot, AudioSink, AudioTelemetry, BounceAudio, BounceAudioOutcome, BounceWav,
+    BounceWavOutcome, CreateTrack, LoadInstrument, LoadInstrumentOutcome, LoadReverbIr, LoadReverbOutcome, LoadScore,
+    MasterBus, MemoryAudioAssetStore, Mp3Bitrate, NoteOff, NoteOn, Pedal, PedalKind, Score, ScoreNote, ScoreTrack,
+    ScrubMode, ScrubSlice, SetMasterBus, SetTrackStrip, SetTransport, SubscribeAudioOutput, SubscribeTelemetry,
+    TempoPoint, TrackCreated, TrackId, TrackStrip, TransportCommand, UnloadInstrument, UnsubscribeAudioOutput,
+    decode_wav, encode_wav_pcm16, sanitize_master_gain,
 };
 use aethereal_actor::{Answered, Fault, Service, Services, Tick, Turn, actor, path};
 use aethereal_data::{Plain, Str, text, to_bytes};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Serves, Unbuilt};
 use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -799,6 +802,332 @@ fn audio_root_actor_refuses_invalid_bounce_audio_requests() -> Result<(), Unhear
         harness.answer(asked_unknown)?,
         Answered::Yes(BounceAudioOutcome::Refused(AudioRefused::InvalidRange { .. }))
     ));
+
+    Ok(())
+}
+
+struct FakeOutputHost {
+    state: std::sync::Mutex<FakeOutputHostState>,
+}
+
+struct FakeOutputHostState {
+    snapshot: AudioSettingsSnapshot,
+    listener: Option<Arc<dyn Fn(AudioSettingsSnapshot) + Send + Sync>>,
+    applied: Vec<AudioOutputCommand>,
+}
+
+impl FakeOutputHost {
+    fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(FakeOutputHostState {
+                snapshot: AudioSettingsSnapshot {
+                    revision: 1,
+                    status: AudioOutputStatus::Active {
+                        device_name: Str::from_static("Built-in Speakers"),
+                        sample_rate_hertz: 48_000,
+                        channel_count: 2,
+                    },
+                    selection: AudioDeviceSelection::SystemDefault,
+                    devices: vec![
+                        AudioOutputDevice { name: Str::from_static("Built-in Speakers"), is_default: true },
+                        AudioOutputDevice { name: Str::from_static("Studio Headphones"), is_default: false },
+                    ],
+                    master_gain: 1.0,
+                    muted: false,
+                    notice: AudioOutputNotice::None,
+                },
+                listener: None,
+                applied: Vec::new(),
+            }),
+        }
+    }
+
+    fn simulate_route_change(&self, next_device: &str, sample_rate_hertz: u32) {
+        let (listener, snap) = {
+            let mut guard = self.state.lock().expect("fake host lock");
+            guard.snapshot.revision += 1;
+            guard.snapshot.status = AudioOutputStatus::Active {
+                device_name: Str::copy_str(next_device),
+                sample_rate_hertz,
+                channel_count: 2,
+            };
+            (guard.listener.clone(), guard.snapshot.clone())
+        };
+        if let Some(cb) = listener {
+            cb(snap);
+        }
+    }
+
+    fn applied_commands(&self) -> Vec<AudioOutputCommand> {
+        self.state.lock().expect("fake host lock").applied.clone()
+    }
+}
+
+impl AudioOutputHost for FakeOutputHost {
+    fn snapshot(&self) -> AudioSettingsSnapshot {
+        self.state.lock().expect("fake host lock").snapshot.clone()
+    }
+
+    fn apply(&self, command: AudioOutputCommand) -> AudioSettingsSnapshot {
+        let (listener, snap) = {
+            let mut guard = self.state.lock().expect("fake host lock");
+            guard.applied.push(command.clone());
+            guard.snapshot.revision += 1;
+            match command {
+                AudioOutputCommand::RefreshDevices | AudioOutputCommand::Reconnect => {}
+                AudioOutputCommand::SelectDevice(selection) => {
+                    guard.snapshot.selection = selection.clone();
+                    let active_name = match selection {
+                        AudioDeviceSelection::SystemDefault => Str::from_static("Built-in Speakers"),
+                        AudioDeviceSelection::Named(name) => name,
+                    };
+                    guard.snapshot.status = AudioOutputStatus::Active {
+                        device_name: active_name,
+                        sample_rate_hertz: 48_000,
+                        channel_count: 2,
+                    };
+                }
+                AudioOutputCommand::SetMasterGain(gain) => {
+                    guard.snapshot.master_gain = sanitize_master_gain(gain);
+                }
+                AudioOutputCommand::SetMuted(muted) => {
+                    guard.snapshot.muted = muted;
+                }
+                AudioOutputCommand::DismissNotice => {
+                    guard.snapshot.notice = AudioOutputNotice::None;
+                }
+            }
+            (guard.listener.clone(), guard.snapshot.clone())
+        };
+        if let Some(cb) = listener {
+            cb(snap.clone());
+        }
+
+        snap
+    }
+
+    fn set_change_listener(&self, listener: Arc<dyn Fn(AudioSettingsSnapshot) + Send + Sync>) {
+        self.state.lock().expect("fake host lock").listener = Some(listener);
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, Plain)]
+#[kind(name = "aether.audio.test_output_observer_config")]
+struct OutputObserverConfig;
+
+#[derive(Debug, Clone, Copy, Plain)]
+#[kind(name = "aether.audio.test_output_observer_action")]
+enum OutputObserverAction {
+    Subscribe,
+    Unsubscribe,
+    Stop,
+    ForgeSnapshot,
+}
+
+#[derive(Debug, Default, Plain)]
+#[kind(name = "aether.audio.test_output_observer")]
+struct OutputObserver {
+    snapshots: Vec<AudioSettingsSnapshot>,
+}
+
+#[actor(depends(Audio))]
+impl OutputObserver {
+    fn begin(_: OutputObserverConfig) -> Result<Self, Fault> {
+        Ok(Self::default())
+    }
+
+    #[tell]
+    fn action(&mut self, action: OutputObserverAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match action {
+            OutputObserverAction::Subscribe => {
+                turn.to(path::<Audio>(())).send(&SubscribeAudioOutput)?;
+            }
+            OutputObserverAction::Unsubscribe => {
+                turn.to(path::<Audio>(())).send(&UnsubscribeAudioOutput)?;
+            }
+            OutputObserverAction::Stop => {
+                return Err(Fault::new(&OutputObserverAction::Stop)?);
+            }
+            OutputObserverAction::ForgeSnapshot => {
+                turn.to(path::<Audio>(())).send(&AudioSettingsSnapshot {
+                    revision: 999,
+                    muted: true,
+                    ..AudioSettingsSnapshot::default()
+                })?;
+            }
+        }
+
+        Ok(())
+    }
+
+    #[tell]
+    fn snapshot(&mut self, snapshot: AudioSettingsSnapshot) -> Result<(), Fault> {
+        self.snapshots.push(snapshot);
+
+        Ok(())
+    }
+}
+
+impl Bootstrap<AudioDesk> for OutputObserver {
+    const SECTION: &'static str = "output_observer";
+    type Settings = ();
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, AudioDesk, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), OutputObserverConfig)?;
+
+        Ok(())
+    }
+}
+
+fn audio_harness_with_output_host(host: Option<Arc<dyn AudioOutputHost>>) -> Result<Harness<AudioDesk>, Unheard> {
+    let built = AudioDesk::program()
+        .with_cycle::<(Tick,)>()
+        .root::<Audio>()
+        .root::<OutputObserver>()
+        .build()
+        .map_err(|error| Unheard::Program(format!("{error}")))?;
+
+    let mut harness = Harness::over(built)?;
+    let mut services = Services::none();
+    if let Some(output_host) = host {
+        services = Service::<dyn AudioOutputHost>::of(output_host).added_to(services);
+    }
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+    harness.settle();
+
+    Ok(harness)
+}
+
+#[test]
+fn audio_output_subscribe_apply_feed_unsubscribe_and_dead_cleanup() -> Result<(), Unheard> {
+    // Catches broken Audio output subscription, lost reactive Feed pushes, out-of-order AudioOutputCommand
+    // execution, forged external snapshots, or leaked output subscribers after unsubscribe / actor stop.
+    let fake_host = Arc::new(FakeOutputHost::new());
+    let mut harness = audio_harness_with_output_host(Some(Arc::clone(&fake_host) as Arc<dyn AudioOutputHost>))?;
+    let audio = harness.root::<Audio>();
+    let observer = harness.root::<OutputObserver>();
+
+    assert_eq!(harness.state(audio)?.output_subscriber_count(), 0);
+    assert!(harness.state(observer)?.snapshots.is_empty());
+
+    // Subscribe pushes initial snapshot from Service<dyn AudioOutputHost>.
+    harness.tell(observer, &OutputObserverAction::Subscribe)?;
+    harness.settle();
+    Steps::engine(harness.host()).bring();
+    harness.settle();
+
+    assert_eq!(harness.state(audio)?.output_subscriber_count(), 1);
+    let initial = harness.state(observer)?.snapshots.last().expect("initial AudioSettingsSnapshot");
+    assert_eq!(
+        initial.status,
+        AudioOutputStatus::Active {
+            device_name: Str::from_static("Built-in Speakers"),
+            sample_rate_hertz: 48_000,
+            channel_count: 2,
+        }
+    );
+
+    // Forged external AudioSettingsSnapshot sent by another actor is rejected cleanly.
+    let count_before_forge = harness.state(observer)?.snapshots.len();
+    harness.tell(observer, &OutputObserverAction::ForgeSnapshot)?;
+    harness.settle();
+    assert_eq!(harness.state(observer)?.snapshots.len(), count_before_forge);
+    assert!(!harness.state(observer)?.snapshots.last().expect("snapshot").muted);
+
+    // Direct AudioOutputCommand updates host off-thread in order and pushes updated snapshot to subscriber.
+    harness.tell(audio, &AudioOutputCommand::SetMasterGain(0.55))?;
+    harness.tell(audio, &AudioOutputCommand::SetMuted(true))?;
+    harness.tell(
+        audio,
+        &AudioOutputCommand::SelectDevice(AudioDeviceSelection::Named(Str::from_static("Studio Headphones"))),
+    )?;
+    harness.settle();
+    Steps::engine(harness.host()).bring();
+    harness.settle();
+
+    let after_cmds = harness.state(observer)?.snapshots.last().expect("updated snapshot");
+    assert!((after_cmds.master_gain - 0.55).abs() <= 1e-5);
+    assert!(after_cmds.muted);
+    assert_eq!(after_cmds.selection, AudioDeviceSelection::Named(Str::from_static("Studio Headphones")));
+    assert_eq!(
+        fake_host.applied_commands(),
+        vec![
+            AudioOutputCommand::SetMasterGain(0.55),
+            AudioOutputCommand::SetMuted(true),
+            AudioOutputCommand::SelectDevice(AudioDeviceSelection::Named(Str::from_static("Studio Headphones"))),
+        ]
+    );
+
+    // Reactive OS route change arrives over Feed<AudioSettingsSnapshot> with zero polling.
+    fake_host.simulate_route_change("USB Studio DAC", 44_100);
+    Steps::engine(harness.host()).bring();
+    harness.settle();
+
+    let after_route = harness.state(observer)?.snapshots.last().expect("route-change snapshot");
+    assert_eq!(
+        after_route.status,
+        AudioOutputStatus::Active {
+            device_name: Str::from_static("USB Studio DAC"),
+            sample_rate_hertz: 44_100,
+            channel_count: 2,
+        }
+    );
+
+    // Unsubscribing stops live pushes cleanly.
+    let count_before_unsub = harness.state(observer)?.snapshots.len();
+    harness.tell(observer, &OutputObserverAction::Unsubscribe)?;
+    harness.settle();
+    assert_eq!(harness.state(audio)?.output_subscriber_count(), 0);
+
+    fake_host.simulate_route_change("HDMI Monitor", 48_000);
+    Steps::engine(harness.host()).bring();
+    harness.settle();
+    assert_eq!(harness.state(observer)?.snapshots.len(), count_before_unsub, "unsubscribed actor receives zero pushes");
+
+    // Re-subscribing immediately delivers the latest cached snapshot (HDMI Monitor) and ending cleans up the subscriber.
+    harness.tell(observer, &OutputObserverAction::Subscribe)?;
+    harness.settle();
+    assert_eq!(harness.state(audio)?.output_subscriber_count(), 1);
+    let resub = harness.state(observer)?.snapshots.last().expect("resubscribe cached snapshot");
+    assert_eq!(
+        resub.status,
+        AudioOutputStatus::Active {
+            device_name: Str::from_static("HDMI Monitor"),
+            sample_rate_hertz: 48_000,
+            channel_count: 2,
+        }
+    );
+
+    harness.tell(observer, &OutputObserverAction::Stop)?;
+    harness.settle();
+    assert_eq!(harness.state(audio)?.output_subscriber_count(), 0, "ended subscriber removed automatically");
+
+    Ok(())
+}
+
+#[test]
+fn audio_output_falls_back_cleanly_when_output_host_service_is_absent() -> Result<(), Unheard> {
+    // Catches panics or missing initial snapshot when Service<dyn AudioOutputHost> is not installed (headless/browser).
+    let mut harness = audio_harness_with_output_host(None)?;
+    let audio = harness.root::<Audio>();
+    let observer = harness.root::<OutputObserver>();
+
+    harness.tell(observer, &OutputObserverAction::Subscribe)?;
+    harness.settle();
+    Steps::engine(harness.host()).bring();
+    harness.settle();
+
+    assert_eq!(harness.state(audio)?.output_subscriber_count(), 1);
+    let snap = harness.state(observer)?.snapshots.last().expect("inactive fallback snapshot");
+    assert_eq!(snap.status, AudioOutputStatus::Inactive { reason: AudioInactiveReason::NotConfigured });
+    assert_eq!(snap.revision, 0);
+
+    // Commands with no host service still complete without faulting Audio.
+    harness.tell(audio, &AudioOutputCommand::RefreshDevices)?;
+    harness.settle();
+    assert_eq!(harness.state(audio)?.output_subscriber_count(), 1);
 
     Ok(())
 }

@@ -6,7 +6,9 @@ use aethereal_actor::{
     Actors, Answered, Beginning, Fault, Given, Handle, Render, Seated, Services, Sleep, Slept, Source, Tick, Tie, Turn,
     Unanswered, actor,
 };
-use aethereal_audio::{Audio, AudioBridge, AudioConfig, CreateTrack, MixerConfig, NoteOn, TrackCreated};
+use aethereal_audio::{
+    Audio, AudioBridge, AudioConfig, AudioOutputFeedConfig, CreateTrack, MixerConfig, NoteOn, TrackCreated,
+};
 use aethereal_data::{Bound, Encode, Kind, KindId, Plain, text};
 use aethereal_substrate::harness::{Stopped, Turned, Unheard};
 use aethereal_substrate::{Inline, Jobs};
@@ -235,7 +237,8 @@ fn an_audio_root_on_browser_feeds_worklet_chunks_after_frame() -> Result<(), Unh
     let mut setup = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0).with_cycle::<(Tick,)>();
     let (bridge, sink) = AudioBridge::pair(MixerConfig::default());
     let sample_rate_hertz = bridge.sample_rate_hertz();
-    let audio_config = AudioConfig { bridge: setup.hand(bridge), sample_rate_hertz };
+    let audio_config =
+        AudioConfig { bridge: setup.hand(bridge), sample_rate_hertz, output_feed: AudioOutputFeedConfig::Detached };
     let mut engine = setup.ready();
     let Ok(id) = engine.add_root::<Audio>(&(), audio_config) else {
         panic!("the audio root begins");

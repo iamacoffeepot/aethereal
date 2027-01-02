@@ -462,7 +462,6 @@ name = "aethereal-bloomery-stage"
 version = "0.1.0"
 dependencies = [
  "aethereal-actor",
- "aethereal-audio",
  "aethereal-bloomery-agent",
  "aethereal-bloomery-build",
  "aethereal-bloomery-derive",
