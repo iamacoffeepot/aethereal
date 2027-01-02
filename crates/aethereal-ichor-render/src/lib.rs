@@ -43,7 +43,9 @@ mod tests;
 mod wind;
 
 pub use clock::{SetSuspended, SetTimeScale, StepStage};
-pub use entity::{Character, CharacterRefused, Direct, Enter, Entered, EntityId, Leave, Left, Replace, Replaced};
+pub use entity::{
+    Character, CharacterRefused, Direct, Enter, Entered, EntityId, Leave, Left, Prop, Replace, Replaced, Subject,
+};
 pub use ground::{GroundRefused, Grounded, SetGround};
 pub use light::{EntityLights, LocalLight, MOST_LIGHTS, MOST_SOLES};
 pub use likeness::{Canvas, Complexion, Face, Likeness, MOST_WASHES, Mane, Wash};

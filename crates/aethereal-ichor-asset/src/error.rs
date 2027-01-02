@@ -8,11 +8,13 @@ use alloc::boxed::Box;
 use core::error::Error;
 use core::fmt;
 
-/// A slot that a character cannot do without.
+/// A slot that an asset bundle cannot do without.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharacterSlot {
     /// Its `Form`.
     Form,
+    /// Its `Terrain`.
+    Terrain,
     /// Its `RigSpec`.
     Rig,
     /// Its `Likeness`.
@@ -25,6 +27,7 @@ impl fmt::Display for CharacterSlot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Form => "form",
+            Self::Terrain => "terrain",
             Self::Rig => "rig",
             Self::Likeness => "likeness",
             Self::Materials => "materials",

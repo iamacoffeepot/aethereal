@@ -1,7 +1,7 @@
 //! What a viewer has its stage do, and the mail that says so.
 
-use aethereal_actor::{ActorRef, Answer, Fault, Receives, Turn};
-use aethereal_data::{Plain, Str, text, to_bytes};
+use aethereal_actor::{ActorRef, Answer, Fault, Receives, Turn, Within};
+use aethereal_data::{Decode, Encode, Kind, Plain, Str, text, to_bytes};
 use aethereal_ichor_render::{
     Direct, Grounded, Look, Material, Medium, Output, Resize, SetGround, SetMood, SetSuspended, SetTimeScale, SetWind,
     Stage, StepStage,
@@ -75,10 +75,26 @@ pub fn send<A>(stage: ActorRef<Stage>, command: &StageCommand, turn: &mut Turn<'
 where
     A: Receives<Answer<Output, Fitting>> + Receives<Answer<Grounded, Laying>>,
 {
+    send_with_ground(stage, command, |laying| laying, turn)
+}
+
+/// Like [`send`], but wraps [`Laying`] in a caller-defined ask context `G` so an actor that also lays authored
+/// terrains can handle both synthetic floor toggles and authored `SetGround` answers in one `#[answer]` handler.
+pub fn send_with_ground<A, G>(
+    stage: ActorRef<Stage>,
+    command: &StageCommand,
+    ground_context: impl FnOnce(Laying) -> G,
+    turn: &mut Turn<'_, A>,
+) -> Result<(), Fault>
+where
+    G: Kind + Encode<Within> + Decode<Within> + 'static,
+    A: Receives<Answer<Output, Fitting>> + Receives<Answer<Grounded, G>>,
+{
     // The ground's document is put as a blob before the turn is borrowed to write to the stage.
     if let StageCommand::Ground { is_shown } = *command {
         let ground = floor(turn, is_shown)?;
-        turn.to(stage).ask(&ground, &Laying { is_shown })?;
+        let context = ground_context(Laying { is_shown });
+        turn.to(stage).ask(&ground, &context)?;
 
         return Ok(());
     }

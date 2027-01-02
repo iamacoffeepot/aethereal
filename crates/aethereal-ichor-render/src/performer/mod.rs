@@ -5,6 +5,8 @@ mod state;
 
 pub use run::{Lens, MOST_ADVANCED_NANOS};
 pub use state::Cut;
+#[cfg(test)]
+pub use state::{Part, StaticProp};
 
 use crate::pick::Picked;
 use crate::stage::{Screen, SetBaker, Studio};
@@ -68,10 +70,11 @@ pub struct Perform {
     pub costume: Costume,
 }
 
-/// What a performer is drawn from: a character for an entity, and a terrain for the ground.
+/// What a performer is drawn from: a character or static prop for an entity, and a terrain for the ground.
 #[derive(Debug, Clone, PartialEq, Bound)]
 pub enum Costume {
     Character(Box<crate::Character>),
+    Prop(Box<crate::Prop>),
     Ground { terrain: Bytes, materials: Vec<Material> },
 }
 

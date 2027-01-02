@@ -4,8 +4,8 @@
 use crate::stage::Stage;
 use crate::{
     Character, Direct, Enter, Entered, EntityId, Grounded, Leave, Left, Likeness, Look, Material, Mount, Opens, Output,
-    OutputTexture, Replace, Replaced, SetGround, SetMood, SetSuspended, SetTimeScale, SetWind, StageSettings,
-    StepStage, StorybookMood,
+    OutputTexture, Prop, Replace, Replaced, SetGround, SetMood, SetSuspended, SetTimeScale, SetWind, StageSettings,
+    StepStage, StorybookMood, Subject,
 };
 use aethereal_actor::{Answered, Prepare, Render, Tick};
 use aethereal_data::{Plain, to_bytes};
@@ -278,19 +278,30 @@ impl Studio {
         self.harness.put(to_bytes(document).unwrap_or_else(|error| panic!("it is written: {error}")))
     }
 
-    pub fn enter(&mut self, entity: u16, at: Vec3, character: Character) -> Result<Answered<Entered>, Unheard> {
-        self.enter_turned(entity, at, 0.0, character)
+    /// Builds a static [`Prop`] from `form` and `materials` with default likeness and detail.
+    pub fn prop(&mut self, form: &Form, materials: &[Material]) -> Result<Prop, Unheard> {
+        Ok(Prop {
+            form: self.document(form)?,
+            sculpts: Vec::new(),
+            materials: materials.to_vec(),
+            likeness: Likeness::PLAIN,
+            detail: DETAIL,
+        })
     }
 
-    /// Enters `character` turned by `yaw` radians about the vertical.
+    pub fn enter(&mut self, entity: u16, at: Vec3, subject: impl Into<Subject>) -> Result<Answered<Entered>, Unheard> {
+        self.enter_turned(entity, at, 0.0, subject)
+    }
+
+    /// Enters `subject` turned by `yaw` radians about the vertical.
     pub fn enter_turned(
         &mut self,
         entity: u16,
         at: Vec3,
         yaw: f32,
-        character: Character,
+        subject: impl Into<Subject>,
     ) -> Result<Answered<Entered>, Unheard> {
-        let asked = self.ask_to_enter(entity, at, yaw, character)?;
+        let asked = self.ask_to_enter(entity, at, yaw, subject)?;
         self.hear(asked)
     }
 
@@ -300,16 +311,16 @@ impl Studio {
         entity: u16,
         at: Vec3,
         yaw: f32,
-        character: Character,
+        subject: impl Into<Subject>,
     ) -> Result<Asked<Entered>, Unheard> {
         let stage = self.harness.root::<Stage>();
         let at = RigidPose { rotation: Quat::from_axis_angle(Vec3::Y, yaw), translation: at };
-        self.harness.ask(stage, &Enter { entity: EntityId(entity), at, character })
+        self.harness.ask(stage, &Enter { entity: EntityId(entity), at, subject: subject.into() })
     }
 
-    pub fn replace(&mut self, entity: u16, character: Character) -> Result<Answered<Replaced>, Unheard> {
+    pub fn replace(&mut self, entity: u16, subject: impl Into<Subject>) -> Result<Answered<Replaced>, Unheard> {
         let stage = self.harness.root::<Stage>();
-        let asked = self.harness.ask(stage, &Replace { entity: EntityId(entity), character })?;
+        let asked = self.harness.ask(stage, &Replace { entity: EntityId(entity), subject: subject.into() })?;
         self.hear(asked)
     }
 

@@ -1,14 +1,14 @@
 //! What is played: a character's form and rig, or the ground.
 
-use crate::performer::state::{Acting, Part, Underfoot};
+use crate::performer::state::{Acting, Part, StaticProp, Underfoot};
 use crate::performer::{Costume, Performer, Role};
 use crate::{CharacterRefused, Likeness, LocalLight, Material};
 use aethereal_actor::{Bytes, Turn};
 use aethereal_data::{Budget, Plain, from_bytes};
 use aethereal_ichor_mesh::{Bake, BakeGround, BakeRefused};
 use aethereal_ichor_rig::{DualQuat, Intent, Posed, Rig, RigSpec, STEP_NANOS};
-use aethereal_ichor_sdf::{Form, RigidPose, Terrain};
-use aethereal_math::{Quat, Vec3};
+use aethereal_ichor_sdf::{Bone, Form, RigidPose, Terrain};
+use aethereal_math::{Aabb, Quat, Vec3};
 
 /// The most steps one frame takes. What is past them is let go, so that a stall is not answered by a longer one.
 const MOST_STEPS: u64 = 8;
@@ -54,6 +54,20 @@ impl Costume {
                 let acting = Part::Character(Box::new(Acting { form, spec, rig }));
                 Ok((acting, character.materials, character.likeness, Baking::Form(bake)))
             }
+            Self::Prop(prop) => {
+                let form: Form = read(turn.read(&prop.form)).ok_or(CharacterRefused::Unreadable)?;
+                Material::check(&prop.materials, form.materials)?;
+                if !prop.likeness.is_sound() {
+                    return Err(CharacterRefused::Likeness);
+                }
+                let at = match role {
+                    Role::Entity { at, .. } => at,
+                    Role::Ground => RigidPose { rotation: Quat::IDENTITY, translation: Vec3::ZERO },
+                };
+                let bake = Bake { form: prop.form, sculpts: prop.sculpts, detail: prop.detail };
+                let static_prop = Part::Prop(Box::new(StaticProp { form, at, bounds: Aabb::EMPTY }));
+                Ok((static_prop, prop.materials, prop.likeness, Baking::Form(bake)))
+            }
             Self::Ground { terrain, materials } => {
                 let unreadable = CharacterRefused::Bake(BakeRefused::Unreadable);
                 let read: Terrain = read(turn.read(&terrain)).ok_or(unreadable)?;
@@ -69,7 +83,22 @@ impl Part {
     pub fn bones(&self) -> usize {
         match self {
             Self::Character(acting) => acting.form.skeleton.bones.len().max(1),
+            Self::Prop(prop) => prop.form.skeleton.bones.len().max(1),
             Self::Ground(_) => 1,
+        }
+    }
+
+    /// Whether this part steps a rig or reacts to underfoot terrain changes.
+    pub const fn is_dynamic(&self) -> bool {
+        matches!(self, Self::Character(_))
+    }
+
+    /// The rest skeleton bones for an entity part, or `None` for ground.
+    pub fn skeleton_bones(&self) -> Option<&[Bone]> {
+        match self {
+            Self::Character(acting) => Some(&acting.form.skeleton.bones),
+            Self::Prop(prop) => Some(&prop.form.skeleton.bones),
+            Self::Ground(_) => None,
         }
     }
 
@@ -94,9 +123,10 @@ impl Part {
             for _ in 0..(nanos / STEP_NANOS).min(MOST_STEPS) {
                 acting.rig.step(intent, underfoot);
             }
+            return nanos % STEP_NANOS;
         }
 
-        nanos % STEP_NANOS
+        0
     }
 
     /// Its pose `spare_nanos` past the step before its last.
@@ -105,6 +135,18 @@ impl Part {
         let mut posed = Posed::EMPTY;
         match self {
             Self::Character(acting) => acting.rig.pose(spare_nanos as f32 / STEP_NANOS as f32, &mut posed),
+            Self::Prop(prop) => {
+                let moved = DualQuat::from_pose(prop.at);
+                let count = prop.form.skeleton.bones.len().max(1);
+                posed.palette.resize(count, moved);
+                if !prop.bounds.is_empty() {
+                    posed.bounds = prop
+                        .bounds
+                        .corners()
+                        .iter()
+                        .fold(Aabb::EMPTY, |bounds, corner| bounds.including(moved.point(*corner)));
+                }
+            }
             Self::Ground(_) => {
                 let still = RigidPose { rotation: Quat::IDENTITY, translation: Vec3::ZERO };
                 posed.palette.push(DualQuat::from_pose(still));
@@ -116,10 +158,12 @@ impl Part {
 
     /// Its glows, each where its bone has taken it.
     pub fn lights(&self, posed: &Posed) -> Vec<LocalLight> {
-        let Self::Character(acting) = self else {
-            return Vec::new();
+        let glows = match self {
+            Self::Character(acting) => &acting.form.glows,
+            Self::Prop(prop) => &prop.form.glows,
+            Self::Ground(_) => return Vec::new(),
         };
-        let lit = acting.form.glows.iter().filter_map(|glow| {
+        let lit = glows.iter().filter_map(|glow| {
             let bone = posed.palette.get(usize::from(glow.bone.0))?;
             Some(LocalLight { at: bone.point(glow.at), reach_meters: glow.reach_meters, colour: glow.colour, flags: 0 })
         });
@@ -131,7 +175,7 @@ impl Part {
 /// The ground's bytes, for whoever stands on it.
 pub fn terrain(costume: &Costume) -> Option<Bytes> {
     match costume {
-        Costume::Character(_) => None,
+        Costume::Character(_) | Costume::Prop(_) => None,
         Costume::Ground { terrain, .. } => Some(terrain.clone()),
     }
 }

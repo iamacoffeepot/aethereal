@@ -23,9 +23,9 @@ aethereal-ichor-mesh = { path = "../aethereal-ichor-mesh", default-features = fa
 aethereal-ichor-render = { path = "../aethereal-ichor-render", default-features = false }
 aethereal-ichor-rig = { path = "../aethereal-ichor-rig" }
 aethereal-ichor-sdf = { path = "../aethereal-ichor-sdf" }
+aethereal-math = { path = "../aethereal-math" }
 
 [dev-dependencies]
-aethereal-math = { path = "../aethereal-math" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # The tests put a character's blobs in an engine, and read them back.
