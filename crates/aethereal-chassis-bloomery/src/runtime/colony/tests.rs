@@ -2,21 +2,17 @@
 //! on `AcpSessions` / `Mcp` (Bloomery ADR-0005 §2.2–2.7, ADR-0006).
 
 use super::bus::{
-    ActiveActorTarget, BindAgentActorPath, BindAgentSession, CodeBuildResult, CodeInheritance, ColonyRuntime,
-    ColonyRuntimeConfig, ColonyRuntimeSettings, ColonyStateSnapshot, ControlAgent, ControlAgentResult, CortexRequest,
-    CreateRootAgent, CreateRootResult, HumanActorSnapshot, OpenCodeBranch, OpenCodeBranchResult, PromoteCodeBranch,
-    PromoteCodeBranchResult, PromotionPatchRef, QueryCodeInheritance, QueryColonyState, ReadColonyInbox,
-    RecordCodeBuild, RecordCodeBuildResult, RestoreAgent, RestoreAgentResult, SendHumanMail, SetHumanAutoTriage,
-    SetHumanCodeSource, SpawnChildAgent, SpawnChildResult,
+    ActiveActorTarget, BindAgentActorPath, BindAgentSession, CodeBuildResult, ColonyRuntime, ColonyRuntimeConfig,
+    CortexRequest, LiveHumanActor, RecordCodeBuild, RecordCodeBuildResult,
 };
 use super::code::{
-    CodeError, DiagnosticAttachment, PromotionTarget, PromotionTargetRequest, ResolvedCodeSource, agent_self_identity,
+    CodeError, DiagnosticAttachment, PromotionTarget, PromotionTargetRequest, ResolvedCodeSource,
     complete_code_promotion, effective_code_source, nearest_code_ancestor, open_code_branch, plan_code_promotion,
     record_compile_failure, record_good_wasm,
 };
 use super::policy::{CircuitBreaker, CircuitBreakerDecision, CompactionPolicy, CompactionTable};
 use super::roster::{
-    AgentRoster, ArchiveState, EffortSelection, EffortUpdate, EphemeralArchivePolicy, EphemeralTimerState,
+    AgentRecord, AgentRoster, ArchiveState, EffortSelection, EffortUpdate, EphemeralArchivePolicy, EphemeralTimerState,
     KnownGoodWasm, ModelSelection, ModelUpdate, ProviderConstraint, RootAgentSpec, RosterError, SelectedAgent,
 };
 use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal};
@@ -39,8 +35,8 @@ use aethereal_bloomery_agent::{
     TimerToken, ToolsEndpoint, agent, colony_agent_path, colony_human_path, logical_actor_path,
 };
 use aethereal_bloomery_agent::{
-    Colony, ColonyAction, ColonyArchivePolicy, ColonyCompactThreshold, ColonyConfig, ColonyIdleHibernate,
-    ColonySnapshot, ColonyToolResult, ReadColonySnapshot, SubscribeColony,
+    Colony, ColonyAction, ColonyArchetypeChoice, ColonyArchivePolicy, ColonyCompactThreshold, ColonyConfig,
+    ColonyIdleHibernate, ColonySnapshot, ColonyToolResult, ReadColonySnapshot, SubscribeColony,
 };
 use aethereal_bloomery_journal::{
     AgentId, Append, Appended, Batch, Blob, Cause, HeadMoved, HeadRef, Journal, JournalSettings, Seq,
@@ -52,12 +48,14 @@ use aethereal_bloomery_reactor::{
     InspectReactors, QueryView, ReactorBundleCode, ReactorCompiler, ReactorExecutor, ReactorSet, ReactorSettings,
     Reactors, VIEW_SECTION_NAME, View as _, ViewBundleCode, ViewCompiler, ViewExecutor, ViewQueried, ViewRef, to_bare,
 };
+use aethereal_bloomery_stage::StageId;
 use aethereal_bloomery_views::{ACTIVE_REACTORS, AgentView, BranchView, BuildView, GenesisQuery, GenesisView};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{
-    ActorPath, Bound, Budget, FixedStr, Json, JsonView, Kind, PathSegment, Plain, Str, read_json, text, to_bytes,
+    ActorPath, Bound, Budget, FixedStr, Json, JsonView, Kind, KindName, PathSegment, Plain, Str, read_json, text,
+    to_bytes,
 };
 use aethereal_files::Files;
 use aethereal_library::Library;
@@ -512,7 +510,7 @@ fn ensure_colony_views_deployed(harness: &mut Harness<Headless>) -> Result<(), U
     Ok(())
 }
 
-fn mount_colony_roots(harness: &mut Harness<Headless>, settings: ColonyRuntimeSettings) -> Result<(), Unheard> {
+fn mount_colony_roots(harness: &mut Harness<Headless>, settings: ColonyRuntimeConfig) -> Result<(), Unheard> {
     ensure_colony_views_deployed(harness)?;
     harness.add_root::<aethereal_bloomery_stage::StageBus>(&(), aethereal_bloomery_stage::StageBusConfig)?;
     harness.add_root::<AgentBus>(&(), AgentBusConfig)?;
@@ -521,7 +519,7 @@ fn mount_colony_roots(harness: &mut Harness<Headless>, settings: ColonyRuntimeSe
     Ok(())
 }
 
-fn build_colony_harness(label: &str, settings: ColonyRuntimeSettings) -> Result<(Harness<Headless>, Scratch), Unheard> {
+fn build_colony_harness(label: &str, settings: ColonyRuntimeConfig) -> Result<(Harness<Headless>, Scratch), Unheard> {
     let dir = Scratch::new(label);
     let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
     let acp_sessions = AcpSessionsSettings { prewarm: true, ..AcpSessionsSettings::default() };
@@ -918,8 +916,10 @@ fn default_compaction_table_registers_agy_and_claude_provider_defaults() {
     let claude_policy = table.policy_for(&claude, &ModelSelection::ProviderDefault);
     assert_eq!(claude_policy.compact_after_tokens, CLAUDE_COMPACT_AFTER_TOKENS);
     assert_eq!(claude_policy.idle_hibernate_seconds, CLAUDE_IDLE_HIBERNATE_SECONDS);
-    assert!(!table.should_compact(&claude, &ModelSelection::ProviderDefault, CLAUDE_COMPACT_AFTER_TOKENS - 1));
-    assert!(table.should_compact(&claude, &ModelSelection::ProviderDefault, CLAUDE_COMPACT_AFTER_TOKENS));
+    assert!(
+        !table.policy_for(&claude, &ModelSelection::ProviderDefault).should_compact(CLAUDE_COMPACT_AFTER_TOKENS - 1)
+    );
+    assert!(table.policy_for(&claude, &ModelSelection::ProviderDefault).should_compact(CLAUDE_COMPACT_AFTER_TOKENS));
 
     let fallback = table.policy_for(&unknown, &ModelSelection::ProviderDefault);
     assert_eq!(fallback, CompactionPolicy::default());
@@ -953,8 +953,8 @@ fn compaction_table_resolves_model_override_before_provider_and_global_defaults(
     let resolved_sonnet = table.policy_for(&claude, &explicit_sonnet);
     assert_eq!(resolved_sonnet.compact_after_tokens, 180_000);
     assert_eq!(resolved_sonnet.idle_hibernate_seconds, 600);
-    assert!(!table.should_compact(&claude, &explicit_sonnet, 179_999));
-    assert!(table.should_compact(&claude, &explicit_sonnet, 180_000));
+    assert!(!table.policy_for(&claude, &explicit_sonnet).should_compact(179_999));
+    assert!(table.policy_for(&claude, &explicit_sonnet).should_compact(180_000));
 
     let resolved_haiku = table.policy_for(&claude, &explicit_haiku);
     assert_eq!(resolved_haiku.compact_after_tokens, 150_000);
@@ -1035,7 +1035,7 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
     // Archive subtree cascades derived purely from `ActorPath`, autonomous turn circuit-breaker pausing and posting to
     // live `HumanActor`, non-blocking self-messaging (`PromptSelf`, async self `SendMail`, `ScheduleSelf`), and
     // last-known-good rollback via `RecordCodeBuild`.
-    let settings = ColonyRuntimeSettings {
+    let settings = ColonyRuntimeConfig {
         max_depth: 4,
         ephemeral_policy: EphemeralArchivePolicy::AfterSeconds(10),
         max_autonomous_hops: 3,
@@ -1047,43 +1047,13 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
     // Publish real compiled `aethereal-bloomery-agents` `.wasm` so live `HumanActor` boots automatically!
     let _head = publish_starter_agents_active(&mut harness, Seq::ZERO)?;
     wait_until_human_live(&mut harness, bridge);
-    let state0 = query_colony_state(&mut harness, bridge)?;
-    let human_path = colony_human_path(&state0.supervisor);
+    let human_path = colony_human_path(&supervisor_of(&mut harness)?);
 
-    let created_root = harness.ask(
-        bridge,
-        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Root"), profile("claude")) },
-    )?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id: root_id }) = harness.answer(created_root)? else {
-        panic!("root agent was not created");
-    };
+    let root_id = create_default_agent(&mut harness, "Root", "claude")?;
 
-    let spawned_child = harness.ask(
-        bridge,
-        &SpawnChildAgent {
-            parent: root_id,
-            spec: SpawnAgentSpec::persistent(ProbeAgent::NAME, Str::from_static("Child")),
-        },
-    )?;
-    harness.settle();
-    let Answered::Yes(SpawnChildResult::Spawned { agent_id: child_id, .. }) = harness.answer(spawned_child)? else {
-        panic!("child agent was not spawned");
-    };
-
-    let spawned_grandchild = harness.ask(
-        bridge,
-        &SpawnChildAgent {
-            parent: child_id,
-            spec: SpawnAgentSpec::ephemeral(ProbeAgent::NAME, Str::from_static("Grandchild")),
-        },
-    )?;
-    harness.settle();
-    let Answered::Yes(SpawnChildResult::Spawned { agent_id: grandchild_id, .. }) =
-        harness.answer(spawned_grandchild)?
-    else {
-        panic!("grandchild agent was not spawned");
-    };
+    let child_id = spawn_child(&mut harness, root_id, SpawnAgentSpec::persistent(ProbeAgent::NAME, text!("Child")))?;
+    let grandchild = SpawnAgentSpec::ephemeral(ProbeAgent::NAME, text!("Grandchild"));
+    let grandchild_id = spawn_child(&mut harness, child_id, grandchild)?;
 
     // Spawn genuinely nested ProbeAgent hierarchy (root -> child -> grandchild) in Aethereal's real actor tree!
     let (root_ref, root_path) = spawn_test_probe(
@@ -1153,35 +1123,25 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
     };
     assert!(probe_state.mail_bodies.iter().any(|b| b.as_str() == "self-note"));
 
-    let state = query_colony_state(&mut harness, bridge)?;
     assert!(
-        state
-            .cortex_requests
+        harness
+            .state(bridge)?
+            .cortex_requests()
             .iter()
             .any(|req| matches!(req, CortexRequest::Prompt { agent_id, .. } if *agent_id == child_id))
     );
-    let live_inbox = read_colony_inbox(&mut harness, bridge)?;
+    let live_inbox = read_colony_inbox(&mut harness)?;
     assert!(
         live_inbox.entries.iter().any(|e| e.body.as_str() == "Needs operator review" && e.sender == child_path),
         "mail addressed to HumanActor logical path must land in live HumanActor (expected sender {child_path:?}): {live_inbox:?}"
     );
 
     // 2. StopTurn and Pause on root cascade cleanly to child + grandchild via ActorPath hierarchy!
-    let stop_q = harness
-        .ask(bridge, &ControlAgent { agent_id: root_id, control: AgentControl::StopTurn, reason: Str::empty() })?;
-    let pause_q = harness.ask(
-        bridge,
-        &ControlAgent { agent_id: root_id, control: AgentControl::Pause, reason: Str::from_static("operator pause") },
-    )?;
-    harness.settle();
-    let Answered::Yes(ControlAgentResult::Applied { affected }) = harness.answer(stop_q)? else {
-        panic!("StopTurn failed");
-    };
-    assert_eq!(affected, vec![root_id, child_id, grandchild_id]);
-    let Answered::Yes(ControlAgentResult::Applied { affected }) = harness.answer(pause_q)? else {
-        panic!("Pause failed");
-    };
-    assert_eq!(affected, vec![root_id, child_id, grandchild_id]);
+    let family = [root_id, child_id, grandchild_id];
+    control_agent(&mut harness, root_id, AgentControl::StopTurn)?;
+    control_agent(&mut harness, root_id, AgentControl::Pause)?;
+    let roster = harness.state(bridge)?.roster();
+    assert!(family.iter().all(|&id| roster.get(id).is_some_and(AgentRecord::is_held)), "{roster:?}");
 
     let g_state_q = harness.ask(grandchild_ref, &ReadProbeState)?;
     harness.settle();
@@ -1191,25 +1151,18 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
     assert_eq!(g_state.controls, vec![AgentControl::StopTurn, AgentControl::Pause]);
 
     // Resume subtree before triggering autonomous ping-pong circuit breaker.
-    let _ = harness
-        .ask(bridge, &ControlAgent { agent_id: root_id, control: AgentControl::Resume, reason: Str::empty() })?;
-    harness.settle();
+    control_agent(&mut harness, root_id, AgentControl::Resume)?;
 
     // 3. Human sends "ping" to child -> child <-> grandchild bounce autonomously until cap (3) trips circuit breaker!
-    harness.tell(
-        bridge,
-        &SendHumanMail { target: child_id, mail: AgentMail::new(human_path, Str::from_static("ping")) },
-    )?;
+    harness.tell(bridge, &ColonyAction::SendHumanMail { target: child_id, body: text!("ping") })?;
     harness.settle();
 
-    let after_cb = query_colony_state(&mut harness, bridge)?;
-    assert!(after_cb.circuit_breaker_tripped, "circuit breaker must trip on autonomous ping-pong");
-    let cb_inbox = read_colony_inbox(&mut harness, bridge)?;
+    let cb_inbox = read_colony_inbox(&mut harness)?;
     assert!(cb_inbox.entries.iter().any(|e| e.kind == InboxEntryKind::CircuitBreaker));
-    let child_rec = after_cb.agents.iter().find(|a| a.agent_id == child_id).expect("child record");
-    let grandchild_rec = after_cb.agents.iter().find(|a| a.agent_id == grandchild_id).expect("grandchild record");
-    assert_eq!(child_rec.status, AgentStatus::Paused);
-    assert_eq!(grandchild_rec.status, AgentStatus::Paused);
+    let roster = harness.state(bridge)?.roster();
+    for id in [child_id, grandchild_id] {
+        assert_eq!(roster.get(id).map(|record| record.status), Some(AgentStatus::Paused));
+    }
 
     // 4. Last-known-good rollback + CompileError entry delivered straight to live HumanActor.
     let mut batch = Batch::new();
@@ -1218,10 +1171,11 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
         bridge,
         &RecordCodeBuild { agent_id: child_id, outcome: CodeBuildResult::Succeeded { wasm: good_wasm } },
     )?;
-    let open_res = harness
-        .ask(bridge, &OpenCodeBranch { agent_id: child_id, branch: HeadRef::Branch(Str::from_static("child-code")) })?;
+    let branch = HeadRef::Branch(Str::from_static("child-code"));
+    harness.tell(bridge, &ColonyAction::OpenCodeBranch { agent_id: child_id, branch: branch.clone() })?;
     harness.settle();
-    assert_eq!(harness.answer(open_res)?, Answered::Yes(OpenCodeBranchResult::Opened));
+    let owned = ResolvedCodeSource::Branch { owner: child_id, branch };
+    assert_eq!(effective_code_source(harness.state(bridge)?.roster(), child_id), Ok(owned));
 
     let fail_res = harness.ask(
         bridge,
@@ -1240,52 +1194,37 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
     };
     assert_eq!(report.retained_wasm, KnownGoodWasm::Verified(good_wasm));
 
-    let code_q = harness.ask(bridge, &QueryCodeInheritance { agent_id: child_id })?;
-    harness.settle();
-    let Answered::Yes(CodeInheritance::Resolved { last_known_good_wasm, .. }) = harness.answer(code_q)? else {
-        panic!("expected CodeInheritance::Resolved");
-    };
-    assert_eq!(last_known_good_wasm, KnownGoodWasm::Verified(good_wasm));
+    let child = harness.state(bridge)?.roster().get(child_id).expect("child record");
+    assert_eq!(child.last_known_good_wasm, KnownGoodWasm::Verified(good_wasm));
 
-    let inbox = read_colony_inbox(&mut harness, bridge)?;
+    let inbox = read_colony_inbox(&mut harness)?;
     assert!(inbox.entries.iter().any(|e| e.kind == InboxEntryKind::CompileError));
 
     // 5. Promote child codeBranch to engine/main -> emits Patch directly in live HumanActor!
     let diff_blob = batch.stage(&Blob(b"--- a\n+++ b\n".to_vec())).expect("stage diff");
-    let promote_res = harness.ask(
+    harness.tell(
         bridge,
-        &PromoteCodeBranch {
+        &ColonyAction::PromoteCodeBranch {
             agent_id: child_id,
-            requested_target: PromotionTargetRequest::Explicit(HeadRef::EngineMain),
             summary: Str::from_static("Promote child reflex"),
+            diff_text: Str::from_static("--- a\n+++ b\n"),
             diff_blob,
             build_ids: Vec::new(),
-            patch_ref: PromotionPatchRef::Unstaged,
         },
     )?;
     harness.settle();
-    assert!(matches!(
-        harness.answer(promote_res)?,
-        Answered::Yes(PromoteCodeBranchResult::SubmittedToHumanInbox { .. })
-    ));
-    let inbox_after_promote = read_colony_inbox(&mut harness, bridge)?;
+    let inbox_after_promote = read_colony_inbox(&mut harness)?;
     assert!(inbox_after_promote.entries.iter().any(|e| e.kind == InboxEntryKind::Patch));
 
     // 6. Archive persistent root cascades to child + grandchild; RestoreAgent restores whole subtree cleanly!
-    let archive_q = harness
-        .ask(bridge, &ControlAgent { agent_id: root_id, control: AgentControl::Archive, reason: Str::empty() })?;
-    harness.settle();
-    let Answered::Yes(ControlAgentResult::Applied { affected }) = harness.answer(archive_q)? else {
-        panic!("Archive failed");
-    };
-    assert_eq!(affected, vec![root_id, child_id, grandchild_id]);
+    control_agent(&mut harness, root_id, AgentControl::Archive)?;
+    let roster = harness.state(bridge)?.roster();
+    assert!(family.iter().all(|&id| roster.get(id).is_some_and(AgentRecord::is_archived)), "{roster:?}");
 
-    let restore_q = harness.ask(bridge, &RestoreAgent { agent_id: root_id, restore_subtree: true })?;
+    harness.tell(bridge, &ColonyAction::RestoreAgent { agent_id: root_id, restore_subtree: true })?;
     harness.settle();
-    let Answered::Yes(RestoreAgentResult::Restored { agents }) = harness.answer(restore_q)? else {
-        panic!("RestoreAgent failed");
-    };
-    assert_eq!(agents, vec![root_id, child_id, grandchild_id]);
+    let roster = harness.state(bridge)?.roster();
+    assert!(family.iter().all(|&id| roster.get(id).is_some_and(AgentRecord::is_active)), "{roster:?}");
     Ok(())
 }
 
@@ -1296,21 +1235,13 @@ fn active_agents_loader_validates_manifest_and_publishes_via_library_and_mcp_col
     // broken fixed LLM colony tool dispatch (`list_agents`, `describe_agent`, `call_agent_tool`) addressed by logical
     // `ActorPath` across `ColonyRuntime` -> `AcpSessions` -> `AcpSession` -> `Mcp` -> live `#[agent]` + `#[tools]`.
     assert_eq!(FIXED_COLONY_TOOL_NAMES, &["list_agents", "describe_agent", "call_agent_tool"]);
-    let settings = ColonyRuntimeSettings { max_depth: 1, ..ColonyRuntimeSettings::default() };
+    let settings = ColonyRuntimeConfig { max_depth: 1, ..ColonyRuntimeConfig::default() };
     let (mut harness, _dir) = build_colony_harness("colony_mcp_tools", settings)?;
     let bridge = harness.root::<ColonyRuntime>();
 
-    let root_ask = harness.ask(
-        bridge,
-        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Watchdog"), profile("claude")) },
-    )?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id: root_id }) = harness.answer(root_ask)? else {
-        panic!("root agent creation failed");
-    };
+    let root_id = create_default_agent(&mut harness, "Watchdog", "claude")?;
 
-    let state0 = query_colony_state(&mut harness, bridge)?;
-    let human_path = colony_human_path(&state0.supervisor);
+    let human_path = colony_human_path(&supervisor_of(&mut harness)?);
     let (_probe_ref, probe_path) =
         spawn_test_probe(&mut harness, 10, ProbeAgentCfg { budget: 3, relay: ProbeRelay::Inactive, human_path })?;
 
@@ -1364,20 +1295,10 @@ fn active_agents_loader_validates_manifest_and_publishes_via_library_and_mcp_col
     let mut deployed_ok = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        let Ok(asked) = harness.ask(bridge, &QueryColonyState) else {
-            return false;
-        };
-        harness.settle();
-        if let Ok(Answered::Yes(state)) = harness.answer(asked) {
-            if state.deployed_agents.len() == 1
-                && state.deployed_agents[0].manifest.actor_kind == ProbeAgent::NAME
-                && state.deployed_agents[0].offers_tooling
-            {
-                deployed_ok = true;
-                return true;
-            }
-        }
-        false
+        deployed_ok = harness.state(bridge).is_ok_and(|bridge| {
+            matches!(bridge.deployed_agents(), [agent] if agent.manifest.actor_kind == ProbeAgent::NAME && agent.offers_tooling)
+        });
+        deployed_ok
     });
     assert!(deployed_ok, "ACTIVE_AGENTS bundle did not validate and load on ColonyRuntime");
 
@@ -1454,7 +1375,7 @@ fn colony_actions_drive_colony_runtime_and_direct_zero_token_tools() -> Result<(
         }
     }
 
-    let (mut harness, _dir) = build_colony_harness("colony_actions", ColonyRuntimeSettings::default())?;
+    let (mut harness, _dir) = build_colony_harness("colony_actions", ColonyRuntimeConfig::default())?;
     let colony = harness.root::<Colony>();
     let bridge = harness.root::<ColonyRuntime>();
     harness.add_root::<ColonySink>(&(), ColonySinkCfg)?;
@@ -1462,24 +1383,7 @@ fn colony_actions_drive_colony_runtime_and_direct_zero_token_tools() -> Result<(
     harness.settle();
 
     // Create a root agent via ColonyRuntime and bind our live ProbeAgent actor so `/` direct 0-token tool calls work.
-    let created = harness.ask(
-        bridge,
-        &CreateRootAgent {
-            spec: RootAgentSpec {
-                archetype: ProbeAgent::NAME,
-                label: Str::from_static("Probe"),
-                lifetime: AgentLifetime::Ephemeral,
-                provider: profile("claude"),
-                model: ModelSelection::Explicit(model("claude-sonnet")),
-                effort: EffortSelection::ProviderDefault,
-                code_source: CodeSource::Inherit,
-            },
-        },
-    )?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
-        panic!("root agent must be created");
-    };
+    let agent_id = create_agent(&mut harness, "Probe", "claude", ProbeAgent::NAME, AgentLifetime::Ephemeral)?;
 
     let raw_id = u64::from(agent_id.raw());
     let (_, probe_path) = spawn_test_probe(
@@ -1552,50 +1456,6 @@ fn colony_actions_drive_colony_runtime_and_direct_zero_token_tools() -> Result<(
     assert!(tool_result.output.as_str().contains(r#""current":9"#));
 
     Ok(())
-}
-
-#[test]
-fn self_identity_header_reads_live_agent_manifest_without_hardcoded_tables() {
-    // Catches drift between `bloomery.agents` manifest metadata and the `[Self: ...]` Self-Card.
-    let bundle = aethereal_bloomery_agent::read_agent_bundle_manifest(aethereal_bloomery_agents::wasm())
-        .expect("compiled starter agents must declare bloomery.agents manifest");
-    let default_manifest = bundle.agent(&aethereal_bloomery_agents::DefaultAgent::NAME).expect("DefaultAgent manifest");
-    let medic_manifest = bundle.agent(&aethereal_bloomery_agents::BuildMedic::NAME).expect("BuildMedic manifest");
-
-    let mut roster = AgentRoster::new(4, EphemeralArchivePolicy::Manual);
-    let claude = profile("claude");
-    let default_id = roster
-        .spawn_root(RootAgentSpec::persistent_default(Str::from_static("General"), claude.clone()))
-        .expect("spawn default");
-    let medic_id = roster
-        .spawn_root(RootAgentSpec {
-            archetype: aethereal_bloomery_agents::BuildMedic::NAME,
-            label: Str::from_static("Build Medic"),
-            lifetime: AgentLifetime::Persistent,
-            provider: claude,
-            model: ModelSelection::ProviderDefault,
-            effort: EffortSelection::ProviderDefault,
-            code_source: CodeSource::Branch(HeadRef::Project(aethereal_bloomery_journal::ProjectId::new(3))),
-        })
-        .expect("spawn medic");
-
-    let default_self = agent_self_identity(&roster, default_id, Some(default_manifest)).expect("default self");
-    assert_eq!(default_self.crate_name.as_str(), "aethereal-bloomery-agents");
-    assert_eq!(default_self.source_file.as_str(), "crates/aethereal-bloomery-agents/src/default_agent.rs");
-    assert_eq!(default_self.relative_path.as_str(), format!("default_agent:{}", default_id.raw()));
-    assert_eq!(default_self.parent_path.as_str(), "root");
-    assert!(default_self.format_prompt_header().as_str().contains("crate=aethereal-bloomery-agents"));
-    assert!(
-        default_self
-            .format_prompt_header()
-            .as_str()
-            .contains("file=crates/aethereal-bloomery-agents/src/default_agent.rs")
-    );
-
-    let medic_self = agent_self_identity(&roster, medic_id, Some(medic_manifest)).expect("medic self");
-    assert_eq!(medic_self.crate_name.as_str(), "aethereal-bloomery-agents");
-    assert_eq!(medic_self.source_file.as_str(), "crates/aethereal-bloomery-agents/src/medic.rs");
-    assert_eq!(medic_self.code_branch, HeadRef::Project(aethereal_bloomery_journal::ProjectId::new(3)));
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
@@ -1710,38 +1570,61 @@ fn call_agent_worker_directly<I: Plain>(
     caller: Caller,
 ) -> Result<Called, Unheard> {
     let bridge = harness.root::<ColonyRuntime>();
-    let state = query_colony_state(harness, bridge)?;
-    let target = state
-        .agents
-        .iter()
-        .find(|a| a.agent_id == agent_id)
-        .map(|a| a.actor_path.clone())
+    let target = harness
+        .state(bridge)?
+        .roster()
+        .get(agent_id)
+        .map(|record| record.actor_path.clone())
         .ok_or_else(|| Unheard::Program(format!("unknown agent {agent_id}")))?;
     call_actor_worker_directly(harness, target, tool, input, caller)
 }
 
-fn query_colony_state(
+/// Creates a root agent of `archetype` as the colony's human does, and answers its id.
+fn create_agent(
     harness: &mut Harness<Headless>,
-    bridge: ActorRef<ColonyRuntime>,
-) -> Result<ColonyStateSnapshot, Unheard> {
-    let q = harness.ask(bridge, &QueryColonyState)?;
+    label: &'static str,
+    provider: &'static str,
+    archetype: KindName,
+    lifetime: AgentLifetime,
+) -> Result<AgentId, Unheard> {
+    let bridge = harness.root::<ColonyRuntime>();
+    let create = ColonyAction::CreateAgent {
+        project: StageId::Void,
+        label: Str::from_static(label),
+        archetype: ColonyArchetypeChoice::Kind(archetype),
+        provider: Str::from_static(provider),
+        model: Str::empty(),
+        lifetime,
+    };
+    harness.tell(bridge, &create)?;
     harness.settle();
-    match harness.answer(q)? {
-        Answered::Yes(state) => Ok(state),
-        other @ Answered::No(_) => Err(Unheard::Program(format!("QueryColonyState failed: {other:?}"))),
-    }
+
+    let labelled = harness.state(bridge)?.roster().iter().filter(|record| record.label == label);
+    let created = labelled.map(|record| record.agent_id).max();
+    created.ok_or_else(|| Unheard::Program(format!("agent `{label}` was not created")))
 }
 
-fn read_colony_inbox(
+/// Creates a persistent root `DefaultAgent` locked to `provider`, and answers its id.
+fn create_default_agent(
     harness: &mut Harness<Headless>,
-    bridge: ActorRef<ColonyRuntime>,
-) -> Result<aethereal_bloomery_agent::HumanInbox, Unheard> {
-    let q = harness.ask(bridge, &ReadColonyInbox)?;
-    harness.settle();
-    match harness.answer(q)? {
-        Answered::Yes(inbox) => Ok(inbox),
-        other @ Answered::No(_) => Err(Unheard::Program(format!("ReadColonyInbox failed: {other:?}"))),
-    }
+    label: &'static str,
+    provider: &'static str,
+) -> Result<AgentId, Unheard> {
+    create_agent(harness, label, provider, DefaultAgent::NAME, AgentLifetime::Persistent)
+}
+
+/// The path the colony's agents stand under.
+fn supervisor_of(harness: &mut Harness<Headless>) -> Result<ActorPath, Unheard> {
+    let bridge = harness.root::<ColonyRuntime>();
+
+    Ok(harness.state(bridge)?.roster().supervisor().clone())
+}
+
+/// The human's inbox, as the bridge projects it from the live `HumanActor`.
+fn read_colony_inbox(harness: &mut Harness<Headless>) -> Result<aethereal_bloomery_agent::HumanInbox, Unheard> {
+    let bridge = harness.root::<ColonyRuntime>();
+
+    Ok(harness.state(bridge)?.effective_inbox())
 }
 
 fn publish_starter_agents_active(harness: &mut Harness<Headless>, expect_head: Seq) -> Result<Seq, Unheard> {
@@ -1761,22 +1644,17 @@ fn wait_until_human_live(harness: &mut Harness<Headless>, bridge: ActorRef<Colon
     let mut live = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        if let Ok(state) = query_colony_state(harness, bridge) {
-            if let HumanActorSnapshot::Live { concrete_path, .. } = state.human {
-                if concrete_path.as_str().contains(':') {
-                    live = true;
-                    return true;
-                }
-            }
-        }
-        false
+        live = harness.state(bridge).is_ok_and(|bridge| {
+            matches!(bridge.live_human(), LiveHumanActor::Live { concrete_path, .. } if concrete_path.as_str().contains(':'))
+        });
+        live
     });
     assert!(live, "live replaceable HumanActor did not boot on ACTIVE_AGENTS publish");
 }
 
 fn build_wasm_colony_harness_with_settings(
     label: &str,
-    settings: ColonyRuntimeSettings,
+    settings: ColonyRuntimeConfig,
 ) -> Result<(Harness<Headless>, Scratch), Unheard> {
     let dir = Scratch::new(label);
     let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
@@ -1860,14 +1738,7 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
     let sessions = harness.root::<AcpSessions>();
 
     // 1. Create `agent_a` BEFORE `ACTIVE_AGENTS` publishes to prove pending agents spawn once `ACTIVE_AGENTS` lands!
-    let created_a = harness.ask(
-        bridge,
-        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Alpha"), profile("claude")) },
-    )?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id: agent_a }) = harness.answer(created_a)? else {
-        panic!("agent_a must be created");
-    };
+    let agent_a = create_default_agent(&mut harness, "Alpha", "claude")?;
 
     let session_a = SessionId::parse("reactive-session-a").expect("valid session id");
     let session_b = SessionId::parse("reactive-session-b").expect("valid session id");
@@ -1918,14 +1789,7 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
     }
 
     // 4. Create `agent_b` AFTER `ACTIVE_AGENTS` is already published and bind `session_b` -> auto-spawns immediately!
-    let created_b = harness.ask(
-        bridge,
-        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Beta"), profile("claude")) },
-    )?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id: agent_b }) = harness.answer(created_b)? else {
-        panic!("agent_b must be created");
-    };
+    let agent_b = create_default_agent(&mut harness, "Beta", "claude")?;
     harness.tell(bridge, &BindAgentSession { agent_id: agent_b, session: session_b.clone() })?;
     harness.settle();
     let mut open_b = Batch::new();
@@ -2017,12 +1881,8 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
 
     // Effective code source is now Branch(DeskAgent(agent_a)), while the existing live actor stays running until a
     // build exists for its branch tree!
-    let code_ask = harness.ask(bridge, &QueryCodeInheritance { agent_id: agent_a })?;
-    harness.settle();
-    let Answered::Yes(CodeInheritance::Resolved { effective_source, .. }) = harness.answer(code_ask)? else {
-        panic!("expected CodeInheritance::Resolved");
-    };
-    assert_eq!(effective_source, ResolvedCodeSource::Branch { owner: agent_a, branch: branch_a.clone() });
+    let owned = ResolvedCodeSource::Branch { owner: agent_a, branch: branch_a.clone() };
+    assert_eq!(effective_code_source(harness.state(bridge)?.roster(), agent_a), Ok(owned));
 
     let still_old = call_agent_worker_directly(
         &mut harness,
@@ -2111,11 +1971,8 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
         if !on_locked {
             return false;
         }
-        let Ok(q) = harness.ask(bridge, &QueryCodeInheritance { agent_id: agent_a }) else {
-            return false;
-        };
-        harness.settle();
-        if let Ok(Answered::Yes(CodeInheritance::Resolved { last_known_good_wasm, .. })) = harness.answer(q) {
+        let record = harness.state(bridge).ok().and_then(|bridge| bridge.roster().get(agent_a));
+        if let Some(last_known_good_wasm) = record.map(|record| record.last_known_good_wasm) {
             if last_known_good_wasm == KnownGoodWasm::Verified(wasm_1_ref) {
                 if let Ok(res) = call_agent_worker_directly(
                     &mut harness,
@@ -2248,11 +2105,8 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
         if !on_head {
             return false;
         }
-        let Ok(q) = harness.ask(bridge, &QueryCodeInheritance { agent_id: agent_a }) else {
-            return false;
-        };
-        harness.settle();
-        if let Ok(Answered::Yes(CodeInheritance::Resolved { effective_source, .. })) = harness.answer(q) {
+        let bridge = harness.state(bridge).ok();
+        if let Some(Ok(effective_source)) = bridge.map(|bridge| effective_code_source(bridge.roster(), agent_a)) {
             if effective_source == ResolvedCodeSource::EngineMain {
                 if let Ok(res) = call_agent_worker_directly(
                     &mut harness,
@@ -2336,24 +2190,11 @@ aethereal_bloomery_agent::impl_agent_handlers!(LocalV2Agent);
 fn hot_reload_dynamically_replaces_session_local_offer_scoped_tools() -> Result<(), Unheard> {
     // Catches stale session-local `OfferScoped` tools lingering in `Mcp` after an agent actor reloads with a new
     // `Tooling` worker and changed `session_tools`, or session-local tools leaking into peer `describe_agent`.
-    let (mut harness, _dir) = build_colony_harness("session_local_reload", ColonyRuntimeSettings::default())?;
+    let (mut harness, _dir) = build_colony_harness("session_local_reload", ColonyRuntimeConfig::default())?;
     let bridge = harness.root::<ColonyRuntime>();
 
-    let created_a = harness.ask(
-        bridge,
-        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("LocalOwner"), profile("claude")) },
-    )?;
-    let created_b = harness.ask(
-        bridge,
-        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Peer"), profile("claude")) },
-    )?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id: agent_a }) = harness.answer(created_a)? else {
-        panic!("agent_a must be created");
-    };
-    let Answered::Yes(CreateRootResult::Created { agent_id: agent_b }) = harness.answer(created_b)? else {
-        panic!("agent_b must be created");
-    };
+    let agent_a = create_default_agent(&mut harness, "LocalOwner", "claude")?;
+    let agent_b = create_default_agent(&mut harness, "Peer", "claude")?;
 
     let session_a = SessionId::parse("local-reload-a").expect("session a");
     let session_b = SessionId::parse("local-reload-b").expect("session b");
@@ -2415,8 +2256,8 @@ fn live_human_actor_boots_runs_auto_triage_and_projects_to_desk() -> Result<(), 
     //    `.../bloomery.agents.human`.
     // 2. Mail addressed to `HumanActor`'s logical `ActorPath` delivers directly into `HumanActor::on_mail` (running
     //    its real Rust `AutoTriagePolicy` — Manual vs AutoReadMessages vs AutoResolvePlainMessages).
-    // 3. Desk (`StageBus`) and `ReadColonyInbox` project directly from live `HumanActor`, and Desk `MarkInboxRead` /
-    //    `ResolveInboxEntry` actions mutate live `HumanActor` with zero duplicate host inbox.
+    // 3. Desk (`Colony`) and the bridge's own projection come directly from live `HumanActor`, and Desk
+    //    `MarkInboxRead` / `ResolveInboxEntry` actions mutate live `HumanActor` with zero duplicate host inbox.
     use aethereal_bloomery_agent::{AgentMail, DeliverMail};
 
     let (mut harness, _dir) = build_wasm_colony_harness("live_human_actor_e2e")?;
@@ -2425,20 +2266,20 @@ fn live_human_actor_boots_runs_auto_triage_and_projects_to_desk() -> Result<(), 
     let colony = harness.root::<Colony>();
 
     // Before ACTIVE_AGENTS publishes, HumanActor is Unspawned.
-    let before = query_colony_state(&mut harness, bridge)?;
-    assert_eq!(before.human, HumanActorSnapshot::Unspawned);
+    assert!(matches!(harness.state(bridge)?.live_human(), LiveHumanActor::Unspawned));
 
     let _head = publish_starter_agents_active(&mut harness, Seq::ZERO)?;
     wait_until_human_live(&mut harness, bridge);
 
-    let after = query_colony_state(&mut harness, bridge)?;
-    let HumanActorSnapshot::Live { logical_path, concrete_path, .. } = &after.human else {
+    let supervisor = supervisor_of(&mut harness)?;
+    let LiveHumanActor::Live { logical_path, concrete_path, .. } = harness.state(bridge)?.live_human() else {
         panic!("HumanActor must be live after ACTIVE_AGENTS publish");
     };
-    assert_eq!(logical_path, &colony_human_path(&after.supervisor));
+    assert_eq!(logical_path, &colony_human_path(&supervisor));
+    let logical_path = logical_path.clone();
     assert!(concrete_path.as_str().ends_with(":0"), "first replaceable singleton gen must be `:0`: {concrete_path}");
 
-    let sender = colony_agent_path(&after.supervisor, aethereal_bloomery_agents::DefaultAgent::NAME, 7);
+    let sender = colony_agent_path(&supervisor, aethereal_bloomery_agents::DefaultAgent::NAME, 7);
 
     // Policy = Manual: plain message arrives unread and unresolved.
     harness.tell(
@@ -2450,14 +2291,15 @@ fn live_human_actor_boots_runs_auto_triage_and_projects_to_desk() -> Result<(), 
     )?;
     harness.settle();
 
-    let inbox_manual = read_colony_inbox(&mut harness, bridge)?;
+    let inbox_manual = read_colony_inbox(&mut harness)?;
     assert_eq!(inbox_manual.entries.len(), 1);
     assert!(!inbox_manual.entries[0].read);
     assert!(!inbox_manual.entries[0].resolved);
     let first_id = inbox_manual.entries[0].id;
 
     // Switch live HumanActor to AutoReadMessages -> next plain message auto-marked read by Rust `HumanActor::on_mail`!
-    harness.tell(bridge, &SetHumanAutoTriage { policy: AutoTriagePolicy::AutoReadMessages })?;
+    let policy = AutoTriagePolicy::AutoReadMessages;
+    harness.tell(bridge, &ColonyAction::SetHumanAutoTriage { policy })?;
     harness.settle();
     harness.tell(
         bus,
@@ -2468,7 +2310,7 @@ fn live_human_actor_boots_runs_auto_triage_and_projects_to_desk() -> Result<(), 
     )?;
     harness.settle();
 
-    let inbox_read = read_colony_inbox(&mut harness, bridge)?;
+    let inbox_read = read_colony_inbox(&mut harness)?;
     assert_eq!(inbox_read.entries.len(), 2);
     assert!(inbox_read.entries[1].read, "AutoReadMessages must mark plain mail read inside HumanActor::on_mail");
     assert!(!inbox_read.entries[1].resolved);
@@ -2490,7 +2332,7 @@ fn live_human_actor_boots_runs_auto_triage_and_projects_to_desk() -> Result<(), 
     harness.tell(colony, &ColonyAction::ResolveInboxEntry { entry_id: first_id })?;
     harness.settle();
 
-    let inbox_final = read_colony_inbox(&mut harness, bridge)?;
+    let inbox_final = read_colony_inbox(&mut harness)?;
     assert_eq!(inbox_final.entries.len(), 3);
     assert!(inbox_final.entries[0].read && inbox_final.entries[0].resolved);
     assert!(inbox_final.entries[2].read && inbox_final.entries[2].resolved);
@@ -2531,15 +2373,17 @@ fn locked_human_actor_hotswap_respawns_same_logical_slot_and_rolls_back_on_inval
     let mut head = publish_starter_agents_active(&mut harness, Seq::ZERO)?;
     wait_until_human_live(&mut harness, bridge);
 
-    let initial = query_colony_state(&mut harness, bridge)?;
-    let HumanActorSnapshot::Live { logical_path: log0, concrete_path: gen0, .. } = initial.human else {
+    let human = harness.state(bridge)?.live_human();
+    let LiveHumanActor::Live { logical_path: log0, concrete_path: gen0, .. } = human else {
         panic!("expected live HumanActor gen 0");
     };
     assert!(gen0.as_str().ends_with(":0"), "initial generation must be `:0`: {gen0}");
+    let log0 = log0.clone();
 
     // Switch HumanActor to Branch("human-custom") and publish a valid compiled WASM build for its branch tree.
     let human_branch = HeadRef::Branch(Str::from_static("human-custom"));
-    harness.tell(bridge, &SetHumanCodeSource { source: CodeSource::Branch(human_branch.clone()) })?;
+    let source = CodeSource::Branch(human_branch.clone());
+    harness.tell(bridge, &AgentBusEvent::CodeSourceChanged { actor: log0.clone(), source })?;
     harness.settle();
 
     let mut b1 = Batch::new();
@@ -2590,11 +2434,11 @@ fn locked_human_actor_hotswap_respawns_same_logical_slot_and_rolls_back_on_inval
     let mut swapped_gen1 = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        if let Ok(state) = query_colony_state(&mut harness, bridge) {
-            if let HumanActorSnapshot::Live { logical_path, concrete_path, target } = state.human {
-                if logical_path == log0
+        if let Ok(state) = harness.state(bridge) {
+            if let LiveHumanActor::Live { logical_path, concrete_path, target, .. } = state.live_human() {
+                if *logical_path == log0
                     && concrete_path.as_str().ends_with(":1")
-                    && matches!(target, super::bus::ActiveActorTarget::Locked { wasm, .. } if wasm == wasm_1)
+                    && matches!(target, ActiveActorTarget::Locked { wasm, .. } if *wasm == wasm_1)
                 {
                     swapped_gen1 = true;
                     return true;
@@ -2641,27 +2485,25 @@ fn locked_human_actor_hotswap_respawns_same_logical_slot_and_rolls_back_on_inval
     let _head = append_events(&mut harness, head, &b2)?;
     harness.settle();
 
-    let after_bad = query_colony_state(&mut harness, bridge)?;
+    let after_bad = harness.state(bridge)?.live_human();
     assert!(
         matches!(
-            after_bad.human,
-            HumanActorSnapshot::Live { ref concrete_path, target: super::bus::ActiveActorTarget::Locked { wasm, .. }, .. }
-            if concrete_path.as_str().ends_with(":1") && wasm == wasm_1
+            after_bad,
+            LiveHumanActor::Live { concrete_path, target: ActiveActorTarget::Locked { wasm, .. }, .. }
+            if concrete_path.as_str().ends_with(":1") && *wasm == wasm_1
         ),
-        "invalid WASM candidate must keep live `:1` HumanActor untouched: {:?}",
-        after_bad.human
+        "invalid WASM candidate must keep live `:1` HumanActor untouched"
     );
 
     // Revert HumanActor to Inherit -> respawns on Origin::Head at `:2` behind the exact same logical path!
-    harness.tell(bridge, &SetHumanCodeSource { source: CodeSource::Inherit })?;
+    let source = CodeSource::Inherit;
+    harness.tell(bridge, &AgentBusEvent::CodeSourceChanged { actor: log0.clone(), source })?;
     let mut reverted_gen2 = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        if let Ok(state) = query_colony_state(&mut harness, bridge) {
-            if let HumanActorSnapshot::Live { logical_path, concrete_path, target } = state.human {
-                if logical_path == log0
-                    && concrete_path.as_str().ends_with(":2")
-                    && target == super::bus::ActiveActorTarget::Head
+        if let Ok(state) = harness.state(bridge) {
+            if let LiveHumanActor::Live { logical_path, concrete_path, target, .. } = state.live_human() {
+                if *logical_path == log0 && concrete_path.as_str().ends_with(":2") && *target == ActiveActorTarget::Head
                 {
                     reverted_gen2 = true;
                     return true;
@@ -2690,24 +2532,7 @@ fn journal_events_dispatch_to_live_build_medic_at_zero_llm_tokens() -> Result<()
     let mut head = publish_starter_agents_active(&mut harness, Seq::ZERO)?;
     wait_until_human_live(&mut harness, bridge);
 
-    let created = harness.ask(
-        bridge,
-        &CreateRootAgent {
-            spec: RootAgentSpec {
-                archetype: BuildMedic::NAME,
-                label: Str::from_static("Build Medic"),
-                lifetime: AgentLifetime::Persistent,
-                provider: profile("claude"),
-                model: ModelSelection::ProviderDefault,
-                effort: EffortSelection::ProviderDefault,
-                code_source: CodeSource::Inherit,
-            },
-        },
-    )?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id: medic_id }) = harness.answer(created)? else {
-        panic!("BuildMedic must be created");
-    };
+    let medic_id = create_agent(&mut harness, "Build Medic", "claude", BuildMedic::NAME, AgentLifetime::Persistent)?;
 
     // Wait until live BuildMedic WASM offers its tools on AgentBus.
     let mut medic_ready = false;
@@ -2780,8 +2605,7 @@ fn journal_events_dispatch_to_live_build_medic_at_zero_llm_tokens() -> Result<()
     });
     assert!(received, "BuildMedic::on_event must receive Journal HeadMoved + BuildCompleted via BroadcastEvent");
 
-    let state = query_colony_state(&mut harness, bridge)?;
-    assert!(state.cortex_requests.is_empty(), "on_event dispatch must run at strictly 0 LLM tokens");
+    assert!(harness.state(bridge)?.cortex_requests().is_empty(), "on_event dispatch must run at strictly 0 LLM tokens");
     Ok(())
 }
 
@@ -2796,14 +2620,7 @@ fn describe_agent_returns_manifest_metadata_and_acp_offers_strictly_three_colony
     let (mut harness, _dir) = build_wasm_colony_harness("describe_manifest_and_3_tools")?;
     let bridge = harness.root::<ColonyRuntime>();
 
-    let created = harness.ask(
-        bridge,
-        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Builder"), profile("claude")) },
-    )?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
-        panic!("Builder must be created");
-    };
+    let agent_id = create_default_agent(&mut harness, "Builder", "claude")?;
     let session_id = SessionId::parse("manifest-describe-session").expect("session id");
     harness.tell(bridge, &BindAgentSession { agent_id, session: session_id.clone() })?;
 
@@ -2922,27 +2739,17 @@ fn live_default_agent_send_patch_verifies_in_human_actor_and_bounces_compile_fai
     wait_until_human_live(&mut harness, bridge);
 
     // Create a root `DefaultAgent` and wait until its live WASM instance registers.
-    let profile = AgentProfileName::parse("agy").expect("profile");
-    let created = harness.ask(
-        bridge,
-        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Builder"), profile) },
-    )?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
-        panic!("expected Created");
-    };
+    let agent_id = create_default_agent(&mut harness, "Builder", "agy")?;
     let expected_logical = colony_agent_path(
-        &query_colony_state(&mut harness, bridge)?.supervisor,
+        &supervisor_of(&mut harness)?,
         aethereal_bloomery_agents::DefaultAgent::NAME,
         u64::from(agent_id.raw()),
     );
     let mut default_ready = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
-            return false;
-        };
-        if !snap.agents.iter().any(|a| a.agent_id == agent_id && a.actor_path == expected_logical) {
+        let roster = harness.state(bridge).map(ColonyRuntime::roster);
+        if !roster.is_ok_and(|roster| roster.get(agent_id).is_some_and(|a| a.actor_path == expected_logical)) {
             return false;
         }
         if matches!(
@@ -3040,10 +2847,10 @@ fn live_default_agent_send_patch_verifies_in_human_actor_and_bounces_compile_fai
     let mut verified_in_inbox = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+        let Ok(inbox) = read_colony_inbox(&mut harness) else {
             return false;
         };
-        if snap.inbox.entries.iter().any(|entry| {
+        if inbox.entries.iter().any(|entry| {
             entry.kind == InboxEntryKind::Patch
                 && entry.title.as_str() == "Double movement speed"
                 && entry.attachments.iter().any(|link| matches!(link.patch, DataLinkPatch::Patch(_)))
@@ -3055,8 +2862,8 @@ fn live_default_agent_send_patch_verifies_in_human_actor_and_bounces_compile_fai
     });
     assert!(
         verified_in_inbox,
-        "verified PatchProposal must land enriched in HumanInbox + ColonyStateSnapshot: {:?}",
-        query_colony_state(&mut harness, bridge)?.inbox
+        "verified PatchProposal must land enriched in HumanInbox: {:?}",
+        read_colony_inbox(&mut harness)?
     );
 
     // 2. Seed a failing branch commit + `BuildFailed` and send a `PatchProposal` -> must bounce straight back to
@@ -3124,10 +2931,10 @@ fn live_default_agent_send_patch_verifies_in_human_actor_and_bounces_compile_fai
     let mut bounced_to_sender = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+        let Ok(state) = harness.state(bridge) else {
             return false;
         };
-        if snap.cortex_requests.iter().any(|req| {
+        if state.cortex_requests().iter().any(|req| {
             matches!(
                 req,
                 CortexRequest::Prompt { agent_id: id, request }
@@ -3141,12 +2948,12 @@ fn live_default_agent_send_patch_verifies_in_human_actor_and_bounces_compile_fai
     });
     assert!(bounced_to_sender, "HumanActor must bounce CompileFailed diagnostic back to DefaultAgent");
 
-    let final_snap = query_colony_state(&mut harness, bridge)?;
+    let final_inbox = read_colony_inbox(&mut harness)?;
     assert_eq!(
-        final_snap.inbox.entries.len(),
+        final_inbox.entries.len(),
         1,
         "broken patch must NOT enqueue into HumanInbox when BounceFailuresToSender is active: {:?}",
-        final_snap.inbox.entries
+        final_inbox.entries
     );
     Ok(())
 }
@@ -3161,9 +2968,9 @@ fn live_default_agent_triggers_compaction_and_idle_hibernation_through_agent_bri
 
     let custom_policy =
         CompactionPolicy { compact_after_tokens: 40_000, idle_hibernate_seconds: 1, compact_before_hibernate: false };
-    let settings = ColonyRuntimeSettings {
+    let settings = ColonyRuntimeConfig {
         compaction: CompactionTable::with_default(custom_policy),
-        ..ColonyRuntimeSettings::default()
+        ..ColonyRuntimeConfig::default()
     };
     let (mut harness, _dir) = build_wasm_colony_harness_with_settings("actor_owned_compaction_idle", settings)?;
     let bridge = harness.root::<ColonyRuntime>();
@@ -3177,17 +2984,9 @@ fn live_default_agent_triggers_compaction_and_idle_hibernation_through_agent_bri
     let _head = append_events(&mut harness, Seq::ZERO, &seed)?;
     wait_until_human_live(&mut harness, bridge);
 
-    let profile = AgentProfileName::parse("agy").expect("profile");
-    let created = harness.ask(
-        bridge,
-        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Compactor"), profile) },
-    )?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
-        panic!("expected Created");
-    };
+    let agent_id = create_default_agent(&mut harness, "Compactor", "agy")?;
     let expected_logical = colony_agent_path(
-        &query_colony_state(&mut harness, bridge)?.supervisor,
+        &supervisor_of(&mut harness)?,
         aethereal_bloomery_agents::DefaultAgent::NAME,
         u64::from(agent_id.raw()),
     );
@@ -3218,14 +3017,14 @@ fn live_default_agent_triggers_compaction_and_idle_hibernation_through_agent_bri
     harness.tell(bridge, &ForwardTurnDone { target: agent_id, done })?;
     harness.settle();
 
-    let snap_after_turn = query_colony_state(&mut harness, bridge)?;
+    let after_turn = harness.state(bridge)?.cortex_requests();
     assert!(
-        snap_after_turn.cortex_requests.contains(&CortexRequest::Compact { agent_id }),
+        after_turn.contains(&CortexRequest::Compact { agent_id }),
         "live WASM DefaultAgent must emit Compact when TurnDone crosses policy threshold: {:?}",
-        snap_after_turn.cortex_requests
+        after_turn
     );
     assert!(
-        !snap_after_turn.cortex_requests.contains(&CortexRequest::Hibernate { agent_id }),
+        !after_turn.contains(&CortexRequest::Hibernate { agent_id }),
         "must not hibernate before idle timer elapses"
     );
 
@@ -3234,10 +3033,10 @@ fn live_default_agent_triggers_compaction_and_idle_hibernation_through_agent_bri
     let mut hibernated = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+        let Ok(state) = harness.state(bridge) else {
             return false;
         };
-        if snap.cortex_requests.contains(&CortexRequest::Hibernate { agent_id }) {
+        if state.cortex_requests().contains(&CortexRequest::Hibernate { agent_id }) {
             hibernated = true;
             return true;
         }
@@ -3246,7 +3045,7 @@ fn live_default_agent_triggers_compaction_and_idle_hibernation_through_agent_bri
     assert!(
         hibernated,
         "live WASM DefaultAgent must emit Hibernate when its idle timer fires: {:?}",
-        query_colony_state(&mut harness, bridge)?.cortex_requests
+        harness.state(bridge)?.cortex_requests()
     );
     Ok(())
 }
@@ -3322,7 +3121,7 @@ fn desk_agent_created_and_generation_opened_bind_colony_and_local_tools_end_to_e
         let sessions = harness.root::<AcpSessions>();
 
         // 1. Publish bundled `ACTIVE_AGENTS` + real Desk `AgentCreated` events for `AgentId::MAIN` (0) and `AgentId(7)`
-        //    plus their `SessionOpened` entries WITHOUT ever calling `CreateRootAgent` or `BindAgentSession`.
+        //    plus their `SessionOpened` entries WITHOUT ever sending `CreateAgent` or `BindAgentSession`.
         let mut batch = Batch::new();
         let active_wasm_ref =
             batch.stage(&Blob(aethereal_bloomery_agents::wasm().to_vec())).expect("stage active agents wasm");
@@ -3392,9 +3191,10 @@ fn desk_agent_created_and_generation_opened_bind_colony_and_local_tools_end_to_e
         }
 
         // Verify exact durable AgentIds were preserved without inventing mismatched IDs.
-        let snap = query_colony_state(&mut harness, bridge)?;
-        assert!(snap.agents.iter().any(|r| r.agent_id == main_id && r.app_branch == HeadRef::DeskAgent(main_id)));
-        assert!(snap.agents.iter().any(|r| r.agent_id == desk_id && r.app_branch == HeadRef::DeskAgent(desk_id)));
+        for id in [main_id, desk_id] {
+            let record = harness.state(bridge)?.roster().get(id).expect("Desk agent record");
+            assert_eq!(record.app_branch, HeadRef::DeskAgent(id));
+        }
 
         // Verify `describe_agent` works end-to-end on the Desk-bound Main session.
         let described_desk =
@@ -3415,15 +3215,8 @@ fn desk_agent_created_and_generation_opened_bind_colony_and_local_tools_end_to_e
         assert_eq!(switched_out.source, CodeSource::Branch(HeadRef::DeskAgent(desk_id)));
         harness.settle();
 
-        let code_ask = harness.ask(bridge, &QueryCodeInheritance { agent_id: desk_id })?;
-        harness.settle();
-        let Answered::Yes(CodeInheritance::Resolved { effective_source, .. }) = harness.answer(code_ask)? else {
-            panic!("expected resolved code inheritance for desk_id");
-        };
-        assert_eq!(
-            effective_source,
-            ResolvedCodeSource::Branch { owner: desk_id, branch: HeadRef::DeskAgent(desk_id) }
-        );
+        let owned = ResolvedCodeSource::Branch { owner: desk_id, branch: HeadRef::DeskAgent(desk_id) };
+        assert_eq!(effective_code_source(harness.state(bridge)?.roster(), desk_id), Ok(owned));
 
         // 3. Rotate `AgentId(7)` via `AgentGenerationOpened` to generation 2 (`agent-7-g2`) + open its ACP session.
         let mut gen2_batch = Batch::new();
@@ -3513,7 +3306,6 @@ fn desk_agent_created_and_generation_opened_bind_colony_and_local_tools_end_to_e
     //    `desk_session_g1`) in `AcpSessions`, and boot live `DefaultAgent` actors for both!
     {
         let mut restarted = build_harness(journal_root)?;
-        let bridge = restarted.root::<ColonyRuntime>();
         let sessions = restarted.root::<AcpSessions>();
 
         let mut replayed = false;
@@ -3601,16 +3393,7 @@ fn desk_agent_created_and_generation_opened_bind_colony_and_local_tools_end_to_e
         }
 
         // Next locally allocated root agent ID must stay strictly above Desk's `AgentId(7)` (no collisions!).
-        let created_next = restarted.ask(
-            bridge,
-            &CreateRootAgent {
-                spec: RootAgentSpec::persistent_default(Str::from_static("AfterRestart"), profile("claude")),
-            },
-        )?;
-        restarted.settle();
-        let Answered::Yes(CreateRootResult::Created { agent_id: next_id }) = restarted.answer(created_next)? else {
-            panic!("expected Created after restart");
-        };
+        let next_id = create_default_agent(&mut restarted, "AfterRestart", "claude")?;
         assert!(next_id.raw() > desk_id.raw(), "allocated id {next_id} must exceed replayed Desk id {desk_id}");
     }
 
@@ -3724,7 +3507,7 @@ fn invalid_active_agents_bundle_emits_deduplicated_human_inbox_alert() -> Result
     let mut alert_seen = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        let Ok(inbox) = read_colony_inbox(&mut harness, bridge) else {
+        let Ok(inbox) = read_colony_inbox(&mut harness) else {
             return false;
         };
         let matching: Vec<_> = inbox
@@ -3764,10 +3547,10 @@ fn invalid_active_agents_bundle_emits_deduplicated_human_inbox_alert() -> Result
     let mut second_set_loaded = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        let Ok(state) = query_colony_state(&mut harness, bridge) else {
+        let Ok(state) = harness.state(bridge) else {
             return false;
         };
-        if state.deployed_agents.iter().any(|agent| agent.bundle_key.as_str() == "extra_probe") {
+        if state.deployed_agents().iter().any(|agent| agent.bundle_key.as_str() == "extra_probe") {
             second_set_loaded = true;
             return true;
         }
@@ -3775,7 +3558,7 @@ fn invalid_active_agents_bundle_emits_deduplicated_human_inbox_alert() -> Result
     });
     assert!(second_set_loaded, "second ACTIVE_AGENTS set did not finish loading");
 
-    let inbox_after_dup = read_colony_inbox(&mut harness, bridge)?;
+    let inbox_after_dup = read_colony_inbox(&mut harness)?;
     let dup_count =
         inbox_after_dup.entries.iter().filter(|entry| entry.title.as_str().contains("broken_worker")).count();
     assert_eq!(
@@ -3798,7 +3581,7 @@ fn invalid_active_agents_bundle_emits_deduplicated_human_inbox_alert() -> Result
     let mut second_alert_seen = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        let Ok(inbox) = read_colony_inbox(&mut harness, bridge) else {
+        let Ok(inbox) = read_colony_inbox(&mut harness) else {
             return false;
         };
         let count = inbox.entries.iter().filter(|entry| entry.title.as_str().contains("broken_worker")).count();
@@ -3813,7 +3596,6 @@ fn invalid_active_agents_bundle_emits_deduplicated_human_inbox_alert() -> Result
     // 4. Even when the ONLY bundle in `ACTIVE_AGENTS` fails (so `HumanActor` never boots), `read_colony_inbox` must
     // still surface the actionable CompileError alert rather than returning an empty mailbox.
     let (mut unbooted_harness, _dir2) = build_wasm_colony_harness("invalid_only_active_agents_alert")?;
-    let unbooted_bridge = unbooted_harness.root::<ColonyRuntime>();
     let mut solo_batch = Batch::new();
     let corrupt_starter = solo_batch.stage(&Blob(b"corrupt-starter-wasm".to_vec())).expect("stage corrupt starter");
     let mut solo_bundles = BTreeMap::new();
@@ -3827,7 +3609,7 @@ fn invalid_active_agents_bundle_emits_deduplicated_human_inbox_alert() -> Result
     let mut unbooted_alert_seen = false;
     waiting::until(BUDGET, || {
         unbooted_harness.settle();
-        let Ok(inbox) = read_colony_inbox(&mut unbooted_harness, unbooted_bridge) else {
+        let Ok(inbox) = read_colony_inbox(&mut unbooted_harness) else {
             return false;
         };
         if inbox.entries.iter().any(|entry| {
@@ -4143,17 +3925,9 @@ fn live_patch_verification_runs_wasm_unit_tests_caches_builds_bounces_failures_a
     wait_until_human_live(&mut harness, bridge);
 
     // Create a live WASM `DefaultAgent`.
-    let profile = AgentProfileName::parse("agy").expect("profile");
-    let created = harness.ask(
-        bridge,
-        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Tester"), profile) },
-    )?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
-        panic!("expected Created");
-    };
+    let agent_id = create_default_agent(&mut harness, "Tester", "agy")?;
     let default_logical = colony_agent_path(
-        &query_colony_state(&mut harness, bridge)?.supervisor,
+        &supervisor_of(&mut harness)?,
         aethereal_bloomery_agents::DefaultAgent::NAME,
         u64::from(agent_id.raw()),
     );
@@ -4278,10 +4052,10 @@ fn live_patch_verification_runs_wasm_unit_tests_caches_builds_bounces_failures_a
     let mut v2_verified = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+        let Ok(inbox) = read_colony_inbox(&mut harness) else {
             return false;
         };
-        if snap.inbox.entries.iter().any(|entry| {
+        if inbox.entries.iter().any(|entry| {
             entry.kind == InboxEntryKind::Patch
                 && entry.title.as_str() == "Update shared-ui width"
                 && entry.body.as_str().contains("2 tests passed (1 ignored)")
@@ -4295,7 +4069,7 @@ fn live_patch_verification_runs_wasm_unit_tests_caches_builds_bounces_failures_a
     assert!(
         v2_verified,
         "passing WASM unit tests must record test summary in HumanInbox: {:?}",
-        query_colony_state(&mut harness, bridge)?.inbox
+        read_colony_inbox(&mut harness)?
     );
 
     let stats1_ask = harness.ask(mock_tools, &ReadMockVerifyToolsStats)?;
@@ -4320,10 +4094,10 @@ fn live_patch_verification_runs_wasm_unit_tests_caches_builds_bounces_failures_a
     let mut cached_verified = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+        let Ok(inbox) = read_colony_inbox(&mut harness) else {
             return false;
         };
-        if snap.inbox.entries.iter().any(|entry| entry.title.as_str() == "Update shared-ui width (cached)") {
+        if inbox.entries.iter().any(|entry| entry.title.as_str() == "Update shared-ui width (cached)") {
             cached_verified = true;
             return true;
         }
@@ -4433,10 +4207,10 @@ fn live_patch_verification_runs_wasm_unit_tests_caches_builds_bounces_failures_a
     let mut bounced_to_sender = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+        let Ok(state) = harness.state(bridge) else {
             return false;
         };
-        if snap.cortex_requests.iter().any(|req| {
+        if state.cortex_requests().iter().any(|req| {
             matches!(
                 req,
                 CortexRequest::Prompt { agent_id: id, request }
@@ -4451,13 +4225,9 @@ fn live_patch_verification_runs_wasm_unit_tests_caches_builds_bounces_failures_a
     assert!(
         bounced_to_sender,
         "failing WASM unit test must bounce exact diagnostics straight to sender: {:?}",
-        query_colony_state(&mut harness, bridge)?.cortex_requests
+        harness.state(bridge)?.cortex_requests()
     );
-    assert_eq!(
-        query_colony_state(&mut harness, bridge)?.inbox.entries.len(),
-        2,
-        "failing WASM unit test must not pollute HumanInbox"
-    );
+    assert_eq!(read_colony_inbox(&mut harness)?.entries.len(), 2, "failing WASM unit test must not pollute HumanInbox");
 
     // 3. Seed commit v4 whose test build fails with missing wasm32 test harness -> must degrade cleanly to Skipped!
     let mut v4_batch = Batch::new();
@@ -4546,10 +4316,10 @@ fn live_patch_verification_runs_wasm_unit_tests_caches_builds_bounces_failures_a
     let mut degraded_verified = false;
     waiting::until(BUDGET, || {
         harness.settle();
-        let Ok(snap) = query_colony_state(&mut harness, bridge) else {
+        let Ok(inbox) = read_colony_inbox(&mut harness) else {
             return false;
         };
-        if snap.inbox.entries.iter().any(|entry| {
+        if inbox.entries.iter().any(|entry| {
             entry.kind == InboxEntryKind::Patch
                 && entry.title.as_str() == "Unseeded harness patch"
                 && entry.body.as_str().contains("tests skipped")
@@ -4562,7 +4332,7 @@ fn live_patch_verification_runs_wasm_unit_tests_caches_builds_bounces_failures_a
     assert!(
         degraded_verified,
         "missing wasm32 test harness must degrade cleanly to Skipped instead of bouncing: {:?}",
-        query_colony_state(&mut harness, bridge)?.inbox
+        read_colony_inbox(&mut harness)?
     );
 
     Ok(())
@@ -4659,7 +4429,7 @@ fn live_wasm_default_agent_resolves_relative_mail_and_persists_state_across_rest
                 ),
                 Ok(Called::Output(_))
             );
-            let human_ready = read_colony_inbox(&mut harness, bridge).is_ok();
+            let human_ready = read_colony_inbox(&mut harness).is_ok();
             ready = live && human_ready;
             ready
         });
@@ -4719,7 +4489,7 @@ fn live_wasm_default_agent_resolves_relative_mail_and_persists_state_across_rest
                 return false;
             }
             let state: ReadSelfStateOut = output_of(&mut harness, &res);
-            let Ok(inbox) = read_colony_inbox(&mut harness, bridge) else {
+            let Ok(inbox) = read_colony_inbox(&mut harness) else {
                 return false;
             };
             let human_saw_mail =
@@ -4788,7 +4558,6 @@ fn live_turn_events_update_stage_colony_and_list_agents_thinking_status() -> Res
     };
 
     let (mut harness, _dir) = build_wasm_colony_harness("live_turn_thinking_status")?;
-    let bridge = harness.root::<ColonyRuntime>();
     let colony = harness.root::<Colony>();
 
     let main_id = AgentId::MAIN;
@@ -5026,12 +4795,7 @@ fn live_turn_events_update_stage_colony_and_list_agents_thinking_status() -> Res
     wait_for_status(&mut harness, AgentStatus::Error)?;
 
     // 5. Pausing mid-turn preserves `Paused` even if a late `TurnCompleted` arrives for that session.
-    let pause_q = harness.ask(
-        bridge,
-        &ControlAgent { agent_id: worker_id, control: AgentControl::Pause, reason: Str::from_static("operator pause") },
-    )?;
-    harness.settle();
-    assert!(matches!(harness.answer(pause_q)?, Answered::Yes(ControlAgentResult::Applied { .. })));
+    control_agent(&mut harness, worker_id, AgentControl::Pause)?;
     wait_for_status(&mut harness, AgentStatus::Paused)?;
 
     let mut late_done = Batch::new();
@@ -5059,19 +4823,11 @@ fn an_agent_paused_before_its_actor_is_live_is_told_when_it_spawns() -> Result<(
     // later never hears of it, and goes on taking mail and turns while the colony shows it paused.
     let (mut harness, _dir) = build_wasm_colony_harness("paused_before_spawn")?;
     let bridge = harness.root::<ColonyRuntime>();
-    let spec = RootAgentSpec::persistent_default(Str::from_static("Worker"), profile("claude"));
-    let created = harness.ask(bridge, &CreateRootAgent { spec })?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
-        panic!("root agent was not created");
-    };
+    let agent_id = create_default_agent(&mut harness, "Worker", "claude")?;
 
     // No agent module is published yet, so the agent has a record and no actor.
     assert!(harness.state(bridge)?.live_actor_target(agent_id).is_none());
-    let pause = ControlAgent { agent_id, control: AgentControl::Pause, reason: Str::from_static("operator pause") };
-    let paused = harness.ask(bridge, &pause)?;
-    harness.settle();
-    assert!(matches!(harness.answer(paused)?, Answered::Yes(ControlAgentResult::Applied { .. })));
+    control_agent(&mut harness, agent_id, AgentControl::Pause)?;
 
     let _head = publish_starter_agents_active(&mut harness, Seq::ZERO)?;
     let mut self_state = Err(Unheard::Program("the agent's actor did not boot".into()));
@@ -5096,19 +4852,12 @@ fn an_agent_paused_before_its_actor_is_live_is_told_when_it_spawns() -> Result<(
 fn an_agent_paused_before_its_actor_is_bound_is_told_when_it_is_bound() -> Result<(), Unheard> {
     // Catches the same lost pause for an agent whose actor the bridge does not spawn itself, a nested child: the
     // bridge first hears of that actor when it registers or is bound, and must hand it the standing pause then.
-    let (mut harness, _dir) = build_colony_harness("paused_before_bound", ColonyRuntimeSettings::default())?;
+    let (mut harness, _dir) = build_colony_harness("paused_before_bound", ColonyRuntimeConfig::default())?;
     let bridge = harness.root::<ColonyRuntime>();
-    let spec = RootAgentSpec::persistent_default(Str::from_static("Worker"), profile("claude"));
-    let created = harness.ask(bridge, &CreateRootAgent { spec })?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
-        panic!("root agent was not created");
-    };
-    let paused = harness.ask(bridge, &ControlAgent { agent_id, control: AgentControl::Pause, reason: Str::empty() })?;
-    harness.settle();
-    assert!(matches!(harness.answer(paused)?, Answered::Yes(ControlAgentResult::Applied { .. })));
+    let agent_id = create_default_agent(&mut harness, "Worker", "claude")?;
+    control_agent(&mut harness, agent_id, AgentControl::Pause)?;
 
-    let human_path = colony_human_path(&query_colony_state(&mut harness, bridge)?.supervisor);
+    let human_path = colony_human_path(&supervisor_of(&mut harness)?);
     let cfg = ProbeAgentCfg { budget: 1, relay: ProbeRelay::Inactive, human_path };
     let (probe, actor) = spawn_test_probe(&mut harness, 0, cfg)?;
     assert!(harness.state(probe)?.controls.is_empty());
@@ -5150,8 +4899,7 @@ fn pause_seen_once_noted(harness: &mut Harness<Headless>, agent_id: AgentId, not
 
     let read = read?;
     assert_eq!(read.last_note, *note, "the actor must hold its saved state");
-    let colony = query_colony_state(harness, bridge)?;
-    let record = colony.agents.iter().find(|record| record.agent_id == agent_id).expect("agent record");
+    let record = harness.state(bridge)?.roster().get(agent_id).expect("agent record");
     Ok(PauseSeen { colony: record.is_paused(), actor: read.paused })
 }
 
@@ -5160,13 +4908,7 @@ fn spawn_noted_agent(harness: &mut Harness<Headless>, note: &Str) -> Result<Agen
     use aethereal_bloomery_agents::{AutoReplyUpdate, SetSelfNoteIn};
 
     publish_starter_agents_active(harness, Seq::ZERO)?;
-    let bridge = harness.root::<ColonyRuntime>();
-    let spec = RootAgentSpec::persistent_default(Str::from_static("Worker"), profile("claude"));
-    let created = harness.ask(bridge, &CreateRootAgent { spec })?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
-        panic!("root agent was not created");
-    };
+    let agent_id = create_default_agent(harness, "Worker", "claude")?;
 
     pause_seen_once_noted(harness, agent_id, &Str::empty())?;
     let input = SetSelfNoteIn { note: note.clone(), auto_reply: AutoReplyUpdate::Keep };
@@ -5175,13 +4917,24 @@ fn spawn_noted_agent(harness: &mut Harness<Headless>, note: &Str) -> Result<Agen
     Ok(agent_id)
 }
 
+/// Spawns a child of `spec` under `parent` as the parent's own actor asks, and answers its id.
+fn spawn_child(harness: &mut Harness<Headless>, parent: AgentId, spec: SpawnAgentSpec) -> Result<AgentId, Unheard> {
+    let bridge = harness.root::<ColonyRuntime>();
+    let actor = harness.state(bridge)?.roster().get(parent).expect("parent record").actor_path.clone();
+    harness.tell(bridge, &AgentBusEvent::SpawnRequested { actor, spec })?;
+    harness.settle();
+
+    let spawned = harness.state(bridge)?.roster().iter().map(|record| record.agent_id).max();
+    assert!(spawned > Some(parent), "no child was spawned under {parent}");
+    spawned.ok_or_else(|| Unheard::Program("the colony has no agents".into()))
+}
+
 /// Applies `control` to `agent_id` as the operator does, and lets everything it causes finish.
 fn control_agent(harness: &mut Harness<Headless>, agent_id: AgentId, control: AgentControl) -> Result<(), Unheard> {
     let bridge = harness.root::<ColonyRuntime>();
-    let asked = harness.ask(bridge, &ControlAgent { agent_id, control, reason: Str::from_static("operator") })?;
+    let reason = Str::from_static("operator");
+    harness.tell(bridge, &ColonyAction::ControlAgent { agent_id, control, reason })?;
     harness.settle();
-    let answered = harness.answer(asked)?;
-    assert!(matches!(answered, Answered::Yes(ControlAgentResult::Applied { .. })), "{control:?}: {answered:?}");
     Ok(())
 }
 
@@ -5239,9 +4992,7 @@ fn swap_onto_branch_build(harness: &mut Harness<Headless>, agent_id: AgentId) ->
     let bridge = harness.root::<ColonyRuntime>();
     let branch = HeadRef::DeskAgent(agent_id);
     publish_starter_build_on(harness, &branch)?;
-    let opened = harness.ask(bridge, &OpenCodeBranch { agent_id, branch })?;
-    harness.settle();
-    assert!(matches!(harness.answer(opened)?, Answered::Yes(OpenCodeBranchResult::Opened)));
+    harness.tell(bridge, &ColonyAction::OpenCodeBranch { agent_id, branch })?;
 
     let mut is_on_branch = false;
     waiting::until(BUDGET, || {
@@ -5291,9 +5042,7 @@ fn an_agent_archived_while_paused_is_running_when_it_is_restored() -> Result<(),
     control_agent(&mut harness, agent_id, AgentControl::Archive)?;
     assert!(harness.state(bridge)?.live_actor_target(agent_id).is_none());
 
-    let restored = harness.ask(bridge, &RestoreAgent { agent_id, restore_subtree: false })?;
-    harness.settle();
-    assert!(matches!(harness.answer(restored)?, Answered::Yes(RestoreAgentResult::Restored { .. })));
+    harness.tell(bridge, &ColonyAction::RestoreAgent { agent_id, restore_subtree: false })?;
     assert_eq!(pause_seen_once_noted(&mut harness, agent_id, &note)?, RUNNING_ON_BOTH_SIDES);
 
     Ok(())
@@ -5310,8 +5059,7 @@ fn a_new_generation_keeps_the_error_its_agent_shows() -> Result<(), Unheard> {
     swap_onto_branch_build(&mut harness, agent_id)?;
     assert_eq!(pause_seen_once_noted(&mut harness, agent_id, &note)?, RUNNING_ON_BOTH_SIDES);
 
-    let colony = query_colony_state(&mut harness, bridge)?;
-    let record = colony.agents.iter().find(|record| record.agent_id == agent_id).expect("agent record");
+    let record = harness.state(bridge)?.roster().get(agent_id).expect("agent record");
     let failed = AgentBusEvent::StatusReported {
         actor: record.actor_path.clone(),
         status: AgentStatus::Error,
@@ -5322,8 +5070,7 @@ fn a_new_generation_keeps_the_error_its_agent_shows() -> Result<(), Unheard> {
     assert_eq!(pause_seen_once_noted(&mut harness, agent_id, &note)?, RUNNING_ON_BOTH_SIDES);
     assert_eq!(harness.state(bridge)?.live_actor_target(agent_id), Some(&ActiveActorTarget::Head));
 
-    let colony = query_colony_state(&mut harness, bridge)?;
-    let record = colony.agents.iter().find(|record| record.agent_id == agent_id).expect("agent record");
+    let record = harness.state(bridge)?.roster().get(agent_id).expect("agent record");
     assert_eq!((record.status, record.status_detail.as_str()), (AgentStatus::Error, "turn failed"));
 
     Ok(())
@@ -5577,8 +5324,8 @@ fn cold_restart_replay_never_leaves_historical_or_crashed_turns_stuck_in_thinkin
     });
     assert!(synced, "restarted ColonyRuntime must replay all 3 Desk agents to Colony");
 
-    let colony = query_colony_state(&mut restarted, bridge)?;
-    let status_in_bridge = |id: AgentId| colony.agents.iter().find(|a| a.agent_id == id).expect("agent").status;
+    let roster = restarted.state(bridge)?.roster();
+    let status_in_bridge = |id: AgentId| roster.get(id).expect("agent").status;
     assert_eq!(status_in_bridge(completed_id), AgentStatus::Resting);
     assert_eq!(
         status_in_bridge(crashed_id),
@@ -5619,17 +5366,8 @@ fn actor_cortex_prompt_and_stop_turn_update_thinking_status() -> Result<(), Unhe
     let _head = append_events(&mut harness, Seq::ZERO, &seed)?;
     wait_until_human_live(&mut harness, bridge);
 
-    let created = harness.ask(
-        bridge,
-        &CreateRootAgent {
-            spec: RootAgentSpec::persistent_default(Str::from_static("Mail Wakeup"), profile("claude")),
-        },
-    )?;
-    harness.settle();
-    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
-        panic!("expected Created");
-    };
-    let supervisor = query_colony_state(&mut harness, bridge)?.supervisor;
+    let agent_id = create_default_agent(&mut harness, "Mail Wakeup", "claude")?;
+    let supervisor = supervisor_of(&mut harness)?;
     let expected_logical =
         colony_agent_path(&supervisor, aethereal_bloomery_agents::DefaultAgent::NAME, u64::from(agent_id.raw()));
     let mut ready = false;
@@ -5653,11 +5391,8 @@ fn actor_cortex_prompt_and_stop_turn_update_thinking_status() -> Result<(), Unhe
     assert!(ready, "live WASM DefaultAgent did not boot");
 
     // Non-ping mail wakes `DefaultAgent::on_mail` -> `agent::prompt_with` -> `PromptRequested` -> `Thinking`.
-    let human_path = colony_human_path(&supervisor);
-    harness.tell(
-        bridge,
-        &SendHumanMail { target: agent_id, mail: AgentMail::new(human_path, Str::from_static("Please investigate")) },
-    )?;
+    let body = Str::from_static("Please investigate");
+    harness.tell(bridge, &ColonyAction::SendHumanMail { target: agent_id, body })?;
     let mut thinking = false;
     waiting::until(BUDGET, || {
         harness.settle();
@@ -5676,10 +5411,7 @@ fn actor_cortex_prompt_and_stop_turn_update_thinking_status() -> Result<(), Unhe
     assert!(thinking, "autonomous agent::prompt_with must flip status to Thinking in Colony");
 
     // `ControlAgent::StopTurn` clears `Thinking` back to `Resting`.
-    let stop_q =
-        harness.ask(bridge, &ControlAgent { agent_id, control: AgentControl::StopTurn, reason: Str::empty() })?;
-    harness.settle();
-    assert!(matches!(harness.answer(stop_q)?, Answered::Yes(ControlAgentResult::Applied { .. })));
+    control_agent(&mut harness, agent_id, AgentControl::StopTurn)?;
 
     let snap_ask = harness.ask(colony, &ReadColonySnapshot)?;
     harness.settle();

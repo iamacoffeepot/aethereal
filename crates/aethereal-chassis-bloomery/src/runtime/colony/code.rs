@@ -3,10 +3,10 @@
 
 use super::roster::{AgentRoster, KnownGoodWasm};
 use aethereal_bloomery_agent::{
-    AgentLifetime, AgentManifest, AgentStatus, CodeSource, DataLink, InboxEntry, InboxEntryId, InboxEntryKind,
+    AgentLifetime, AgentStatus, CodeSource, DataLink, InboxEntry, InboxEntryId, InboxEntryKind,
 };
 use aethereal_bloomery_journal::{AgentId, Blob, HeadRef, Ref};
-use aethereal_data::{ActorPath, KindName, Plain, Str, text};
+use aethereal_data::{Plain, Str, text};
 use core::fmt;
 use std::collections::BTreeSet;
 
@@ -21,15 +21,6 @@ pub enum ResolvedCodeSource {
 }
 
 impl ResolvedCodeSource {
-    /// Resolved journal head holding this agent's Rust code.
-    #[must_use]
-    pub fn head(&self) -> HeadRef {
-        match self {
-            Self::EngineMain => HeadRef::EngineMain,
-            Self::Branch { branch, .. } => branch.clone(),
-        }
-    }
-
     /// Owning agent of the code branch, or `None` when inheriting `engine/main`.
     #[must_use]
     pub const fn owner(&self) -> Option<AgentId> {
@@ -327,79 +318,4 @@ pub fn record_compile_failure(
     };
 
     Ok(CompileFailureReport { agent: agent_id, retained_wasm, inbox_entry })
-}
-
-/// Structured self-identity metadata grounding an agent's ACP prompt in its live `bloomery.agents` manifest, logical
-/// [`ActorPath`], and effective `code_source` (Bloomery ADR-0005 §2.8).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.self_identity")]
-pub struct AgentSelfIdentity {
-    /// Colony logical [`ActorPath`] of this agent.
-    pub path: ActorPath,
-    /// Colony-relative logical path string (for example `"default_agent:1"`).
-    pub relative_path: Str,
-    /// Colony-relative parent path string (or `"root"`).
-    pub parent_path: Str,
-    /// Qualified Aethereal actor kind name of this agent's archetype.
-    pub archetype: KindName,
-    /// Cargo crate name from `bloomery.agents` [`AgentManifest`].
-    pub crate_name: Str,
-    /// Repo-relative Rust source file from `bloomery.agents` [`AgentManifest`].
-    pub source_file: Str,
-    /// Active code source (`Inherit` or `Branch(head)`).
-    pub code_source: CodeSource,
-    /// Effective working branch where self-edits compile and hot-swap.
-    pub code_branch: HeadRef,
-}
-
-impl AgentSelfIdentity {
-    /// Formats the compact `[Self: ...]` Self-Card grounded in live manifest metadata.
-    #[must_use]
-    pub fn format_prompt_header(&self) -> Str {
-        text!(
-            "[Self: path={}, parent={}, crate={}, file={}, code_source={:?}, branch={}]",
-            self.relative_path,
-            self.parent_path,
-            self.crate_name,
-            self.source_file,
-            self.code_source,
-            self.code_branch,
-        )
-    }
-}
-
-/// Computes the canonical [`AgentSelfIdentity`] for `agent_id` from `roster` and its live `bloomery.agents`
-/// [`AgentManifest`] (never from hardcoded source path tables).
-pub fn agent_self_identity(
-    roster: &AgentRoster,
-    agent_id: AgentId,
-    manifest: Option<&AgentManifest>,
-) -> Result<AgentSelfIdentity, CodeError> {
-    let Some(record) = roster.get(agent_id) else {
-        return Err(CodeError::UnknownAgent(agent_id));
-    };
-    let supervisor = roster.supervisor();
-    let relative_path = aethereal_bloomery_agent::format_relative_path(supervisor, &record.actor_path);
-    let parent_path = roster.parent_path_of(agent_id).map_or_else(
-        || Str::from_static("root"),
-        |parent| aethereal_bloomery_agent::format_relative_path(supervisor, &parent),
-    );
-    let (archetype, crate_name, source_file) = match manifest {
-        Some(entry) => (entry.actor_kind.clone(), entry.crate_name.clone(), entry.source_file.clone()),
-        None => (record.archetype.clone(), Str::from_static("unknown"), Str::from_static("unknown")),
-    };
-    let code_branch = match effective_code_source(roster, agent_id)? {
-        ResolvedCodeSource::Branch { branch, .. } => branch,
-        ResolvedCodeSource::EngineMain => record.app_branch.clone(),
-    };
-    Ok(AgentSelfIdentity {
-        path: record.actor_path.clone(),
-        relative_path,
-        parent_path,
-        archetype,
-        crate_name,
-        source_file,
-        code_source: record.code_source.clone(),
-        code_branch,
-    })
 }

@@ -7,9 +7,9 @@ mod hotswap;
 mod verify;
 
 use super::code::{
-    CodeError, CompileFailureReport, DiagnosticAttachment, PromotionPlan, PromotionTarget, PromotionTargetRequest,
-    ResolvedCodeSource, complete_code_promotion, effective_code_source, open_code_branch, plan_code_promotion,
-    record_compile_failure, record_good_wasm, reset_code_branch,
+    CodeError, CompileFailureReport, DiagnosticAttachment, PromotionTarget, PromotionTargetRequest, ResolvedCodeSource,
+    complete_code_promotion, effective_code_source, open_code_branch, plan_code_promotion, record_compile_failure,
+    record_good_wasm, reset_code_branch,
 };
 use super::loader::{
     AGENT_JOURNAL_DECODE_BUDGET_BYTES, AgentBundleLoader, AgentPublishing, AgentSetRef, DeployedAgent,
@@ -17,13 +17,12 @@ use super::loader::{
 };
 use super::policy::{CircuitBreaker, CircuitBreakerDecision, CompactionTable};
 use super::roster::{
-    AgentRecord, AgentRoster, DeskAgentSpec, EffortSelection, EffortUpdate, EphemeralArchivePolicy, KnownGoodWasm,
-    ModelSelection, ModelUpdate, ProviderConstraint, RootAgentSpec, RosterError, SelectedAgent,
+    AgentRecord, AgentRoster, DeskAgentSpec, EffortSelection, EffortUpdate, EphemeralArchivePolicy, ModelSelection,
+    ModelUpdate, ProviderConstraint, RootAgentSpec, RosterError, SelectedAgent,
 };
 use crate::runtime::queue::artifacts::BuildAnalyseStep;
 use aethereal_actor::{
-    Answered, Anywhere, Beginning, Bytes, Ended, Fault, Held, Level, ProtocolRef, Reply, Sleep, Slept, Turn, actor,
-    path,
+    Answered, Anywhere, Beginning, Bytes, Ended, Fault, Level, ProtocolRef, Sleep, Slept, Turn, actor, path,
 };
 use aethereal_bloomery_acp::{
     AcpSessions, AgentToolsWorker, BindSessionColony, ColonyAgentEntry, ColonyAgentId, ColonyDispatcher,
@@ -32,8 +31,8 @@ use aethereal_bloomery_acp::{
 };
 use aethereal_bloomery_agent::{
     ACTIVE_AGENTS, AgentActor, AgentBus, AgentBusEvent, AgentControl, AgentEvent, AgentLifetime, AgentMail,
-    AgentPauseChanged, AgentSet, AgentStateSaved, AgentStatus, AutoTriagePolicy, BroadcastEvent, CodeSource, Colony,
-    ColonyAction, ColonyAgent, ColonyArchetypeChoice, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride,
+    AgentPauseChanged, AgentSet, AgentStateSaved, AgentStatus, BroadcastEvent, CodeSource, Colony, ColonyAction,
+    ColonyAgent, ColonyArchetypeChoice, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride,
     ColonyCompactThreshold, ColonyDeployedAgent, ColonyIdleHibernate, ColonyKnownGoodWasm, ColonyParent,
     ColonyPatchSummary, ColonySelectedAgent, ColonySnapshot, ColonyTool, ColonyToolResult, DataLinkPatch,
     DeliverControl, DeliverIdentity, DeliverMail, DeliverTimer, DeliverTurnDone, EmitColonyToolResult, HumanInbox,
@@ -69,10 +68,10 @@ use aethereal_library::{BytesPublished, BytesStaged, Defaulted, Defaults, Librar
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{Call, Called, Caller, Offered, Output, Sheets, Table, ToolScope, ToolSheet, Tooling, Tools};
 use core::time::Duration;
-pub use hotswap::ActiveActorTarget;
+pub use hotswap::{ActiveActorTarget, LiveHumanActor};
 use hotswap::{
     AwaitingBeginRollback, CompletedBuildRecord, FailedBuildRecord, FailedSwapTarget, HotSwapStaging, LastKnownGood,
-    LiveAgentActor, LiveHumanActor, PendingReactiveSwap, PendingRespawn, RequestedBuildRecord, SwapSlot, TreeCrateKey,
+    LiveAgentActor, PendingReactiveSwap, PendingRespawn, RequestedBuildRecord, SwapSlot, TreeCrateKey,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use verify::{
@@ -107,9 +106,6 @@ impl Default for ColonyRuntimeConfig {
         }
     }
 }
-
-/// Optional settings wrapper for host bootstrap.
-pub type ColonyRuntimeSettings = ColonyRuntimeConfig;
 
 /// Ask context identifying which reactive view watch answered [`ViewWatched`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -286,37 +282,6 @@ pub enum CortexRequest {
     Hibernate { agent_id: AgentId },
 }
 
-/// Command to register a top-level root agent in the colony supervision tree.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.create_root_agent")]
-pub struct CreateRootAgent {
-    pub spec: RootAgentSpec,
-}
-
-/// Answer to [`CreateRootAgent`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.create_root_result")]
-pub enum CreateRootResult {
-    Created { agent_id: AgentId },
-    Refused { error: RosterError },
-}
-
-/// Command to spawn a child agent under `parent` in the colony roster.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.spawn_child_agent")]
-pub struct SpawnChildAgent {
-    pub parent: AgentId,
-    pub spec: SpawnAgentSpec,
-}
-
-/// Answer to [`SpawnChildAgent`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.spawn_child_result")]
-pub enum SpawnChildResult {
-    Spawned { agent_id: AgentId, depth: u16, lifetime: AgentLifetime },
-    Refused { error: RosterError },
-}
-
 /// Command to bind a live registered actor path to its durable [`AgentId`] on [`ColonyRuntime`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.bind_actor_path")]
@@ -331,53 +296,6 @@ pub struct BindAgentActorPath {
 pub struct BindAgentSession {
     pub agent_id: AgentId,
     pub session: SessionId,
-}
-
-/// Command to apply a lifecycle control action (`Pause`, `Resume`, `StopTurn`, `Archive`, `Wake`) with subtree cascades.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.control_agent")]
-pub struct ControlAgent {
-    pub agent_id: AgentId,
-    pub control: AgentControl,
-    pub reason: Str,
-}
-
-/// Answer to [`ControlAgent`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.control_result")]
-pub enum ControlAgentResult {
-    Applied { affected: Vec<AgentId> },
-    Refused { error: RosterError },
-}
-
-/// Command to select/focus an agent (holding any `Done` ephemeral timer) or clear selection with [`SelectedAgent::None`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.select_agent")]
-pub struct SelectAgent {
-    pub selected: SelectedAgent,
-}
-
-/// Command promoting an ephemeral agent to [`AgentLifetime::Persistent`] (`Keep`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.keep_agent")]
-pub struct KeepAgent {
-    pub agent_id: AgentId,
-}
-
-/// Command restoring an archived agent as [`AgentLifetime::Persistent`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.restore_agent")]
-pub struct RestoreAgent {
-    pub agent_id: AgentId,
-    pub restore_subtree: bool,
-}
-
-/// Answer to [`RestoreAgent`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.restore_result")]
-pub enum RestoreAgentResult {
-    Restored { agents: Vec<AgentId> },
-    Refused { error: RosterError },
 }
 
 /// Command updating mutable `(model, effort)` within an agent's locked LLM provider.
@@ -397,78 +315,6 @@ pub struct UpdateAgentModel {
 pub enum UpdateAgentModelResult {
     Updated,
     Refused { error: RosterError },
-}
-
-/// Command opening a local `codeBranch` on a persistent agent (rejected for ephemeral agents).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.open_code_branch")]
-pub struct OpenCodeBranch {
-    pub agent_id: AgentId,
-    pub branch: HeadRef,
-}
-
-/// Answer to [`OpenCodeBranch`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.open_code_branch_result")]
-pub enum OpenCodeBranchResult {
-    Opened,
-    Refused { error: CodeError },
-}
-
-/// Command switching live replaceable `HumanActor`'s code source (`Inherit` or `Branch(head)` for `Origin::Locked`
-/// preview with automatic rollback on failure).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.set_human_code_source")]
-pub struct SetHumanCodeSource {
-    pub source: CodeSource,
-}
-
-/// Command configuring the live `HumanActor`'s deterministic [`AutoTriagePolicy`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.set_human_auto_triage")]
-pub struct SetHumanAutoTriage {
-    pub policy: AutoTriagePolicy,
-}
-
-/// Whether a promotion request carries a pre-staged [`Ref<Patch>`] artifact for `HumanActor`'s inbox.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Plain)]
-#[kind(name = "bloomery.agent_bridge.promotion_patch_ref")]
-pub enum PromotionPatchRef {
-    /// No pre-staged [`Patch`] record; attach the diff blob directly under `Patch::KEY`.
-    #[default]
-    Unstaged,
-    /// Pre-staged [`Patch`] artifact reference in the journal.
-    Staged(Ref<Patch>),
-}
-
-/// Command promoting `agent_id`'s local `codeBranch` strictly monotonically into its nearest code-owning ancestor (or
-/// posting a typed `Patch` to live `HumanActor` targeting `engine/main` when no ancestor owns a `codeBranch`).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.promote_code_branch")]
-pub struct PromoteCodeBranch {
-    pub agent_id: AgentId,
-    /// Target branch preference validated against the strictly monotonic ancestor invariant.
-    pub requested_target: PromotionTargetRequest,
-    /// Concise summary used when emitting a typed `Patch` into `HumanActor`'s inbox.
-    pub summary: Str,
-    /// Content-addressed diff blob for the promotion patch.
-    pub diff_blob: Ref<Blob>,
-    /// Journal `BuildRequested` entries verifying the promoted code.
-    pub build_ids: Vec<Seq>,
-    /// Staged [`Ref<Patch>`] link attached when targeting `HumanActor`.
-    pub patch_ref: PromotionPatchRef,
-}
-
-/// Answer to [`PromoteCodeBranch`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.promote_code_branch_result")]
-pub enum PromoteCodeBranchResult {
-    /// Merged into a code-owning ancestor and cleared the child's local `codeBranch`.
-    PromotedToAncestor { plan: PromotionPlan },
-    /// Emitted a typed `Patch` entry into live `HumanActor` targeting `engine/main` and cleared the local `codeBranch`.
-    SubmittedToHumanInbox { plan: PromotionPlan, patch_id: PatchId },
-    /// Refused (unknown agent, no local `codeBranch`, or attempted to skip a code-owning ancestor).
-    Refused { error: CodeError },
 }
 
 /// Result of a Sabi compilation triggered by an agent editing its own `codeBranch`.
@@ -498,101 +344,12 @@ pub enum RecordCodeBuildResult {
     Refused { error: CodeError },
 }
 
-/// Command delivering mail from `HumanActor` to `target`, resetting the autonomous turn circuit breaker.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.send_human_mail")]
-pub struct SendHumanMail {
-    pub target: AgentId,
-    pub mail: AgentMail,
-}
-
 /// Command forwarding a completed LLM cortex turn to `target` via `AgentBus`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.forward_turn_done")]
 pub struct ForwardTurnDone {
     pub target: AgentId,
     pub done: TurnDone,
-}
-
-/// Command marking one entry in live `HumanActor`'s inbox as read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.mark_inbox_read")]
-pub struct MarkInboxEntryRead {
-    pub entry_id: InboxEntryId,
-}
-
-/// Command marking one entry in live `HumanActor`'s inbox as resolved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.resolve_inbox_entry")]
-pub struct ResolveInboxEntry {
-    pub entry_id: InboxEntryId,
-}
-
-/// Command triggering an explicit ephemeral auto-archive sweep at the current engine clock time.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.sweep_ephemeral")]
-pub struct SweepEphemeralArchives;
-
-/// Query requesting the live [`HumanInbox`] directly from live `HumanActor` (or the last projected snapshot if
-/// `HumanActor` has not booted yet).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.read_inbox")]
-pub struct ReadColonyInbox;
-
-/// Query requesting the resolved effective code source and monotonic promotion target for `agent_id`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.query_code_inheritance")]
-pub struct QueryCodeInheritance {
-    pub agent_id: AgentId,
-}
-
-/// Answer to [`QueryCodeInheritance`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.code_inheritance")]
-pub enum CodeInheritance {
-    Resolved {
-        effective_source: ResolvedCodeSource,
-        promotion_target: PromotionTarget,
-        last_known_good_wasm: KnownGoodWasm,
-    },
-    Refused {
-        error: CodeError,
-    },
-}
-
-/// Query requesting a full read-only snapshot of [`ColonyRuntime`]'s colony state.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.query_state")]
-pub struct QueryColonyState;
-
-/// Read-only status of the live replaceable `HumanActor` inside [`ColonyStateSnapshot`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.human_actor_snapshot")]
-pub enum HumanActorSnapshot {
-    #[default]
-    Unspawned,
-    Live {
-        logical_path: ActorPath,
-        concrete_path: ActorPath,
-        target: ActiveActorTarget,
-    },
-}
-
-/// Read-only snapshot of the live colony runtime state.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.state_snapshot")]
-pub struct ColonyStateSnapshot {
-    pub supervisor: ActorPath,
-    pub human: HumanActorSnapshot,
-    pub human_code_source: CodeSource,
-    pub agents: Vec<AgentRecord>,
-    pub selected: SelectedAgent,
-    pub inbox: HumanInbox,
-    pub deployed_agents: Vec<DeployedAgent>,
-    pub published_bundle_keys: Vec<FixedStr<64>>,
-    pub circuit_breaker_hops: u32,
-    pub circuit_breaker_tripped: bool,
-    pub cortex_requests: Vec<CortexRequest>,
 }
 
 /// Dynamic live `#[agent]` actor registered on `AgentBus` (for example a WASM child spawned beneath a parent actor).
@@ -616,7 +373,6 @@ pub struct ColonyRuntime {
     loader: AgentBundleLoader,
     /// Read-only projection of live `HumanActor`'s authoritative mailbox (never mutated locally).
     projected_inbox: HumanInbox,
-    pending_inbox_reads: Vec<Held<HumanInbox>>,
     pending_human_notices: Vec<PendingHumanNotice>,
     next_patch_id: PatchId,
     /// Live tool offers keyed by canonical logical [`ActorPath`] (covers `HumanActor`, roster agents, and WASM children).
@@ -706,6 +462,30 @@ impl ColonyRuntime {
         self.live_actors.get(&agent_id).map(|live| &live.target)
     }
 
+    /// Every colony agent, as the bridge holds them.
+    #[must_use]
+    pub const fn roster(&self) -> &AgentRoster {
+        &self.roster
+    }
+
+    /// The live `HumanActor`, if `ACTIVE_AGENTS` has brought one up.
+    #[must_use]
+    pub const fn live_human(&self) -> &LiveHumanActor {
+        &self.live_human
+    }
+
+    /// The agents the current `ACTIVE_AGENTS` bundles declare.
+    #[must_use]
+    pub fn deployed_agents(&self) -> &[DeployedAgent] {
+        &self.loader.deployed_agents
+    }
+
+    /// What agents asked of their LLM sessions, oldest first.
+    #[must_use]
+    pub fn cortex_requests(&self) -> &[CortexRequest] {
+        &self.cortex_requests
+    }
+
     pub(super) fn now_millis(turn: &Turn<'_, Self>) -> u64 {
         turn.now().nanos() / 1_000_000
     }
@@ -743,7 +523,8 @@ impl ColonyRuntime {
 
     /// Returns the live `HumanActor` inbox projection, surfacing any queued system alerts immediately when `HumanActor`
     /// has not yet booted (for example when `ACTIVE_AGENTS` itself contains an invalid bundle).
-    fn effective_inbox(&self) -> HumanInbox {
+    #[must_use]
+    pub fn effective_inbox(&self) -> HumanInbox {
         let mut inbox = self.projected_inbox.clone();
         if matches!(self.live_human, LiveHumanActor::Live { .. }) || self.pending_human_notices.is_empty() {
             return inbox;
@@ -1821,12 +1602,10 @@ impl ColonyRuntime {
         parent: AgentId,
         spec: SpawnAgentSpec,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<SpawnChildResult, Fault> {
+    ) -> Result<Result<(), RosterError>, Fault> {
         let initial_prompt = spec.initial_prompt.clone();
         match self.roster.spawn_child(parent, spec) {
             Ok(agent_id) => {
-                let depth = self.roster.depth_of(agent_id);
-                let lifetime = self.roster.get(agent_id).map_or(AgentLifetime::Ephemeral, |record| record.lifetime);
                 if let InitialPrompt::Text(prompt_text) = initial_prompt {
                     self.cortex_requests
                         .push(CortexRequest::Prompt { agent_id, request: PromptRequest::new(prompt_text) });
@@ -1838,9 +1617,9 @@ impl ColonyRuntime {
                 self.sync_colony_session_bindings(turn)?;
                 self.reconcile_agent(agent_id, turn)?;
                 self.publish_colony_snapshot(turn)?;
-                Ok(SpawnChildResult::Spawned { agent_id, depth, lifetime })
+                Ok(Ok(()))
             }
-            Err(error) => Ok(SpawnChildResult::Refused { error }),
+            Err(error) => Ok(Err(error)),
         }
     }
 
@@ -1953,7 +1732,6 @@ impl ColonyRuntime {
             circuit_breaker: CircuitBreaker::new(config.max_autonomous_hops),
             loader,
             projected_inbox: HumanInbox::default(),
-            pending_inbox_reads: Vec::new(),
             pending_human_notices: Vec::new(),
             next_patch_id: PatchId::new(1),
             offered_by_path: BTreeMap::new(),
@@ -2000,33 +1778,6 @@ impl ColonyRuntime {
         })
     }
 
-    /// Registers a top-level root colony agent and publishes an updated [`ColonySnapshot`] to [`AcpSessions`].
-    #[request]
-    fn create_root_agent(
-        &mut self,
-        cmd: CreateRootAgent,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<CreateRootResult, Fault> {
-        match self.roster.spawn_root(cmd.spec) {
-            Ok(agent_id) => {
-                self.reconcile_agent(agent_id, turn)?;
-                self.publish_colony_snapshot(turn)?;
-                Ok(CreateRootResult::Created { agent_id })
-            }
-            Err(error) => Ok(CreateRootResult::Refused { error }),
-        }
-    }
-
-    /// Spawns a child colony agent under `cmd.parent` in the roster.
-    #[request]
-    fn spawn_child_agent(
-        &mut self,
-        cmd: SpawnChildAgent,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<SpawnChildResult, Fault> {
-        self.handle_spawn_request(cmd.parent, cmd.spec, turn)
-    }
-
     /// Receives an authoritative per-session [`ToolScope`] update from [`AcpSessions`] and pushes refreshed
     /// [`AgentIdentity`] records to the agent and its direct children.
     #[tell]
@@ -2069,75 +1820,6 @@ impl ColonyRuntime {
         self.publish_colony_snapshot(turn)
     }
 
-    /// Applies `Pause`, `Resume`, `StopTurn`, `Archive`, or `Wake` with subtree cascades and native `terminate_child`.
-    #[request]
-    fn control_agent(&mut self, cmd: ControlAgent, turn: &mut Turn<'_, Self>) -> Result<ControlAgentResult, Fault> {
-        let affected = match cmd.control {
-            AgentControl::Pause => self.roster.pause_subtree(cmd.agent_id, cmd.reason),
-            AgentControl::Resume => self.roster.resume_subtree(cmd.agent_id),
-            AgentControl::StopTurn => self.roster.stop_turn_subtree(cmd.agent_id),
-            AgentControl::Archive => self.roster.archive_subtree(cmd.agent_id),
-            AgentControl::Wake => self.roster.wake_agent(cmd.agent_id),
-        };
-
-        let affected = match affected {
-            Ok(ids) => ids,
-            Err(error) => return Ok(ControlAgentResult::Refused { error }),
-        };
-
-        if cmd.control == AgentControl::Archive {
-            self.deliver_archive_controls(&affected, turn)?;
-            self.sync_colony_session_bindings(turn)?;
-        } else {
-            for &id in &affected {
-                if let Some(record) = self.roster.get(id) {
-                    turn.to(path::<AgentBus>(()))
-                        .send(&DeliverControl { target: record.actor_path.clone(), control: cmd.control })?;
-                }
-            }
-        }
-        if cmd.control == AgentControl::Resume {
-            self.circuit_breaker.record_human_input();
-        }
-        self.publish_colony_snapshot(turn)?;
-        Ok(ControlAgentResult::Applied { affected })
-    }
-
-    /// Updates which agent is currently selected/viewed by the human (holding or restarting ephemeral `Done` timers).
-    #[tell]
-    fn select_agent(&mut self, cmd: SelectAgent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let now_millis = Self::now_millis(turn);
-        if let Some((agent_id, deadline_millis)) = self.roster.select_agent(cmd.selected, now_millis) {
-            self.schedule_ephemeral_sweep(agent_id, deadline_millis, turn)?;
-        }
-        self.publish_colony_snapshot(turn)
-    }
-
-    /// Promotes an ephemeral agent to [`AgentLifetime::Persistent`] (`Keep`), cancelling its auto-archive timer.
-    #[tell]
-    fn keep_agent(&mut self, cmd: KeepAgent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.roster.keep_agent(cmd.agent_id).is_ok() {
-            self.publish_colony_snapshot(turn)?;
-        }
-        Ok(())
-    }
-
-    /// Restores an archived agent as [`AgentLifetime::Persistent`], optionally restoring its archived-with-parent subtree.
-    #[request]
-    fn restore_agent(&mut self, cmd: RestoreAgent, turn: &mut Turn<'_, Self>) -> Result<RestoreAgentResult, Fault> {
-        match self.roster.restore_agent(cmd.agent_id, cmd.restore_subtree) {
-            Ok(agents) => {
-                self.sync_colony_session_bindings(turn)?;
-                for &id in &agents {
-                    self.reconcile_agent(id, turn)?;
-                }
-                self.publish_colony_snapshot(turn)?;
-                Ok(RestoreAgentResult::Restored { agents })
-            }
-            Err(error) => Ok(RestoreAgentResult::Refused { error }),
-        }
-    }
-
     /// Updates mutable `(model, effort)` within an agent's locked provider, refusing any provider change.
     #[request]
     fn update_agent_model(
@@ -2167,91 +1849,6 @@ impl ColonyRuntime {
                 Ok(UpdateAgentModelResult::Updated)
             }
             Err(error) => Ok(UpdateAgentModelResult::Refused { error }),
-        }
-    }
-
-    /// Opens a local `codeBranch` on a persistent agent (refused for ephemeral agents).
-    #[request]
-    fn open_code_branch(
-        &mut self,
-        cmd: OpenCodeBranch,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<OpenCodeBranchResult, Fault> {
-        match open_code_branch(&mut self.roster, cmd.agent_id, cmd.branch) {
-            Ok(()) => {
-                self.clear_failed_swaps_subtree(cmd.agent_id);
-                self.publish_colony_snapshot(turn)?;
-                self.ensure_view_watches(turn)?;
-                self.reconcile_all_agents(turn)?;
-                Ok(OpenCodeBranchResult::Opened)
-            }
-            Err(error) => Ok(OpenCodeBranchResult::Refused { error }),
-        }
-    }
-
-    /// Switches live replaceable `HumanActor`'s code source (`Inherit` or `Branch(head)` for `Origin::Locked` swap).
-    #[tell]
-    fn set_human_code_source(&mut self, cmd: SetHumanCodeSource, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.human_code_source = cmd.source;
-        self.failed_swaps.remove(&SwapSlot::Human);
-        self.publish_colony_snapshot(turn)?;
-        self.ensure_view_watches(turn)?;
-        self.reconcile_human(turn)
-    }
-
-    /// Configures live `HumanActor`'s deterministic [`AutoTriagePolicy`].
-    #[tell]
-    fn set_human_auto_triage(&mut self, cmd: SetHumanAutoTriage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.deliver_human_notice(PendingHumanNotice::SetAutoTriage(HumanSetAutoTriage { policy: cmd.policy }), turn)
-    }
-
-    /// Promotes `cmd.agent_id`'s local `codeBranch` strictly monotonically without skipping any code-owning ancestor.
-    #[request]
-    fn promote_code_branch(
-        &mut self,
-        cmd: PromoteCodeBranch,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<PromoteCodeBranchResult, Fault> {
-        let plan = match plan_code_promotion(&self.roster, cmd.agent_id, &cmd.requested_target) {
-            Ok(plan) => plan,
-            Err(error) => return Ok(PromoteCodeBranchResult::Refused { error }),
-        };
-
-        let sender =
-            self.roster.get(cmd.agent_id).map_or_else(|| self.human_logical_path(), |record| record.actor_path.clone());
-
-        if let Err(error) = complete_code_promotion(&mut self.roster, cmd.agent_id) {
-            return Ok(PromoteCodeBranchResult::Refused { error });
-        }
-
-        match &plan.target {
-            PromotionTarget::AncestorBranch { .. } => Ok(PromoteCodeBranchResult::PromotedToAncestor { plan }),
-            PromotionTarget::HumanInboxEngineMain => {
-                let patch_id = self.alloc_patch_id();
-                let patch_ref = match cmd.patch_ref {
-                    PromotionPatchRef::Staged(r) => DataLinkPatch::Patch(r),
-                    PromotionPatchRef::Unstaged => DataLinkPatch::None,
-                };
-                let summary_body = text!(
-                    "Promote `{}` into `{}` (patch {patch_id}, {} verifying build(s)).",
-                    plan.source_branch.to_ref_name(),
-                    HeadRef::EngineMain.to_ref_name(),
-                    cmd.build_ids.len()
-                );
-                self.deliver_human_notice(
-                    PendingHumanNotice::PatchEntry(RecordPatchEntry {
-                        sender,
-                        patch_ref,
-                        diff_blob: cmd.diff_blob,
-                        title: cmd.summary,
-                        summary: summary_body,
-                        occurred_at_millis: Self::now_millis(turn),
-                    }),
-                    turn,
-                )?;
-
-                Ok(PromoteCodeBranchResult::SubmittedToHumanInbox { plan, patch_id })
-            }
         }
     }
 
@@ -2306,22 +1903,6 @@ impl ColonyRuntime {
         }
     }
 
-    /// Delivers mail from `HumanActor` to `cmd.target` and resets the autonomous turn circuit breaker.
-    #[tell]
-    fn send_human_mail(&mut self, cmd: SendHumanMail, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.circuit_breaker.record_human_input();
-        let Some(target_path) = self.roster.get(cmd.target).map(|r| r.actor_path.clone()) else {
-            return Ok(());
-        };
-        let mut mail = cmd.mail;
-        mail.sender = self.human_logical_path();
-        if mail.sent_at_millis == 0 {
-            mail.sent_at_millis = Self::now_millis(turn);
-        }
-        turn.to(path::<AgentBus>(())).send(&DeliverMail { to: target_path, mail })?;
-        Ok(())
-    }
-
     /// Forwards a completed LLM cortex turn to `cmd.target` through `AgentBus`.
     #[tell]
     fn forward_turn_done(&mut self, cmd: ForwardTurnDone, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -2329,21 +1910,6 @@ impl ColonyRuntime {
             turn.to(path::<AgentBus>(())).send(&DeliverTurnDone { target: target_path, done: cmd.done })?;
         }
         Ok(())
-    }
-
-    /// Forwards a mark-read command directly to live `HumanActor` and refreshes the Desk projection.
-    #[tell]
-    fn mark_inbox_read(&mut self, cmd: MarkInboxEntryRead, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.deliver_human_notice(PendingHumanNotice::MarkRead(MarkHumanInboxRead { entry_id: cmd.entry_id }), turn)
-    }
-
-    /// Forwards a mark-resolved command directly to live `HumanActor` and refreshes the Desk projection.
-    #[tell]
-    fn resolve_inbox_entry(&mut self, cmd: ResolveInboxEntry, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.deliver_human_notice(
-            PendingHumanNotice::ResolveEntry(ResolveHumanInboxEntry { entry_id: cmd.entry_id }),
-            turn,
-        )
     }
 
     /// Handles live Desk and Viewer colony actions routed directly through [`Colony`].
@@ -2563,72 +2129,6 @@ impl ColonyRuntime {
         Ok(())
     }
 
-    /// Sweeps any expired unselected `Done` ephemeral agents immediately at the current engine clock time.
-    #[tell]
-    fn sweep_ephemeral(&mut self, _: SweepEphemeralArchives, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let archived = self.roster.sweep_ephemeral_archives(Self::now_millis(turn));
-        if !archived.is_empty() {
-            self.deliver_archive_controls(&archived, turn)?;
-            self.sync_colony_session_bindings(turn)?;
-            self.publish_colony_snapshot(turn)?;
-        }
-        Ok(())
-    }
-
-    /// Reads live `HumanActor`'s authoritative [`HumanInbox`] (or the cached projection if not yet booted).
-    #[request]
-    fn read_inbox(&mut self, _: ReadColonyInbox, turn: &mut Turn<'_, Self>) -> Result<Reply<HumanInbox>, Fault> {
-        if let LiveHumanActor::Live { mailbox, .. } = self.live_human {
-            let (held, later) = turn.hold();
-            self.pending_inbox_reads.push(held);
-            turn.to(mailbox).ask(&ReadHumanActorInbox, &ReadingHumanInbox)?;
-            return Ok(Reply::Later(later));
-        }
-        Ok(Reply::Now(self.effective_inbox()))
-    }
-
-    /// Answers the effective `codeBranch` inheritance and monotonic promotion target for `query.agent_id`.
-    #[request]
-    fn query_code_inheritance(&mut self, query: QueryCodeInheritance) -> Result<CodeInheritance, Fault> {
-        let effective_source = match effective_code_source(&self.roster, query.agent_id) {
-            Ok(source) => source,
-            Err(error) => return Ok(CodeInheritance::Refused { error }),
-        };
-        let promotion_target = match super::code::nearest_code_ancestor(&self.roster, query.agent_id) {
-            Ok(target) => target,
-            Err(error) => return Ok(CodeInheritance::Refused { error }),
-        };
-        let last_known_good_wasm =
-            self.roster.get(query.agent_id).map_or(KnownGoodWasm::None, |record| record.last_known_good_wasm);
-        Ok(CodeInheritance::Resolved { effective_source, promotion_target, last_known_good_wasm })
-    }
-
-    /// Answers a full read-only snapshot of [`ColonyRuntime`]'s live colony state.
-    #[request]
-    fn query_state(&mut self, _: QueryColonyState) -> Result<ColonyStateSnapshot, Fault> {
-        let human = match &self.live_human {
-            LiveHumanActor::Unspawned => HumanActorSnapshot::Unspawned,
-            LiveHumanActor::Live { logical_path, concrete_path, target, .. } => HumanActorSnapshot::Live {
-                logical_path: logical_path.clone(),
-                concrete_path: concrete_path.clone(),
-                target: target.clone(),
-            },
-        };
-        Ok(ColonyStateSnapshot {
-            supervisor: self.roster.supervisor().clone(),
-            human,
-            human_code_source: self.human_code_source.clone(),
-            agents: self.roster.iter().cloned().collect(),
-            selected: SelectedAgent::from_option(self.roster.selected()),
-            inbox: self.effective_inbox(),
-            deployed_agents: self.loader.deployed_agents.clone(),
-            published_bundle_keys: self.loader.published_modules.keys().copied().collect(),
-            circuit_breaker_hops: self.circuit_breaker.consecutive_hops(),
-            circuit_breaker_tripped: self.circuit_breaker.is_tripped(),
-            cortex_requests: self.cortex_requests.clone(),
-        })
-    }
-
     /// Handles `AgentBus` bridge events emitted by live `#[agent]` actors (including live `HumanActor` and nested
     /// WASM children).
     #[tell]
@@ -2736,7 +2236,7 @@ impl ColonyRuntime {
                 let Some(parent) = self.roster.find_by_actor_path(&actor) else {
                     return Ok(());
                 };
-                if let SpawnChildResult::Refused { error } = self.handle_spawn_request(parent, spec, turn)? {
+                if let Err(error) = self.handle_spawn_request(parent, spec, turn)? {
                     turn.log(Level::Warn, format_args!("spawn request from {parent} refused: {error}"));
                 }
                 Ok(())
@@ -3065,8 +2565,7 @@ impl ColonyRuntime {
         self.publish_next_agent_module(turn)
     }
 
-    /// Receives live [`HumanInbox`] replies from live `HumanActor`, updates the read-only Desk projection, and
-    /// resolves any held [`ReadColonyInbox`] requests.
+    /// Receives live [`HumanInbox`] replies from live `HumanActor` and updates the read-only Desk projection.
     #[answer]
     fn on_human_inbox_read(
         &mut self,
@@ -3075,10 +2574,6 @@ impl ColonyRuntime {
     ) -> Result<(), Fault> {
         if let Answered::Yes(inbox) = answered {
             self.projected_inbox = inbox;
-        }
-        let snapshot = self.projected_inbox.clone();
-        for held in core::mem::take(&mut self.pending_inbox_reads) {
-            turn.answer(held, &snapshot)?;
         }
         self.publish_colony_snapshot(turn)
     }
