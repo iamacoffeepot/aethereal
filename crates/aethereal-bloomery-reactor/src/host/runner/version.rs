@@ -4,11 +4,12 @@
 //! (ADR-0065, §6, ADR-0072).
 
 use super::{
-    CompilingView, FetchingView, FetchingViewSchema, FoldEntries, FoldingView, LoadingViewSnapshot, NextTurn, OpenView,
-    OpeningView, Order, PagingView, QueryBatch, QueryingView, Read, ResumeArtifacts, ResumeSchema, Role,
-    SavingSnapshot, SavingViewSnapshot, Slot, SnapshotStoreState, SnapshotSupport, SnapshottingView, Stage,
-    TakeSnapshot, Told, Version, ViewRunner, ViewWorker, ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried,
-    WorkerQueryOutcome, WorkerSnapshot,
+    CachedQueryAnswer, CompilingView, Dispatched, FetchingView, FetchingViewSchema, FoldEntries, FoldImpact,
+    FoldingView, InflightQuery, LoadingViewSnapshot, NextTurn, OpenView, OpeningView, Order, PagingView, QueryBatch,
+    QueryingView, Read, ResumeArtifacts, ResumeSchema, Role, SavingSnapshot, SavingViewSnapshot, SentState, Slot,
+    SnapshotStoreState, SnapshotSupport, SnapshottingView, Stage, TakeSnapshot, Told, Version, ViewRunner, ViewWorker,
+    ViewWorkerConfig, WatchDispatch, WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome, WorkerSnapshot,
+    sent_state_of,
 };
 use crate::host::compiler::{CompileViewBundle, ViewBundleCompiled, ViewBundleCompiler, ViewBundleCompilerConfig};
 use crate::host::executor::ViewBundleCode;
@@ -25,7 +26,9 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_data::{Digest, KindId, Str, text, to_bytes};
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::mem;
 
@@ -137,11 +140,16 @@ impl ViewRunner {
             let has_queries = !self.queries.is_empty();
             if has_queries && (!needs_fold || self.next_turn == NextTurn::Query) {
                 self.next_turn = NextTurn::Fold;
-                return self.dispatch_queries(turn);
+                if self.dispatch_queries(needs_fold, turn)? == Dispatched::Sent {
+                    return Ok(());
+                }
             }
             if needs_fold {
                 self.next_turn = NextTurn::Query;
                 return self.page(role, turn);
+            }
+            if self.watches.has_pending() {
+                let _ = self.dispatch_queries(false, turn)?;
             }
             return Ok(());
         }
@@ -153,38 +161,120 @@ impl ViewRunner {
         Ok(())
     }
 
-    /// Dispatches up to [`MOST_QUERY_BATCH`] queued queries to the serving version's idle [`ViewWorker`].
-    fn dispatch_queries(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Slot::Held(version) = &mut self.live else {
-            return Ok(());
+    /// Serves cache hits for queued queries and (when caught up) pending watch groups, then dispatches up to
+    /// [`MOST_QUERY_BATCH`] deduplicated cache-miss queries to the serving version's idle [`ViewWorker`].
+    fn dispatch_queries(&mut self, needs_fold: bool, turn: &mut Turn<'_, Self>) -> Result<Dispatched, Fault> {
+        let Slot::Held(version) = &self.live else {
+            return Ok(Dispatched::Idle);
         };
-        let Stage::Idle { .. } = version.stage else {
-            return Ok(());
-        };
-        let Stage::Idle { worker } = mem::replace(&mut version.stage, Stage::Faulted) else {
-            return Ok(());
-        };
+        if !matches!(version.stage, Stage::Idle { .. }) {
+            return Ok(Dispatched::Idle);
+        }
         let generation = version.generation;
+        let at = version.at;
+        let view = self.name;
 
-        let batch_len = self.queries.len().min(MOST_QUERY_BATCH);
-        let mut inflight = Vec::with_capacity(batch_len);
-        let mut queries = Vec::with_capacity(batch_len);
-        for _ in 0..batch_len {
+        while let Some(front) = self.queries.front() {
+            let Some(cached) = self.query_cache.get(generation, front.query_digest) else {
+                break;
+            };
+            let answer = ViewQueried::Answer {
+                kind_key: cached.kind_key,
+                kind_id: cached.kind_id,
+                payload: cached.payload.clone(),
+            };
             if let Some(waiting) = self.queries.pop_front() {
-                queries.push(waiting.query.clone());
-                inflight.push(waiting);
+                turn.answer(waiting.held, &answer)?;
             }
         }
 
+        if !needs_fold {
+            let cached_digests: Vec<Digest> = self
+                .watches
+                .pending_digests()
+                .into_iter()
+                .filter(|&digest| self.query_cache.get(generation, digest).is_some())
+                .collect();
+            for digest in cached_digests {
+                if let Some(cached) = self.query_cache.get(generation, digest) {
+                    let answer = ViewQueried::Answer {
+                        kind_key: cached.kind_key,
+                        kind_id: cached.kind_id,
+                        payload: cached.payload.clone(),
+                    };
+                    let state = SentState::Answer(cached.answer_digest);
+                    self.watches.notify_group(view, digest, at, &answer, state, turn)?;
+                }
+            }
+        }
+
+        let mut slot_by_digest: BTreeMap<Digest, usize> = BTreeMap::new();
+        let mut inflight: Vec<InflightQuery> = Vec::new();
+        let mut queries: Vec<Bytes> = Vec::new();
+
+        while let Some(front) = self.queries.front() {
+            let digest = front.query_digest;
+            if inflight.last().is_some_and(|last| last.query_digest == digest) {
+                if let (Some(last), Some(waiting)) = (inflight.last_mut(), self.queries.pop_front()) {
+                    last.waiters.push(waiting);
+                }
+                continue;
+            }
+            if inflight.len() >= MOST_QUERY_BATCH {
+                break;
+            }
+            if let Some(waiting) = self.queries.pop_front() {
+                let index = inflight.len();
+                queries.push(waiting.query.clone());
+                inflight.push(InflightQuery {
+                    query_digest: digest,
+                    waiters: vec![waiting],
+                    watch_group: WatchDispatch::None,
+                });
+                slot_by_digest.entry(digest).or_insert(index);
+            }
+        }
+
+        if !needs_fold {
+            for (digest, query) in self.watches.pending_queries() {
+                if let Some(&index) = slot_by_digest.get(&digest) {
+                    inflight[index].watch_group = WatchDispatch::Group;
+                    continue;
+                }
+                if inflight.len() >= MOST_QUERY_BATCH {
+                    break;
+                }
+                let index = inflight.len();
+                queries.push(query);
+                inflight.push(InflightQuery {
+                    query_digest: digest,
+                    waiters: Vec::new(),
+                    watch_group: WatchDispatch::Group,
+                });
+                slot_by_digest.insert(digest, index);
+            }
+        }
+
+        if inflight.is_empty() {
+            return Ok(Dispatched::Idle);
+        }
+
+        let Slot::Held(version) = &mut self.live else {
+            return Ok(Dispatched::Idle);
+        };
+        let Stage::Idle { worker } = mem::replace(&mut version.stage, Stage::Faulted) else {
+            return Ok(Dispatched::Idle);
+        };
         turn.to(worker).ask(&QueryBatch { queries }, &QueryingView { generation })?;
         if let Slot::Held(version) = &mut self.live {
             version.stage = Stage::Querying { worker, inflight };
         }
 
-        Ok(())
+        Ok(Dispatched::Sent)
     }
 
-    /// Handles the completion of a bounded [`QueryBatch`] on a [`ViewWorker`].
+    /// Handles the completion of a bounded [`QueryBatch`] on a [`ViewWorker`], populating the same-state query cache,
+    /// answering all waiting callers, and fanning out deduplicated [`ViewUpdated`](crate::ViewUpdated) mail.
     pub(super) fn handle_worker_queried(
         &mut self,
         generation: u64,
@@ -194,6 +284,7 @@ impl ViewRunner {
         let Some(role) = self.role(generation) else {
             return Ok(());
         };
+        let view = self.name;
         let Some(version) = self.slot(role) else {
             return Ok(());
         };
@@ -208,8 +299,10 @@ impl ViewRunner {
         let WorkerQueried { replies, outcome } = match answered {
             Answered::Yes(queried) => queried,
             Answered::No(why) => {
-                for waiting in inflight.into_iter().rev() {
-                    self.queries.push_front(waiting);
+                for slot in inflight.into_iter().rev() {
+                    for waiting in slot.waiters.into_iter().rev() {
+                        self.queries.push_front(waiting);
+                    }
                 }
                 let detail = text!("the view worker ended during queries: {why:?}");
                 return self.fault(role, ViewFaultReason::Failed, at, detail, turn);
@@ -217,14 +310,36 @@ impl ViewRunner {
         };
 
         let done = replies.len().min(inflight.len());
-        for (waiting, reply) in inflight.drain(..done).zip(replies) {
-            turn.answer(waiting.held, &reply)?;
+        for (slot, reply) in inflight.drain(..done).zip(replies) {
+            let state = sent_state_of(&reply, turn);
+            if let (ViewQueried::Answer { kind_key, kind_id, payload }, SentState::Answer(answer_digest)) =
+                (&reply, state)
+            {
+                self.query_cache.insert(
+                    generation,
+                    slot.query_digest,
+                    CachedQueryAnswer {
+                        kind_key: *kind_key,
+                        kind_id: *kind_id,
+                        payload: payload.clone(),
+                        answer_digest,
+                    },
+                );
+            }
+            for waiting in slot.waiters {
+                turn.answer(waiting.held, &reply)?;
+            }
+            if slot.watch_group == WatchDispatch::Group {
+                self.watches.notify_group(view, slot.query_digest, at, &reply, state, turn)?;
+            }
         }
 
         match outcome {
             WorkerQueryOutcome::Complete => {
-                for waiting in inflight {
-                    turn.answer(waiting.held, &ViewQueried::Faulted)?;
+                for slot in inflight {
+                    for waiting in slot.waiters {
+                        turn.answer(waiting.held, &ViewQueried::Faulted)?;
+                    }
                 }
                 if let Some(version) = self.slot(role) {
                     version.stage = Stage::Idle { worker };
@@ -233,14 +348,18 @@ impl ViewRunner {
             }
             WorkerQueryOutcome::Fault { reason, detail } => {
                 let detail = Str::copy_str(turn.read_utf8(&detail));
-                // The query at index `done` halted the module: answer it `Faulted`, then re-queue any unrun tail so a
-                // warming version (if present) still answers them or `fault()` answers them `Faulted`.
+                // The query at index `done` halted the module: answer its callers `Faulted`, then re-queue any unrun
+                // tail so a warming version (if present) still answers them or `fault()` answers them `Faulted`.
                 let mut rest = inflight.into_iter();
                 if let Some(halting) = rest.next() {
-                    turn.answer(halting.held, &ViewQueried::Faulted)?;
+                    for waiting in halting.waiters {
+                        turn.answer(waiting.held, &ViewQueried::Faulted)?;
+                    }
                 }
-                for waiting in rest.rev() {
-                    self.queries.push_front(waiting);
+                for slot in rest.rev() {
+                    for waiting in slot.waiters.into_iter().rev() {
+                        self.queries.push_front(waiting);
+                    }
                 }
                 self.fault(role, reason, at, detail, turn)
             }
@@ -653,7 +772,10 @@ impl ViewRunner {
         let matching: Vec<Entry> =
             within.into_iter().filter(|entry| matches_subscriptions(entry, &version.subscribes)).collect();
         if matching.is_empty() {
-            return self.finish_fold(role, worker, through, through_digest, turn);
+            return self.finish_fold(role, worker, through, through_digest, FoldImpact::Unchanged, turn);
+        }
+        if role == Role::Live {
+            self.query_cache.clear();
         }
 
         let Ok(encoded) = to_bytes(&matching) else {
@@ -713,7 +835,7 @@ impl ViewRunner {
         };
 
         match folded {
-            WorkerFold::Done => self.finish_fold(role, worker, through, through_digest, turn),
+            WorkerFold::Done => self.finish_fold(role, worker, through, through_digest, FoldImpact::Changed, turn),
             WorkerFold::Read(targets) => {
                 self.start_artifact_reads(role, worker, through, through_digest, targets, turn)
             }
@@ -772,10 +894,15 @@ impl ViewRunner {
         worker: ActorRef<ViewWorker>,
         through: Seq,
         through_digest: Option<Digest>,
+        impact: FoldImpact,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let snapshots = self.view.snapshots;
         let store_absent = self.snapshot_store == SnapshotStoreState::Absent;
+        if role == Role::Live && impact == FoldImpact::Changed {
+            self.query_cache.clear();
+            self.watches.mark_all_pending();
+        }
 
         let Some(version) = self.slot(role) else {
             return Ok(());

@@ -7,7 +7,7 @@
 use crate::{Subscription, ViewFaultReason, ViewName, ViewRef};
 use aethereal_actor::{Bytes, Utf8};
 use aethereal_bloomery_journal::{Blob, Ref, Seq};
-use aethereal_data::{Bound, KindId, KindKey, Plain};
+use aethereal_data::{Bound, Key, KindId, KindKey, Plain};
 use alloc::vec::Vec;
 
 /// Answer the query whose bare bytes are `query` from the view `view`: asked of the view's runner at
@@ -44,6 +44,78 @@ pub enum ViewQueried {
     NotDeployed,
     /// The view is deployed, but its version failed and no version warms to replace it.
     Faulted,
+}
+
+/// Identifies an active reactive query subscription on a view's runner (ADR-0065).
+#[derive(Debug, Clone, Copy, Hash, Plain, Key)]
+#[kind(name = "bloomery.reactor.watch_id")]
+pub struct WatchId(u64);
+
+impl WatchId {
+    /// Builds a watch identifier from its raw counter value.
+    #[must_use]
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// The underlying numeric identifier.
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// Subscribe to reactive query updates for `query` on `view`: asked of the view's runner at `/reactors/view/<view>`
+/// directly or of [`Reactors`](crate::Reactors), which forwards it to the runner carrying the subscriber's
+/// [`ProtocolRef`](aethereal_actor::ProtocolRef) so updates push directly from the runner. Answered a [`ViewWatched`].
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.reactor.watch_view")]
+pub struct WatchView {
+    /// The view to watch.
+    pub view: ViewName,
+    /// The query, its bare bytes in the kind the view is asked.
+    pub query: Bytes,
+}
+
+/// What became of a [`WatchView`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor.view_watched")]
+pub enum ViewWatched {
+    /// Subscription registered; [`ViewUpdated`] notifications will carry `watch`.
+    Watching {
+        /// Identifier for this subscription, used to correlate updates and to [`UnwatchView`].
+        watch: WatchId,
+    },
+    /// No view of that name is deployed: none ever was, it was retired, or the program is stopping.
+    NotDeployed,
+    /// The view is deployed, but its version failed with none warming to replace it, or its watch limit was reached.
+    Faulted,
+}
+
+/// Cancel an active [`WatchView`] subscription owned by the sender: told directly to `/reactors/view/<view>` or via
+/// [`Reactors`](crate::Reactors).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor.unwatch_view")]
+pub struct UnwatchView {
+    /// The watched view.
+    pub view: ViewName,
+    /// The subscription identifier returned in [`ViewWatched::Watching`].
+    pub watch: WatchId,
+}
+
+/// A deduplicated reactive query update pushed directly from a view's runner to a watching actor when the watch
+/// initializes, when a matching fold or shadow swap changes the answer digest, or when the view faults or retires.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.reactor.view_updated")]
+pub struct ViewUpdated {
+    /// The subscription identifier returned in [`ViewWatched::Watching`].
+    pub watch: WatchId,
+    /// The view that produced this update.
+    pub view: ViewName,
+    /// The journal sequence the serving view had folded through when producing this update.
+    pub seq: Seq,
+    /// The query answer or terminal view status.
+    pub answer: ViewQueried,
 }
 
 /// What the view bundle `bundle` declares: asked of [`Reactors`](crate::Reactors), and answered a

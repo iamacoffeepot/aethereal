@@ -3,12 +3,14 @@
 //! to private blocking [`ViewWorker`] children on the host's blocking crew (ADR-0065, §6, ADR-0072).
 
 mod version;
+mod watch;
 mod worker;
 
 use super::compiler::{ViewBundleCompiled, ViewBundleCompiler};
 use super::executor::{ViewBundleCode, ViewCompiler};
 use super::mail::{
-    Advance, Deploy, QueryView, Retire, Swap, ViewFaulted, ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
+    Advance, Deploy, QueryView, Retire, Swap, UnwatchView, ViewFaulted, ViewQueried, ViewReached, ViewSwapped,
+    ViewUpdated, ViewWarmed, ViewWatched, WatchView,
 };
 use super::settings::ViewConfig;
 use super::snapshot::{ViewSnapshotLoaded, ViewSnapshotSaved};
@@ -17,7 +19,8 @@ use crate::reactors::Reactors;
 use crate::{Subscription, ViewFaultReason, ViewName, ViewRef};
 use aethereal_actor::guard::Parent;
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Bytes, Fault, Given, Handle, Held, Later, Level, Stop, Turn, actor,
+    ActorRef, Answered, Beginning, Bytes, Ended, Fault, Given, Handle, Held, Later, Level, ProtocolRef, Speaks, Stop,
+    Turn, actor,
 };
 use aethereal_bloomery_journal::{ArtifactRead, EntriesRead, ErasedRef, Journal, SchemaRead, Seq};
 use aethereal_data::{Bound, Digest, Plain, Str};
@@ -26,6 +29,11 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::mem;
 
+use watch::{
+    CachedQueryAnswer, Dispatched, FoldImpact, InflightQuery, QueryCache, SentState, WatchDispatch, WatchRegistry,
+    sent_state_of,
+};
+pub use watch::{RegisterWatch, RemoveWatch};
 pub use worker::{
     FoldEntries, OpenView, QueryBatch, ResumeArtifacts, ResumeSchema, TakeSnapshot, ViewWorker, ViewWorkerConfig,
     WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome, WorkerSnapshot,
@@ -76,6 +84,10 @@ pub struct ViewRunner {
     swap: Order,
     /// The queries waiting for the version serving, in the order asked.
     queries: VecDeque<Waiting>,
+    /// Active reactive query subscriptions grouped by query digest.
+    watches: WatchRegistry,
+    /// Bounded same-state query cache for the serving version.
+    query_cache: QueryCache,
     /// Alternates query batches and fold pages when both are pending so neither starves the other.
     next_turn: NextTurn,
     /// Whether the root has told it what to run yet.
@@ -151,6 +163,7 @@ enum Availability {
 struct Waiting {
     held: Held<ViewQueried>,
     query: Bytes,
+    query_digest: Digest,
 }
 
 /// One version of the view: its module, the kinds it folds, and where its blocking worker stands.
@@ -225,7 +238,7 @@ enum Stage {
         remaining: u32,
     },
     /// Its [`ViewWorker`] is running a bounded [`QueryBatch`] (live version only).
-    Querying { worker: ActorRef<ViewWorker>, inflight: Vec<Waiting> },
+    Querying { worker: ActorRef<ViewWorker>, inflight: Vec<InflightQuery> },
     /// Its [`ViewWorker`] is capturing a snapshot at `through` before returning to `Idle`.
     Snapshotting { worker: ActorRef<ViewWorker>, through: Seq, entry_digest: Digest },
     /// Its fold of a batch up to `through` waits for one stored schema from [`Journal`] before resuming [`ViewWorker`].
@@ -341,6 +354,8 @@ impl ViewRunner {
             warming: Slot::Empty,
             swap: Order::Unordered,
             queries: VecDeque::new(),
+            watches: WatchRegistry::new(),
+            query_cache: QueryCache::Empty,
             next_turn: NextTurn::Query,
             lifecycle: Lifecycle::AwaitingDeploy,
             snapshot_store: SnapshotStoreState::Unknown,
@@ -358,7 +373,19 @@ impl ViewRunner {
         };
         match availability {
             Availability::Accepting => {
-                self.queries.push_back(Waiting { held, query: query.query });
+                let query_digest = Digest::of(turn.read(&query.query));
+                if let Some(cached) = self.cached_query(query_digest) {
+                    turn.answer(
+                        held,
+                        &ViewQueried::Answer {
+                            kind_key: cached.kind_key,
+                            kind_id: cached.kind_id,
+                            payload: cached.payload.clone(),
+                        },
+                    )?;
+                    return Ok(later);
+                }
+                self.queries.push_back(Waiting { held, query: query.query, query_digest });
                 self.pump(turn)?;
             }
             Availability::NotDeployed => turn.answer(held, &ViewQueried::NotDeployed)?,
@@ -366,6 +393,64 @@ impl ViewRunner {
         }
 
         Ok(later)
+    }
+
+    #[request]
+    fn watch_view(
+        &mut self,
+        watch: WatchView,
+        turn: &mut Turn<'_, Self, Speaks<(ViewUpdated,)>>,
+    ) -> Result<Later<ViewWatched>, Fault> {
+        let subscriber = *turn.from();
+        turn.unguarded(|turn| {
+            let (held, later) = turn.hold();
+            if watch.view != self.name {
+                turn.answer(held, &ViewWatched::NotDeployed)?;
+                return Ok(later);
+            }
+            self.register_watch_for(subscriber, watch.query, held, turn)?;
+
+            Ok(later)
+        })
+    }
+
+    #[tell]
+    fn unwatch_view(&mut self, unwatch: UnwatchView, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if unwatch.view != self.name {
+            return Ok(());
+        }
+        let subscriber = turn.sender().id();
+        self.watches.remove(subscriber, unwatch.watch);
+
+        Ok(())
+    }
+
+    #[request]
+    fn register_watch(
+        &mut self,
+        register: RegisterWatch,
+        turn: &mut Turn<'_, Self, Parent>,
+    ) -> Result<Later<ViewWatched>, Fault> {
+        turn.unguarded(|turn| {
+            let (held, later) = turn.hold();
+            self.register_watch_for(register.subscriber, register.query, held, turn)?;
+
+            Ok(later)
+        })
+    }
+
+    #[tell]
+    fn remove_watch(&mut self, remove: RemoveWatch, _turn: &mut Turn<'_, Self, Parent>) -> Result<(), Fault> {
+        self.watches.remove(remove.subscriber, remove.watch);
+
+        Ok(())
+    }
+
+    #[ended]
+    fn subscriber_ended(&mut self, ended: Ended) -> Result<(), Fault> {
+        self.watches.remove_subscriber(ended.actor().id());
+
+        Ok(())
     }
 
     #[tell]
@@ -624,19 +709,74 @@ impl ViewRunner {
         None
     }
 
+    /// Looks up `query_digest` in the same-state cache when the serving version is idle, caught up to `self.reach()`,
+    /// and has no earlier queued queries waiting ahead of an incoming query.
+    fn cached_query(&self, query_digest: Digest) -> Option<&CachedQueryAnswer> {
+        if !self.queries.is_empty() {
+            return None;
+        }
+        let Slot::Held(live) = &self.live else {
+            return None;
+        };
+        let is_ready = matches!(live.stage, Stage::Idle { .. }) && live.at >= self.reach();
+        if !is_ready {
+            return None;
+        }
+
+        self.query_cache.get(live.generation, query_digest)
+    }
+
+    /// Registers a watch on this runner for `subscriber`, answering `held` before pumping any initial push.
+    fn register_watch_for(
+        &mut self,
+        subscriber: ProtocolRef<(ViewUpdated,)>,
+        query: Bytes,
+        held: Held<ViewWatched>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match self.availability() {
+            Availability::Accepting => {
+                let query_digest = Digest::of(turn.read(&query));
+                let Some(watch) = self.watches.insert(subscriber, query, query_digest, turn) else {
+                    turn.log(
+                        Level::Warn,
+                        format_args!("the view {} reached its active watch limit ({})", self.name, watch::MOST_WATCHES),
+                    );
+                    turn.answer(held, &ViewWatched::Faulted)?;
+                    return Ok(());
+                };
+                turn.answer(held, &ViewWatched::Watching { watch })?;
+                self.pump(turn)?;
+            }
+            Availability::NotDeployed => turn.answer(held, &ViewWatched::NotDeployed)?,
+            Availability::Faulted => turn.answer(held, &ViewWatched::Faulted)?,
+        }
+
+        Ok(())
+    }
+
     /// Interrupts and releases every warming and live version, answers all in-flight and queued queries
-    /// `NotDeployed`, and resets `reported`.
+    /// `NotDeployed`, notifies active watchers, and resets `reported`.
     fn retire_all(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let seq = match &self.live {
+            Slot::Held(live) => live.at,
+            Slot::Empty => self.target,
+        };
         self.release(Role::Warming, turn)?;
         let inflight = self.release(Role::Live, turn)?;
         self.swap = Order::Unordered;
         self.reported = Seq::ZERO;
-        for Waiting { held, .. } in inflight {
-            turn.answer(held, &ViewQueried::NotDeployed)?;
+        self.query_cache.clear();
+        for slot in inflight {
+            for Waiting { held, .. } in slot.waiters {
+                turn.answer(held, &ViewQueried::NotDeployed)?;
+            }
         }
         for Waiting { held, .. } in mem::take(&mut self.queries) {
             turn.answer(held, &ViewQueried::NotDeployed)?;
         }
+        self.watches.notify_all_terminal(self.name, seq, &ViewQueried::NotDeployed, SentState::NotDeployed, turn)?;
+        self.watches.clear();
 
         Ok(())
     }
@@ -741,6 +881,8 @@ impl ViewRunner {
         let _ = self.release(Role::Live, turn)?;
         self.live = mem::replace(&mut self.warming, Slot::Empty);
         self.swap = Order::Unordered;
+        self.query_cache.clear();
+        self.watches.mark_all_pending();
         let Slot::Held(live) = &self.live else {
             return Ok(());
         };
@@ -753,7 +895,7 @@ impl ViewRunner {
 
     /// Lets go of the version `role` names, interrupting and closing any blocking child or dropping any compiled code
     /// handle it owns. Returns any in-flight queries if the version was in `Stage::Querying`.
-    fn release(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<Vec<Waiting>, Fault> {
+    fn release(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<Vec<InflightQuery>, Fault> {
         let slot = match role {
             Role::Live => &mut self.live,
             Role::Warming => &mut self.warming,
@@ -785,8 +927,13 @@ impl ViewRunner {
         let view = version.view;
         let stage = mem::replace(&mut version.stage, Stage::Faulted);
         let inflight = drop_stage(stage, turn)?;
-        for waiting in inflight.into_iter().rev() {
-            self.queries.push_front(waiting);
+        for slot in inflight.into_iter().rev() {
+            for waiting in slot.waiters.into_iter().rev() {
+                self.queries.push_front(waiting);
+            }
+        }
+        if role == Role::Live {
+            self.query_cache.clear();
         }
 
         if role == Role::Warming {
@@ -800,6 +947,7 @@ impl ViewRunner {
             for Waiting { held, .. } in mem::take(&mut self.queries) {
                 turn.answer(held, &ViewQueried::Faulted)?;
             }
+            self.watches.notify_all_terminal(name, entry, &ViewQueried::Faulted, SentState::Faulted, turn)?;
         }
 
         turn.log(Level::Warn, format_args!("the view {name} failed at entry {}: {detail}", entry.value()));
@@ -815,7 +963,7 @@ impl ViewRunner {
 }
 
 /// Releases any resource handle or interrupts and closes any blocking child owned by `stage`.
-fn drop_stage(stage: Stage, turn: &mut Turn<'_, ViewRunner>) -> Result<Vec<Waiting>, Fault> {
+fn drop_stage(stage: Stage, turn: &mut Turn<'_, ViewRunner>) -> Result<Vec<InflightQuery>, Fault> {
     match stage {
         Stage::Compiling { compiler } => {
             turn.interrupt(compiler)?;

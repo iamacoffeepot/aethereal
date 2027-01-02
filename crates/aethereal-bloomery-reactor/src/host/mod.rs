@@ -11,7 +11,8 @@ mod settings;
 mod snapshot;
 #[cfg(test)]
 use crate::mail::{
-    DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, ViewBundleDescribed, ViewQueried,
+    DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, UnwatchView, ViewBundleDescribed,
+    ViewQueried, ViewUpdated, ViewWatched, WatchId, WatchView,
 };
 #[cfg(test)]
 use crate::reactors::Reactors;
@@ -34,13 +35,13 @@ pub use executor::{
 pub use mail::{Advance, Deploy, Retire, Swap, ViewFaulted, ViewReached, ViewSwapped, ViewWarmed};
 pub use root::{
     Appending, Asking, AskingView, Compiling, Fetching, Heading, PagingLog, Reaction, ReactionConfig, ReactionFinished,
-    ReadingBatch, StartReaction, Unfolded, Unheaded, Unput, ViewFailed,
+    ReadingBatch, StartReaction, Unfolded, Unheaded, Unput, ViewFailed, Watching,
 };
 pub use runner::{
     CompilingView, FetchingView, FoldEntries, FoldingView, LoadingViewSnapshot, OpenView, OpeningView, PagingView,
-    QueryBatch, QueryingView, ResumeArtifacts, ResumeSchema, SavingViewSnapshot, SnapshottingView, TakeSnapshot,
-    ViewRunner, ViewRunnerConfig, ViewWorker, ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried,
-    WorkerQueryOutcome, WorkerSnapshot,
+    QueryBatch, QueryingView, RegisterWatch, RemoveWatch, ResumeArtifacts, ResumeSchema, SavingViewSnapshot,
+    SnapshottingView, TakeSnapshot, ViewRunner, ViewRunnerConfig, ViewWorker, ViewWorkerConfig, WorkerFold,
+    WorkerOpened, WorkerQueried, WorkerQueryOutcome, WorkerSnapshot,
 };
 pub use settings::{ReactorSettings, Unfit};
 pub use snapshot::{

@@ -82,13 +82,13 @@ pub use host::{
     OpenedView, OpeningView, PagingLog, PagingView, QueryBatch, QueryingView, Reaction, ReactionConfig,
     ReactionFinished, ReactionLimits, ReactorBundleCode, ReactorBundleCompiled, ReactorBundleCompiler,
     ReactorBundleCompilerConfig, ReactorCompiler, ReactorExecutionStep, ReactorExecutor, ReactorNeed, ReactorSettings,
-    ReadingBatch, ResumeArtifacts, ResumeSchema, Retire, SaveViewSnapshot, SavingViewSnapshot, SnapshotLoading,
-    SnapshotSaving, SnapshottingView, StartReaction, StoredViewSnapshot, SuspendedReaction, SuspendedReactor, Swap,
-    TakeSnapshot, Unfit, Unfolded, Unheaded, Unput, ViewBundleCode, ViewBundleCompiled, ViewBundleCompiler,
-    ViewBundleCompilerConfig, ViewCompiler, ViewExecutor, ViewFailed, ViewFaulted, ViewInstance, ViewLimits,
-    ViewReached, ViewRunner, ViewRunnerConfig, ViewSnapshotLoaded, ViewSnapshotSaved, ViewSnapshotStore, ViewSwapped,
-    ViewWarmed, ViewWorker, ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome,
-    WorkerSnapshot, entry_fingerprint,
+    ReadingBatch, RegisterWatch, RemoveWatch, ResumeArtifacts, ResumeSchema, Retire, SaveViewSnapshot,
+    SavingViewSnapshot, SnapshotLoading, SnapshotSaving, SnapshottingView, StartReaction, StoredViewSnapshot,
+    SuspendedReaction, SuspendedReactor, Swap, TakeSnapshot, Unfit, Unfolded, Unheaded, Unput, ViewBundleCode,
+    ViewBundleCompiled, ViewBundleCompiler, ViewBundleCompilerConfig, ViewCompiler, ViewExecutor, ViewFailed,
+    ViewFaulted, ViewInstance, ViewLimits, ViewReached, ViewRunner, ViewRunnerConfig, ViewSnapshotLoaded,
+    ViewSnapshotSaved, ViewSnapshotStore, ViewSwapped, ViewWarmed, ViewWorker, ViewWorkerConfig, Watching, WorkerFold,
+    WorkerOpened, WorkerQueried, WorkerQueryOutcome, WorkerSnapshot, entry_fingerprint,
 };
 pub use inspect::{
     ActiveReactionPhase, ActiveReactionStatus, InspectReactors, ReactorRootPhase, ReactorRootStep,
@@ -96,7 +96,8 @@ pub use inspect::{
 };
 #[cfg(feature = "mail")]
 pub use mail::{
-    DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, ViewBundleDescribed, ViewQueried,
+    DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, UnwatchView, ViewBundleDescribed,
+    ViewQueried, ViewUpdated, ViewWatched, WatchId, WatchView,
 };
 pub use manifest::{
     ManifestError, REACTOR_SECTION_NAME, ReactorBundleManifest, ReactorManifest, VIEW_SECTION_NAME, ViewBundleManifest,

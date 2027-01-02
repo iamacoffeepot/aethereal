@@ -10,6 +10,7 @@ mod rounds;
 mod snapshots;
 mod views;
 mod warmup;
+mod watch;
 
 use super::*;
 use crate::exchange::{from_bare, to_bare};
@@ -135,6 +136,66 @@ pub struct Total;
 #[kind(name = "test.reactor.totalled")]
 pub struct Totalled {
     pub total: u64,
+}
+
+/// Adds `by` to the counter for `key`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "test.reactor.bump_key")]
+pub struct BumpKey {
+    pub key: u32,
+    pub by: u32,
+}
+
+/// Queries either one key or the sum of all keys in [`KeyedCounts`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.key_query")]
+pub enum KeyQuery {
+    Key(u32),
+    All,
+}
+
+/// Answer returned by [`KeyedCounts`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.reactor.keyed_answer")]
+pub struct KeyedAnswer {
+    pub value: u64,
+}
+
+/// The keyed counter view name used by watch and cache tests.
+const KEYED: ViewName = ViewName::new("keyed");
+
+/// Counts keyed bumps scaled by `SCALE`, distinguishing bundle versions by `DOC`.
+#[derive(Default)]
+pub struct KeyedCounts<const SCALE: u64, const VARIANT: u8 = 0> {
+    counts: BTreeMap<u32, u64>,
+}
+
+impl<const SCALE: u64, const VARIANT: u8> View for KeyedCounts<SCALE, VARIANT> {
+    const NAME: ViewName = KEYED;
+    const DOC: &'static str = match (SCALE, VARIANT) {
+        (1, 0) => "Counts keyed bumps.",
+        (1, 1) => "Counts keyed bumps, identical second bundle.",
+        _ => "Counts keyed bumps, scaled by ten.",
+    };
+
+    type Subscribes = (Event<BumpKey>,);
+    type Query = KeyQuery;
+    type Answer = KeyedAnswer;
+
+    async fn fold(&mut self, entry: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
+        let BumpKey { key, by } = decoded::<BumpKey>(entry)?;
+        let entry = self.counts.entry(key).or_insert(0);
+        *entry = entry.saturating_add(u64::from(by).saturating_mul(SCALE));
+        Ok(())
+    }
+
+    fn query(&self, query: &KeyQuery) -> Result<KeyedAnswer, FaultError> {
+        let value = match *query {
+            KeyQuery::Key(key) => self.counts.get(&key).copied().unwrap_or(0),
+            KeyQuery::All => self.counts.values().copied().sum(),
+        };
+        Ok(KeyedAnswer { value })
+    }
 }
 
 /// The view every version of the sum is.
@@ -683,6 +744,9 @@ view_bundle!(views_brittle: Brittle);
 view_bundle!(views_moved: Moved);
 view_bundle!(views_shattered: Shattered);
 view_bundle!(views_panicking: Sum<1000>, Tally);
+view_bundle!(views_keyed_one: KeyedCounts<1, 0>);
+view_bundle!(views_keyed_same: KeyedCounts<1, 1>);
+view_bundle!(views_keyed_ten: KeyedCounts<10, 0>);
 /// Reads every note cited by a [`Posted`] event in one `read_all` round and emits their sum as [`Pong`].
 #[derive(Default)]
 struct SumNotes;
@@ -808,6 +872,9 @@ impl Replaying {
             views_brittle(),
             views_moved(),
             views_shattered(),
+            views_keyed_one(),
+            views_keyed_same(),
+            views_keyed_ten(),
         ]
         .into_iter()
         .map(|bundle| (bundle.reference().digest(), bundle.declared))
@@ -970,6 +1037,17 @@ impl Holding {
     /// How many turns it holds.
     fn count(&self) -> usize {
         self.held().len()
+    }
+
+    /// Runs the oldest turn it holds, returning whether one was queued.
+    fn let_go_one(&self) -> bool {
+        let next = self.held().pop_front();
+        if let Some(work) = next {
+            work.run(0);
+            true
+        } else {
+            false
+        }
     }
 
     /// Runs every turn it holds, in the order handed.
