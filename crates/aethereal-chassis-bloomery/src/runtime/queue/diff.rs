@@ -6,26 +6,17 @@
 //! `StageBus` as a zero-copy [`aethereal_actor::Utf8`] blob.
 
 use super::{ArtifactContext, QueueBridge};
-use aethereal_actor::{Answered, Fault, Turn, path};
-use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Ref};
+use aethereal_actor::{Fault, Turn, path};
+use aethereal_bloomery_journal::{Blob, Journal, ReadArtifact, Ref};
 use aethereal_bloomery_stage::{PatchFileDiffLoaded, StageBus, StagePatchFileDiffResult};
 use aethereal_bloomery_tree::programs::unified_diff;
 use aethereal_bloomery_tree::{Commit, LinkTarget, Node, Tree, TreePath};
-use aethereal_data::{Budget, Str, from_bytes, text};
+use aethereal_data::{Str, text};
 use core::str;
 use std::collections::BTreeMap;
 
 /// Maximum single-file blob size in bytes examined as UTF-8 text for on-demand Review diffs (512 KiB).
 pub const MAX_SINGLE_FILE_DIFF_BYTES: usize = 512 * 1024;
-
-/// Maximum serialized `Tree` decode budget when walking a single path's directory chain.
-const TREE_DECODE_BUDGET_BYTES: usize = 2 << 20;
-
-/// Maximum serialized `Blob` decode budget (covers `MAX_SINGLE_FILE_DIFF_BYTES` plus framing overhead).
-const BLOB_DECODE_BUDGET_BYTES: usize = 2 << 20;
-
-/// Serialized payload ceiling above which a `Blob` is guaranteed to exceed `MAX_SINGLE_FILE_DIFF_BYTES`.
-const OVERSIZED_RAW_PAYLOAD_BYTES: usize = MAX_SINGLE_FILE_DIFF_BYTES + 1024;
 
 /// Standard unified diff context lines surrounding each changed hunk.
 const DIFF_CONTEXT_LINES: u32 = 3;
@@ -125,14 +116,14 @@ pub fn start_load_patch_file_diff(
         (Some(tree), _) => {
             turn.to(path::<Journal>(())).ask(
                 &ReadArtifact { digest: tree.digest() },
-                &ArtifactContext::PatchDiffTree { request_id, is_target: false },
+                &ArtifactContext::PatchDiffTree { request_id, is_target: false, tree },
             )?;
             SideState::Walking { depth: 0 }
         }
         (None, Some(commit_ref)) => {
             turn.to(path::<Journal>(())).ask(
                 &ReadArtifact { digest: commit_ref.digest() },
-                &ArtifactContext::PatchDiffBaseCommit { request_id },
+                &ArtifactContext::PatchDiffBaseCommit { request_id, commit: commit_ref },
             )?;
             SideState::ReadingBaseCommit
         }
@@ -141,7 +132,7 @@ pub fn start_load_patch_file_diff(
 
     turn.to(path::<Journal>(())).ask(
         &ReadArtifact { digest: target_tree.digest() },
-        &ArtifactContext::PatchDiffTree { request_id, is_target: true },
+        &ArtifactContext::PatchDiffTree { request_id, is_target: true, tree: target_tree },
     )?;
 
     bridge.file_diffs.pending.insert(
@@ -151,10 +142,10 @@ pub fn start_load_patch_file_diff(
     Ok(())
 }
 
-/// Handles a `Journal::ReadArtifact` answer for the fallback base `Commit` when `BranchView` was unavailable.
+/// Takes what the journal answered a read of the patch's base commit, whose tree the patch is compared with.
 pub fn on_base_commit_read(
     bridge: &mut QueueBridge,
-    answered: Answered<ArtifactRead>,
+    read: Result<Commit, Str>,
     request_id: u64,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
@@ -165,32 +156,25 @@ pub fn on_base_commit_read(
         bridge.file_diffs.pending.insert(request_id, load);
         return Ok(());
     }
-    load.base = match answered {
-        Answered::Yes(ArtifactRead::Found { payload, .. }) => {
-            let bytes = turn.read(&payload);
-            match from_bytes::<Commit>(bytes, &mut Budget::new(TREE_DECODE_BUDGET_BYTES)) {
-                Ok(commit) => {
-                    turn.to(path::<Journal>(())).ask(
-                        &ReadArtifact { digest: commit.tree.digest() },
-                        &ArtifactContext::PatchDiffTree { request_id, is_target: false },
-                    )?;
-                    SideState::Walking { depth: 0 }
-                }
-                Err(_) => SideState::ReadError(Str::from_static("Could not decode base commit from journal")),
-            }
+    load.base = match read {
+        Ok(commit) => {
+            let tree = commit.tree;
+            turn.to(path::<Journal>(())).ask(
+                &ReadArtifact { digest: tree.digest() },
+                &ArtifactContext::PatchDiffTree { request_id, is_target: false, tree },
+            )?;
+            SideState::Walking { depth: 0 }
         }
-        Answered::Yes(ArtifactRead::Missing) => SideState::Absent,
-        Answered::Yes(ArtifactRead::Corrupt | ArtifactRead::Failed) | Answered::No(_) => {
-            SideState::ReadError(Str::from_static("Journal could not read base commit"))
-        }
+        Err(why) => SideState::ReadError(why),
     };
+
     advance_load(bridge, request_id, load, turn)
 }
 
-/// Handles a `Journal::ReadArtifact` answer for a directory `Tree` step of an on-demand file diff load.
+/// Takes what the journal answered a read of a directory on the way to the file.
 pub fn on_tree_read(
     bridge: &mut QueueBridge,
-    answered: Answered<ArtifactRead>,
+    read: Result<Tree, Str>,
     request_id: u64,
     is_target: bool,
     turn: &mut Turn<'_, QueueBridge>,
@@ -209,20 +193,9 @@ pub fn on_tree_read(
         return Ok(());
     };
 
-    let next_state = match answered {
-        Answered::Yes(ArtifactRead::Found { payload, .. }) => {
-            let bytes = turn.read(&payload);
-            match from_bytes::<Tree>(bytes, &mut Budget::new(TREE_DECODE_BUDGET_BYTES)) {
-                Ok(dir) => step_directory(&dir, &load.segments, depth, request_id, is_target, turn)?,
-                Err(_) => SideState::ReadError(Str::from_static("Could not decode workspace directory from journal")),
-            }
-        }
-        Answered::Yes(ArtifactRead::Missing) => {
-            SideState::ReadError(Str::from_static("Workspace directory missing from journal"))
-        }
-        Answered::Yes(ArtifactRead::Corrupt | ArtifactRead::Failed) | Answered::No(_) => {
-            SideState::ReadError(Str::from_static("Journal could not read workspace directory"))
-        }
+    let next_state = match read {
+        Ok(dir) => step_directory(&dir, &load.segments, depth, request_id, is_target, turn)?,
+        Err(why) => SideState::ReadError(why),
     };
 
     if is_target {
@@ -234,10 +207,10 @@ pub fn on_tree_read(
     advance_load(bridge, request_id, load, turn)
 }
 
-/// Handles a `Journal::ReadArtifact` answer for a leaf file `Blob` of an on-demand file diff load.
+/// Takes what the journal answered a read of the file on one side.
 pub fn on_blob_read(
     bridge: &mut QueueBridge,
-    answered: Answered<ArtifactRead>,
+    read: Result<Blob, Str>,
     request_id: u64,
     is_target: bool,
     turn: &mut Turn<'_, QueueBridge>,
@@ -246,26 +219,7 @@ pub fn on_blob_read(
         return Ok(());
     };
 
-    let next_state = match answered {
-        Answered::Yes(ArtifactRead::Found { payload, .. }) => {
-            let bytes = turn.read(&payload);
-            if bytes.len() > OVERSIZED_RAW_PAYLOAD_BYTES {
-                SideState::NonFile(text!("File exceeds {} KiB inline diff limit", MAX_SINGLE_FILE_DIFF_BYTES / 1024))
-            } else {
-                from_bytes::<Blob>(bytes, &mut Budget::new(BLOB_DECODE_BUDGET_BYTES)).map_or_else(
-                    |_| SideState::ReadError(Str::from_static("Could not decode file blob from journal")),
-                    SideState::BlobLoaded,
-                )
-            }
-        }
-        Answered::Yes(ArtifactRead::Missing) => {
-            SideState::ReadError(Str::from_static("File contents missing from journal"))
-        }
-        Answered::Yes(ArtifactRead::Corrupt | ArtifactRead::Failed) | Answered::No(_) => {
-            SideState::ReadError(Str::from_static("Journal could not read file blob"))
-        }
-    };
-
+    let next_state = read.map_or_else(SideState::ReadError, SideState::BlobLoaded);
     if is_target {
         load.target = next_state;
     } else {
@@ -302,8 +256,10 @@ fn step_directory(
         let Some(sub) = next_tree else {
             return Ok(SideState::Absent);
         };
-        turn.to(path::<Journal>(()))
-            .ask(&ReadArtifact { digest: sub.digest() }, &ArtifactContext::PatchDiffTree { request_id, is_target })?;
+        turn.to(path::<Journal>(())).ask(
+            &ReadArtifact { digest: sub.digest() },
+            &ArtifactContext::PatchDiffTree { request_id, is_target, tree: sub },
+        )?;
         return Ok(SideState::Walking { depth: depth + 1 });
     }
 
@@ -336,14 +292,14 @@ fn advance_load(
     if let SideState::FoundBlob(old_ref) = load.base {
         turn.to(path::<Journal>(())).ask(
             &ReadArtifact { digest: old_ref.digest() },
-            &ArtifactContext::PatchDiffBlob { request_id, is_target: false },
+            &ArtifactContext::PatchDiffBlob { request_id, is_target: false, blob: old_ref },
         )?;
         load.base = SideState::FetchingBlob;
     }
     if let SideState::FoundBlob(new_ref) = load.target {
         turn.to(path::<Journal>(())).ask(
             &ReadArtifact { digest: new_ref.digest() },
-            &ArtifactContext::PatchDiffBlob { request_id, is_target: true },
+            &ArtifactContext::PatchDiffBlob { request_id, is_target: true, blob: new_ref },
         )?;
         load.target = SideState::FetchingBlob;
     }

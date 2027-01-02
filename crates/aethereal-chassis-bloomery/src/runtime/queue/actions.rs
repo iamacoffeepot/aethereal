@@ -3,6 +3,7 @@
 //! with automatic Live Preview rollback.
 
 use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, ViewCheck, agents, diff, review};
+use crate::runtime::asked::Asked;
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_build::{BuildGraph, BuildStatus};
 use aethereal_bloomery_journal::{Blob, Ref, Seq, StageId};
@@ -16,7 +17,7 @@ use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     BuildQuery, BuildSnapshot, BuildView, MAIN_SOURCE, StagePinLayer, StagePinned, UPSTREAM_SOURCE,
 };
-use aethereal_data::{Budget, KindName, Plain, Str, from_bytes, to_bytes};
+use aethereal_data::{Budget, KindName, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Tools};
 use aethereal_ui::{ListScreens, PinLayer, PinName, PinScreen, PinnedScreen, ScreenList, UnpinScreen};
 
@@ -52,7 +53,7 @@ pub enum ActionStep {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue_bridge.preview_baseline")]
 pub enum PreviewBaseline {
-    /// No custom deployment was active; rollback restores `engine/upstream` with no builds.
+    /// `BuildView` said nothing was deployed; rollback restores `engine/upstream` with no builds.
     Upstream,
     /// A custom commit + build set was active; rollback republishes it.
     Deployed { commit: Ref<Commit>, builds: Vec<Seq> },
@@ -298,7 +299,8 @@ pub fn on_tools_listed(
     begin_with_revision(bridge, *revision, pending, turn)
 }
 
-/// Captures the pre-preview deployment from `BuildView` before fetching `Tools` revision for Live Preview.
+/// Captures the pre-preview deployment from `BuildView` before fetching `Tools` revision for Live Preview, or refuses
+/// the preview when it does not read: leaving it would then publish something other than what was deployed.
 pub fn on_baseline_read(
     bridge: &mut QueueBridge,
     answered: Answered<ViewQueried>,
@@ -308,7 +310,17 @@ pub fn on_baseline_read(
         return finish_action(bridge, turn);
     };
 
-    let baseline = decode_preview_baseline(answered, turn);
+    let snapshot = match turn.view_answer::<BuildView>(answered) {
+        Ok(snapshot) => snapshot,
+        Err(why) => {
+            refuse_preview(bridge, patch_id, &why, turn)?;
+            return finish_action(bridge, turn);
+        }
+    };
+    let baseline = snapshot.deployed.map_or(PreviewBaseline::Upstream, |deployed| PreviewBaseline::Deployed {
+        commit: deployed.commit,
+        builds: deployed.builds,
+    });
     bridge.preview_state = PreviewState::Active { baseline, pin: PreviewPin::Unpinned };
 
     fetch_tools_for(bridge, PendingAction::EnterPreview { patch_id, pin }, turn)
@@ -391,6 +403,7 @@ fn start_toggle_preview(bridge: &mut QueueBridge, id: u64, turn: &mut Turn<'_, Q
     let pin = record.pin.clone();
     if matches!(bridge.preview_state, PreviewState::Inactive) {
         let Ok(query) = turn.put(to_bare(&BuildQuery::Overview { recent: 0 })?) else {
+            refuse_preview(bridge, id, &text!("the engine has no room to ask {}", BuildView::NAME), turn)?;
             return Ok(false);
         };
         bridge.action_state = ActionState::CapturingBaseline { patch_id: id, pin };
@@ -400,6 +413,16 @@ fn start_toggle_preview(bridge: &mut QueueBridge, id: u64, turn: &mut Turn<'_, Q
 
     fetch_tools_for(bridge, PendingAction::EnterPreview { patch_id: id, pin }, turn)?;
     Ok(true)
+}
+
+/// Tells the person why the preview of patch `id` was not entered: `why` what is deployed does not read.
+fn refuse_preview(bridge: &QueueBridge, id: u64, why: &Str, turn: &mut Turn<'_, QueueBridge>) -> Result<(), Fault> {
+    let patch = bridge.patches.iter().find(|record| record.patch.id == id);
+    let source = patch.map_or_else(|| text!("preview of patch {id}"), |record| text!("preview {}", record.patch.title));
+    let detail = text!("Not entered, as leaving it could not put back what is deployed now: {why}");
+    turn.to(path::<StageBus>(())).send(&StageRuntimeFault { seq: 0, source, detail })?;
+
+    Ok(())
 }
 
 fn start_discard_patch(bridge: &mut QueueBridge, id: u64, turn: &mut Turn<'_, QueueBridge>) -> Result<bool, Fault> {
@@ -665,10 +688,12 @@ fn mark_previewing(bridge: &mut QueueBridge, patch_id: u64, turn: &mut Turn<'_, 
 
 fn dispatch_publish_rollback(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBridge>) -> Result<(), Fault> {
     let req = match &bridge.preview_state {
+        // No preview was entered, so what is deployed stays.
+        PreviewState::Inactive => return after_publish_rollback(bridge, turn),
         PreviewState::Active { baseline: PreviewBaseline::Deployed { commit, builds }, .. } => {
             PublishBuild { target: DeployTarget::Commit(*commit), builds: builds.clone(), promote: false }
         }
-        PreviewState::Inactive | PreviewState::Active { baseline: PreviewBaseline::Upstream, .. } => PublishBuild {
+        PreviewState::Active { baseline: PreviewBaseline::Upstream, .. } => PublishBuild {
             target: DeployTarget::Head(Str::copy_str(UPSTREAM_SOURCE.symbol().as_str())),
             builds: Vec::new(),
             promote: false,
@@ -1058,19 +1083,6 @@ fn call_tool<T: ToolSpec<Input = T> + Plain>(
     turn.to(path::<Tools>(())).ask(&request, &step)?;
 
     Ok(())
-}
-
-/// Decodes the current deployment from `BuildView` into a [`PreviewBaseline`].
-fn decode_preview_baseline(answered: Answered<ViewQueried>, turn: &mut Turn<'_, QueueBridge>) -> PreviewBaseline {
-    let Answered::Yes(ViewQueried::Answer { payload, .. }) = answered else {
-        return PreviewBaseline::Upstream;
-    };
-
-    let bytes = turn.read(&payload);
-    from_bytes::<BuildSnapshot>(bytes, &mut Budget::new(INPUT_BYTES)).ok().and_then(|snap| snap.deployed).map_or(
-        PreviewBaseline::Upstream,
-        |deployed| PreviewBaseline::Deployed { commit: deployed.commit, builds: deployed.builds },
-    )
 }
 
 /// Decodes a `Called::Output` tool response into `T`, returning `None` on refusal or decode error.

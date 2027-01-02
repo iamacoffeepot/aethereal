@@ -55,7 +55,7 @@ use aethereal_bloomery_views::{
     AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentPatchClosed, AgentPatchLinked, AgentPinned,
     AgentPrompted, AgentRenamed, AgentRescoped, AgentRosterChanged, AgentView, StagePinned,
 };
-use aethereal_data::{Bound, Ephemeral, Plain, Str};
+use aethereal_data::{Bound, Digest, Ephemeral, Plain, Str};
 use aethereal_tools::{Called, Sheets, Tools, tools};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -82,12 +82,12 @@ pub enum ViewCheck {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue_bridge.artifact_context")]
 pub enum ArtifactContext {
-    AnalyseResult { call: u64 },
-    OutputBlob { call: u64, slot: SabiOutputSlot },
+    AnalyseResult { call: u64, result: Ref<Blob> },
+    OutputBlob { call: u64, slot: SabiOutputSlot, digest: Digest },
     ReviewAudio { blob: Ref<Blob> },
-    PatchDiffBaseCommit { request_id: u64 },
-    PatchDiffTree { request_id: u64, is_target: bool },
-    PatchDiffBlob { request_id: u64, is_target: bool },
+    PatchDiffBaseCommit { request_id: u64, commit: Ref<Commit> },
+    PatchDiffTree { request_id: u64, is_target: bool, tree: Ref<Tree> },
+    PatchDiffBlob { request_id: u64, is_target: bool, blob: Ref<Blob> },
 }
 
 /// Ask context for reading the journal head: where the log's history ends, or what a queued event is appended at.

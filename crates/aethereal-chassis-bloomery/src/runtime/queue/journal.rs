@@ -8,10 +8,11 @@ use super::{
     ArtifactContext, JournalHead, PatchRecord, PendingSteerCheck, ProfilesQuery, QueueBridge, ViewCheck, actions,
     agents, diff, review,
 };
+use crate::runtime::asked::Asked;
 use aethereal_acp::ProfileList;
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_bloomery_journal::{
-    ArtifactRead, Batch, DispatchOutcome, Followed, Journal, ReadArtifact, Seq, StageId, Unfollowed,
+    ArtifactRead, Batch, Blob, DispatchOutcome, Followed, Journal, ReadArtifact, Ref, Seq, StageId, Unfollowed,
 };
 use aethereal_bloomery_programs::DeployPin;
 use aethereal_bloomery_reactor::ViewQueried;
@@ -20,7 +21,7 @@ use aethereal_bloomery_stage::{
     VerifiedPatchRegistration,
 };
 use aethereal_bloomery_tree::Commit;
-use aethereal_data::{Str, to_bytes};
+use aethereal_data::{Digest, Str, to_bytes};
 use aethereal_tools::Called;
 use core::mem;
 
@@ -78,20 +79,24 @@ impl QueueBridge {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match context {
-            ArtifactContext::AnalyseResult { call } => self.on_analyse_result_read(answered, call, turn),
-            ArtifactContext::OutputBlob { call, slot } => self.on_output_blob_read(answered, call, slot, turn),
+            ArtifactContext::AnalyseResult { call, result } => {
+                self.on_analyse_result_read(answered, call, result, turn)
+            }
+            ArtifactContext::OutputBlob { call, slot, digest } => {
+                self.on_output_blob_read(answered, call, slot, digest, turn)
+            }
             ArtifactContext::ReviewAudio { blob } => {
                 review::on_review_audio_blob_read(self, answered, blob, turn);
                 Ok(())
             }
-            ArtifactContext::PatchDiffBaseCommit { request_id } => {
-                diff::on_base_commit_read(self, answered, request_id, turn)
+            ArtifactContext::PatchDiffBaseCommit { request_id, commit } => {
+                diff::on_base_commit_read(self, turn.artifact(commit.digest(), answered), request_id, turn)
             }
-            ArtifactContext::PatchDiffTree { request_id, is_target } => {
-                diff::on_tree_read(self, answered, request_id, is_target, turn)
+            ArtifactContext::PatchDiffTree { request_id, is_target, tree } => {
+                diff::on_tree_read(self, turn.artifact(tree.digest(), answered), request_id, is_target, turn)
             }
-            ArtifactContext::PatchDiffBlob { request_id, is_target } => {
-                diff::on_blob_read(self, answered, request_id, is_target, turn)
+            ArtifactContext::PatchDiffBlob { request_id, is_target, blob } => {
+                diff::on_blob_read(self, turn.artifact(blob.digest(), answered), request_id, is_target, turn)
             }
         }
     }
@@ -104,8 +109,9 @@ impl QueueBridge {
                 continue;
             };
             if let Some(step) = self.sabi.analyse_step(build) {
-                let req = ReadArtifact { digest: step.result.digest() };
-                turn.to(path::<Journal>(())).ask(&req, &ArtifactContext::AnalyseResult { call })?;
+                let result = step.result;
+                let req = ReadArtifact { digest: result.digest() };
+                turn.to(path::<Journal>(())).ask(&req, &ArtifactContext::AnalyseResult { call, result })?;
                 continue;
             }
             if !self.follower.is_rested() {
@@ -126,18 +132,20 @@ impl QueueBridge {
         &mut self,
         answered: Answered<ArtifactRead>,
         call: u64,
+        result: Ref<Blob>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Some(pending) = self.calls.remove(&call) else {
             return Ok(());
         };
         let build = pending.build_seq();
-        let reads = match (answered, self.sabi.analyse_step(build)) {
-            (Answered::Yes(ArtifactRead::Found { payload, .. }), Some(step)) => {
-                let bytes = turn.read(&payload);
-                plan_output_reads(bytes, &step.staged)
+        let reads = match (turn.artifact::<Blob>(result.digest(), answered), self.sabi.analyse_step(build)) {
+            (Ok(analysed), Some(step)) => plan_output_reads(&analysed, &step.staged),
+            (Err(why), _) => {
+                turn.log(Level::Warn, format_args!("build {}'s analysis does not read: {why}", build.value()));
+                Vec::new()
             }
-            _ => Vec::new(),
+            (Ok(_), None) => Vec::new(),
         };
         if reads.is_empty() {
             let empty = BuildSabiArtifacts::default();
@@ -148,7 +156,8 @@ impl QueueBridge {
         let (slot, digest) = pending_reads.remaining.remove(0);
         self.sabi.start_output_reads(call, pending_reads);
         self.calls.insert(call, pending);
-        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &ArtifactContext::OutputBlob { call, slot })?;
+        let context = ArtifactContext::OutputBlob { call, slot, digest };
+        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &context)?;
         Ok(())
     }
 
@@ -157,17 +166,21 @@ impl QueueBridge {
         answered: Answered<ArtifactRead>,
         call: u64,
         slot: SabiOutputSlot,
+        digest: Digest,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        if let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered {
-            let decoded = decode_sabi_blob_text(turn.read(&payload));
-            if let Some(state) = self.sabi.pending_reads_mut(call) {
-                match slot {
-                    SabiOutputSlot::CostLedger => state.collected.cost_ledger_text = decoded,
-                    SabiOutputSlot::CostSurvey => state.collected.cost_survey_text = decoded,
-                    SabiOutputSlot::AttentionReport => state.collected.attention_report_json = decoded,
+        match turn.artifact::<Blob>(digest, answered) {
+            Ok(output) => {
+                let decoded = decode_sabi_blob_text(&output);
+                if let Some(state) = self.sabi.pending_reads_mut(call) {
+                    match slot {
+                        SabiOutputSlot::CostLedger => state.collected.cost_ledger_text = decoded,
+                        SabiOutputSlot::CostSurvey => state.collected.cost_survey_text = decoded,
+                        SabiOutputSlot::AttentionReport => state.collected.attention_report_json = decoded,
+                    }
                 }
             }
+            Err(why) => turn.log(Level::Warn, format_args!("a build's {slot:?} does not read: {why}")),
         }
         let next_read = self.sabi.pending_reads_mut(call).and_then(|state| {
             if state.remaining.is_empty() {
@@ -177,8 +190,8 @@ impl QueueBridge {
             }
         });
         if let Some((next_slot, digest)) = next_read {
-            turn.to(path::<Journal>(()))
-                .ask(&ReadArtifact { digest }, &ArtifactContext::OutputBlob { call, slot: next_slot })?;
+            let context = ArtifactContext::OutputBlob { call, slot: next_slot, digest };
+            turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &context)?;
             return Ok(());
         }
         let artifacts = self.sabi.take_pending_reads(call).map(|state| state.collected).unwrap_or_default();
