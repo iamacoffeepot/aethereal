@@ -9,17 +9,6 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::str::from_utf8;
 
-/// A Git commit imported into a store (ADR-0068).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ImportedPackCommit {
-    /// The name Git gives the commit.
-    pub oid: GitOid,
-    /// The Bloomery commit it was written as.
-    pub commit: Ref<Commit>,
-    /// The Bloomery tree of its tree.
-    pub tree: Ref<Tree>,
-}
-
 /// A Git history imported into a store (ADR-0068).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedPackHistory {
@@ -29,41 +18,14 @@ pub struct ImportedPackHistory {
     pub commits: BTreeMap<GitOid, Ref<Commit>>,
 }
 
-/// Imports the Git tree `tree_oid` and everything beneath it from `pack` into `store`, and returns its Bloomery tree.
-///
-/// Files and executables become blobs, symlinks their targets, and directories trees, each written once however often
-/// the tree holds it. A gitlink, a name that is not a [`Name`](crate::Name), or a target that is not a [`SymlinkTarget`] is refused.
-pub fn import_pack_tree<S, E>(pack: &DecodedPack, tree_oid: GitOid, store: &mut S) -> Result<Ref<Tree>, PackError<E>>
-where
-    S: BlobWrite<Error = E> + TreeWrite<Error = E>,
-{
-    Importer::new(pack, store).tree(tree_oid)
-}
-
-/// Imports the Git commit `commit_oid` and its tree from `pack` into `store`, as a Bloomery commit whose parents are
-/// `parents`, the Bloomery commits of its Git parents that the caller has.
-///
-/// It keeps the commit's message and author, as [`GitCommit::to_bloomery`] does.
-pub fn import_pack_commit<S, E>(
-    pack: &DecodedPack,
-    commit_oid: GitOid,
-    parents: Vec<Ref<Commit>>,
-    store: &mut S,
-) -> Result<ImportedPackCommit, PackError<E>>
-where
-    S: BlobWrite<Error = E> + TreeWrite<Error = E> + CommitWrite<Error = E>,
-{
-    let git = read_commit(pack, commit_oid)?;
-    let (commit, tree) = Importer::new(pack, store).commit(&git, parents)?;
-    Ok(ImportedPackCommit { oid: commit_oid, commit, tree })
-}
-
 /// Imports the Git commit `tip_oid` and every commit of its history that `pack` holds into `store`, each after its
 /// parents, and returns the tip's Bloomery commit with every commit imported.
 ///
 /// The walk stops at a commit `known_parents` holds, which it takes as that commit's Bloomery commit rather than
 /// importing it, and at a parent the pack does not hold, which it leaves out of its child's parents: the edge of a
-/// shallow pack. Trees and blobs the commits share are written once.
+/// shallow pack. Each commit keeps its message and author, as [`GitCommit::to_bloomery`] does. Files and executables
+/// become blobs, symlinks their targets, and directories trees, each written once however often the commits hold it. A
+/// gitlink, a name that is not a [`Name`](crate::Name), or a target that is not a [`SymlinkTarget`] is refused.
 pub fn import_pack_history<S, E>(
     pack: &DecodedPack,
     tip_oid: GitOid,
@@ -114,7 +76,7 @@ where
                     .iter()
                     .filter_map(|parent| known_parents.get(parent).or_else(|| commits.get(parent)).copied())
                     .collect();
-                let (commit, _) = importer.commit(&git, parents)?;
+                let commit = importer.commit(&git, parents)?;
                 commits.insert(oid, commit);
             }
         }
@@ -157,14 +119,13 @@ where
         Self { pack, store, trees: BTreeMap::new(), blobs: BTreeMap::new() }
     }
 
-    /// Writes the commit `git`, its tree, and the parents `parents`, and returns the commit and its tree.
-    fn commit(&mut self, git: &GitCommit, parents: Vec<Ref<Commit>>) -> Result<(Ref<Commit>, Ref<Tree>), PackError<E>>
+    /// Writes the commit `git`, whose parents are `parents`, and its tree, and returns the commit.
+    fn commit(&mut self, git: &GitCommit, parents: Vec<Ref<Commit>>) -> Result<Ref<Commit>, PackError<E>>
     where
         S: CommitWrite<Error = E>,
     {
         let tree = self.tree(git.tree)?;
-        let commit = self.store.write_commit(&git.to_bloomery(tree, parents)).map_err(PackError::Store)?;
-        Ok((commit, tree))
+        self.store.write_commit(&git.to_bloomery(tree, parents)).map_err(PackError::Store)
     }
 
     /// Writes the tree `root` and everything beneath it, each subtree after its own subtrees, and returns its tree.
@@ -248,14 +209,13 @@ mod tests {
     use super::*;
     use crate::git::pack::fixture::OFS_PACK;
     use crate::git::pack::{PackLimits, decode_pack, encode_pack};
-    use crate::git::{GitObjectError, encode_tree};
+    use crate::git::{GitObjectError, GitSignature, encode_commit, encode_tree};
     use crate::samples::name;
     use crate::{BlobRead, CommitRead, MemoryError, MemoryStore, Name, PathError, TreePath, TreeRead, lookup};
     use aethereal_data::Str;
     use alloc::string::String;
     use alloc::vec;
     use core::fmt::Write;
-    use core::slice::from_ref;
 
     /// The object name `text` spells.
     fn oid(text: &str) -> GitOid {
@@ -284,6 +244,25 @@ mod tests {
             panic!("the entries are a tree");
         };
         PackObject { kind: ObjectKind::Tree, body }
+    }
+
+    /// Imports a commit of the tree `tree` from a pack of it and `objects` into `store`, and returns its Bloomery tree.
+    fn import_tree(
+        objects: &[&PackObject],
+        tree: GitOid,
+        store: &mut MemoryStore,
+    ) -> Result<Ref<Tree>, PackError<MemoryError>> {
+        let author = GitSignature::from_bloomery_author(None, 0);
+        let commit =
+            GitCommit { tree, parents: vec![], committer: author.clone(), author, message: Str::from_static("tip\n") };
+        let commit = PackObject { kind: ObjectKind::Commit, body: encode_commit(&commit) };
+        let mut packed: Vec<PackObject> = objects.iter().copied().cloned().collect();
+        packed.push(commit.clone());
+        let history = import_pack_history(&decoded(&packed), commit.oid(), &BTreeMap::new(), store)?;
+        let Ok(commit) = store.read_commit(history.tip) else {
+            panic!("the commit is held");
+        };
+        Ok(commit.tree)
     }
 
     /// The names of the entries of `tree`.
@@ -323,36 +302,34 @@ mod tests {
         };
         let mut store = MemoryStore::new();
         let first = oid("db6746b4f60d5aae026e6725dc9e5fae06dd9431");
-        let Ok(imported) = import_pack_commit(&pack, first, vec![], &mut store) else {
+        let Ok(history) = import_pack_history(&pack, first, &BTreeMap::new(), &mut store) else {
             panic!("the first commit is imported");
         };
-        assert_eq!(imported.oid, first);
+        assert_eq!(history.commits, BTreeMap::from([(first, history.tip)]));
+        let Ok(commit) = store.read_commit(history.tip) else {
+            panic!("the commit is held");
+        };
+        assert_eq!(commit.message, "First\n");
+        assert_eq!(commit.author.as_deref(), Some("Ada Lovelace <ada@example.com>"));
+        assert!(commit.parents.is_empty());
 
         let mut readme = String::new();
         for line in 1..=12 {
             // Writing to a `String` does not fail.
             let _ = writeln!(readme, "Line {line} of the engine notes: trees, commits, and packs.");
         }
-        assert_eq!(file_at(&store, imported.tree, "README.md"), readme.as_bytes());
-        assert_eq!(file_at(&store, imported.tree, "src/main.rs"), b"fn main() {}\n");
-        assert!(matches!(node_at(&store, imported.tree, "bin/run.sh"), Node::Executable(_)));
-        assert_eq!(file_at(&store, imported.tree, "bin/run.sh"), b"#!/bin/sh\necho run\n");
+        assert_eq!(file_at(&store, commit.tree, "README.md"), readme.as_bytes());
+        assert_eq!(file_at(&store, commit.tree, "src/main.rs"), b"fn main() {}\n");
+        assert!(matches!(node_at(&store, commit.tree, "bin/run.sh"), Node::Executable(_)));
+        assert_eq!(file_at(&store, commit.tree, "bin/run.sh"), b"#!/bin/sh\necho run\n");
         let Ok(target) = SymlinkTarget::parse("README.md") else {
             panic!("the target is a target");
         };
-        assert_eq!(node_at(&store, imported.tree, "link"), Node::Symlink(target));
-        let Ok(root) = store.read_tree(imported.tree) else {
+        assert_eq!(node_at(&store, commit.tree, "link"), Node::Symlink(target));
+        let Ok(root) = store.read_tree(commit.tree) else {
             panic!("the root is held");
         };
         assert_eq!(names(&root), ["README.md", "bin", "link", "src"]);
-
-        let Ok(commit) = store.read_commit(imported.commit) else {
-            panic!("the commit is held");
-        };
-        assert_eq!(commit.tree, imported.tree);
-        assert_eq!(commit.message, "First\n");
-        assert_eq!(commit.author.as_deref(), Some("Ada Lovelace <ada@example.com>"));
-        assert!(commit.parents.is_empty());
     }
 
     #[test]
@@ -375,10 +352,10 @@ mod tests {
         assert_eq!(tip.parents, [history.commits[&first]]);
 
         let mut fresh = MemoryStore::new();
-        let Ok(root) = import_pack_commit(&pack, first, vec![], &mut fresh) else {
+        let Ok(root) = import_pack_history(&pack, first, &BTreeMap::new(), &mut fresh) else {
             panic!("the first commit is imported");
         };
-        let known = BTreeMap::from([(first, root.commit)]);
+        let known = root.commits;
         let Ok(incremental) = import_pack_history(&pack, second, &known, &mut fresh) else {
             panic!("the second commit is imported");
         };
@@ -417,9 +394,8 @@ mod tests {
             GitTreeEntry { mode: GitMode::Directory, name: name("right"), oid: inner.oid() },
             GitTreeEntry { mode: GitMode::File, name: name("same"), oid: readme.oid() },
         ]);
-        let pack = decoded(&[readme, inner, root.clone()]);
         let mut store = MemoryStore::new();
-        let Ok(tree) = import_pack_tree(&pack, root.oid(), &mut store) else {
+        let Ok(tree) = import_tree(&[&readme, &inner, &root], root.oid(), &mut store) else {
             panic!("the tree is imported");
         };
         assert_eq!(node_at(&store, tree, "left"), node_at(&store, tree, "right"));
@@ -432,19 +408,19 @@ mod tests {
         // submodule, or keeps a symlink that escapes upward from the root or is not text.
         let readme = blob_object(b"hello\n");
         let missing = tree_object(&[GitTreeEntry { mode: GitMode::File, name: name("a"), oid: GitOid::ZERO }]);
-        let pack = decoded(&[readme.clone(), missing.clone()]);
         let mut store = MemoryStore::new();
-        let result: Result<_, PackError<MemoryError>> = import_pack_tree(&pack, missing.oid(), &mut store);
-        assert_eq!(result, Err(PackError::Missing { oid: GitOid::ZERO }));
         assert_eq!(
-            import_pack_tree(&pack, readme.oid(), &mut store),
+            import_tree(&[&readme, &missing], missing.oid(), &mut store),
+            Err(PackError::Missing { oid: GitOid::ZERO })
+        );
+        assert_eq!(
+            import_tree(&[&readme, &missing], readme.oid(), &mut store),
             Err(PackError::KindMismatch { oid: readme.oid(), expected: ObjectKind::Tree, actual: ObjectKind::Blob })
         );
 
         let gitlinked = PackObject { kind: ObjectKind::Tree, body: [&b"160000 vendor\0"[..], &[1; 20]].concat() };
-        let pack = decoded(from_ref(&gitlinked));
         assert_eq!(
-            import_pack_tree(&pack, gitlinked.oid(), &mut store),
+            import_tree(&[&gitlinked], gitlinked.oid(), &mut store),
             Err(PackError::Object {
                 oid: gitlinked.oid(),
                 error: GitObjectError::Submodule { name: Str::from_static("vendor") }
@@ -452,17 +428,19 @@ mod tests {
         );
 
         let symlinked = |target: &PackObject| {
-            let tree = tree_object(&[GitTreeEntry { mode: GitMode::Symlink, name: name("link"), oid: target.oid() }]);
-            (decoded(&[target.clone(), tree.clone()]), tree.oid())
+            tree_object(&[GitTreeEntry { mode: GitMode::Symlink, name: name("link"), oid: target.oid() }])
         };
         let absolute = blob_object(b"/etc/passwd");
-        let (pack, tree) = symlinked(&absolute);
+        let tree = symlinked(&absolute);
         assert_eq!(
-            import_pack_tree(&pack, tree, &mut store),
+            import_tree(&[&absolute, &tree], tree.oid(), &mut store),
             Err(PackError::InvalidSymlink { oid: absolute.oid(), error: PathError::Absolute })
         );
         let binary = blob_object(b"\xff");
-        let (pack, tree) = symlinked(&binary);
-        assert_eq!(import_pack_tree(&pack, tree, &mut store), Err(PackError::NonUtf8Symlink { oid: binary.oid() }));
+        let tree = symlinked(&binary);
+        assert_eq!(
+            import_tree(&[&binary, &tree], tree.oid(), &mut store),
+            Err(PackError::NonUtf8Symlink { oid: binary.oid() })
+        );
     }
 }

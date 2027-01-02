@@ -47,75 +47,14 @@ pub struct ExportedPack {
     pub pack: Vec<u8>,
 }
 
-/// The name Git gives the Bloomery tree `root` of `store`, and a pack of it and everything beneath it, each blob and
-/// tree once, using [`GitLinkPolicy::Refuse`].
-///
-/// A symlink is a blob of its target's bytes.
-pub fn export_pack_tree<S, E>(root: Ref<Tree>, store: &S) -> Result<(GitOid, Vec<u8>), PackError<E>>
-where
-    S: BlobRead<Error = E> + TreeRead<Error = E>,
-{
-    export_pack_tree_with_policy(root, store, GitLinkPolicy::Refuse)
-}
-
-/// Exports the Bloomery tree `root` as a Git pack using `policy` for any [`Node::Link`] entries.
-pub fn export_pack_tree_with_policy<S, E>(
-    root: Ref<Tree>,
-    store: &S,
-    policy: GitLinkPolicy,
-) -> Result<(GitOid, Vec<u8>), PackError<E>>
-where
-    S: BlobRead<Error = E> + TreeRead<Error = E>,
-{
-    let mut exporter = Exporter::new(store, policy);
-    let oid = exporter.tree(root)?;
-    Ok((oid, encode_pack(&exporter.objects)?))
-}
-
 /// A pack of the Bloomery commits reached from `tip` without passing `base`, from `store`, each Git commit recorded at
-/// `recorded_at_millis` since the Unix epoch, as [`GitCommit::from_bloomery`] writes it.
+/// `recorded_at_millis` since the Unix epoch, as [`GitCommit::from_bloomery_with_identity`] writes it, and exported as
+/// `options` say.
 ///
 /// Git names the base `git_base_oid`, given exactly when `base` is, so a commit whose parent is the base names that in
-/// Git. Commits, trees, and blobs the range shares are written once, and a merge keeps its mainline first. A commit
-/// behind the base that is reached around it, as through a merge of what forked before it, is written too, as no name
-/// Git has for it is given: [`export_pack_range_with_options`] takes those known.
-pub fn export_pack_range<S, E>(
-    base: Option<Ref<Commit>>,
-    tip: Ref<Commit>,
-    git_base_oid: Option<GitOid>,
-    recorded_at_millis: u64,
-    store: &S,
-) -> Result<ExportedPack, PackError<E>>
-where
-    S: BlobRead<Error = E> + TreeRead<Error = E> + CommitRead<Error = E>,
-{
-    export_pack_range_with_policy(base, tip, git_base_oid, recorded_at_millis, store, GitLinkPolicy::Refuse)
-}
-
-/// Exports a commit range as a Git pack using `policy` for any [`Node::Link`] entries.
-pub fn export_pack_range_with_policy<S, E>(
-    base: Option<Ref<Commit>>,
-    tip: Ref<Commit>,
-    git_base_oid: Option<GitOid>,
-    recorded_at_millis: u64,
-    store: &S,
-    policy: GitLinkPolicy,
-) -> Result<ExportedPack, PackError<E>>
-where
-    S: BlobRead<Error = E> + TreeRead<Error = E> + CommitRead<Error = E>,
-{
-    export_pack_range_with_options(
-        base,
-        tip,
-        git_base_oid,
-        recorded_at_millis,
-        store,
-        &GitExportOptions { link_policy: policy, ..GitExportOptions::default() },
-    )
-}
-
-/// Exports a commit range as a Git pack using [`GitExportOptions`] (`link_policy`, optional `identity_override`, and the
-/// `names` of commits behind the base).
+/// Git. Commits, trees, and blobs the range shares are written once, a symlink is a blob of its target's bytes, and a
+/// merge keeps its mainline first. A commit behind the base that is reached around it, as through a merge of what
+/// forked before it, is written too, unless the options' `names` have the name Git gives it.
 pub fn export_pack_range_with_options<S, E>(
     base: Option<Ref<Commit>>,
     tip: Ref<Commit>,
@@ -317,12 +256,33 @@ where
 mod tests {
     use super::*;
     use crate::git::decode_commit;
-    use crate::git::pack::{PackLimits, decode_pack};
+    use crate::git::pack::{DecodedPack, PackLimits, decode_pack};
     use crate::samples::directory;
     use crate::{BlobWrite, CommitWrite, MemoryError, MemoryStore, SymlinkTarget, TreeWrite};
     use aethereal_data::Str;
     use alloc::string::ToString;
     use alloc::vec;
+
+    /// The name Git gives the tree `root`, and the objects of a pack of one commit of it, its links as `policy` has them.
+    fn exported_tree(
+        store: &mut MemoryStore,
+        root: Ref<Tree>,
+        link_policy: GitLinkPolicy,
+    ) -> Result<(GitOid, DecodedPack), PackError<MemoryError>> {
+        let tip = commit(store, root, &[], "tip");
+        let options = GitExportOptions { link_policy, ..GitExportOptions::default() };
+        let exported = export_pack_range_with_options(None, tip, None, 0, store, &options)?;
+        let Ok(decoded) = decode_pack(&exported.pack, &PackLimits::default()) else {
+            panic!("the pack is read");
+        };
+        let Some(object) = decoded.get(exported.tip_oid) else {
+            panic!("the pack holds the tip");
+        };
+        let Ok(tip) = decode_commit(&object.body) else {
+            panic!("the tip is a commit");
+        };
+        Ok((tip.tree, decoded))
+    }
 
     fn commit(store: &mut MemoryStore, tree: Ref<Tree>, parents: &[Ref<Commit>], message: &'static str) -> Ref<Commit> {
         let commit = Commit { tree, parents: parents.to_vec(), message: Str::from_static(message), author: None };
@@ -349,14 +309,12 @@ mod tests {
             &mut store,
             [("README.md", Node::File(readme)), ("run.sh", Node::Executable(run)), ("src", Node::Directory(src))],
         );
-        let Ok((oid, pack)) = export_pack_tree(root, &store) else {
+        let Ok((oid, decoded)) = exported_tree(&mut store, root, GitLinkPolicy::Refuse) else {
             panic!("the tree is exported");
         };
         assert_eq!(oid.to_string(), "0c9e1a661858894fb891f4e4c2c0b155d6b804da");
-        let Ok(decoded) = decode_pack(&pack, &PackLimits::default()) else {
-            panic!("the pack is read");
-        };
-        assert_eq!(decoded.len(), 5);
+        // The commit, two trees, and three blobs.
+        assert_eq!(decoded.len(), 6);
     }
 
     #[test]
@@ -367,11 +325,8 @@ mod tests {
             panic!("the target is a target");
         };
         let root = directory(&mut store, [("link", Node::Symlink(target))]);
-        let Ok((oid, pack)) = export_pack_tree(root, &store) else {
+        let Ok((oid, decoded)) = exported_tree(&mut store, root, GitLinkPolicy::Refuse) else {
             panic!("the tree is exported");
-        };
-        let Ok(decoded) = decode_pack(&pack, &PackLimits::default()) else {
-            panic!("the pack is read");
         };
         let target = GitOid::hash_object(ObjectKind::Blob, b"../README.md");
         assert_eq!(decoded.get(target).map(|object| object.kind), Some(ObjectKind::Blob));
@@ -395,19 +350,26 @@ mod tests {
         let tip = commit(&mut store, tree, &[base], "tip");
         let merge = commit(&mut store, tree, &[base, root], "merge");
 
-        let refused: Result<_, PackError<MemoryError>> = export_pack_range(Some(base), tip, None, 0, &store);
+        let options = GitExportOptions::default();
+        let refused: Result<_, PackError<MemoryError>> =
+            export_pack_range_with_options(Some(base), tip, None, 0, &store, &options);
         assert_eq!(refused, Err(PackError::BaseMismatch));
-        assert_eq!(export_pack_range(None, tip, Some(GitOid::ZERO), 0, &store), Err(PackError::BaseMismatch));
-        let Ok(around) = export_pack_range(Some(base), merge, Some(GitOid::ZERO), 0, &store) else {
+        assert_eq!(
+            export_pack_range_with_options(None, tip, Some(GitOid::ZERO), 0, &store, &options),
+            Err(PackError::BaseMismatch)
+        );
+        let Ok(around) = export_pack_range_with_options(Some(base), merge, Some(GitOid::ZERO), 0, &store, &options)
+        else {
             panic!("the merge is exported");
         };
         assert_eq!(around.commits.iter().map(|(commit, _)| *commit).collect::<Vec<_>>(), [root, merge]);
 
-        let Ok(nothing) = export_pack_range(Some(base), base, Some(GitOid::ZERO), 0, &store) else {
+        let Ok(nothing) = export_pack_range_with_options(Some(base), base, Some(GitOid::ZERO), 0, &store, &options)
+        else {
             panic!("an empty range is exported");
         };
         assert_eq!((nothing.tip_oid, nothing.commits), (GitOid::ZERO, vec![]));
-        let Ok(one) = export_pack_range(Some(base), tip, Some(GitOid::ZERO), 0, &store) else {
+        let Ok(one) = export_pack_range_with_options(Some(base), tip, Some(GitOid::ZERO), 0, &store, &options) else {
             panic!("the tip is exported");
         };
         assert_eq!(one.commits, [(tip, one.tip_oid)]);
@@ -478,18 +440,15 @@ mod tests {
             [("main.rs", Node::File(main)), ("wren", Node::Link(dir_link)), ("hero.sculpt", Node::Link(file_link))],
         );
 
-        let refused = export_pack_tree(root, &store);
+        let refused = exported_tree(&mut store, root, GitLinkPolicy::Refuse);
         assert!(matches!(refused, Err(PackError::BranchLink { tree, head: h, .. }) if tree == root && *h == head));
 
-        let (skip_oid, skip_pack) =
-            export_pack_tree_with_policy(root, &store, GitLinkPolicy::Skip).expect("skip export");
-        let skip_decoded = decode_pack(&skip_pack, &PackLimits::default()).expect("decode skip pack");
+        let (skip_oid, skip_decoded) = exported_tree(&mut store, root, GitLinkPolicy::Skip).expect("skip export");
         let skip_tree = decode_tree(&skip_decoded.get(skip_oid).expect("root tree").body).expect("parse root");
         assert_eq!(skip_tree.iter().map(|entry| entry.name.clone()).collect::<Vec<_>>(), vec![name("main.rs")]);
 
-        let (mat_oid, mat_pack) =
-            export_pack_tree_with_policy(root, &store, GitLinkPolicy::Materialize).expect("materialize export");
-        let mat_decoded = decode_pack(&mat_pack, &PackLimits::default()).expect("decode mat pack");
+        let (mat_oid, mat_decoded) =
+            exported_tree(&mut store, root, GitLinkPolicy::Materialize).expect("materialize export");
         let mat_tree = decode_tree(&mat_decoded.get(mat_oid).expect("root tree").body).expect("parse root");
         assert_eq!(
             mat_tree.iter().map(|entry| (entry.name.clone(), entry.mode)).collect::<Vec<_>>(),

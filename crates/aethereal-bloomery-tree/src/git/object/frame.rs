@@ -1,7 +1,6 @@
 //! The framing Git hashes and stores every object in: `"<kind> <length>\0<body>"` (ADR-0068).
 
 use crate::git::ObjectKind;
-use alloc::vec::Vec;
 
 /// The most bytes a header takes: the longest kind word, a space, the 20 digits of the largest length, and the NUL.
 const HEADER_MAX_BYTES: usize = 32;
@@ -43,25 +42,15 @@ impl ObjectHeader {
     }
 }
 
-/// The object of `kind` whose body is `body`, framed as Git hashes and stores it: `"<kind> <length>\0<body>"`.
-#[must_use]
-pub fn frame_object(kind: ObjectKind, body: &[u8]) -> Vec<u8> {
-    let header = ObjectHeader::new(kind, body.len());
-    let mut framed = Vec::with_capacity(header.as_bytes().len() + body.len());
-    framed.extend_from_slice(header.as_bytes());
-    framed.extend_from_slice(body);
-    framed
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_framed_object_is_its_kind_its_length_and_its_body() {
-        // Tripwire: the framing of `hello world\n` as a blob. Catches a length written in another base, padded, or
-        // counted with the header.
-        assert_eq!(frame_object(ObjectKind::Blob, b"hello world\n"), b"blob 12\0hello world\n");
-        assert_eq!(frame_object(ObjectKind::Tree, b""), b"tree 0\0");
+    fn a_framed_object_is_headed_by_its_kind_and_its_length() {
+        // Tripwire: the header Git hashes before a body of 12 bytes as a blob, and before an empty tree. Catches a
+        // length written in another base, padded, or counted with the header.
+        assert_eq!(ObjectHeader::new(ObjectKind::Blob, 12).as_bytes(), b"blob 12\0");
+        assert_eq!(ObjectHeader::new(ObjectKind::Tree, 0).as_bytes(), b"tree 0\0");
     }
 }

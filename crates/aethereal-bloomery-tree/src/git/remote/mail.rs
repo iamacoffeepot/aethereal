@@ -94,9 +94,10 @@ pub enum FetchedGit {
 /// remote's ref to the last: asked of [`GitRemote`](super::GitRemote), and answered a [`PushedGit`].
 ///
 /// The commits, their trees, and their blobs are read from the journal and written as one pack, as
-/// [`export_pack_range`](crate::git::pack::export_pack_range) writes them: each Git commit names the Git commit of its
-/// Bloomery parent, the base's as `git_base_oid` and one behind the base as `names` has it, and is recorded at `recorded_at_millis`. Unless the push is forced,
-/// the remote's ref must still name `git_base_oid`, or not exist when there is no base, or nothing is sent.
+/// [`export_pack_range_with_options`](crate::git::pack::export_pack_range_with_options) writes them: each Git commit
+/// names the Git commit of its Bloomery parent, the base's as `git_base_oid` and one behind the base as `names` has it,
+/// and is recorded at `recorded_at_millis`. Unless the push is forced, the remote's ref must still name
+/// `git_base_oid`, or not exist when there is no base, or nothing is sent.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.tree.git.push")]
 pub struct PushGit {

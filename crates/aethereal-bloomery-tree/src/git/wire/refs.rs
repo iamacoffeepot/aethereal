@@ -101,18 +101,6 @@ impl Capabilities {
         self.has("side-band-64k")
     }
 
-    /// Whether the remote multiplexes its response over the older 1000-byte `side-band`.
-    #[must_use]
-    pub fn side_band(&self) -> bool {
-        self.has("side-band")
-    }
-
-    /// Whether the remote serves shallow fetches.
-    #[must_use]
-    pub fn shallow(&self) -> bool {
-        self.has("shallow")
-    }
-
     /// Whether the remote reads and writes `OFS_DELTA` entries.
     #[must_use]
     pub fn ofs_delta(&self) -> bool {
@@ -257,9 +245,9 @@ mod tests {
         assert_eq!(advertised.find("refs/heads/other"), None);
         assert_eq!(advertised.head_target(), Some("refs/heads/main"));
         let capabilities = &advertised.capabilities;
-        assert!(capabilities.side_band_64k() && capabilities.ofs_delta() && capabilities.shallow());
+        assert!(capabilities.side_band_64k() && capabilities.ofs_delta() && capabilities.has("shallow"));
         assert!(capabilities.has("agent") && capabilities.has("multi_ack"));
-        assert!(!capabilities.side_band() && !capabilities.atomic());
+        assert!(!capabilities.has("side-band") && !capabilities.atomic());
     }
 
     #[test]

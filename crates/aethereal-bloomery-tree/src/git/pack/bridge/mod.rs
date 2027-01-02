@@ -4,11 +4,8 @@
 mod export;
 mod import;
 
-pub use export::{
-    ExportedPack, GitExportOptions, GitLinkPolicy, export_pack_range, export_pack_range_with_options,
-    export_pack_range_with_policy, export_pack_tree, export_pack_tree_with_policy,
-};
-pub use import::{ImportedPackCommit, ImportedPackHistory, import_pack_commit, import_pack_history, import_pack_tree};
+pub use export::{ExportedPack, GitExportOptions, GitLinkPolicy, export_pack_range_with_options};
+pub use import::{ImportedPackHistory, import_pack_history};
 
 #[cfg(test)]
 mod tests {
@@ -98,7 +95,14 @@ mod tests {
         // its parents, writes a shared blob or tree twice, or loses a message or author, and an import that does not
         // rebuild each Bloomery commit exactly, which content addressing makes visible as another reference.
         let forked = Forked::new();
-        let Ok(exported) = export_pack_range(None, forked.after, None, RECORDED_AT_MILLIS, &forked.store) else {
+        let Ok(exported) = export_pack_range_with_options(
+            None,
+            forked.after,
+            None,
+            RECORDED_AT_MILLIS,
+            &forked.store,
+            &GitExportOptions::default(),
+        ) else {
             panic!("the history is exported");
         };
         assert_eq!(exported.commits.len(), 5);
@@ -142,12 +146,24 @@ mod tests {
         // Catches an export from a base that writes the base's commits again, or names the base by anything but the
         // Git name given for it, so the remote's history and the pack's do not join.
         let forked = Forked::new();
-        let Ok(whole) = export_pack_range(None, forked.merge, None, RECORDED_AT_MILLIS, &forked.store) else {
+        let Ok(whole) = export_pack_range_with_options(
+            None,
+            forked.merge,
+            None,
+            RECORDED_AT_MILLIS,
+            &forked.store,
+            &GitExportOptions::default(),
+        ) else {
             panic!("the history to the merge is exported");
         };
-        let Ok(rest) =
-            export_pack_range(Some(forked.merge), forked.after, Some(whole.tip_oid), RECORDED_AT_MILLIS, &forked.store)
-        else {
+        let Ok(rest) = export_pack_range_with_options(
+            Some(forked.merge),
+            forked.after,
+            Some(whole.tip_oid),
+            RECORDED_AT_MILLIS,
+            &forked.store,
+            &GitExportOptions::default(),
+        ) else {
             panic!("the step after the merge is exported");
         };
         assert_eq!(rest.commits.iter().map(|(commit, _)| *commit).collect::<Vec<_>>(), [forked.after]);

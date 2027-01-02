@@ -22,7 +22,7 @@ use aethereal_bloomery_reactor::{
     ViewWatched, WatchTicket, Watched, from_bare, to_bare,
 };
 use aethereal_bloomery_tree::git::pack::{
-    DecodedPack, GitExportOptions, GitLinkPolicy, PackLimits, PackObject, decode_pack, encode_pack, export_pack_range,
+    DecodedPack, GitExportOptions, GitLinkPolicy, PackLimits, PackObject, decode_pack, encode_pack,
     export_pack_range_with_options,
 };
 use aethereal_bloomery_tree::git::remote::{FetchedGit, GitRemote, GitRemoteConfig as RemoteActorConfig};
@@ -377,7 +377,9 @@ fn make_single_commit_pack(
             author: Some(Str::from_static("Ada Lovelace <ada@example.com>")),
         })
         .expect("commit");
-    let exported = export_pack_range(None, commit, None, RECORDED_AT_MILLIS, &store).expect("pack exports");
+    let exported =
+        export_pack_range_with_options(None, commit, None, RECORDED_AT_MILLIS, &store, &GitExportOptions::default())
+            .expect("pack exports");
     (store, commit, exported.tip_oid, exported.pack)
 }
 
@@ -516,7 +518,15 @@ fn verify_refetch_and_restart_fold(
             author: Some(Str::from_static("Grace Hopper <grace@example.com>")),
         })
         .expect("commit");
-    let verify_pack = export_pack_range(None, c_verify, None, RECORDED_AT_MILLIS, &combined_store).expect("pack");
+    let verify_pack = export_pack_range_with_options(
+        None,
+        c_verify,
+        None,
+        RECORDED_AT_MILLIS,
+        &combined_store,
+        &GitExportOptions::default(),
+    )
+    .expect("pack");
 
     let _ = rig.call_tool(&ConfigureGitRemote {
         head: Str::from_static("project/ichor-verify"),
@@ -662,7 +672,15 @@ fn build_merge_fixture() -> MergeFixture {
             author: Some(Str::from_static("Ada Lovelace <ada@example.com>")),
         })
         .expect("base commit");
-    let base_pack = export_pack_range(None, base_commit, None, RECORDED_AT_MILLIS, &store).expect("base pack");
+    let base_pack = export_pack_range_with_options(
+        None,
+        base_commit,
+        None,
+        RECORDED_AT_MILLIS,
+        &store,
+        &GitExportOptions::default(),
+    )
+    .expect("base pack");
 
     let remote_file = store.write_blob(&Blob(b"from remote\n".to_vec())).expect("blob");
     let remote_clean_tree = store
@@ -679,8 +697,15 @@ fn build_merge_fixture() -> MergeFixture {
             author: Some(Str::from_static("Ada Lovelace <ada@example.com>")),
         })
         .expect("remote commit");
-    let remote_clean_pack =
-        export_pack_range(None, remote_clean_commit, None, RECORDED_AT_MILLIS, &store).expect("remote clean pack");
+    let remote_clean_pack = export_pack_range_with_options(
+        None,
+        remote_clean_commit,
+        None,
+        RECORDED_AT_MILLIS,
+        &store,
+        &GitExportOptions::default(),
+    )
+    .expect("remote clean pack");
     MergeFixture {
         store,
         base_commit,
@@ -740,8 +765,15 @@ fn verify_conflicting_pull_refused(
             author: Some(Str::from_static("Ada Lovelace <ada@example.com>")),
         })
         .expect("remote conflict commit");
-    let conflict_pack =
-        export_pack_range(None, remote_conflict_commit, None, RECORDED_AT_MILLIS, &fixture.store).expect("pack");
+    let conflict_pack = export_pack_range_with_options(
+        None,
+        remote_conflict_commit,
+        None,
+        RECORDED_AT_MILLIS,
+        &fixture.store,
+        &GitExportOptions::default(),
+    )
+    .expect("pack");
 
     let conflict_ask =
         rig.ask_tool(&PullGitRemote { head: Str::from_static("project/merge-test"), fast_forward_only: false })?;
@@ -1113,7 +1145,9 @@ fn a_commit_that_lands_while_a_pull_walks_stays_in_the_head() -> Result<(), Unhe
     let local = (0..32).fold(base, |parent, _| stage_commit(&mut batch, "b.txt", vec![parent], None));
     land(&mut rig, batch, local)?;
     let remote = remote_commit(&mut store, "r.txt", vec![base]);
-    let remote_pack = export_pack_range(None, remote, None, RECORDED_AT_MILLIS, &store).expect("pack");
+    let remote_pack =
+        export_pack_range_with_options(None, remote, None, RECORDED_AT_MILLIS, &store, &GitExportOptions::default())
+            .expect("pack");
 
     let pulling = rig.ask_tool(&PullGitRemote { head: Str::from_static(SYNCED_HEAD), fast_forward_only: false })?;
     let mut server = serve_upload_request(&mut rig, MAIN_REF, remote_pack.tip_oid)?;
@@ -1181,7 +1215,9 @@ fn a_push_after_a_pull_that_merged_sends_the_merge_and_what_it_merged() -> Resul
     let local = stage_commit(&mut batch, "b.txt", vec![base], None);
     land(&mut rig, batch, local)?;
     let remote = remote_commit(&mut store, "r.txt", vec![base]);
-    let remote_pack = export_pack_range(None, remote, None, RECORDED_AT_MILLIS, &store).expect("pack");
+    let remote_pack =
+        export_pack_range_with_options(None, remote, None, RECORDED_AT_MILLIS, &store, &GitExportOptions::default())
+            .expect("pack");
     let remote_oid = remote_pack.tip_oid;
     assert!(pull(&mut rig, remote_oid, &remote_pack.pack, false)?.expect("the remote is merged").merged);
 
@@ -1298,7 +1334,9 @@ fn a_remote_whose_history_was_rewritten_is_merged_and_sent_what_it_dropped() -> 
     push(&mut rig, Some(base_oid))?;
 
     let rewritten = remote_commit(&mut store, "r.txt", vec![base]);
-    let rewritten = export_pack_range(None, rewritten, None, RECORDED_AT_MILLIS, &store).expect("pack");
+    let rewritten =
+        export_pack_range_with_options(None, rewritten, None, RECORDED_AT_MILLIS, &store, &GitExportOptions::default())
+            .expect("pack");
     assert!(pull(&mut rig, rewritten.tip_oid, &rewritten.pack, true)?.is_err(), "the histories have diverged");
     assert!(pull(&mut rig, rewritten.tip_oid, &rewritten.pack, false)?.expect("they merge").merged);
 
@@ -1320,7 +1358,9 @@ fn a_history_synced_before_names_were_kept_is_named_by_its_next_pull() -> Result
     let (mut store, mut batch) = (MemoryStore::new(), Batch::new());
     let root = remote_commit(&mut store, "a.txt", Vec::new());
     let pulled = remote_commit(&mut store, "b.txt", vec![root]);
-    let pulled_pack = export_pack_range(None, pulled, None, RECORDED_AT_MILLIS, &store).expect("pack");
+    let pulled_pack =
+        export_pack_range_with_options(None, pulled, None, RECORDED_AT_MILLIS, &store, &GitExportOptions::default())
+            .expect("pack");
     let root_oid =
         parents_in(&decode_pack(&pulled_pack.pack, &PackLimits::default()).expect("pack"), pulled_pack.tip_oid);
     land_tree_and_commits(&store, pulled, &mut batch).expect("the history pulled is staged");

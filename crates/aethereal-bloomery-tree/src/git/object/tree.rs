@@ -127,7 +127,7 @@ fn decode_entry(bytes: &[u8]) -> Result<(GitTreeEntry, &[u8]), GitObjectError> {
 mod tests {
     use super::*;
     use crate::NameError;
-    use crate::git::{ObjectKind, frame_object};
+    use crate::git::ObjectKind;
     use crate::samples::name;
     use alloc::string::ToString;
     use alloc::vec;
@@ -254,6 +254,6 @@ mod tests {
             GitOid::hash_object(ObjectKind::Tree, &body).to_string(),
             "0c9e1a661858894fb891f4e4c2c0b155d6b804da"
         );
-        assert_eq!(frame_object(ObjectKind::Tree, &body)[..9], *b"tree 101\0");
+        assert_eq!(body.len(), 101);
     }
 }
