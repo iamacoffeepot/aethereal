@@ -3,6 +3,7 @@
 
 #![allow(clippy::disallowed_methods, reason = "viewer prefs persistence tests read/write temporary files")]
 
+use super::prefs::save;
 use super::*;
 use crate::runtime::tests::booting::BenchFilesSettings;
 use crate::runtime::vfs::JournalMount;
@@ -206,8 +207,9 @@ fn prefs_store_round_trips_atomically_enforces_size_cap_and_lru_evicts() {
     assert!(store.put_saved_state(stage, path.clone(), kind.clone(), &[0xde, 0xad, 0xbe, 0xef]));
     assert!(!store.put_saved_state(stage, path.clone(), kind.clone(), &vec![7_u8; MAX_VIEWER_STATE_BYTES + 1]));
 
-    store.save_atomic(&prefs_path).expect("save viewer-prefs.json");
-    let loaded = ViewerPrefsStore::load_or_default(&prefs_path);
+    let json = store.to_json_string().expect("the preferences write as JSON");
+    save(&prefs_path, json.as_bytes()).expect("save viewer-prefs.json");
+    let loaded = ViewerPrefsStore::load(&prefs_path).expect("the preferences read back");
     assert_eq!(loaded.file_choice(stage, &path), Some(&ViewerKind::Builtin(BuiltinViewer::Hex)));
     assert_eq!(loaded.default_for(ViewerDefaultScope::Studio, &ext_matcher), Some(&ViewerKind::Actor(kind.clone())));
     assert_eq!(loaded.saved_state(stage, &path, &kind), Some(vec![0xde, 0xad, 0xbe, 0xef]));
@@ -223,10 +225,6 @@ fn prefs_store_round_trips_atomically_enforces_size_cap_and_lru_evicts() {
     assert_eq!(lru.saved_state(stage, &evicted, &kind), None);
     let newest = TreePath::parse(&format!("assets/item_{}.sculpt", MAX_SAVED_STATE_ENTRIES + 4)).expect("valid path");
     assert!(lru.saved_state(stage, &newest, &kind).is_some());
-
-    // Corrupt file resets calmly.
-    fs::write(&prefs_path, "{ not valid json").expect("write corrupt");
-    assert_eq!(ViewerPrefsStore::load_or_default(&prefs_path), ViewerPrefsStore::new());
 }
 
 #[test]
@@ -532,6 +530,15 @@ fn bridged() -> Result<Harness<Bench>, Unheard> {
 
 /// A program with a viewer bridge started over the journal `vault` keeps, and not yet stepped.
 fn started(vault: &Arc<dyn Vault>, files: BenchFilesSettings) -> Result<Harness<Bench>, Unheard> {
+    started_with(vault, files, ViewerBridgeSettings::default())
+}
+
+/// A program as [`started`] starts one, its viewer bridge as `viewer` says.
+fn started_with(
+    vault: &Arc<dyn Vault>,
+    files: BenchFilesSettings,
+    viewer: ViewerBridgeSettings,
+) -> Result<Harness<Bench>, Unheard> {
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
     let built = Bench::program()
         .with_cycle::<(Tick, Prepare, Render)>()
@@ -549,7 +556,7 @@ fn started(vault: &Arc<dyn Vault>, files: BenchFilesSettings) -> Result<Harness<
         .root::<StageBus>()
         .root::<Screens>()
         .root::<Toolbox<(DaemonsTools, ScreensTools), Tools>>()
-        .root_with::<ViewerBridge<()>>(ViewerBridgeSettings::default())
+        .root_with::<ViewerBridge<()>>(viewer)
         .draws::<(Screens,)>()
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
@@ -559,6 +566,34 @@ fn started(vault: &Arc<dyn Vault>, files: BenchFilesSettings) -> Result<Harness<
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
 
     Ok(harness)
+}
+
+#[test]
+fn preferences_that_do_not_read_are_set_aside_before_a_choice_is_saved() -> Result<(), Unheard> {
+    // Catches a file that does not read, as a power cut may leave one, taken for no preferences at all, so the next
+    // choice made writes over what was left of it.
+    let dir = Scratch::new("viewer-prefs-unread");
+    let prefs_path = dir.path("viewer-prefs.json");
+    fs::write(&prefs_path, "{ cut short").expect("write what does not read");
+    let viewer = ViewerBridgeSettings { prefs_path: prefs_path.to_string_lossy().into_owned() };
+    let vault = Arc::new(Memory::default()) as Arc<dyn Vault>;
+    let mut harness = started_with(&vault, BenchFilesSettings::default(), viewer)?;
+    run(&mut harness, 1);
+
+    let bus = harness.root::<StageBus>();
+    let scope = ViewerDefaultScope::Studio;
+    let matcher = ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("ext"));
+    let chosen = ViewerKind::Builtin(BuiltinViewer::Hex);
+    let choose = StageViewerAction::SetDefault { scope, matcher: matcher.clone(), viewer: chosen.clone() };
+    harness.tell(bus, &StageBusCommand::Viewer(choose))?;
+    run(&mut harness, 8);
+
+    let aside = fs::read_to_string(dir.path("viewer-prefs.json.unreadable-1"));
+    assert_eq!(aside.ok().as_deref(), Some("{ cut short"));
+    let kept = ViewerPrefsStore::load(&prefs_path).expect("the choice is saved where the file was");
+    assert_eq!(kept.default_for(scope, &matcher), Some(&chosen));
+
+    Ok(())
 }
 
 #[test]

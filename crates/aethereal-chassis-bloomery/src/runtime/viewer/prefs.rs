@@ -7,18 +7,21 @@
 //! - LRU-bounded opaque per-file viewer state blobs (camera orbit, mood, overlay toggles; capped at
 //!   [`MAX_VIEWER_STATE_BYTES`]).
 
+use aethereal_actor::{Anywhere, BlockingTurn, Bytes, Fault, Level, actor};
 use aethereal_bloomery_journal::StageId;
 use aethereal_bloomery_stage::{
     MAX_VIEWER_STATE_BYTES, ViewerDefaultEntry, ViewerDefaultScope, ViewerKind, ViewerMatcher,
 };
 use aethereal_bloomery_tree::TreePath;
+use aethereal_chassis_headless::whole_file;
 use aethereal_data::{
-    Budget, KindName, Plain, Schema as _, SchemaNodes, Str, from_bytes, from_json, to_bytes, to_json_pretty,
+    Bound, Budget, KindName, Plain, Schema as _, SchemaNodes, Str, from_bytes, from_json, text, to_bytes,
+    to_json_pretty,
 };
+use core::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process;
 
 /// Current on-disk JSON schema version for `viewer-prefs.json`.
 pub const VIEWER_PREFS_FORMAT_VERSION: u32 = 1;
@@ -87,31 +90,43 @@ impl ViewerPrefsStore {
         Self { doc: ViewerPrefsDocument::default() }
     }
 
-    /// Loads preferences from `path`, calmly falling back to defaults if the file does not exist or cannot be parsed.
-    #[must_use]
+    /// The preferences kept at `path`, or none yet when no file is there.
+    ///
+    /// # Errors
+    ///
+    /// Why the file that is there does not read. What it holds is not known, so nothing may be saved over it:
+    /// [`set_aside`] moves it out of the way.
     #[allow(
         clippy::disallowed_methods,
         reason = "studio-local mutable viewer-prefs.json lives outside the append-only Journal and Git trees"
     )]
-    pub fn load_or_default(path: &Path) -> Self {
-        let Ok(text) = fs::read_to_string(path) else {
-            return Self::new();
-        };
-        Self::from_json_str(&text).unwrap_or_default()
+    pub fn load(path: &Path) -> Result<Self, Str> {
+        match fs::read_to_string(path) {
+            Ok(text) => Self::from_json_str(&text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::new()),
+            Err(error) => Err(text!("{error}")),
+        }
     }
 
     /// Decodes a [`ViewerPrefsStore`] from pretty/compact ADR-0007 JSON text.
-    #[must_use]
-    pub fn from_json_str(text: &str) -> Option<Self> {
+    ///
+    /// # Errors
+    ///
+    /// Why `text` is no preferences this build reads.
+    pub fn from_json_str(text: &str) -> Result<Self, Str> {
         let schema = SchemaNodes::of(&ViewerPrefsDocument::SHAPE);
         let mut budget = Budget::new(PREFS_JSON_BUDGET_BYTES);
-        let bytes = from_json(&schema, text, &mut budget).ok()?;
+        let bytes = from_json(&schema, text, &mut budget).map_err(|error| text!("{error}"))?;
         let mut decode_budget = Budget::new(PREFS_JSON_BUDGET_BYTES);
-        let doc: ViewerPrefsDocument = from_bytes(&bytes, &mut decode_budget).ok()?;
+        let doc: ViewerPrefsDocument = from_bytes(&bytes, &mut decode_budget).map_err(|error| text!("{error}"))?;
         if doc.format_version != VIEWER_PREFS_FORMAT_VERSION {
-            return None;
+            return Err(text!(
+                "its format is {}, and this build reads {VIEWER_PREFS_FORMAT_VERSION}",
+                doc.format_version
+            ));
         }
-        Some(Self { doc })
+
+        Ok(Self { doc })
     }
 
     /// Serializes this store as pretty JSON text using `aethereal-data`'s schema-driven JSON codec.
@@ -121,26 +136,6 @@ impl ViewerPrefsStore {
         let schema = SchemaNodes::of(&ViewerPrefsDocument::SHAPE);
         let mut budget = Budget::new(PREFS_JSON_BUDGET_BYTES);
         to_json_pretty(&schema, &bytes, &mut budget).ok().map(|json| String::from(json.as_str()))
-    }
-
-    /// Atomically persists this store to `path` via write-to-temp + rename.
-    ///
-    /// # Errors
-    ///
-    /// Returns an `io::Error` if serialization, directory creation, write, or rename fails.
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "studio-local mutable viewer-prefs.json lives outside the append-only Journal and Git trees"
-    )]
-    pub fn save_atomic(&self, path: &Path) -> io::Result<()> {
-        let json = self.to_json_string().ok_or_else(|| io::Error::other("failed to serialize viewer-prefs.json"))?;
-        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)?;
-        }
-        let temp_path = temp_sibling_path(path);
-        fs::write(&temp_path, json)?;
-        fs::rename(&temp_path, path)?;
-        Ok(())
     }
 
     /// Returns the explicit per-file viewer choice for `(stage, path)`, if recorded.
@@ -259,12 +254,83 @@ impl ViewerPrefsStore {
     }
 }
 
-fn temp_sibling_path(path: &Path) -> PathBuf {
-    let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("viewer-prefs.json");
-    let temp_name = format!("{file_name}.tmp.{}", process::id());
-    match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(temp_name),
-        _ => PathBuf::from(temp_name),
+/// Makes `json` the preferences kept at `path`, replacing the file whole, in a directory made when it is not there.
+///
+/// # Errors
+///
+/// The directory was not made, or the file not replaced.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "studio-local mutable viewer-prefs.json lives outside the append-only Journal and Git trees"
+)]
+pub fn save(path: &Path, json: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+
+    whole_file::replace(path, &beside(path, "tmp"), json)
+}
+
+/// Renames the file at `path` to a name beside it that nothing has, `<name>.unreadable-<n>`, and answers that name.
+///
+/// # Errors
+///
+/// The file was not renamed, and is where it was.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "studio-local mutable viewer-prefs.json lives outside the append-only Journal and Git trees"
+)]
+pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    let mut names = (1_u32..).map(|number| beside(path, format_args!("unreadable-{number}")));
+    let aside = names.find(|name| !name.exists()).ok_or(io::ErrorKind::AlreadyExists)?;
+    fs::rename(path, &aside)?;
+
+    Ok(aside)
+}
+
+/// The file `<name>.<ending>` beside the one at `path`.
+fn beside(path: &Path, ending: impl fmt::Display) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+
+    path.with_file_name(format!("{name}.{ending}"))
+}
+
+/// What a [`PrefsWriter`] is made from: the file it keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer.prefs_writer_config")]
+pub struct PrefsWriterConfig {
+    pub path: Str,
+}
+
+/// Keep these preferences, the JSON of a [`ViewerPrefsStore`], in place of those kept.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.viewer.save_prefs")]
+pub struct SavePrefs {
+    pub json: Bytes,
+}
+
+/// Keeps the preferences' file for the viewer bridge: blocking, as a file synced to the disk would hold up the step a
+/// viewer's state is saved in (ADR-0072).
+#[derive(Debug, Plain)]
+#[kind(name = "bloomery.viewer.prefs_writer")]
+pub struct PrefsWriter {
+    path: Str,
+}
+
+#[actor(blocking, parent = Anywhere)]
+impl PrefsWriter {
+    fn begin(config: PrefsWriterConfig) -> Result<Self, Fault> {
+        Ok(Self { path: config.path })
+    }
+
+    #[tell]
+    fn save(&mut self, request: SavePrefs, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
+        let saved = save(Path::new(self.path.as_str()), turn.read(&request.json));
+        if let Err(error) = saved {
+            turn.log(Level::Warn, format_args!("viewer preferences were not saved to {}: {error}", self.path));
+        }
+
+        Ok(())
     }
 }
 
