@@ -9,6 +9,7 @@ use aethereal_bloomery_journal::{Ref, Symbol};
 use aethereal_bloomery_tree::Commit;
 use aethereal_bloomery_tree::git::pack::GitLinkPolicy;
 use aethereal_bloomery_tree::git::{GitNames, GitOid};
+use aethereal_data::url::{Url, UrlRefused};
 use aethereal_data::{Migrate, Plain, Str, text};
 use aethereal_tools::ToolSpec;
 
@@ -206,37 +207,25 @@ pub fn parse_remote_url(raw: &str) -> Result<ParsedGitUrl, Str> {
     if trimmed.is_empty() {
         return Err(Str::from_static("Remote URL must not be empty"));
     }
-    if trimmed.bytes().any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control()) {
-        return Err(Str::from_static("Remote URL must not contain whitespace or control characters"));
-    }
-
-    let (scheme_https, default_port, rest) = if let Some(rest) = strip_ascii_prefix(trimmed, "https://") {
-        (true, 443_u16, rest)
-    } else if let Some(rest) = strip_ascii_prefix(trimmed, "http://") {
-        (false, 80_u16, rest)
+    let url = Url::parse(trimmed).map_err(|refused| match refused {
+        UrlRefused::Credential => text!("Remote URL {refused}; configure a secret name instead"),
+        _ => text!("Remote URL {refused}"),
+    })?;
+    let (scheme_https, default_port) = if url.scheme.eq_ignore_ascii_case("https") {
+        (true, 443_u16)
+    } else if url.scheme.eq_ignore_ascii_case("http") {
+        (false, 80_u16)
     } else {
         return Err(Str::from_static("Remote URL must start with https:// or http://"));
     };
+    if url.query.is_some() {
+        return Err(Str::from_static("Remote URL must not include a query string"));
+    }
 
-    let Some(slash_index) = rest.find('/') else {
+    let (host, port) = (url.host, url.port.unwrap_or(default_port));
+    let trimmed_path = url.path.trim_end_matches('/');
+    if trimmed_path.is_empty() {
         return Err(Str::from_static("Remote URL must include a repository path (for example /owner/repo.git)"));
-    };
-    let authority = &rest[..slash_index];
-    let raw_path = &rest[slash_index..];
-
-    if authority.contains('@') {
-        return Err(Str::from_static(
-            "Remote URL must not embed credentials (user:token@); configure a secret name instead",
-        ));
-    }
-    if raw_path.contains('?') || raw_path.contains('#') {
-        return Err(Str::from_static("Remote URL path must not include a query string or fragment"));
-    }
-
-    let (host, port) = parse_authority(authority, default_port)?;
-    let trimmed_path = raw_path.trim_end_matches('/');
-    if trimmed_path.is_empty() || !trimmed_path.starts_with('/') {
-        return Err(Str::from_static("Remote URL must include a non-empty repository path"));
     }
 
     let scheme = if scheme_https {
@@ -541,50 +530,6 @@ fn strip_ascii_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     }
     let (head, tail) = text.split_at(prefix.len());
     head.eq_ignore_ascii_case(prefix).then_some(tail)
-}
-
-fn parse_authority(authority: &str, default_port: u16) -> Result<(&str, u16), Str> {
-    if authority.is_empty() {
-        return Err(Str::from_static("Remote URL must include a host"));
-    }
-    if authority.starts_with('[') {
-        let Some(end) = authority.find(']') else {
-            return Err(Str::from_static("Remote URL has an unterminated IPv6 host"));
-        };
-        let host = &authority[1..end];
-        if host.is_empty() {
-            return Err(Str::from_static("Remote URL host must not be empty"));
-        }
-        let rest = &authority[end + 1..];
-        let port = if rest.is_empty() {
-            default_port
-        } else if let Some(raw_port) = rest.strip_prefix(':') {
-            parse_port(raw_port)?
-        } else {
-            return Err(Str::from_static("Remote URL authority has unexpected characters after host"));
-        };
-        return Ok((host, port));
-    }
-
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, raw_port)) => (host, parse_port(raw_port)?),
-        None => (authority, default_port),
-    };
-    if host.is_empty() || host.contains(':') {
-        return Err(Str::from_static("Remote URL host is invalid"));
-    }
-    Ok((host, port))
-}
-
-fn parse_port(raw: &str) -> Result<u16, Str> {
-    if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(Str::from_static("Remote URL port must be a valid TCP port number"));
-    }
-    let port = raw.parse::<u16>().map_err(|_| Str::from_static("Remote URL port is out of range"))?;
-    if port == 0 {
-        return Err(Str::from_static("Remote URL port must be non-zero"));
-    }
-    Ok(port)
 }
 
 fn is_unattributed_session_name(name: &str) -> bool {
