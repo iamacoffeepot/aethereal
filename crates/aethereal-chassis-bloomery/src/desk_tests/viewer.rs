@@ -24,15 +24,14 @@ use aethereal_bloomery_desk::{
     SettingsModalNode, SettingsTab, SettingsViewersPaneNode, StageLens, TitlebarNode,
 };
 use aethereal_bloomery_stage::{
-    BuiltinViewer, FileExtension, HeadRef, PaneId, PinContext, ProbePinReply, ProjectId, ResolvedFileViewer, StageBus,
-    StageId, StageTabKind, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot,
-    StageViewerSync, SubscribeViewerBridge, ViewerCandidate, ViewerDefaultEntry, ViewerDefaultScope, ViewerKind,
-    ViewerMatcher, ViewerOrigin, ViewerSpec,
+    BuiltinViewer, FileExtension, HeadRef, PaneId, PinContext, ProbePinReply, ProjectId, ResolvedFileViewer,
+    SeedViewerSnapshot, StageId, StageTabKind, ViewerAction, ViewerCandidate, ViewerDefaultEntry, ViewerDefaultScope,
+    ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSnapshot, ViewerSpec, Viewers,
 };
 use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{Kind, KindKey, KindName, Str};
 use aethereal_math::Vec2;
-use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::harness::Unheard;
 use std::slice;
 
 fn sample_sculpt_spec() -> ViewerSpec {
@@ -57,8 +56,8 @@ fn sample_character_spec() -> ViewerSpec {
     }
 }
 
-fn sample_viewer_snapshot(revision: u64, active_target: Option<ResolvedFileViewer>) -> StageViewerSnapshot {
-    StageViewerSnapshot {
+fn sample_viewer_snapshot(revision: u64, active_target: Option<ResolvedFileViewer>) -> ViewerSnapshot {
+    ViewerSnapshot {
         revision,
         stages: Vec::new(),
         open_stages: Vec::new(),
@@ -108,56 +107,6 @@ fn sample_resolved_sculpt(selected: ViewerKind, fault_notice: Option<Str>) -> Re
             },
         ],
         fault_notice,
-    }
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
-#[kind(name = "bloomery.desk_tests.viewer_probe_config")]
-struct ViewerProbeConfig;
-
-#[derive(Debug, Default, aethereal_data::Plain)]
-#[kind(name = "bloomery.desk_tests.viewer_probe")]
-struct ViewerProbe {
-    actions: Vec<StageViewerAction>,
-    probe_points: Vec<Vec2>,
-}
-
-#[aethereal_actor::actor(depends(StageBus))]
-impl ViewerProbe {
-    fn begin(
-        _: ViewerProbeConfig,
-        turn: &mut aethereal_actor::Beginning<'_, Self>,
-    ) -> Result<Self, aethereal_actor::Fault> {
-        turn.to(aethereal_actor::path::<StageBus>(())).send(&SubscribeViewerBridge)?;
-        Ok(Self { actions: Vec::new(), probe_points: Vec::new() })
-    }
-
-    #[tell]
-    fn on_event(
-        &mut self,
-        event: StageViewerEvent,
-        turn: &mut aethereal_actor::Turn<'_, Self>,
-    ) -> Result<(), aethereal_actor::Fault> {
-        match event {
-            StageViewerEvent::Action(action) => self.actions.push(action),
-            StageViewerEvent::ProbePin { request_id, point, .. } => {
-                self.probe_points.push(point);
-                turn.to(aethereal_actor::path::<StageBus>(())).send(&StageViewerProbeResult {
-                    request_id,
-                    reply: ProbePinReply {
-                        context: Some(PinContext {
-                            summary: Str::from_static("wren.head · Glass (10)"),
-                            fields: vec![
-                                (Str::from_static("bone"), Str::from_static("head")),
-                                (Str::from_static("material"), Str::from_static("Glass (10)")),
-                            ],
-                        }),
-                    },
-                })?;
-            }
-            _ => {}
-        }
-        Ok(())
     }
 }
 
@@ -213,17 +162,12 @@ fn viewer_format_and_hex_dump_invariants() {
 #[test]
 fn settings_file_viewers_tab_renders_registered_viewers_clears_defaults_and_audits_four_themes() -> Result<(), Unheard>
 {
-    use aethereal_bloomery_stage::{StageBusCommand, StageBusConfig};
-    use aethereal_substrate::Engine;
-    use aethereal_substrate::harness::Bench as BareBench;
-    use core::num::NonZeroUsize;
-
     // Catches broken Settings -> File Viewers tab navigation, missing registered viewer or configured default rows,
     // broken Reset -> ClearDefault dispatch, or theme contrast / popup-blend regressions across all 4 themes.
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
 
     // Open Settings -> File Viewers while empty.
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
@@ -233,7 +177,7 @@ fn settings_file_viewers_tab_renders_registered_viewers_clears_defaults_and_audi
     assert!(!harness.state(desk)?.has_viewer_defaults());
 
     // Publish registered viewers & configured defaults over StageBus.
-    harness.tell(bus, &StageViewerSync { snapshot: sample_viewer_snapshot(1, None) })?;
+    harness.tell(viewers, &SeedViewerSnapshot::new(sample_viewer_snapshot(1, None)))?;
     run(&mut harness, 3);
     assert!(harness.state(desk)?.has_registered_viewers());
     assert!(harness.state(desk)?.has_viewer_defaults());
@@ -262,56 +206,18 @@ fn settings_file_viewers_tab_renders_registered_viewers_clears_defaults_and_audi
         assert_clean_audit(&report, &format!("Settings -> File Viewers ({theme:?})"));
     }
 
-    // Verify Reset button inside Settings -> File Viewers is interactive and fires ClearDefault.
+    // Verify Reset button inside Settings -> File Viewers fires ClearDefault directly to Viewers.
     let defaults_list_prefix =
         DeskNode::settings_viewers(SettingsViewersPaneNode::SettingsViewersDefaultsList).path().format_str();
     click_button_containing(&mut harness, desk, defaults_list_prefix.as_str(), "Reset")?;
-
-    // Verify StageBus forwards ClearDefault, SelectViewer, SetDefault, OpenFile, DeactivatePane, CloseFile to a
-    // subscribed ViewerBridge host actor.
-    let probe_engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
-        .with_cycle::<()>()
-        .add_root::<StageBus>(&(), StageBusConfig)?
-        .add_root::<ViewerProbe>(&(), ViewerProbeConfig)?
-        .ready();
-    let mut bare = Harness::<BareBench>::bare(probe_engine)?;
-    let bare_bus = bare.root::<StageBus>();
-    let probe = bare.root::<ViewerProbe>();
-    bare.settle();
-    let actions = [
-        StageViewerAction::OpenFile {
-            pane: PaneId::PRIMARY,
-            stage: StageId::Project(ProjectId::new(1)),
-            head: HeadRef::Project(ProjectId::new(1)),
-            path: TreePath::parse("assets/wren.sculpt").expect("valid path"),
-        },
-        StageViewerAction::SelectViewer {
-            pane: PaneId::PRIMARY,
-            stage: StageId::Project(ProjectId::new(1)),
-            path: TreePath::parse("assets/wren.sculpt").expect("valid path"),
-            viewer: ViewerKind::Builtin(BuiltinViewer::Hex),
-        },
-        StageViewerAction::SetDefault {
-            scope: ViewerDefaultScope::Project(ProjectId::new(1)),
-            matcher: ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("valid ext")),
-            viewer: ViewerKind::Builtin(BuiltinViewer::Hex),
-        },
-        StageViewerAction::ClearDefault {
-            scope: ViewerDefaultScope::Project(ProjectId::new(1)),
-            matcher: ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("valid ext")),
-        },
-        StageViewerAction::DeactivatePane { pane: PaneId::PRIMARY },
-        StageViewerAction::CloseFile {
-            pane: PaneId::PRIMARY,
-            stage: StageId::Project(ProjectId::new(1)),
-            path: TreePath::parse("assets/wren.sculpt").expect("valid path"),
-        },
-    ];
-    for action in &actions {
-        bare.tell(bare_bus, &StageBusCommand::Viewer(action.clone()))?;
-    }
-    bare.settle();
-    assert_eq!(bare.state(probe)?.actions.as_slice(), &actions);
+    run(&mut harness, 4);
+    assert!(
+        harness.state(viewers)?.recorded_actions().contains(&ViewerAction::ClearDefault {
+            scope: ViewerDefaultScope::Studio,
+            matcher: ViewerMatcher::Kind(aethereal_ichor_asset::CharacterManifest::KEY),
+        }),
+        "clicking Reset in Settings -> File Viewers must send ClearDefault directly to Viewers"
+    );
 
     Ok(())
 }
@@ -406,7 +312,7 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     report_demo_stages(&mut harness)?;
     super::open_desk_chat(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
 
     // Switch to Project 1 ("Pong") and record baseline Game-lens stage_well_rect_ui().y.
     let sidebar_prefix = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList).path().format_str();
@@ -428,7 +334,19 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     // 1. Host resolves `assets/wren.sculpt` to the live `Ichor Sculpt` actor viewer -> Desk exposes transparent cutout
     //    beneath the 42px header + 1px rim and insets `computed_stage_rect().y` by 43px.
     let actor_resolved = sample_resolved_sculpt(ViewerKind::Actor(KindName::new("ichor.viewer.sculpt")), None);
-    harness.tell(bus, &StageViewerSync { snapshot: sample_viewer_snapshot(1, Some(actor_resolved)) })?;
+    let probe_reply = ProbePinReply {
+        context: Some(PinContext {
+            summary: Str::from_static("wren.head · Glass (10)"),
+            fields: vec![
+                (Str::from_static("bone"), Str::from_static("head")),
+                (Str::from_static("material"), Str::from_static("Glass (10)")),
+            ],
+        }),
+    };
+    harness.tell(
+        viewers,
+        &SeedViewerSnapshot::new(sample_viewer_snapshot(1, Some(actor_resolved))).with_probe_reply(probe_reply),
+    )?;
     run(&mut harness, 4);
 
     assert!(harness.state(desk)?.is_actor_file_viewer_active());
@@ -455,10 +373,7 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     assert_clean_audit(&actor_report, "FileStage Actor cutout (Sumi)");
 
     // Drop `:pin_1:` over the active `Ichor Sculpt` actor cutout via MarkupCanvas -> Desk translates to viewer-local
-    // coordinates, probes StageBus -> ViewerProbe, and enriches the held pin in-place without stalling.
-    harness.add_root::<ViewerProbe>(&(), ViewerProbeConfig)?;
-    let viewer_probe = harness.root::<ViewerProbe>();
-    run(&mut harness, 3);
+    // coordinates, probes Viewers directly, and enriches the held pin in-place without stalling.
 
     click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabChat))?;
     let local = Vec2::new(120.0, 80.0);
@@ -468,7 +383,7 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     click_at(&mut harness, canvas_entry, actor_stage_rect.x + local.x, actor_stage_rect.y + local.y)?;
     run(&mut harness, 8);
 
-    let probed_points = harness.state(viewer_probe)?.probe_points.clone();
+    let probed_points = harness.state(viewers)?.recorded_probe_points().to_vec();
     assert_eq!(probed_points.len(), 1, "dropping :pin_1: inside actor viewport must probe the viewer once");
     assert!((probed_points[0].x - local.x).abs() < 1.0, "expected local x={}, got {}", local.x, probed_points[0].x);
     assert!((probed_points[0].y - local.y).abs() < 1.0, "expected local y={}, got {}", local.y, probed_points[0].y);
@@ -486,7 +401,7 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     click_at(&mut harness, canvas_entry, actor_stage_rect.x + 20.0, (actor_stage_rect.y - 20.0).max(1.0))?;
     run(&mut harness, 6);
     assert_eq!(
-        harness.state(viewer_probe)?.probe_points.len(),
+        harness.state(viewers)?.recorded_probe_points().len(),
         1,
         "dropping a pin outside the actor viewport rect must not probe the viewer",
     );
@@ -501,7 +416,7 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     // 2. Host switches to built-in `Hex` -> opaque surface restored, stage rect returns to baseline, and
     //    16-byte hex + ASCII rows render inside `file_stage_hex_scroll`.
     let hex_resolved = sample_resolved_sculpt(ViewerKind::Builtin(BuiltinViewer::Hex), None);
-    harness.tell(bus, &StageViewerSync { snapshot: sample_viewer_snapshot(2, Some(hex_resolved)) })?;
+    harness.tell(viewers, &SeedViewerSnapshot::new(sample_viewer_snapshot(2, Some(hex_resolved))))?;
     run(&mut harness, 4);
 
     assert!(!harness.state(desk)?.is_actor_file_viewer_active());
@@ -519,7 +434,7 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
         ViewerKind::Builtin(BuiltinViewer::Text),
         Some(Str::from_static("ichor.viewer.sculpt exited unexpectedly")),
     );
-    harness.tell(bus, &StageViewerSync { snapshot: sample_viewer_snapshot(3, Some(faulted_resolved)) })?;
+    harness.tell(viewers, &SeedViewerSnapshot::new(sample_viewer_snapshot(3, Some(faulted_resolved))))?;
     run(&mut harness, 4);
     assert!(harness.state(desk)?.has_file_viewer_fault_notice());
     assert!(harness.state(desk)?.show_file_plain_lines());
@@ -604,7 +519,7 @@ fn semantic_probe_pin_enriches_tooltip_and_markup_prompt_with_stale_pin_safety()
     assert_eq!(title.as_str(), "head · Glass (10) · wren.head");
     assert_eq!(detail.as_str(), "characters/wren · (320, 240)px");
 
-    // Verify `StageBus` -> `ViewerProbe` ProbePin request/reply round-trip when a host bridge answers or disconnects.
+    // Verify `Viewers` ProbePin request/reply round-trip when a host bridge answers or disconnects.
     let _ = desk;
     let ctx = PinContext {
         summary: Str::from_static("  torso · Clay (3)  "),
@@ -636,9 +551,7 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
-    harness.add_root::<ViewerProbe>(&(), ViewerProbeConfig)?;
-    let probe = harness.root::<ViewerProbe>();
+    let viewers = harness.root::<Viewers<()>>();
     run(&mut harness, 4);
 
     let pong_kind = KindName::new("bloomery.pong");
@@ -660,13 +573,12 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
         },
     ];
 
-    let mut viewer_snap =
-        StageViewerSnapshot { revision: 1, stages: deployed_stages, ..StageViewerSnapshot::default() };
-    harness.tell(bus, &StageViewerSync { snapshot: viewer_snap.clone() })?;
+    let mut viewer_snap = ViewerSnapshot { revision: 1, stages: deployed_stages, ..ViewerSnapshot::default() };
+    harness.tell(viewers, &SeedViewerSnapshot::new(viewer_snap.clone()))?;
     run(&mut harness, 6);
 
     // 1. Create a project and launch `Pong`, `Pong`, and `Particle Sandbox` from its per-project `+` Stage tab.
-    //    Simulate host `ViewerBridge` responding with the newly opened `OpenStageTab` entries via `StageViewerSync`.
+    //    Simulate host `Viewers` responding with the newly opened `OpenStageTab` entries via `SeedViewerSnapshot`.
     report_demo_stages(&mut harness)?;
     run(&mut harness, 4);
     let project_stage = harness.state(desk)?.active_stage_id();
@@ -694,9 +606,8 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
         run(&mut harness, 2);
         click_button_containing(&mut harness, desk, create_popup_prefix.as_str(), choice)?;
         run(&mut harness, 4);
-        assert_eq!(
-            harness.state(probe)?.actions.last(),
-            Some(&StageViewerAction::OpenStage {
+        assert!(
+            harness.state(viewers)?.recorded_actions().contains(&ViewerAction::OpenStage {
                 pane: PaneId::PRIMARY,
                 project: project_stage,
                 actor_kind: kind.clone(),
@@ -724,7 +635,7 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
         });
         viewer_snap.active_stage_tab = Some(tab_id);
         viewer_snap.revision += 1;
-        harness.tell(bus, &StageViewerSync { snapshot: viewer_snap.clone() })?;
+        harness.tell(viewers, &SeedViewerSnapshot::new(viewer_snap.clone()))?;
         run(&mut harness, 6);
     }
 
@@ -741,14 +652,11 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
     click_desk_node(&mut harness, desk, DeskNode::app_stage(AppStageNode::PauseBtn))?;
     run(&mut harness, 4);
     assert!(harness.state(desk)?.active_stage_paused(), "Pause button must pause the active standalone stage tab");
-    assert_eq!(
-        harness.state(probe)?.actions.last(),
-        Some(&StageViewerAction::PlaybackStageTab {
-            pane: PaneId::PRIMARY,
-            tab_id: StageTabId(3),
-            playback: StagePlayback::SetPaused(true),
-        }),
-    );
+    assert!(harness.state(viewers)?.recorded_actions().contains(&ViewerAction::PlaybackStageTab {
+        pane: PaneId::PRIMARY,
+        tab_id: StageTabId(3),
+        playback: StagePlayback::SetPaused(true),
+    }),);
 
     // 3. Strict 4-theme `Screen::inspect` audits at BOTH desktop `1280x720` and compact `1024x700` viewports!
     for (viewport_label, width, height) in [("1280x720", 1280_u32, 720_u32), ("1024x700", 1024_u32, 700_u32)] {
@@ -771,9 +679,11 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
     click_button_containing(&mut harness, desk, stage_tabs_prefix.as_str(), "Pong 2")?;
     run(&mut harness, 4);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::StageTab(StageTabId(2)));
-    assert_eq!(
-        harness.state(probe)?.actions.last(),
-        Some(&StageViewerAction::SelectStageTab { pane: PaneId::PRIMARY, tab_id: StageTabId(2) }),
+    assert!(
+        harness
+            .state(viewers)?
+            .recorded_actions()
+            .contains(&ViewerAction::SelectStageTab { pane: PaneId::PRIMARY, tab_id: StageTabId(2) }),
     );
 
     // 5. Sync host close of tab 2 -> Desk cleanly falls back to tab 1 (`"Pong"`).
@@ -783,7 +693,7 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
     }
     viewer_snap.active_stage_tab = Some(StageTabId(1));
     viewer_snap.revision += 1;
-    harness.tell(bus, &StageViewerSync { snapshot: viewer_snap })?;
+    harness.tell(viewers, &SeedViewerSnapshot::new(viewer_snap))?;
     run(&mut harness, 4);
     assert_eq!(harness.state(desk)?.open_stage_tab_items().len(), 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::StageTab(StageTabId(1)));
@@ -801,12 +711,12 @@ fn static_stage_tab_omits_playback_controls_while_playback_stage_renders_them() 
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     run(&mut harness, 4);
 
     let pong_kind = KindName::new("bloomery.pong");
     let notes_kind = KindName::new("bloomery.static_notes");
-    let viewer_snap = StageViewerSnapshot {
+    let viewer_snap = ViewerSnapshot {
         revision: 1,
         stages: vec![
             StageManifest {
@@ -859,9 +769,9 @@ fn static_stage_tab_omits_playback_controls_while_playback_stage_renders_them() 
             },
         ],
         active_stage_tab: Some(StageTabId(2)),
-        ..StageViewerSnapshot::default()
+        ..ViewerSnapshot::default()
     };
-    harness.tell(bus, &StageViewerSync { snapshot: viewer_snap.clone() })?;
+    harness.tell(viewers, &SeedViewerSnapshot::new(viewer_snap.clone()))?;
     run(&mut harness, 6);
 
     let playback_buttons = [
@@ -899,7 +809,7 @@ fn static_stage_tab_omits_playback_controls_while_playback_stage_renders_them() 
     playable_snap.open_stages[1].active = false;
     playable_snap.active_stage_tab = Some(StageTabId(1));
     playable_snap.revision += 1;
-    harness.tell(bus, &StageViewerSync { snapshot: playable_snap })?;
+    harness.tell(viewers, &SeedViewerSnapshot::new(playable_snap))?;
     run(&mut harness, 6);
 
     assert!(harness.state(desk)?.active_stage_supports_playback());

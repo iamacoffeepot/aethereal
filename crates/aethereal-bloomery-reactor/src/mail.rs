@@ -118,6 +118,42 @@ pub struct ViewUpdated {
     pub answer: ViewQueried,
 }
 
+/// Waits until [`Reactors`](crate::Reactors) has finished startup replay and `view` is actively deployed, or until
+/// [`Reactors`](crate::Reactors) stops. Answered a [`ViewAvailable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor.await_view")]
+pub struct AwaitView {
+    /// The view to wait for.
+    pub view: ViewName,
+}
+
+/// What became of an [`AwaitView`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor.view_available")]
+pub enum ViewAvailable {
+    /// The view is actively deployed and ready to accept [`WatchView`] and [`QueryView`].
+    Ready,
+    /// [`Reactors`](crate::Reactors) is stopping before the view was deployed.
+    Stopping,
+}
+
+/// Waits until [`Reactors`](crate::Reactors) has finished startup replay, moved its barrier through `through`, and
+/// every active view has reached `through` (or [`Reactors`](crate::Reactors) stops). Answered a [`BarrierReached`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor.await_barrier")]
+pub struct AwaitBarrier {
+    /// Journal sequence that the barrier and all active views must reach.
+    pub through: Seq,
+}
+
+/// Confirmation that [`Reactors`](crate::Reactors) reached at least the awaited sequence (or is stopping).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor.barrier_reached")]
+pub struct BarrierReached {
+    /// Barrier sequence at the moment the waiter was answered.
+    pub barrier: Seq,
+}
+
 /// What the view bundle `bundle` declares: asked of [`Reactors`](crate::Reactors), and answered a
 /// [`ViewBundleDescribed`], read from its `bloomery.views` section without running it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]

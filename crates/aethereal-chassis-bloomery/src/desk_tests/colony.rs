@@ -790,8 +790,8 @@ fn fresh_launch_clean_empty_state_escape_cancels_new_project_and_popover_stays_o
 fn stages_stay_in_creating_project_markup_is_isolated_lifo_undo_and_play_resumes() -> Result<(), Unheard> {
     use aethereal_bloomery_desk::{AppStageNode, ComposerNode, DeskNode, StageLens};
     use aethereal_bloomery_stage::{
-        OpenStageTab, PaneId, ProjectId, StageBus, StageBusCommand, StageId, StageInputKind, StageManifest, StageTabId,
-        StageTabKind, StageViewerSnapshot, StageViewerSync,
+        OpenStageTab, PaneId, ProjectId, SeedViewerSnapshot, StageBus, StageBusCommand, StageId, StageInputKind,
+        StageManifest, StageTabId, StageTabKind, ViewerSnapshot, Viewers,
     };
     use aethereal_data::{KindName, Str};
     use aethereal_window::{Button, Pointed, PointerEvent};
@@ -813,7 +813,7 @@ fn stages_stay_in_creating_project_markup_is_isolated_lifo_undo_and_play_resumes
     let sandbox_kind = KindName::new("bloomery.sandbox");
 
     // Mount Pong strictly in Project 1 (paused) and Sandbox strictly in Project 2.
-    let viewer_snap = StageViewerSnapshot {
+    let viewer_snap = ViewerSnapshot {
         revision: 1,
         stages: vec![
             StageManifest {
@@ -866,9 +866,10 @@ fn stages_stay_in_creating_project_markup_is_isolated_lifo_undo_and_play_resumes
             },
         ],
         active_stage_tab: Some(StageTabId(1)),
-        ..StageViewerSnapshot::default()
+        ..ViewerSnapshot::default()
     };
-    harness.tell(bus, &StageViewerSync { snapshot: viewer_snap })?;
+    let viewers = harness.root::<Viewers<()>>();
+    harness.tell(viewers, &SeedViewerSnapshot::new(viewer_snap))?;
     run(&mut harness, 4);
 
     // Select Project 1 -> sees ONLY Pong in Left tree and LensStrip, breadcrumb is `Arcade / Pong`.
@@ -1177,71 +1178,36 @@ fn new_agent_screen_selects_archetype_attaches_active_project_on_first_send_and_
     Ok(())
 }
 
-#[derive(aethereal_data::Plain)]
-#[aethereal_data::kind(name = "bloomery.desk_tests.colony_viewer_probe_cfg")]
-struct ColonyViewerProbeConfig;
-
-#[derive(aethereal_data::Plain)]
-#[aethereal_data::kind(name = "bloomery.desk_tests.colony_viewer_probe")]
-struct ColonyViewerProbe {
-    actions: Vec<aethereal_bloomery_stage::StageViewerAction>,
-}
-
-#[aethereal_actor::actor(depends(StageBus))]
-impl ColonyViewerProbe {
-    fn begin(
-        _: ColonyViewerProbeConfig,
-        turn: &mut aethereal_actor::Beginning<'_, Self>,
-    ) -> Result<Self, aethereal_actor::Fault> {
-        turn.to(aethereal_actor::path::<StageBus>(())).send(&aethereal_bloomery_stage::SubscribeViewerBridge)?;
-        Ok(Self { actions: Vec::new() })
-    }
-
-    #[tell]
-    fn on_event(
-        &mut self,
-        event: aethereal_bloomery_stage::StageViewerEvent,
-        _: &mut aethereal_actor::Turn<'_, Self>,
-    ) -> Result<(), aethereal_actor::Fault> {
-        if let aethereal_bloomery_stage::StageViewerEvent::Action(action) = event {
-            self.actions.push(action);
-        }
-        Ok(())
-    }
-}
-
 #[test]
 fn general_always_visible_creates_standalone_items_and_switcher_has_unique_keys() -> Result<(), Unheard> {
     // Catches: (1) General disappearing or starting collapsed/deletable on fresh launch, (2) clicking General's `+`
     // failing to create standalone Stages or Agents under StageId::Void, and (3) duplicate ItemKeys in
     // `agent_switcher_tree_items()` when General and user projects both hold agents.
     use aethereal_bloomery_stage::{
-        PaneId, StageBusCommand, StageInputKind, StageManifest, StageViewerAction, StageViewerSnapshot, StageViewerSync,
+        PaneId, SeedViewerSnapshot, StageBusCommand, StageInputKind, StageManifest, ViewerAction, ViewerSnapshot,
+        Viewers,
     };
     use aethereal_data::KindName;
     use std::collections::BTreeSet;
 
     let mut harness = program()?;
-    harness.add_root::<ColonyViewerProbe>(&(), ColonyViewerProbeConfig)?;
-    let probe = harness.root::<ColonyViewerProbe>();
+    let viewers = harness.root::<Viewers<()>>();
     let bus = harness.root::<StageBus>();
     let desk = desk_of(&mut harness)?;
     let pong_kind = KindName::new("bloomery.pong");
     harness.tell(
-        bus,
-        &StageViewerSync {
-            snapshot: StageViewerSnapshot {
-                revision: 1,
-                stages: vec![StageManifest {
-                    actor_kind: pong_kind.clone(),
-                    label: Str::from_static("Pong"),
-                    input: StageInputKind::Standalone,
-                    supports_probe_pin: false,
-                    supports_playback: true,
-                }],
-                ..StageViewerSnapshot::default()
-            },
-        },
+        viewers,
+        &SeedViewerSnapshot::new(ViewerSnapshot {
+            revision: 1,
+            stages: vec![StageManifest {
+                actor_kind: pong_kind.clone(),
+                label: Str::from_static("Pong"),
+                input: StageInputKind::Standalone,
+                supports_probe_pin: false,
+                supports_playback: true,
+            }],
+            ..ViewerSnapshot::default()
+        }),
     )?;
     run(&mut harness, 4);
 
@@ -1258,7 +1224,7 @@ fn general_always_visible_creates_standalone_items_and_switcher_has_unique_keys(
         assert!(!general.can_archive, "General is non-deletable and non-renameable");
         assert!(state.colony_children_for(StageId::Void, general.index).is_empty());
         assert!(state.stage_hub.agents.is_empty());
-        assert!(state.stage_hub.viewer.open_stages.is_empty());
+        assert!(state.viewer.open_stages.is_empty());
         general.index
     };
 
@@ -1272,9 +1238,12 @@ fn general_always_visible_creates_standalone_items_and_switcher_has_unique_keys(
     run(&mut harness, 2);
     click_button_containing(&mut harness, desk, create_prefix.as_str(), "Pong")?;
     run(&mut harness, 4);
-    assert_eq!(
-        harness.state(probe)?.actions.last(),
-        Some(&StageViewerAction::OpenStage { pane: PaneId::PRIMARY, project: StageId::Void, actor_kind: pong_kind }),
+    assert!(
+        harness.state(viewers)?.recorded_actions().contains(&ViewerAction::OpenStage {
+            pane: PaneId::PRIMARY,
+            project: StageId::Void,
+            actor_kind: pong_kind,
+        }),
         "General + Stage must emit OpenStage scoped to StageId::Void"
     );
 
@@ -1334,7 +1303,7 @@ fn empty_project_deletes_immediately_while_non_empty_project_prompts_two_choices
     // Catches: (1) empty project folders unnecessarily popping the 2-choice delete modal on trash or context-menu
     // delete, and (2) non-empty projects (holding an agent or open stage tab) deleting without confirmation.
     use aethereal_bloomery_stage::{
-        OpenStageTab, PaneId, StageBusCommand, StageTabId, StageTabKind, StageViewerSnapshot, StageViewerSync,
+        OpenStageTab, PaneId, SeedViewerSnapshot, StageBusCommand, StageTabId, StageTabKind, ViewerSnapshot, Viewers,
     };
     use aethereal_data::KindName;
 
@@ -1357,31 +1326,30 @@ fn empty_project_deletes_immediately_while_non_empty_project_prompts_two_choices
             ..Default::default()
         },
     )?;
+    let viewers = harness.root::<Viewers<()>>();
     harness.tell(
-        bus,
-        &StageViewerSync {
-            snapshot: StageViewerSnapshot {
-                revision: 1,
-                open_stages: vec![OpenStageTab {
-                    tab_id: StageTabId(4),
-                    tab_kind: StageTabKind::Standalone,
-                    pane: PaneId::PRIMARY,
-                    project: StageId::Project(ProjectId::new(4)),
-                    actor_kind: KindName::new("bloomery.pong"),
-                    pin_name: StageTabId(4).pin_name(),
-                    title: Str::from_static("Pong"),
-                    summary: Str::empty(),
-                    actions: Vec::new(),
-                    paused: false,
-                    tick: 0,
-                    active: true,
-                    supports_playback: true,
-                    fault_notice: None,
-                }],
-                active_stage_tab: Some(StageTabId(4)),
-                ..StageViewerSnapshot::default()
-            },
-        },
+        viewers,
+        &SeedViewerSnapshot::new(ViewerSnapshot {
+            revision: 1,
+            open_stages: vec![OpenStageTab {
+                tab_id: StageTabId(4),
+                tab_kind: StageTabKind::Standalone,
+                pane: PaneId::PRIMARY,
+                project: StageId::Project(ProjectId::new(4)),
+                actor_kind: KindName::new("bloomery.pong"),
+                pin_name: StageTabId(4).pin_name(),
+                title: Str::from_static("Pong"),
+                summary: Str::empty(),
+                actions: Vec::new(),
+                paused: false,
+                tick: 0,
+                active: true,
+                supports_playback: true,
+                fault_notice: None,
+            }],
+            active_stage_tab: Some(StageTabId(4)),
+            ..ViewerSnapshot::default()
+        }),
     )?;
     run(&mut harness, 4);
 
@@ -1469,14 +1437,13 @@ fn context_menu_move_to_moves_agents_and_stages_across_three_scopes_and_clears_m
     // Desk tree and StageBus (`Rescope` / `MoveStageTab`), and (3) center well staying stuck on an active Stage
     // tab after it is moved out of the currently viewed project.
     use aethereal_bloomery_stage::{
-        OpenStageTab, PaneId, ReadStageSnapshot, StageBusCommand, StageTabId, StageTabKind, StageViewerAction,
-        StageViewerSnapshot, StageViewerSync,
+        OpenStageTab, PaneId, ReadStageSnapshot, SeedViewerSnapshot, StageBusCommand, StageTabId, StageTabKind,
+        ViewerAction, ViewerSnapshot, Viewers,
     };
     use aethereal_data::KindName;
 
     let mut harness = program()?;
-    harness.add_root::<ColonyViewerProbe>(&(), ColonyViewerProbeConfig)?;
-    let probe = harness.root::<ColonyViewerProbe>();
+    let viewers = harness.root::<Viewers<()>>();
     let bus = harness.root::<StageBus>();
     let desk = desk_of(&mut harness)?;
 
@@ -1499,30 +1466,28 @@ fn context_menu_move_to_moves_agents_and_stages_across_three_scopes_and_clears_m
     )?;
     harness.tell(bus, &StageBusCommand::SelectStage(StageId::Void))?;
     harness.tell(
-        bus,
-        &StageViewerSync {
-            snapshot: StageViewerSnapshot {
-                revision: 1,
-                open_stages: vec![OpenStageTab {
-                    tab_id: stage_tab,
-                    tab_kind: StageTabKind::Standalone,
-                    pane: PaneId::PRIMARY,
-                    project: StageId::Void,
-                    actor_kind: KindName::new("bloomery.pong"),
-                    pin_name: stage_tab.pin_name(),
-                    title: Str::from_static("Pong"),
-                    summary: Str::empty(),
-                    actions: Vec::new(),
-                    paused: false,
-                    tick: 0,
-                    active: true,
-                    supports_playback: true,
-                    fault_notice: None,
-                }],
-                active_stage_tab: Some(stage_tab),
-                ..StageViewerSnapshot::default()
-            },
-        },
+        viewers,
+        &SeedViewerSnapshot::new(ViewerSnapshot {
+            revision: 1,
+            open_stages: vec![OpenStageTab {
+                tab_id: stage_tab,
+                tab_kind: StageTabKind::Standalone,
+                pane: PaneId::PRIMARY,
+                project: StageId::Void,
+                actor_kind: KindName::new("bloomery.pong"),
+                pin_name: stage_tab.pin_name(),
+                title: Str::from_static("Pong"),
+                summary: Str::empty(),
+                actions: Vec::new(),
+                paused: false,
+                tick: 0,
+                active: true,
+                supports_playback: true,
+                fault_notice: None,
+            }],
+            active_stage_tab: Some(stage_tab),
+            ..ViewerSnapshot::default()
+        }),
     )?;
     run(&mut harness, 4);
 
@@ -1619,9 +1584,9 @@ fn context_menu_move_to_moves_agents_and_stages_across_three_scopes_and_clears_m
         );
         assert!(
             harness
-                .state(probe)?
-                .actions
-                .contains(&StageViewerAction::MoveStageTab { tab_id: stage_tab, project: to_stage }),
+                .state(viewers)?
+                .recorded_actions()
+                .contains(&ViewerAction::MoveStageTab { tab_id: stage_tab, project: to_stage }),
             "MoveStageTab emitted for {label}"
         );
         if step == 0 {
@@ -1631,7 +1596,10 @@ fn context_menu_move_to_moves_agents_and_stages_across_three_scopes_and_clears_m
                 "moving the active stage tab out of the viewed project must reveal Void backdrop immediately"
             );
             assert!(
-                harness.state(probe)?.actions.contains(&StageViewerAction::DeactivatePane { pane: PaneId::PRIMARY }),
+                harness
+                    .state(viewers)?
+                    .recorded_actions()
+                    .contains(&ViewerAction::DeactivatePane { pane: PaneId::PRIMARY }),
                 "moving the active stage tab out of the viewed project must deactivate the old viewer pane"
             );
         }

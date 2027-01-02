@@ -93,7 +93,7 @@ pub enum OpenFileTarget {
     },
 }
 
-/// Stored center-pane viewport bounds handed in by `ViewerBridge`.
+/// Stored center-pane viewport bounds handed in by `Viewers`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Plain)]
 #[kind(name = "bloomery.kind_viewer.viewport_rect")]
 pub enum ViewportRect {

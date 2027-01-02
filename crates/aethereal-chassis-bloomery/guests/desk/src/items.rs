@@ -103,7 +103,7 @@ pub struct AppActionItem {
 /// View projection for one deployed standalone Stage entry in the `Stages` launcher menu (Bloomery ADR-0003).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeployedStageMenuItem {
-    /// Zero-based index into `StageViewerSnapshot::standalone_stages()`.
+    /// Zero-based index into `ViewerSnapshot::standalone_stages()`.
     pub id: u64,
     /// Static human-readable stage label (for example `"Pong"` or `"Particle Sandbox"`).
     pub label: Str,

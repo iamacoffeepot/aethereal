@@ -7,7 +7,7 @@
 //!   inner `KindKey` via `ViewerMatcher::Kind`), and
 //! - the normalized file extension from `TreePath`.
 
-use aethereal_bloomery_stage::{FileExtension, ViewerMatcher, peek_blob_kind_key};
+use crate::{FileExtension, ViewerMatcher, peek_blob_kind_key};
 use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{Envelope, KIND_PREFIX_BYTES, Kind, KindId, KindKey, Plain, peek_envelope_kind, peek_kind};
 use core::str;
@@ -56,6 +56,7 @@ pub fn inspect_blob_bytes(path: &TreePath, bytes: &[u8], known_kind_keys: &BTree
     if let Some(ext) = FileExtension::from_path(path) {
         matchers.push(ViewerMatcher::Extension(ext));
     }
+
     let is_utf8_text = sniff_utf8_text(bytes);
     InspectedTarget { matchers, is_utf8_text }
 }
@@ -90,6 +91,7 @@ fn inspect_blob_frame(bytes: &[u8]) -> InspectedFrame {
     if let Ok(inner) = peek_envelope_kind(bytes) {
         return InspectedFrame::Envelope { inner_key: inner.key };
     }
+
     // Larger envelopes are truncated to `UTF8_SNIFF_BYTES` during inspection; reject short malformed blobs rather than
     // mistaking them for truncated prefixes.
     if bytes.len() < UTF8_SNIFF_BYTES {
@@ -127,6 +129,7 @@ pub fn inspect_directory_manifest(
             }
         }
     }
+
     InspectedTarget { matchers, is_utf8_text: false }
 }
 
@@ -138,6 +141,7 @@ pub fn sniff_utf8_text(bytes: &[u8]) -> bool {
     if sample.contains(&0) {
         return false;
     }
+
     match str::from_utf8(sample) {
         Ok(_) => true,
         Err(err) => err.error_len().is_none() && sample.len() == UTF8_SNIFF_BYTES,

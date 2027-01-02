@@ -690,3 +690,46 @@ fn watched_helper_tracks_live_keyed_view_and_switches_queries_cleanly() -> Resul
 
     Ok(())
 }
+
+#[test]
+fn await_view_and_await_barrier_answer_once_view_deploys_and_reaches_seq() -> Result<(), Unheard> {
+    // Catches `Reactors::AwaitView` failing to wake a waiter when a view deploys later, or `Reactors::AwaitBarrier`
+    // answering before the barrier and active views have folded through `through`.
+    use crate::mail::{AwaitBarrier, AwaitView, BarrierReached, ViewAvailable};
+
+    let mut harness = fresh()?;
+    let reactors = harness.root::<Reactors>();
+
+    // Ask AwaitView before KEYED is deployed -> held until deploy().
+    let wait_view = harness.ask(reactors, &AwaitView { view: KEYED })?;
+    settle(&mut harness);
+    assert!(!harness.is_answered(&wait_view), "AwaitView must hold while view is not deployed");
+
+    let bundle = views_keyed_one();
+    deploy(&mut harness, &Deployment::default().view(KEYED, &bundle))?;
+    assert_eq!(harness.answer(wait_view)?, Answered::Yes(ViewAvailable::Ready));
+
+    // AwaitView after deployment answers Ready immediately.
+    let wait_again = harness.ask(reactors, &AwaitView { view: KEYED })?;
+    settle(&mut harness);
+    assert_eq!(harness.answer(wait_again)?, Answered::Yes(ViewAvailable::Ready));
+
+    // AwaitBarrier for a future seq holds until the event lands and KEYED folds through it.
+    let snap_ask = harness.ask(reactors, &crate::InspectReactors)?;
+    settle(&mut harness);
+    let Answered::Yes(snap) = harness.answer(snap_ask)? else {
+        panic!("InspectReactors must answer");
+    };
+    let next_seq = snap.barrier_seq.next().expect("next seq");
+    let wait_barrier = harness.ask(reactors, &AwaitBarrier { through: next_seq })?;
+    settle(&mut harness);
+    assert!(!harness.is_answered(&wait_barrier), "AwaitBarrier must hold until barrier reaches through");
+
+    seed(&mut harness, &[BumpKey { key: 1, by: 7 }])?;
+    let Answered::Yes(BarrierReached { barrier }) = harness.answer(wait_barrier)? else {
+        panic!("AwaitBarrier must answer BarrierReached");
+    };
+    assert!(barrier >= next_seq, "barrier {barrier:?} must reach {next_seq:?}");
+
+    Ok(())
+}

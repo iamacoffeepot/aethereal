@@ -40,7 +40,7 @@ mod native {
     use aethereal_bloomery_effects::library::LibraryEffects;
     use aethereal_bloomery_effects::tools::ToolsEffects;
     use aethereal_bloomery_journal::JournalSettings;
-    use aethereal_bloomery_stage::{StageFrameUpdate, StageId, SubscribeFrameBridge};
+    use aethereal_bloomery_stage::{StageFrameUpdate, StageId, SubscribeFrameBridge, SubscribeViewers, ViewerSnapshot};
     use aethereal_bloomery_test::TestTools;
     use aethereal_bloomery_tree::git::remote::GitRemote;
     use aethereal_chassis_bloomery::host::{
@@ -50,7 +50,7 @@ mod native {
         AudioBridgeSettings, AudioOutputBridge, BloomeryEnvironments, BloomeryEnvironmentsSettings, Boot, BuildTools,
         Colony, ColonyRuntime, EnvironmentScreenTools, EnvironmentTools, GitBridge, HostWriteTool, JournalMount,
         JournalMountSettings, MOST_BLOB_BYTES, ProofTools, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed,
-        SabiSeedSettings, SourceTools, ViewerBridge, ViewerBridgeSettings,
+        SabiSeedSettings, SourceTools, Viewers, ViewersSettings,
     };
     use aethereal_chassis_bloomery::{AgentBus, BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -128,20 +128,46 @@ mod native {
     #[kind(name = "bloomery.stage_frame_bridge_config")]
     struct StageFrameBridgeConfig;
 
-    /// Bridges [`StageBus`] viewport and active-stage selection to `Screens`'s `Area::inherit` framing.
+    /// Active viewer or standalone stage pin reported directly by [`Viewers`].
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.stage_frame_bridge.viewer_pin")]
+    enum ActiveViewerPin {
+        #[default]
+        None,
+        Pinned(aethereal_ui::PinName),
+    }
+
+    /// Bridges [`StageBus`] and [`Viewers`] viewport and active-pin selection to `Screens`'s `Area::inherit` framing.
     #[derive(Debug, Plain)]
     #[kind(name = "bloomery.stage_frame_bridge")]
-    struct StageFrameBridge;
+    struct StageFrameBridge {
+        stage_pin: StageId,
+        viewer_pin: ActiveViewerPin,
+    }
 
-    #[actor(depends(StageBus, StudioBoard))]
+    impl StageFrameBridge {
+        fn sync_active_pin(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            let filter = match &self.viewer_pin {
+                ActiveViewerPin::Pinned(pin_name) => BoardPinFilter::Only(Str::copy_str(pin_name.key().as_str())),
+                ActiveViewerPin::None => match self.stage_pin {
+                    StageId::Void => BoardPinFilter::None,
+                    StageId::Project(project) => BoardPinFilter::Only(project.pin_label()),
+                },
+            };
+            turn.to(path::<StudioBoard>(())).send(&SetActiveBoardPin { filter })?;
+            Ok(())
+        }
+    }
+
+    #[actor(depends(StageBus, Viewers<StudioPins>, StudioBoard))]
     impl StageFrameBridge {
         fn begin(_: StageFrameBridgeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
             turn.to(path::<StageBus>(())).send(&SubscribeFrameBridge)?;
-            Ok(Self)
+            turn.to(path::<Viewers<StudioPins>>(())).send(&SubscribeViewers)?;
+            Ok(Self { stage_pin: StageId::Void, viewer_pin: ActiveViewerPin::None })
         }
 
         #[tell]
-        #[allow(clippy::unused_self, reason = "actor handler takes &mut self")]
         fn update(&mut self, msg: StageFrameUpdate, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
             match msg {
                 StageFrameUpdate::SetRect(rect) => {
@@ -150,18 +176,17 @@ mod native {
                     turn.to(path::<StudioBoard>(())).send(&SetBoardViewport { rect: mapped })?;
                 }
                 StageFrameUpdate::SetActivePin(target) => {
-                    let filter = match target {
-                        StageId::Void => BoardPinFilter::None,
-                        StageId::Project(project) => BoardPinFilter::Only(project.pin_label()),
-                    };
-                    turn.to(path::<StudioBoard>(())).send(&SetActiveBoardPin { filter })?;
-                }
-                StageFrameUpdate::SetActiveViewerPin(pin_name) => {
-                    let filter = BoardPinFilter::Only(Str::copy_str(pin_name.key().as_str()));
-                    turn.to(path::<StudioBoard>(())).send(&SetActiveBoardPin { filter })?;
+                    self.stage_pin = target;
+                    self.sync_active_pin(turn)?;
                 }
             }
             Ok(())
+        }
+
+        #[tell]
+        fn viewer_snapshot(&mut self, snapshot: ViewerSnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.viewer_pin = snapshot.active_pin().cloned().map_or(ActiveViewerPin::None, ActiveViewerPin::Pinned);
+            self.sync_active_pin(turn)
         }
     }
 
@@ -245,7 +270,6 @@ mod native {
             .root::<ColonyRuntime>()
             .root::<StudioBoard>()
             .root_by::<BloomeryEnvironments>(BloomeryEnvironmentsSettings::default())
-            .root::<StageFrameBridge>()
             .root::<Toolbox<
                 (
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
@@ -257,7 +281,8 @@ mod native {
                 Tools,
             >>()
             .root::<HostWriteTool>()
-            .root::<ViewerBridge<StudioPins>>()
+            .root::<Viewers<StudioPins>>()
+            .root::<StageFrameBridge>()
             .root_with::<Boot<StudioPins>>(runtime.boot)
             .draws::<(StudioBoard, BootSplash)>()
             .flags(|flags| {
@@ -277,7 +302,7 @@ mod native {
                 let ready = ready.layer(under_files);
                 let mut config = ready.configuration()?;
                 let journal = JournalSettings::take(&mut config, "journal")?;
-                let viewer = ViewerBridgeSettings::from_journal(&journal);
+                let viewer = ViewersSettings::from_journal(&journal);
                 let audio_bridge = AudioBridgeSettings::from_journal(&journal);
                 let mut beside_journal = Overlay::new("beside the journal");
                 beside_journal.set(&parts, &format!("viewer.prefs_path={}", viewer.prefs_path))?;

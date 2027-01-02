@@ -132,6 +132,7 @@ fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
         release: Some(staged(&release)),
         main_source: Some(main_ref),
         active_agents: ActiveAgentsHead::Unset,
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
         desk: None,
     };
 
@@ -276,6 +277,7 @@ fn finished(workspace: Ref<Tree>, head: BranchHead) -> Vec<HeadMoved> {
         release: None,
         main_source: Some(head.commit),
         active_agents: ActiveAgentsHead::Unset,
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
         desk: Some(DeskSessions { last: desk, life: DeskLife::Live }),
     };
 
@@ -669,6 +671,7 @@ fn desk_system_prompt_documents_verified_screen_recipe_apis() {
         release: Some(staged(&release)),
         main_source: Some(main_ref),
         active_agents: ActiveAgentsHead::Unset,
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
         desk: None,
     };
 
@@ -791,6 +794,7 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         release: Some(staged(&release)),
         main_source: Some(main_ref),
         active_agents: ActiveAgentsHead::Unset,
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
         desk: None,
     };
     let config = AgentConfig {
@@ -930,6 +934,7 @@ fn agent_turn_completed_and_cancelled_checkpoint_workspace() {
         release: None,
         main_source: Some(main_ref),
         active_agents: ActiveAgentsHead::Unset,
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
         desk: None,
     };
     let agent_session = aethereal_bloomery_views::agent_wire_session_id(AgentId::new(1).session(1))
@@ -1095,6 +1100,7 @@ fn desk_requested_with_xray_pin_source_inlines_view_and_imported_style_snippets_
         release: Some(release_ref),
         main_source: Some(main_ref),
         active_agents: ActiveAgentsHead::Unset,
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
         desk: None,
     };
 
@@ -1592,6 +1598,7 @@ fn agent_created_and_agent_prompted_resolve_crate_relative_and_reexported_desk_s
         release: Some(release_ref),
         main_source: Some(main_ref),
         active_agents: ActiveAgentsHead::Unset,
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
         desk: None,
     };
 
@@ -1831,6 +1838,7 @@ fn remote_stage_xray_fixture() -> (GenesisSnapshot, BTreeMap<aethereal_data::Dig
         release: Some(release_ref),
         main_source: Some(main_ref),
         active_agents: ActiveAgentsHead::Unset,
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
         desk: None,
     };
 
@@ -1993,6 +2001,7 @@ fn agent_session_seeds_from_project_head_binds_hidden_owned_branch_and_blocks_fo
         release: Some(release_ref),
         main_source: Some(main_commit_ref),
         active_agents: ActiveAgentsHead::Unset,
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
         desk: None,
     };
 
@@ -2155,6 +2164,7 @@ fn agent_system_prompt_comes_strictly_from_agent_card_not_project_folder() {
         release: Some(release_ref),
         main_source: Some(main_commit_ref),
         active_agents: ActiveAgentsHead::At(agent_set_ref),
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
         desk: None,
     };
 
@@ -2427,6 +2437,7 @@ fn agent_created_and_agent_prompted_forward_media_attachments_to_user_prompted()
         release: Some(release_ref),
         main_source: Some(main_ref),
         active_agents: ActiveAgentsHead::Unset,
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
         desk: None,
     };
     let config = AgentConfig {
@@ -2576,6 +2587,7 @@ fn agent_system_prompts_share_identical_static_prefix_across_different_agents() 
         release: Some(staged(&release)),
         main_source: Some(main_ref),
         active_agents: ActiveAgentsHead::Unset,
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
         desk: None,
     };
     let config = AgentConfig {
@@ -2699,6 +2711,7 @@ fn session_opened_system_prompt_lists_exact_offered_tools_without_duplicates() {
         release: Some(staged(&release)),
         main_source: Some(main_ref),
         active_agents: ActiveAgentsHead::Unset,
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
         desk: None,
     };
     let config = AgentConfig {
@@ -2997,6 +3010,7 @@ fn desk_reactor_refreshes_existing_session_tools_on_bundle_upgrade_and_boot_idem
         release: Some(staged(&release_v2)),
         main_source: Some(main_ref),
         active_agents: ActiveAgentsHead::Unset,
+        active_stages: aethereal_bloomery_views::ActiveStagesHead::Unset,
         desk: None,
     };
 

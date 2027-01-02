@@ -15,7 +15,7 @@ pub use crate::stage_handles as handles;
 use crate::{
     OpenTarget, ProbePin, ProbePinReply, PublishStageState, SaveViewerState, SetViewerActive, SetViewerRect,
     StageAction, StageBus, StageControl, StageGuest, StageInputForm, StagePlayback, StageRect, SubscribeStage,
-    SubscribeViewer, ViewerActor,
+    SubscribeViewer, ViewerActor, ViewerGuest, Viewers,
 };
 use aethereal_actor::{
     Actor, Bytes, Conforms, DependsOnProtocol, Fault, Mailing, Reply, SyncTurn, Turn, path_as, protocol,
@@ -156,7 +156,7 @@ pub trait Stage: Actor<Mode = SyncTurn> {
         Ok(())
     }
 
-    /// Called when [`StageBus`] marks this stage foreground (`true`) or background (`false`), or host `ViewerBridge`
+    /// Called when [`StageBus`] marks this stage foreground (`true`) or background (`false`), or host `Viewers`
     /// marks its file-backed tab so.
     ///
     /// Defaults to forwarding to [`Self::on_active`]. A stage that does something with `turn` as it is shown or hidden
@@ -167,7 +167,7 @@ pub trait Stage: Actor<Mode = SyncTurn> {
         Ok(())
     }
 
-    /// Called when host `ViewerBridge` updates a file-backed stage tab's logical center-pane bounding rectangle.
+    /// Called when host `Viewers` updates a file-backed stage tab's logical center-pane bounding rectangle.
     fn on_rect(&mut self, _rect: Option<StageRect>) {}
 
     /// Called when the user drops a `:pin_N:` over a stage with [`Self::SUPPORTS_PROBE_PIN`] enabled.
@@ -183,58 +183,83 @@ pub trait Stage: Actor<Mode = SyncTurn> {
     }
 }
 
-/// Subscribes `stage` to [`StageBus`] over [`StageGuest`] and publishes its initial [`PublishStageState`].
-pub fn begin<'a, A, M, I>(stage: &A, turn: &mut M) -> Result<(), Fault>
+/// Subscribes `stage` to [`StageBus`] over [`StageGuest`] and [`Viewers`] over [`ViewerGuest`], publishing its initial
+/// [`PublishStageState`] to both.
+pub fn begin<'a, A, M, I1, I2>(stage: &A, turn: &mut M) -> Result<(), Fault>
 where
-    A: Stage + Conforms<StageActor> + DependsOnProtocol<StageBus, StageGuest, I>,
+    A: Stage
+        + Conforms<StageActor>
+        + DependsOnProtocol<StageBus, StageGuest, I1>
+        + DependsOnProtocol<Viewers, ViewerGuest, I2>,
     M: Mailing<'a, A>,
 {
+    let report = stage.stage_state();
     let bus = path_as::<StageBus, StageGuest>(());
     let mut target = turn.toward(bus);
     target.send(&SubscribeStage)?;
-    target.send(&stage.stage_state())?;
+    target.send(&report)?;
+
+    let viewers = path_as::<Viewers, ViewerGuest>(());
+    let mut viewer_target = turn.toward(viewers);
+    viewer_target.send(&SubscribeStage)?;
+    viewer_target.send(&report)?;
+
     Ok(())
 }
 
-/// Subscribes a file-backed stage actor to [`StageBus`] over [`ViewerGuest`] using its `Screens` `pin_name`.
+/// Subscribes a file-backed stage actor directly to [`Viewers`] over [`ViewerGuest`] using its `Screens` `pin_name`.
 pub fn begin_viewer<'a, A, M, I>(pin_name: PinName, turn: &mut M) -> Result<(), Fault>
 where
-    A: Stage + Conforms<ViewerActor> + DependsOnProtocol<StageBus, StageGuest, I>,
+    A: Stage + Conforms<ViewerActor> + DependsOnProtocol<Viewers, ViewerGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path_as::<StageBus, StageGuest>(());
-    turn.toward(bus).send(&SubscribeViewer { pin_name })?;
+    let viewers = path_as::<Viewers, ViewerGuest>(());
+    turn.toward(viewers).send(&SubscribeViewer { pin_name })?;
+
     Ok(())
 }
 
-/// Persists transient studio-local viewer state (`path`, `state`) to host `ViewerBridge` over [`ViewerGuest`].
+/// Persists transient studio-local viewer state (`path`, `state`) directly to [`Viewers`] over [`ViewerGuest`].
 pub fn save_viewer_state<'a, A, M, I>(path_entry: FilePath, state: Bytes, turn: &mut M) -> Result<(), Fault>
 where
-    A: Stage + Conforms<ViewerActor> + DependsOnProtocol<StageBus, StageGuest, I>,
+    A: Stage + Conforms<ViewerActor> + DependsOnProtocol<Viewers, ViewerGuest, I>,
     M: Mailing<'a, A>,
 {
-    let bus = path_as::<StageBus, StageGuest>(());
-    turn.toward(bus).send(&SaveViewerState { path: path_entry, state })?;
+    let viewers = path_as::<Viewers, ViewerGuest>(());
+    turn.toward(viewers).send(&SaveViewerState { path: path_entry, state })?;
+
     Ok(())
 }
 
-/// Publishes `stage`'s current [`Stage::stage_state`] to [`StageBus`] over [`StageGuest`].
-pub fn publish<'a, A, M, I>(stage: &A, turn: &mut M) -> Result<(), Fault>
+/// Publishes `stage`'s current [`Stage::stage_state`] to [`StageBus`] over [`StageGuest`] and [`Viewers`] over
+/// [`ViewerGuest`].
+pub fn publish<'a, A, M, I1, I2>(stage: &A, turn: &mut M) -> Result<(), Fault>
 where
-    A: Stage + Conforms<StageActor> + DependsOnProtocol<StageBus, StageGuest, I>,
+    A: Stage
+        + Conforms<StageActor>
+        + DependsOnProtocol<StageBus, StageGuest, I1>
+        + DependsOnProtocol<Viewers, ViewerGuest, I2>,
     M: Mailing<'a, A>,
 {
+    let report = stage.stage_state();
     let bus = path_as::<StageBus, StageGuest>(());
-    turn.toward(bus).send(&stage.stage_state())?;
+    turn.toward(bus).send(&report)?;
+
+    let viewers = path_as::<Viewers, ViewerGuest>(());
+    turn.toward(viewers).send(&report)?;
+
     Ok(())
 }
 
 /// Dispatches one inbound [`StageControl`] command to `stage`'s [`Stage`] hooks and re-publishes state.
 /// Invoked by [`crate::stages!`].
 #[doc(hidden)]
-pub fn __handle_control<A, I>(stage: &mut A, control: StageControl, turn: &mut Turn<'_, A>) -> Result<(), Fault>
+pub fn __handle_control<A, I1, I2>(stage: &mut A, control: StageControl, turn: &mut Turn<'_, A>) -> Result<(), Fault>
 where
-    A: Stage + Conforms<StageActor> + DependsOnProtocol<StageBus, StageGuest, I>,
+    A: Stage
+        + Conforms<StageActor>
+        + DependsOnProtocol<StageBus, StageGuest, I1>
+        + DependsOnProtocol<Viewers, ViewerGuest, I2>,
 {
     match control {
         StageControl::SetActive(active) => {

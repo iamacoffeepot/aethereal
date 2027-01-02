@@ -45,6 +45,7 @@ mod history;
 pub mod landing;
 mod link;
 mod merge;
+mod mount;
 mod navigate;
 mod node;
 #[cfg(feature = "programs")]
@@ -67,6 +68,7 @@ pub use merge::{
     ConflictAction, ConflictKind, ConflictResolution, MergeConflict, MergeResolutionError, MergeStep, TreeMerge,
     merge_trees, merge_trees_with_resolutions,
 };
+pub use mount::BranchMount;
 pub use navigate::{find_enclosing_link, list, list_links, lookup, lookup_raw, resolve_link_target};
 pub use node::Node;
 pub use store::{

@@ -49,6 +49,7 @@ mod run;
 #[cfg(test)]
 mod samples;
 pub mod section;
+mod stages;
 mod verify;
 mod wire;
 
@@ -77,6 +78,7 @@ pub use program::{FaultError, Program};
 pub use read_batch::{ErasedReadSlice, ErasedReadSlot, FetchedBatch, ReadBatch, ReadSlice, ReadSlot};
 pub use run::Run;
 pub use section::Declared;
+pub use stages::{ACTIVE_STAGES, StageSet};
 pub use verify::{OutputError, verify_output};
 pub use wire::{EffectCall, EffectResult, ResumeInput, StartRequest, Step, unpack};
 

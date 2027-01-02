@@ -16,7 +16,7 @@ use aethereal_bloomery_programs::{
 use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
 use aethereal_bloomery_stage::{
     ControlStageActor, ControlStageActorReply, SeedStageSnapshot, StageActorCommand, StageBus, StageBusConfig,
-    StageControl, StageHubSnapshot, StagePlayback,
+    StageControl, StageHubSnapshot, StagePlayback, Viewers, ViewersConfig,
 };
 use aethereal_bloomery_tree::git::remote::{GitRemote, GitRemoteConfig as RemoteActorConfig};
 use aethereal_daemons::{Daemons, DaemonsSettings};
@@ -25,6 +25,7 @@ use aethereal_environments::{
     CapabilityProvider, ChildEngineBuilder, EnvironmentHost, EnvironmentHostBuilder, ProviderError,
     SessionCommandContext, SessionCommandProvider,
 };
+use aethereal_files::{Files, FilesConfig};
 use aethereal_http::{Http, HttpSettings};
 use aethereal_library::Library;
 use aethereal_mcp::{Mcp, McpSettings};
@@ -207,9 +208,18 @@ impl CapabilityProvider for BloomeryScreensProvider {
         builder
             .add_root::<Colony>(&(), ColonyConfig)
             .map_err(|refused| ProviderError::Failed(text!("could not start child Colony root: {refused:?}")))?;
+        let files_path = ActorPath::from_root(&PathSegment::new(Files::NAME, &()));
+        if Table::resolve(builder.engine_mut().table(), &files_path).is_none() {
+            builder
+                .add_root::<Files>(&(), FilesConfig::default())
+                .map_err(|refused| ProviderError::Failed(text!("could not start child Files root: {refused:?}")))?;
+        }
         builder
             .add_root::<Screens<()>>(&(), ScreensConfig::offscreen(window))
             .map_err(|refused| ProviderError::Failed(text!("could not start child Screens root: {refused:?}")))?;
+        builder
+            .add_root::<Viewers<()>>(&(), ViewersConfig::default())
+            .map_err(|refused| ProviderError::Failed(text!("could not start child Viewers root: {refused:?}")))?;
 
         Ok(())
     }

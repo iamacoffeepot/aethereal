@@ -7,20 +7,17 @@
 //! - LRU-bounded opaque per-file viewer state blobs (camera orbit, mood, overlay toggles; capped at
 //!   [`MAX_VIEWER_STATE_BYTES`]).
 
+use crate::{MAX_VIEWER_STATE_BYTES, ViewerDefaultEntry, ViewerDefaultScope, ViewerKind, ViewerMatcher};
 use aethereal_actor::{Anywhere, BlockingTurn, Bytes, Fault, Level, actor};
 use aethereal_bloomery_journal::StageId;
-use aethereal_bloomery_stage::{
-    MAX_VIEWER_STATE_BYTES, ViewerDefaultEntry, ViewerDefaultScope, ViewerKind, ViewerMatcher,
-};
 use aethereal_bloomery_tree::TreePath;
-use aethereal_chassis_headless::whole_file;
 use aethereal_data::{
     Bound, Budget, KindName, Plain, Schema as _, SchemaNodes, Str, from_bytes, from_json, text, to_bytes,
     to_json_pretty,
 };
 use core::fmt;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 /// Current on-disk JSON schema version for `viewer-prefs.json`.
@@ -103,7 +100,7 @@ impl ViewerPrefsStore {
     pub fn load(path: &Path) -> Result<Self, Str> {
         match fs::read_to_string(path) {
             Ok(text) => Self::from_json_str(&text),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::new()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::new()),
             Err(error) => Err(text!("{error}")),
         }
     }
@@ -117,6 +114,7 @@ impl ViewerPrefsStore {
         let schema = SchemaNodes::of(&ViewerPrefsDocument::SHAPE);
         let mut budget = Budget::new(PREFS_JSON_BUDGET_BYTES);
         let bytes = from_json(&schema, text, &mut budget).map_err(|error| text!("{error}"))?;
+
         let mut decode_budget = Budget::new(PREFS_JSON_BUDGET_BYTES);
         let doc: ViewerPrefsDocument = from_bytes(&bytes, &mut decode_budget).map_err(|error| text!("{error}"))?;
         if doc.format_version != VIEWER_PREFS_FORMAT_VERSION {
@@ -135,6 +133,7 @@ impl ViewerPrefsStore {
         let bytes = to_bytes(&self.doc).ok()?;
         let schema = SchemaNodes::of(&ViewerPrefsDocument::SHAPE);
         let mut budget = Budget::new(PREFS_JSON_BUDGET_BYTES);
+
         to_json_pretty(&schema, &bytes, &mut budget).ok().map(|json| String::from(json.as_str()))
     }
 
@@ -185,6 +184,7 @@ impl ViewerPrefsStore {
     pub fn clear_default(&mut self, scope: ViewerDefaultScope, matcher: &ViewerMatcher) -> bool {
         let before = self.doc.defaults.len();
         self.doc.defaults.retain(|entry| !(entry.scope == scope && entry.matcher == *matcher));
+
         self.doc.defaults.len() != before
     }
 
@@ -202,6 +202,7 @@ impl ViewerPrefsStore {
             .saved_states
             .iter()
             .find(|item| item.stage == stage && item.path == *path && item.actor_kind == *actor_kind)?;
+
         decode_hex(entry.state_hex.as_str())
     }
 
@@ -244,6 +245,7 @@ impl ViewerPrefsStore {
                 break;
             }
         }
+
         true
     }
 
@@ -268,7 +270,53 @@ pub fn save(path: &Path, json: &[u8]) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
 
-    whole_file::replace(path, &beside(path, "tmp"), json)
+    replace_file(path, &beside(path, "tmp"), json)
+}
+
+/// Replaces `file` atomically with `bytes` via a synced sibling temp file and directory sync.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "studio-local mutable viewer-prefs.json uses atomic sibling replace without pulling in the native chassis"
+)]
+fn replace_file(file: &Path, part: &Path, bytes: &[u8]) -> io::Result<()> {
+    let placed = write_synced(part, bytes).and_then(|()| fs::rename(part, file));
+    if placed.is_err() {
+        let _ = fs::remove_file(part);
+    }
+    placed?;
+
+    let directory = file.parent().filter(|directory| !directory.as_os_str().is_empty());
+    sync_directory(directory.unwrap_or_else(|| Path::new(".")))
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "studio-local mutable viewer-prefs.json uses atomic sibling replace without pulling in the native chassis"
+)]
+fn write_synced(part: &Path, bytes: &[u8]) -> io::Result<()> {
+    match fs::remove_file(part) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut made = File::create_new(part)?;
+    made.write_all(bytes)?;
+
+    made.sync_all()
+}
+
+#[cfg(unix)]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "studio-local mutable viewer-prefs.json syncs its enclosing directory on Unix hosts"
+)]
+fn sync_directory(directory: &Path) -> io::Result<()> {
+    File::open(directory)?.sync_all()
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps, reason = "one signature for every host, as a Unix host's sync can fail")]
+fn sync_directory(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// Renames the file at `path` to a name beside it that nothing has, `<name>.unreadable-<n>`, and answers that name.
@@ -282,7 +330,7 @@ pub fn save(path: &Path, json: &[u8]) -> io::Result<()> {
 )]
 pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
     let mut names = (1_u32..).map(|number| beside(path, format_args!("unreadable-{number}")));
-    let aside = names.find(|name| !name.exists()).ok_or(io::ErrorKind::AlreadyExists)?;
+    let aside = names.find(|name| !name.exists()).ok_or(ErrorKind::AlreadyExists)?;
     fs::rename(path, &aside)?;
 
     Ok(aside)
@@ -309,7 +357,7 @@ pub struct SavePrefs {
     pub json: Bytes,
 }
 
-/// Keeps the preferences' file for the viewer bridge: blocking, as a file synced to the disk would hold up the step a
+/// Keeps the preferences' file for [`crate::Viewers`]: blocking, as a file synced to the disk would hold up the step a
 /// viewer's state is saved in (ADR-0072).
 #[derive(Debug, Plain)]
 #[kind(name = "bloomery.viewer.prefs_writer")]
@@ -341,6 +389,7 @@ fn encode_hex(bytes: &[u8]) -> Str {
         out.push(char::from(HEX[usize::from(byte >> 4)]));
         out.push(char::from(HEX[usize::from(byte & 0x0f)]));
     }
+
     Str::copy_str(&out)
 }
 
@@ -355,6 +404,7 @@ fn decode_hex(raw: &str) -> Option<Vec<u8>> {
         let lo = hex_nibble(chunk[1])?;
         out.push((hi << 4) | lo);
     }
+
     Some(out)
 }
 

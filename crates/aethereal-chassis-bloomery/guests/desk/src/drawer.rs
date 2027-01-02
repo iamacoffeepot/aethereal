@@ -999,8 +999,8 @@ impl Desk {
                     let kind_badge = blob.map_or(BinaryKindBadge::None, |blob_ref| {
                         self.drawer_cache.file_tree.resolve_blob_badge(
                             blob_ref.digest(),
-                            &self.stage_hub.viewer.stages,
-                            &self.stage_hub.viewer.known_kinds,
+                            &self.viewer.stages,
+                            &self.viewer.known_kinds,
                         )
                     });
                     let kind_badge_label = kind_badge.label().map_or_else(Str::empty, Str::copy_str);
@@ -1070,16 +1070,16 @@ impl Desk {
                     .map_or(BinaryKindBadge::None, |blob_ref| {
                         self.drawer_cache.file_tree.resolve_blob_badge(
                             blob_ref.digest(),
-                            &self.stage_hub.viewer.stages,
-                            &self.stage_hub.viewer.known_kinds,
+                            &self.viewer.stages,
+                            &self.viewer.known_kinds,
                         )
                     })
             } else {
                 entry.blob.map_or(BinaryKindBadge::None, |blob_ref| {
                     self.drawer_cache.file_tree.resolve_blob_badge(
                         blob_ref.digest(),
-                        &self.stage_hub.viewer.stages,
-                        &self.stage_hub.viewer.known_kinds,
+                        &self.viewer.stages,
+                        &self.viewer.known_kinds,
                     )
                 })
             };
@@ -1541,7 +1541,6 @@ impl Desk {
                     (PillTone::Warning, text!("Merge failed"))
                 };
                 let reviewing = self
-                    .stage_hub
                     .viewer
                     .open_stages
                     .iter()
@@ -1585,7 +1584,6 @@ impl Desk {
         for loaded in self.filtered_colony_patches() {
             let pid = loaded.patch.patch_id.raw();
             let reviewing = self
-                .stage_hub
                 .viewer
                 .open_stages
                 .iter()

@@ -322,7 +322,7 @@ pub struct SyncColonySnapshot {
 #[kind(name = "bloomery.colony.emit_tool_result")]
 pub struct EmitColonyToolResult(pub ColonyToolResult);
 
-/// Typed colony runtime commands sent directly from `Desk` or `ViewerBridge` to `path::<Colony>(())`.
+/// Typed colony runtime commands sent directly from `Desk` or `Viewers` to `path::<Colony>(())`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.colony.action")]
 pub enum ColonyAction {

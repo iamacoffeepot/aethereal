@@ -27,6 +27,7 @@ mod step;
 #[cfg(all(test, feature = "bundled"))]
 mod tests;
 
+pub use aethereal_bloomery_tree::BranchMount;
 pub use host::{HostWriteTool, HostWriteToolConfig};
 
 use super::MOST_ARTIFACT_BYTES;
@@ -56,17 +57,6 @@ use step::{Next, Wanted};
 /// The most blobs one batch of stats names, so neither the ask nor its answer outgrows a piece of mail however many
 /// files a branch holds.
 const MOST_MEASURED: usize = 1024;
-
-/// The mount of one branch: the files of the tree its head points at (ADR-0068).
-///
-/// `engine/main`, `engine/upstream`, `engine/deployed`, and each `project/<id>` are read alone. A `branch/<name>` is
-/// written too, and the first write of one that is not set makes it.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.files.branch")]
-pub struct BranchMount {
-    /// The branch's head, such as `branch/assets`.
-    pub branch: Symbol,
-}
 
 /// Whether the files of `branch` are written: a named `branch/<name>`'s alone, as every other head moves by a merge, a
 /// deploy, or a release.

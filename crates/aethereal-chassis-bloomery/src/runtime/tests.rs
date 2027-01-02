@@ -347,7 +347,7 @@ pub mod booting {
     use super::engine;
     use crate::runtime::{
         ACTIVE_REACTORS, Boot, BootSettings, DeployedScreenTried, MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion,
-        SabiSeed, SourceTools, Stage, TREE_PROGRAMS_KEY, TrialOutcome, UPSTREAM_SOURCE, ViewerBridge,
+        SabiSeed, SourceTools, Stage, TREE_PROGRAMS_KEY, TrialOutcome, UPSTREAM_SOURCE, Viewers,
     };
     use crate::tests::{Bench, run};
     use crate::{Desk, VoidBackdrop};
@@ -459,7 +459,7 @@ pub mod booting {
             .root::<crate::runtime::Colony>()
             .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, SourceTools, ScreensTools), Tools>>()
-            .root::<ViewerBridge<Board>>()
+            .root::<Viewers<Board>>()
             .root_with::<Boot<Board>>(boot_settings)
             .draws::<(Screens<Board>,)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
@@ -1423,7 +1423,7 @@ pub mod booting {
     #[test]
     fn a_change_deployed_without_a_pin_is_live_after_a_relaunch() -> Result<(), Unheard> {
         // Catches a restart publishing the module a project was pinned at, or the bundled stage that makes the same
-        // kind, over the change deployed last: both `Boot` and `ViewerBridge` publish as a launch starts.
+        // kind, over the change deployed last: both `Boot` and `Viewers` publish as a launch starts.
         use aethereal_bloomery_journal::{Cause, ProjectId};
         use aethereal_bloomery_views::{StagePinLayer, StagePinned};
         use aethereal_data::{Digest, KindName};
@@ -2393,7 +2393,7 @@ pub mod booting {
         if let Some(mode) = stub_mode {
             let built = program
                 .root::<RebuildToolsStub>()
-                .root::<ViewerBridge<Board>>()
+                .root::<Viewers<Board>>()
                 .root_with::<Boot<Board>>(boot_settings)
                 .draws::<(Screens<Board>,)>()
                 .build()
@@ -2408,7 +2408,7 @@ pub mod booting {
             return Ok(harness);
         }
         let built = program
-            .root::<ViewerBridge<Board>>()
+            .root::<Viewers<Board>>()
             .root_with::<Boot<Board>>(boot_settings)
             .draws::<(Screens<Board>,)>()
             .build()
@@ -3267,7 +3267,7 @@ pub mod booting {
             .root::<crate::runtime::Colony>()
             .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, ScreensTools), Tools>>()
-            .root::<ViewerBridge<Board>>()
+            .root::<Viewers<Board>>()
             .root_with::<Boot<Board>>(BootSettings::default())
             .draws::<(Screens<Board>, BootSplash)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
@@ -3382,7 +3382,7 @@ pub mod booting {
             .root::<crate::runtime::Colony>()
             .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, ScreensTools), Tools>>()
-            .root::<ViewerBridge<Board>>()
+            .root::<Viewers<Board>>()
             .root_with::<Boot<Board>>(BootSettings::default())
             .draws::<(Screens<Board>, BootSplash)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;

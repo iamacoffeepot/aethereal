@@ -1,15 +1,15 @@
 //! Merkle-tree watch scopes, content digests, and coalescing reload phases for live branch watching in
-//! [`ViewerBridge`](super::ViewerBridge).
+//! [`crate::Viewers`].
 
+use crate::ViewerTargetKind;
 use aethereal_bloomery_journal::{Ref, Seq};
-use aethereal_bloomery_stage::ViewerTargetKind;
 use aethereal_bloomery_tree::{BranchLink, Commit, LinkTarget, Node, TreePath};
 use aethereal_data::{Digest, Plain};
 
 /// Which Merkle node in a branch commit tree determines whether an open viewer target changed.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.viewer_bridge.watch_scope")]
-pub(super) enum WatchScope {
+#[kind(name = "bloomery.viewers.watch_scope")]
+pub enum WatchScope {
     /// Watch the node at this path (`Blob` for a single file, `Tree` for a directory or enclosing bundle directory).
     Path(TreePath),
     /// Watch the branch root `Tree` (used when an asset bundle manifest sits at repository root).
@@ -18,8 +18,8 @@ pub(super) enum WatchScope {
 
 /// Content digest of the watched file or enclosing bundle directory in a branch commit tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.viewer_bridge.watched_digest")]
-pub(super) enum WatchedDigest {
+#[kind(name = "bloomery.viewers.watched_digest")]
+pub enum WatchedDigest {
     /// Content digest of a single file blob (or blob link).
     Blob(Digest),
     /// Content digest of a directory `Tree` (bundle directory, directory link, or root tree).
@@ -34,8 +34,8 @@ pub(super) enum WatchedDigest {
 
 /// Coalescing state for asynchronous branch-head Merkle digest checks on one open file tab.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.viewer_bridge.reload_phase")]
-pub(super) enum ReloadPhase {
+#[kind(name = "bloomery.viewers.reload_phase")]
+pub enum ReloadPhase {
     /// No branch-update digest check is currently in flight.
     #[default]
     Idle,
@@ -58,7 +58,7 @@ fn is_bundle_manifest(path: &TreePath) -> bool {
 /// `rig.bin`, `likeness.bin`, `materials.bin`, `*.sculpt`, or nested files) change the watched `Ref<Tree>` digest in
 /// one comparison while edits outside that directory leave the digest identical.
 #[must_use]
-pub(super) fn watch_scope_for(path: &TreePath, kind: ViewerTargetKind) -> WatchScope {
+pub fn watch_scope_for(path: &TreePath, kind: ViewerTargetKind) -> WatchScope {
     match kind {
         ViewerTargetKind::Directory => WatchScope::Path(path.clone()),
         ViewerTargetKind::File if is_bundle_manifest(path) => {
@@ -70,7 +70,7 @@ pub(super) fn watch_scope_for(path: &TreePath, kind: ViewerTargetKind) -> WatchS
 
 /// Extracts the [`WatchedDigest`] of a resolved tree [`Node`].
 #[must_use]
-pub(super) fn node_digest(node: &Node) -> WatchedDigest {
+pub fn node_digest(node: &Node) -> WatchedDigest {
     match node {
         Node::File(blob) | Node::Executable(blob) | Node::Link(BranchLink { target: LinkTarget::Blob(blob), .. }) => {
             WatchedDigest::Blob(blob.digest())
@@ -85,8 +85,8 @@ pub(super) fn node_digest(node: &Node) -> WatchedDigest {
 #[cfg(test)]
 mod tests {
     use super::{WatchScope, WatchedDigest, node_digest, watch_scope_for};
+    use crate::ViewerTargetKind;
     use aethereal_bloomery_journal::{Batch, Blob, Symbol};
-    use aethereal_bloomery_stage::ViewerTargetKind;
     use aethereal_bloomery_tree::{BranchLink, LinkTarget, Node, SymlinkTarget, Tree, TreePath};
     use aethereal_data::Digest;
 

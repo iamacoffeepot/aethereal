@@ -11,16 +11,17 @@ pub use reaction::{AskingView, Reaction, ReactionConfig, ReactionFinished, Readi
 
 use super::compiler::ReactorBundleCompiled;
 use super::mail::{
-    DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, UnwatchView, ViewBundleDescribed,
-    ViewFaulted, ViewQueried, ViewReached, ViewSwapped, ViewUpdated, ViewWarmed, ViewWatched, WatchView,
+    AwaitBarrier, AwaitView, BarrierReached, DescribeReactorBundle, DescribeViewBundle, QueryView,
+    ReactorBundleDescribed, UnwatchView, ViewAvailable, ViewBundleDescribed, ViewFaulted, ViewQueried, ViewReached,
+    ViewSwapped, ViewUpdated, ViewWarmed, ViewWatched, WatchView,
 };
 use super::runner::{RegisterWatch, RemoveWatch, ViewRunner};
 use super::settings::ReactorConfig;
 use crate::depths::Depths;
 use crate::reactors::{
-    ActiveReaction, ActiveState, Bundle, Commit, Compiled, ConfigArtifact, Cutover, Deployed, Deploying, Deployment,
-    Form, HeldRequest, Outcome, Paging, PendingSpawn, Phase, Reactors, ReactorsDeclared, Serving, Startup, Step,
-    Trouble, Version, ViewSlot, ViewsDeclared, Waiter, Warm,
+    ActiveReaction, ActiveState, BarrierWaiter, Bundle, Commit, Compiled, ConfigArtifact, Cutover, Deployed, Deploying,
+    Deployment, Form, HeldRequest, Outcome, Paging, PendingSpawn, Phase, Reactors, ReactorsDeclared, Serving, Startup,
+    Step, Trouble, Version, ViewSlot, ViewWaiter, ViewsDeclared, Waiter, Warm,
 };
 use crate::{
     ActiveReactionPhase, ActiveReactionStatus, Cursors, ReactorRootPhase, ReactorRootStep, ReactorRuntimeStatus,
@@ -184,6 +185,8 @@ impl Reactors {
             forwards: BTreeMap::new(),
             watch_forwards: BTreeMap::new(),
             held: VecDeque::new(),
+            view_waiters: Vec::new(),
+            barrier_waiters: Vec::new(),
             lane: Lane::default(),
             next: 0,
         })
@@ -258,6 +261,45 @@ impl Reactors {
     ) -> Result<Later<ReactorBundleDescribed>, Fault> {
         let (held, later) = turn.hold();
         self.want_bundle(bundle.digest(), Waiter::DescribeReactors(held), turn)?;
+
+        Ok(later)
+    }
+
+    /// Holds until startup replay has finished and `request.view` is actively deployed, or answers immediately.
+    pub fn handle_await_view(
+        &mut self,
+        request: AwaitView,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<ViewAvailable>, Fault> {
+        let (held, later) = turn.hold();
+        if self.phase == Phase::Stopping {
+            turn.answer(held, &ViewAvailable::Stopping)?;
+            return Ok(later);
+        }
+        let available =
+            !self.is_replaying() && self.views.get(&request.view).is_some_and(|slot| slot.active().is_some());
+        if available {
+            turn.answer(held, &ViewAvailable::Ready)?;
+            return Ok(later);
+        }
+        self.view_waiters.push(ViewWaiter { view: request.view, held });
+
+        Ok(later)
+    }
+
+    /// Holds until startup replay has finished, the barrier reached `request.through`, and every active view has
+    /// folded through `request.through`, or answers immediately.
+    pub fn handle_await_barrier(
+        &mut self,
+        request: AwaitBarrier,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<BarrierReached>, Fault> {
+        let (held, later) = turn.hold();
+        if self.barrier_ready(request.through) {
+            turn.answer(held, &BarrierReached { barrier: self.barrier })?;
+            return Ok(later);
+        }
+        self.barrier_waiters.push(BarrierWaiter { through: request.through, held });
 
         Ok(later)
     }
@@ -456,6 +498,12 @@ impl Reactors {
                 HeldRequest::Watch { held, .. } => turn.answer(held, &ViewWatched::NotDeployed)?,
             }
         }
+        for waiter in mem::take(&mut self.view_waiters) {
+            turn.answer(waiter.held, &ViewAvailable::Stopping)?;
+        }
+        for waiter in mem::take(&mut self.barrier_waiters) {
+            turn.answer(waiter.held, &BarrierReached { barrier: self.barrier })?;
+        }
 
         Ok(())
     }
@@ -572,7 +620,9 @@ impl Reactors {
         // What the barrier took from `pending` may leave room for the next page.
         self.follow(turn)?;
 
-        self.forward_held(turn)
+        self.forward_held(turn)?;
+
+        self.notify_waiters(turn)
     }
 
     /// Whether the root has yet to replay the log it began with: it waits for its head, folds the log up to it, or has
@@ -590,6 +640,54 @@ impl Reactors {
                 is_short || is_view_behind
             }
         }
+    }
+
+    /// Whether the root has finished startup replay, moved its barrier through `through`, and every active view has
+    /// reached `through` and finished warming (or the root is stopping).
+    fn barrier_ready(&self, through: Seq) -> bool {
+        match (self.phase, self.startup) {
+            (Phase::Stopping, _) => true,
+            (_, Startup::Asking) | (Phase::Folding, _) => false,
+            (Phase::Feeding, Startup::At(head)) => {
+                let target = through.max(head);
+                let is_short = self.barrier < target;
+                let is_view_behind = self
+                    .views
+                    .values()
+                    .any(|slot| slot.active().is_some() && (slot.reached < target || slot.is_warming()));
+
+                !is_short && !is_view_behind
+            }
+        }
+    }
+
+    /// Answers any [`AwaitView`] and [`AwaitBarrier`] waiters whose conditions now hold.
+    fn notify_waiters(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if !self.is_replaying() && !self.view_waiters.is_empty() {
+            let mut remaining = Vec::new();
+            for waiter in mem::take(&mut self.view_waiters) {
+                if self.views.get(&waiter.view).is_some_and(|slot| slot.active().is_some()) {
+                    turn.answer(waiter.held, &ViewAvailable::Ready)?;
+                } else {
+                    remaining.push(waiter);
+                }
+            }
+            self.view_waiters = remaining;
+        }
+
+        if !self.barrier_waiters.is_empty() {
+            let mut remaining = Vec::new();
+            for waiter in mem::take(&mut self.barrier_waiters) {
+                if self.barrier_ready(waiter.through) {
+                    turn.answer(waiter.held, &BarrierReached { barrier: self.barrier })?;
+                } else {
+                    remaining.push(waiter);
+                }
+            }
+            self.barrier_waiters = remaining;
+        }
+
+        Ok(())
     }
 
     /// Forwards the queries held, in the order asked, once the root has replayed the log it began with.

@@ -1,27 +1,59 @@
-//! Actor-routed typed file viewer protocol, matcher newtypes, warm slot keys, and `StageBus` bridge types
-//! (Bloomery ADR-0004).
+//! Actor-routed typed file viewer protocol, matcher newtypes, warm slot keys, and the direct [`Viewers`] root actor
+//! (Bloomery ADR-0003, ADR-0004).
 //!
 //! Viewers are ordinary `wasm32` `Screen` actors pinned on `Screens` (`PinLayer::Board`) bounded to Desk's center
-//! viewport rectangle beneath the `Top`-layer Markup Canvas. This module holds only `#[no_std]`-compatible plain
-//! protocol types so both `aethereal-chassis-bloomery` (host `ViewerBridge`) and guest crates (`Desk` and third-party
-//! viewer actors packed over `aethereal-bloomery-sabi-base`) share one exact contract.
+//! viewport rectangle beneath the `Top`-layer Markup Canvas. Every build sees [`Viewers`] via `run(with = "host")`
+//! with one identical [`KindId`] so `Desk` and viewer/stage guests address `path::<Viewers>(())` directly without
+//! linking `aethereal-bloomery-views`, `aethereal-bloomery-reactor`, `aethereal-library`, or `aethereal-substrate`.
 
-use crate::patch::{InboxStageActor, LoadInbox, LoadPatch, PatchStageActor};
+#[cfg(feature = "host")]
+mod host;
+
+#[cfg(feature = "host")]
+pub use host::{inspect, prefs, registry, watch};
+
 use crate::{
-    PlaybackStage, PublishStageState, StageAction, StageActor, StageControl, StageInputKind, StageManifest,
-    StagePlayback, StageRect,
+    PublishStageState, StageAction, StageControl, StageInputKind, StageManifest, StagePlayback, StageRect,
+    SubscribeStage, SubscribesStage,
 };
-use aethereal_actor::{Bytes, ProtocolRef, protocol};
-use aethereal_bloomery_journal::{HeadRef, ProjectId, StageId};
+use aethereal_actor::{Bytes, Conforms, Reply, Speaks, actor, protocol};
+use aethereal_bloomery_journal::{HeadRef, JournalSettings, ProjectId, Seq, StageId};
 use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{
-    ActorPath, Bound, Budget, Envelope, FilePath, KIND_PREFIX_BYTES, KeyName, Kind, KindId, KindKey, KindName, Plain,
-    SchemaNode, SchemaNodes, Str, from_bytes, peek_envelope_kind, peek_kind, split_envelope,
+    Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Envelope, Ephemeral, Field, FilePath,
+    KIND_PREFIX_BYTES, KeyName, Kind, KindId, KindKey, KindName, Plain, Reader, Schema, SchemaNode, SchemaNodes, Shape,
+    Str, Writer, from_bytes, peek_envelope_kind, peek_kind, split_envelope,
 };
 use aethereal_files::Mount;
 use aethereal_math::Vec2;
-use aethereal_ui::PinName;
+use aethereal_ui::{DefaultPins, PinName};
 use core::fmt;
+use core::marker::PhantomData;
+use std::path::Path;
+
+#[cfg(feature = "host")]
+use {
+    crate::{
+        StageActorClaimed, StageBus, StageHubSnapshot, StageRuntimeFault, StageUpgradeNotice,
+        patch::{InboxAction, PatchAction},
+    },
+    aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Turn},
+    aethereal_bloomery_agent::{Colony, ColonySnapshot, ColonyToolResult},
+    aethereal_bloomery_journal::{ArtifactRead, Journal},
+    aethereal_bloomery_reactor::{BarrierReached, Reactors, ViewAvailable, ViewQueried, ViewUpdated, ViewWatched},
+    aethereal_files::{EntriesListed, Files, RangeRead},
+    aethereal_library::{BytesPublished, Defaulted, Library},
+    aethereal_ui::{BoardEvent, BoardReply, Screens},
+    host::{
+        AwaitingBarrier, AwaitingView, BoardOp, ClaimingStageTab, ListingTarget, OpeningLibrary, PrefsWriter,
+        ProbingViewerPin, PublishingStageModule, QueryingGenesisForWaiters, ReadingArtifact, ReadingTarget,
+        ViewersRuntime, ViewersWatch,
+    },
+};
+
+#[cfg(not(feature = "host"))]
+#[derive(Default)]
+struct ViewersRuntime;
 
 /// Maximum byte length of a validated [`FileExtension`].
 pub const MAX_FILE_EXTENSION_BYTES: usize = 32;
@@ -53,6 +85,7 @@ fn clamp_utf8(raw: &str, max_bytes: usize) -> Str {
     while end > 0 && !trimmed.is_char_boundary(end) {
         end -= 1;
     }
+
     Str::copy_str(&trimmed[..end])
 }
 
@@ -78,6 +111,7 @@ impl FileExtension {
             return None;
         }
         let lowered = trimmed.to_ascii_lowercase();
+
         Some(Self(Str::copy_str(&lowered)))
     }
 
@@ -91,6 +125,7 @@ impl FileExtension {
         if stem.is_empty() {
             return None;
         }
+
         Self::parse(ext)
     }
 
@@ -172,6 +207,7 @@ pub fn peek_envelope_schema_type(bytes: &[u8]) -> Option<Str> {
     let parts = split_envelope(bytes).ok()?;
     let mut budget = Budget::new(ENVELOPE_SCHEMA_PEEK_BUDGET_BYTES);
     let nodes = from_bytes::<SchemaNodes>(parts.schema, &mut budget).ok()?;
+
     match nodes.root() {
         SchemaNode::Struct { name, .. } | SchemaNode::Enum { name, .. } if !name.is_empty() => Some(name.clone()),
         _ => None,
@@ -200,6 +236,7 @@ pub fn resolve_binary_kind_badge(bytes: &[u8], stages: &[StageManifest], known_k
     if let Some(schema_type) = peek_envelope_schema_type(bytes) {
         return BinaryKindBadge::SchemaType(schema_type);
     }
+
     BinaryKindBadge::None
 }
 
@@ -245,14 +282,12 @@ impl StageTabId {
         if let Some(key) = KeyName::parse(&raw) {
             return PinName::of(key);
         }
+
         PinName::new("stage-tab")
     }
 }
 
 /// Deterministic identity of one warm `Screens` viewer actor slot (`(pane, actor_kind)`).
-///
-/// Switching between two open files of the same viewer type in the same pane reuses the warm actor via [`OpenTarget`]
-/// instead of tearing down and recreating GPU pipelines.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
 #[kind(name = "bloomery.viewer.slot_key")]
 pub struct ViewerSlotKey {
@@ -402,7 +437,7 @@ pub enum ViewerTargetKind {
     Directory,
 }
 
-/// Why host `ViewerBridge` is asking a pinned viewer actor to read its target.
+/// Why host [`Viewers`] is asking a pinned viewer actor to read its target.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.open_reason")]
 pub enum OpenReason {
@@ -413,10 +448,10 @@ pub enum OpenReason {
     BranchUpdated,
 }
 
-/// Sent by host `ViewerBridge` when opening a file/bundle, and again each time its watched content changes on its
+/// Sent by host [`Viewers`] when opening a file/bundle, and again each time its watched content changes on its
 /// branch, so the viewer reads the target anew. It names where the target is and carries none of its contents, so a
 /// viewer reads any mount [`Files`](aethereal_files::Files) serves.
-#[derive(Debug, Clone, Bound)]
+#[derive(Debug, Clone, aethereal_data::Bound)]
 #[kind(name = "bloomery.viewer.open_target")]
 pub struct OpenTarget {
     /// The mount the target is in.
@@ -477,6 +512,7 @@ impl PinContext {
                 (!key.is_empty() && !val.is_empty()).then_some((key, val))
             })
             .collect();
+
         Self { summary, fields }
     }
 }
@@ -495,7 +531,7 @@ impl ProbePinReply {
         Self { context: None }
     }
 
-    /// Returns a bounded copy suitable for forwarding from host `ViewerBridge` back into `Desk`.
+    /// Returns a bounded copy suitable for forwarding from host [`Viewers`] back into `Desk`.
     #[must_use]
     pub fn sanitized(&self) -> Self {
         let context = self
@@ -503,6 +539,7 @@ impl ProbePinReply {
             .as_ref()
             .map(PinContext::sanitized)
             .filter(|ctx| !ctx.summary.is_empty() || !ctx.fields.is_empty());
+
         Self { context }
     }
 }
@@ -516,8 +553,7 @@ impl ProbePinReply {
 )]
 pub struct ViewerActor;
 
-/// Sent by a pinned viewer actor on startup so [`StageBus`](crate::StageBus) and host `ViewerBridge` can deliver
-/// [`ViewerActor`] messages to it.
+/// Sent by a pinned viewer actor on startup so [`Viewers`] can deliver [`ViewerActor`] messages to it directly.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.subscribe_viewer")]
 pub struct SubscribeViewer {
@@ -527,7 +563,7 @@ pub struct SubscribeViewer {
 
 /// Emitted by a viewer actor (debounced, capped at [`MAX_VIEWER_STATE_BYTES`]) to persist transient studio-local view
 /// settings (orbit camera, mood, overlay toggles) outside Git trees and outside the append-only `Journal`.
-#[derive(Debug, Clone, Bound)]
+#[derive(Debug, Clone, aethereal_data::Bound)]
 #[kind(name = "bloomery.viewer.save_state")]
 pub struct SaveViewerState {
     /// The [`OpenTarget::path`] the state is of.
@@ -536,7 +572,7 @@ pub struct SaveViewerState {
     pub state: Bytes,
 }
 
-/// Dynamically registers viewer specifications from an active guest or viewer pack on [`StageBus`](crate::StageBus).
+/// Dynamically registers viewer specifications from an active guest or viewer pack directly on [`Viewers`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.offer_viewers")]
 pub struct OfferViewers {
@@ -551,12 +587,13 @@ pub enum ViewersOffered {
     Refused(Str),
 }
 
-/// Narrow protocol covering the viewer-guest-facing messages on [`StageBus`](crate::StageBus).
+/// Narrow protocol covering viewer and standalone-stage guest messages accepted directly by [`Viewers`].
 ///
-/// Viewer screen guests declare `#[actor(..., depends(StageBus as ViewerGuest))]` and address [`StageBus`](crate::StageBus)
-/// through `path_as::<StageBus, ViewerGuest>(())`, keeping existing pre-compiled `StageGuest` modules ABI-free
-/// of viewer protocol additions.
+/// Stage and viewer guests declare `depends(Viewers as ViewerGuest)` (automatically injected by
+/// `with(aethereal_bloomery_stage::stage)`) and address [`Viewers`] through `path_as::<Viewers, ViewerGuest>(())`.
 #[protocol(
+    SubscribeStage,
+    PublishStageState,
     SubscribeViewer,
     SaveViewerState,
     OfferViewers(answers = ViewersOffered),
@@ -654,11 +691,11 @@ pub struct OpenStageTab {
     pub fault_notice: Option<Str>,
 }
 
-/// Read-only viewer registry, defaults, open standalone stage tabs, and active-slot projection pushed from host
-/// `ViewerBridge` through [`StageBus`](crate::StageBus) into [`StageHubSnapshot`](crate::StageHubSnapshot).
+/// Read-only viewer registry, defaults, open standalone stage tabs, and active-slot projection pushed directly from
+/// [`Viewers`] to [`SubscribeViewers`] subscribers (`Desk`, `StageFrameBridge`, tests).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.viewer.stage_snapshot")]
-pub struct StageViewerSnapshot {
+#[kind(name = "bloomery.viewers.snapshot")]
+pub struct ViewerSnapshot {
     pub revision: u64,
     /// Deployed stages decoded from `StageSet` (`ACTIVE_STAGES`) `bloomery.stages` custom sections (ADR-0009).
     pub stages: Vec<StageManifest>,
@@ -667,7 +704,7 @@ pub struct StageViewerSnapshot {
     /// Active foreground standalone Stage tab in the primary pane, if any.
     pub active_stage_tab: Option<StageTabId>,
     pub registered: Vec<ViewerSpec>,
-    /// Human-readable [`KindName`] catalog synced from host `ViewerBridge` so Desk displays kind badges and matcher
+    /// Human-readable [`KindName`] catalog synced from host [`Viewers`] so Desk displays kind badges and matcher
     /// labels without coupling to domain crates.
     pub known_kinds: Vec<KindName>,
     pub defaults: Vec<ViewerDefaultEntry>,
@@ -675,7 +712,7 @@ pub struct StageViewerSnapshot {
     pub active_target: Option<ResolvedFileViewer>,
 }
 
-impl StageViewerSnapshot {
+impl ViewerSnapshot {
     /// Returns the `Screens` [`PinName`] of the currently visible actor (either the active standalone stage tab or
     /// the active file viewer slot), if any.
     #[must_use]
@@ -685,6 +722,7 @@ impl StageViewerSnapshot {
                 return Some(&tab.pin_name);
             }
         }
+
         self.active_slot.as_ref().map(|slot| &slot.pin_name)
     }
 
@@ -694,10 +732,41 @@ impl StageViewerSnapshot {
     }
 }
 
-/// User and Desk viewer commands forwarded from [`StageBus`](crate::StageBus) to host `ViewerBridge`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.viewer.stage_action")]
-pub enum StageViewerAction {
+/// Center-pane viewport rectangle carried on [`ViewerAction::SetViewport`] without `Option<StageRect>`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Plain)]
+#[kind(name = "bloomery.viewers.viewport")]
+pub enum ViewerViewport {
+    /// Center viewport has not been laid out yet or is collapsed.
+    #[default]
+    Unlaid,
+    /// Active center-pane viewport bounds in logical window pixels.
+    Laid(StageRect),
+}
+
+impl ViewerViewport {
+    /// Converts a nullable [`StageRect`] layout query into a typed [`ViewerViewport`].
+    #[must_use]
+    pub const fn from_option(rect: Option<StageRect>) -> Self {
+        match rect {
+            Some(rect) => Self::Laid(rect),
+            None => Self::Unlaid,
+        }
+    }
+
+    /// Returns the laid-out [`StageRect`] when [`Self::Laid`].
+    #[must_use]
+    pub const fn as_option(self) -> Option<StageRect> {
+        match self {
+            Self::Unlaid => None,
+            Self::Laid(rect) => Some(rect),
+        }
+    }
+}
+
+/// User and Desk viewer commands sent directly to `path::<Viewers>(())`.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "bloomery.viewers.action")]
+pub enum ViewerAction {
     /// Resolves and opens `(stage, head, path)` in `pane` using the 4-tier OS-style default cascade.
     OpenFile { pane: PaneId, stage: StageId, head: HeadRef, path: TreePath },
     /// Explicitly switches the active file in `pane` to `viewer` (updating per-file choice).
@@ -711,7 +780,8 @@ pub enum StageViewerAction {
     /// Suspends the active file viewer in `pane` (for example when switching back to the `Stage` tab) while keeping the
     /// file tab open.
     DeactivatePane { pane: PaneId },
-    /// Launches a fresh independent instance of deployed standalone stage `actor_kind` in its own closable tab scoped to `project`.
+    /// Launches a fresh independent instance of deployed standalone stage `actor_kind` in its own closable tab scoped
+    /// to `project`.
     OpenStage { pane: PaneId, project: StageId, actor_kind: KindName },
     /// Opens or focuses the deployed typed `PatchStage` (`Input = Patch`) for `patch_id` in `pane` scoped to `project`.
     OpenPatchStage { pane: PaneId, project: StageId, patch_id: u64 },
@@ -731,54 +801,54 @@ pub enum StageViewerAction {
     PlaybackStageTab { pane: PaneId, tab_id: StageTabId, playback: StagePlayback },
     /// Registers or refreshes viewer specs from a manifest or bundle (host/test action).
     RegisterSpecs { specs: Vec<ViewerSpec> },
+    /// Updates the center-pane bounding rectangle forwarded to active viewer slots.
+    SetViewport(ViewerViewport),
+    /// Updates the active project/stage selected in Studio.
+    SetActiveStage(StageId),
+    /// Updates Sumi Dark (`true`) vs Washi Light (`false`) theme preference forwarded to stage tabs.
+    SetThemeDark(bool),
 }
 
-/// Sent by host `ViewerBridge` on startup to receive [`StageViewerEvent`] deliveries from [`StageBus`](crate::StageBus).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.viewer.subscribe_bridge")]
-pub struct SubscribeViewerBridge;
+/// Subscribes the sender to live [`ViewerSnapshot`] updates directly from [`Viewers`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewers.subscribe")]
+pub struct SubscribeViewers;
 
-/// Events delivered from [`StageBus`](crate::StageBus) to the host `ViewerBridge` actor.
-#[derive(Bound)]
-#[kind(name = "bloomery.viewer.bridge_event")]
-pub enum StageViewerEvent {
-    /// A `Desk` or host command targeting the viewer subsystem.
-    Action(StageViewerAction),
-    /// A newly pinned viewer actor connected via [`SubscribeViewer`], carrying its live [`ProtocolRef<ViewerActor>`].
-    Attached { pin_name: PinName, actor: ProtocolRef<ViewerActor>, path: ActorPath },
-    /// A previously attached viewer actor ended.
-    Detached { path: ActorPath },
-    /// An unbound standalone [`StageActor`] subscribed to [`StageBus`](crate::StageBus) via `SubscribeStage`.
-    StageAttached {
-        actor: ProtocolRef<StageActor>,
-        playback: Option<ProtocolRef<PlaybackStage>>,
-        patch_stage: Option<ProtocolRef<PatchStageActor>>,
-        inbox_stage: Option<ProtocolRef<InboxStageActor>>,
-        path: ActorPath,
-    },
-    /// An unbound standalone [`StageActor`] reported updated live state via [`PublishStageState`].
-    StageStateReported { path: ActorPath, report: PublishStageState },
-    /// A previously attached standalone [`StageActor`] ended.
-    StageDetached { path: ActorPath },
-    /// A viewer actor emitted [`SaveViewerState`], stamped with its authoritative [`ActorPath`].
-    SaveState { actor_path: ActorPath, state: SaveViewerState },
-    /// A guest dynamically offered [`ViewerSpec`] definitions via [`OfferViewers`].
-    Offered { actor_path: ActorPath, specs: Vec<ViewerSpec> },
-    /// Desk updated the center viewport rectangle.
-    ViewportChanged(Option<StageRect>),
-    /// The active project/stage changed in `StageBus`.
-    ActiveStageChanged(StageId),
-    /// Desk requested semantic pin inspection over the active viewer viewport in `pane`.
-    ProbePin { request_id: u64, pane: PaneId, point: Vec2 },
-    /// Authoritative [`LoadPatch`] hydration payload for `patch_id` pushed from [`StageBus`](crate::StageBus).
-    HydratePatch { patch_id: u64, payload: Box<LoadPatch> },
-    /// Authoritative [`LoadInbox`] hydration payload pushed from [`StageBus`](crate::StageBus).
-    HydrateInbox { payload: LoadInbox },
-    /// Desk toggled Sumi Dark (`true`) vs Washi Light (`false`).
-    ThemeChanged(bool),
+/// Unsubscribes the sender from live [`ViewerSnapshot`] updates on [`Viewers`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewers.unsubscribe")]
+pub struct UnsubscribeViewers;
+
+/// One-shot query asking [`Viewers`] for its current [`ViewerSnapshot`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewers.read_snapshot")]
+pub struct ReadViewerSnapshot;
+
+/// Test/fixture command seeding a synthetic [`ViewerSnapshot`] directly into [`Viewers`] and pushing it to all
+/// subscribers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewers.seed_snapshot")]
+pub struct SeedViewerSnapshot {
+    pub snapshot: ViewerSnapshot,
+    pub probe_reply: ProbePinReply,
 }
 
-/// Request sent by `Desk` to [`StageBus`](crate::StageBus) when `:pin_N:` is dropped over an active viewer viewport.
+impl SeedViewerSnapshot {
+    /// Seeds `snapshot` with an empty default `ProbePinReply`.
+    #[must_use]
+    pub fn new(snapshot: ViewerSnapshot) -> Self {
+        Self { snapshot, probe_reply: ProbePinReply::empty() }
+    }
+
+    /// Attaches a synthetic [`ProbePinReply`] answered by [`Viewers`] while seeded.
+    #[must_use]
+    pub fn with_probe_reply(mut self, probe_reply: ProbePinReply) -> Self {
+        self.probe_reply = probe_reply;
+        self
+    }
+}
+
+/// Request sent by `Desk` directly to [`Viewers`] when `:pin_N:` is dropped over an active viewer viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
 #[kind(name = "bloomery.viewer.probe_active_pin")]
 pub struct ProbeActiveViewerPin {
@@ -787,20 +857,384 @@ pub struct ProbeActiveViewerPin {
     pub point: Vec2,
 }
 
-/// Answer sent by host `ViewerBridge` back to [`StageBus`](crate::StageBus) to resolve a held [`ProbeActiveViewerPin`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.viewer.probe_result")]
-pub struct StageViewerProbeResult {
-    pub request_id: u64,
-    pub reply: ProbePinReply,
+/// Asks [`Viewers`] to answer once it has published the [`crate::StageSet`] the journal held at `through`, or given up
+/// on it: until then a module of the set may still become its kinds' head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewers.await_stage_set")]
+pub struct AwaitStageSet {
+    pub through: Seq,
 }
 
-/// Authoritative viewer state snapshot pushed from host `ViewerBridge` into [`StageBus`](crate::StageBus).
+/// The answer to [`AwaitStageSet`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewers.stage_set_settled")]
+pub struct StageSetSettled;
+
+/// Whether studio-local viewer preferences persist to disk or live in memory alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.viewer.stage_sync")]
-pub struct StageViewerSync {
-    pub snapshot: StageViewerSnapshot,
+#[kind(name = "bloomery.viewers.prefs_path")]
+pub enum PrefsPath {
+    /// Keep preferences in memory alone.
+    #[default]
+    MemoryOnly,
+    /// Persist preferences atomically to this studio-local JSON file.
+    File(Str),
 }
+
+/// Settings for [`Viewers`] (section `viewer`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewers.settings")]
+#[settings]
+pub struct ViewersSettings {
+    /// Path to studio-local mutable `viewer-prefs.json`, or empty `""` for in-memory only.
+    pub prefs_path: String,
+}
+
+impl ViewersSettings {
+    /// Places `viewer-prefs.json` beside Bloomery's `journal/` directory when a journal root is configured, or runs
+    /// purely in memory when `journal.root` is empty.
+    #[must_use]
+    pub fn from_journal(journal: &JournalSettings) -> Self {
+        if journal.root.is_empty() {
+            return Self::default();
+        }
+        let journal_path = Path::new(&journal.root);
+        let prefs_path = match journal_path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join("viewer-prefs.json"),
+            _ => journal_path.join("viewer-prefs.json"),
+        };
+
+        Self { prefs_path: prefs_path.to_string_lossy().into_owned() }
+    }
+
+    /// Converts settings into [`ViewersConfig`].
+    #[must_use]
+    pub fn config(&self) -> ViewersConfig {
+        let prefs_path = if self.prefs_path.is_empty() {
+            PrefsPath::MemoryOnly
+        } else {
+            PrefsPath::File(Str::copy_str(&self.prefs_path))
+        };
+
+        ViewersConfig { prefs_path, initial_specs: Vec::new() }
+    }
+}
+
+/// Startup configuration for [`Viewers`].
+#[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewers.config")]
+pub struct ViewersConfig {
+    pub prefs_path: PrefsPath,
+    pub initial_specs: Vec<ViewerSpec>,
+}
+
+/// What [`Viewers`] pushes to every [`SubscribeViewers`] subscriber.
+pub type ViewerHearing = (ViewerSnapshot,);
+
+/// Host root actor coordinating typed file viewer resolution, warm `Screens` viewer slots, standalone stage tabs,
+/// studio-local preferences, `StageSet` publishing via `Watched<GenesisView>`, and live branch-commit hot-reloads via
+/// `Watched<BranchView>` (Bloomery ADR-0003, ADR-0004).
+///
+/// Every build sees [`Viewers`] with one identical [`KindId`] regardless of `D` or the `host` feature so `Desk` and
+/// viewer/stage guests address `path::<Viewers>(())` directly.
+pub struct Viewers<D = ()> {
+    runtime: Ephemeral<ViewersRuntime>,
+    board: PhantomData<fn() -> D>,
+}
+
+impl<D> Schema for Viewers<D> {
+    const SHAPE: Shape =
+        Shape::Struct { name: "Viewers", fields: &[Field { name: "runtime", shape: Ephemeral::<()>::SHAPE }] };
+}
+
+impl<D> Kind for Viewers<D> {
+    const NAME: KindName = KindName::new("bloomery.viewers");
+    const KEY: KindKey = {
+        const NAME: &KindName = &KindName::new("bloomery.viewers");
+        KindKey::name(NAME)
+    };
+}
+
+impl<D, B: Boundary> Encode<B> for Viewers<D> {
+    fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
+        self.runtime.encode(out)
+    }
+}
+
+impl<D, B: Boundary> Decode<B> for Viewers<D> {
+    fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
+        Ok(Self { runtime: Ephemeral::decode(input)?, board: PhantomData })
+    }
+}
+
+#[actor(
+    depends(Journal, Reactors, Files, Library, StageBus, Colony, Screens<D>),
+    spawns(PrefsWriter),
+    run(with = "host")
+)]
+impl<D: DefaultPins> Viewers<D> {
+    fn begin(config: ViewersConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Self::handle_begin(config, turn)
+    }
+
+    #[tell]
+    fn subscribe_viewers(
+        &mut self,
+        _: SubscribeViewers,
+        turn: &mut Turn<'_, Self, Speaks<ViewerHearing>>,
+    ) -> Result<(), Fault> {
+        self.handle_subscribe_viewers(turn)
+    }
+
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+    fn unsubscribe_viewers(&mut self, _: UnsubscribeViewers, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_unsubscribe_viewers(turn);
+        Ok(())
+    }
+
+    #[request]
+    #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
+    fn read_snapshot(&mut self, _: ReadViewerSnapshot) -> Result<ViewerSnapshot, Fault> {
+        Ok(self.handle_read_snapshot())
+    }
+
+    #[tell]
+    fn seed_snapshot(&mut self, seed: SeedViewerSnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_seed_snapshot(seed, turn)
+    }
+
+    #[tell]
+    fn action(&mut self, action: ViewerAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_action(action, turn)
+    }
+
+    #[request]
+    fn probe_active_viewer_pin(
+        &mut self,
+        request: ProbeActiveViewerPin,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<ProbePinReply>, Fault> {
+        self.handle_probe_active_pin(request, turn)
+    }
+
+    #[tell]
+    fn subscribe_viewer(
+        &mut self,
+        msg: SubscribeViewer,
+        turn: &mut Turn<'_, Self, Speaks<ViewerActor>>,
+    ) -> Result<(), Fault> {
+        self.handle_subscribe_viewer(msg, turn)
+    }
+
+    #[tell]
+    fn save_viewer_state(&mut self, state: SaveViewerState, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_save_viewer_state(&state, turn)
+    }
+
+    #[request]
+    fn offer_viewers(&mut self, offer: OfferViewers, turn: &mut Turn<'_, Self>) -> Result<ViewersOffered, Fault> {
+        self.handle_offer_viewers(offer, turn)
+    }
+
+    #[tell]
+    fn subscribe_stage(&mut self, _: SubscribeStage, turn: &mut Turn<'_, Self, SubscribesStage>) -> Result<(), Fault> {
+        self.handle_subscribe_stage(turn)
+    }
+
+    #[tell]
+    fn publish_stage_state(&mut self, report: PublishStageState, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_publish_stage_state(report, turn)
+    }
+
+    #[request]
+    fn await_stage_set(
+        &mut self,
+        request: AwaitStageSet,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<StageSetSettled>, Fault> {
+        self.handle_await_stage_set(request, turn)
+    }
+
+    #[cfg(feature = "host")]
+    #[tell]
+    fn on_view_updated(&mut self, updated: ViewUpdated, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_view_updated(&updated, turn)
+    }
+
+    #[cfg(feature = "host")]
+    #[tell]
+    fn on_stage_hub_snapshot(&mut self, snapshot: StageHubSnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_stage_hub_snapshot(snapshot, turn)
+    }
+
+    #[cfg(feature = "host")]
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+    fn on_stage_runtime_fault(&mut self, _: StageRuntimeFault) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    #[cfg(feature = "host")]
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+    fn on_stage_upgrade_notice(&mut self, _: StageUpgradeNotice) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    #[cfg(feature = "host")]
+    #[tell]
+    fn on_colony_snapshot(&mut self, snapshot: ColonySnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_colony_snapshot(snapshot, turn)
+    }
+
+    #[cfg(feature = "host")]
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+    fn on_colony_tool_result(&mut self, _: ColonyToolResult) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    #[cfg(feature = "host")]
+    #[tell]
+    fn on_patch_action(&mut self, action: PatchAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_patch_action(action, turn)
+    }
+
+    #[cfg(feature = "host")]
+    #[tell]
+    fn on_inbox_action(&mut self, action: InboxAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_inbox_action(action, turn)
+    }
+
+    #[cfg(feature = "host")]
+    #[tell]
+    fn on_board_event(
+        &mut self,
+        event: BoardEvent,
+        turn: &mut Turn<'_, Self, ActorRef<Screens<D>>>,
+    ) -> Result<(), Fault> {
+        self.handle_board_event(event, turn)
+    }
+
+    #[answer]
+    fn on_view_watched(
+        &mut self,
+        (answered, which): (Answered<ViewWatched>, ViewersWatch),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_view_watched(which, answered, turn)
+    }
+
+    #[answer]
+    fn on_view_available(
+        &mut self,
+        (answered, which): (Answered<ViewAvailable>, AwaitingView),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_view_available(which, answered, turn)
+    }
+
+    #[answer]
+    fn on_barrier_reached(
+        &mut self,
+        (answered, ctx): (Answered<BarrierReached>, AwaitingBarrier),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_barrier_reached(ctx, answered, turn)
+    }
+
+    #[answer]
+    fn on_genesis_queried(
+        &mut self,
+        (answered, ctx): (Answered<ViewQueried>, QueryingGenesisForWaiters),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_genesis_queried(ctx, answered, turn)
+    }
+
+    #[answer]
+    fn on_stage_actor_claimed(
+        &mut self,
+        (answered, ctx): (Answered<StageActorClaimed>, ClaimingStageTab),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_stage_actor_claimed(ctx, answered, turn)
+    }
+
+    #[answer]
+    fn viewer_pin_probed(
+        &mut self,
+        (answered, ctx): (Answered<ProbePinReply>, ProbingViewerPin),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_viewer_pin_probed(ctx, answered, turn)
+    }
+
+    #[answer]
+    fn on_target_read(
+        &mut self,
+        (answered, context): (Answered<RangeRead>, ReadingTarget),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_target_read(context, answered, turn)
+    }
+
+    #[answer]
+    fn on_target_listed(
+        &mut self,
+        (answered, context): (Answered<EntriesListed>, ListingTarget),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_target_listed(context, answered, turn)
+    }
+
+    #[answer]
+    fn on_artifact_read(
+        &mut self,
+        (answered, context): (Answered<ArtifactRead>, ReadingArtifact),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_artifact_read(context, answered, turn)
+    }
+
+    #[answer]
+    fn on_library_opened(
+        &mut self,
+        (answered, OpeningLibrary): (Answered<Defaulted>, OpeningLibrary),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_library_opened(answered, turn)
+    }
+
+    #[answer]
+    fn on_stage_module_published(
+        &mut self,
+        (answered, ctx): (Answered<BytesPublished>, PublishingStageModule),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_stage_module_published(ctx, answered, turn)
+    }
+
+    #[answer]
+    fn on_board_reply(
+        &mut self,
+        (answered, op): (Answered<BoardReply>, BoardOp),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_board_reply(op, answered, turn)
+    }
+
+    #[ended]
+    fn on_ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_ended(&ended, turn)
+    }
+}
+
+const _: () = {
+    const fn assert_viewers_conforms_to_viewer_guest<T: Conforms<ViewerGuest>>() {}
+    assert_viewers_conforms_to_viewer_guest::<Viewers<()>>();
+};
 
 #[cfg(test)]
 mod tests {
@@ -808,6 +1242,31 @@ mod tests {
     use aethereal_bloomery_journal::{HeadRef, ProjectId};
     use aethereal_bloomery_tree::TreePath;
     use aethereal_data::{Budget, from_bytes, to_bytes};
+
+    struct AlternatePins;
+
+    #[test]
+    fn viewers_kind_id_is_invariant_across_pins_and_host_feature() {
+        // Catches any layout drift between guest (`--no-default-features`, `Viewers<()>`) and host (`--features host`,
+        // `Viewers<StudioPins>`) builds that would break direct `path::<Viewers>(())` routing from WASM `Desk`.
+        assert_eq!(Viewers::<()>::NAME, Viewers::<AlternatePins>::NAME);
+        assert_eq!(KindId::of::<Viewers<()>>(), KindId::of::<Viewers<AlternatePins>>());
+
+        assert_eq!(Viewers::<()>::KEY, KindKey::name(&Viewers::<()>::NAME));
+        assert_eq!(Viewers::<()>::KEY, Viewers::<AlternatePins>::KEY);
+
+        // Tripwire: `Viewers<D>` must compute one identical KindId in default (guest) and `host` builds (ADR-0006).
+        struct ReferenceViewers;
+        impl Schema for ReferenceViewers {
+            const SHAPE: Shape =
+                Shape::Struct { name: "Viewers", fields: &[Field { name: "runtime", shape: Ephemeral::<()>::SHAPE }] };
+        }
+        impl Kind for ReferenceViewers {
+            const NAME: KindName = KindName::new("bloomery.viewers");
+        }
+        assert_eq!(KindId::of::<Viewers<()>>(), KindId::of::<ReferenceViewers>());
+        assert_eq!(KindId::of::<Viewers<AlternatePins>>(), KindId::of::<ReferenceViewers>());
+    }
 
     #[test]
     fn file_extension_parse_normalizes_and_rejects_invalid_inputs() {
@@ -822,15 +1281,15 @@ mod tests {
         assert_eq!(FileExtension::parse("..rs"), None);
         assert_eq!(FileExtension::parse("tar.gz"), None);
         assert_eq!(FileExtension::parse("rs/txt"), None);
-        assert_eq!(FileExtension::parse(&"a".repeat(MAX_FILE_EXTENSION_BYTES + 1)), None);
+        assert_eq!(FileExtension::parse("a".repeat(MAX_FILE_EXTENSION_BYTES + 1).as_str()), None);
 
-        let nested = TreePath::parse("assets/wren/head.SCULPT").expect("valid path");
-        assert_eq!(FileExtension::from_path(&nested).as_ref().map(FileExtension::as_str), Some("sculpt"));
+        let path = TreePath::parse("characters/wren/head.SCULPT").expect("valid path");
+        assert_eq!(FileExtension::from_path(&path).as_ref().map(FileExtension::as_str), Some("sculpt"));
 
-        let dotfile = TreePath::parse(".gitignore").expect("valid dotfile path");
+        let dotfile = TreePath::parse(".gitignore").expect("valid dotfile");
         assert_eq!(FileExtension::from_path(&dotfile), None);
 
-        let no_ext = TreePath::parse("assets/wren/README").expect("valid extensionless path");
+        let no_ext = TreePath::parse("README").expect("valid filename");
         assert_eq!(FileExtension::from_path(&no_ext), None);
     }
 
@@ -862,7 +1321,7 @@ mod tests {
         let known = vec![KindName::new("ichor.asset.character_manifest")];
 
         let framed = to_framed_bytes(&StageInputBlob { id: 7 }).expect("frame");
-        assert_eq!(resolve_binary_kind_badge(&framed, &stages, &known), BinaryKindBadge::Named(StageInputBlob::NAME),);
+        assert_eq!(resolve_binary_kind_badge(&framed, &stages, &known), BinaryKindBadge::Named(StageInputBlob::NAME));
 
         let envelope = to_envelope_bytes(&UnregisteredEnvelopeBlob { value: 9 }).expect("envelope");
         assert_eq!(
@@ -871,12 +1330,7 @@ mod tests {
         );
 
         assert_eq!(
-            resolve_binary_kind_badge(
-                b"plain utf8 text file contents
-",
-                &stages,
-                &known
-            ),
+            resolve_binary_kind_badge(b"plain utf8 text file contents\n", &stages, &known),
             BinaryKindBadge::None
         );
     }
@@ -907,15 +1361,15 @@ mod tests {
     #[test]
     fn viewer_protocol_types_round_trip_through_plain_codec() {
         // Catches missing `Plain` wire coverage or schema drift on ADR-0007 viewer protocol structs and enums.
-        let action = StageViewerAction::OpenFile {
+        let action = ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: StageId::Project(ProjectId::new(2)),
             head: HeadRef::Project(ProjectId::new(2)),
             path: TreePath::parse("characters/wren/head.sculpt").expect("valid path"),
         };
-        let encoded_action = to_bytes(&action).expect("encode StageViewerAction");
-        let decoded_action: StageViewerAction =
-            from_bytes(&encoded_action, &mut Budget::new(4096)).expect("decode StageViewerAction");
+        let encoded_action = to_bytes(&action).expect("encode ViewerAction");
+        let decoded_action: ViewerAction =
+            from_bytes(&encoded_action, &mut Budget::new(4096)).expect("decode ViewerAction");
         assert_eq!(decoded_action, action);
 
         let reply = ProbePinReply {

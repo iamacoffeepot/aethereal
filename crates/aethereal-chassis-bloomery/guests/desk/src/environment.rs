@@ -9,10 +9,10 @@ use aethereal_actor::{Answered, Beginning, Fault, Turn, path};
 use aethereal_bloomery_stage::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, BuiltinViewer,
     CostEntrySummary, CostProofTier, CostSummary, FileExtension, HeadRef, MergeStatus, OpenStageTab, PatchDiffStats,
-    ProjectId, QueuedPatch, ReadStageSnapshot, ResolvedFileViewer, StageAction, StageAgentApplyOutcome, StageBus,
-    StageBusCommand, StageControl, StageHubSnapshot, StageId, StagePlayback, StageState, StageTabId, StageViewerAction,
-    SteeringCadence, TrajectoryPhase, ViewerCandidate, ViewerDefaultEntry, ViewerKind, ViewerMatcher, WorkerJob,
-    WorkerPhase, apply_stage_agent_action,
+    ProjectId, QueuedPatch, ReadStageSnapshot, ReadViewerSnapshot, ResolvedFileViewer, StageAction,
+    StageAgentApplyOutcome, StageBus, StageBusCommand, StageControl, StageHubSnapshot, StageId, StagePlayback,
+    StageState, StageTabId, SteeringCadence, TrajectoryPhase, ViewerAction, ViewerCandidate, ViewerDefaultEntry,
+    ViewerKind, ViewerMatcher, ViewerSnapshot, Viewers, WorkerJob, WorkerPhase, apply_stage_agent_action,
 };
 use aethereal_bloomery_views::PinTarget;
 use aethereal_data::{Plain, Str, text};
@@ -23,6 +23,11 @@ use core::fmt::Write as _;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.stage_snapshot")]
 pub struct DeskStageSnapshot;
+
+/// Context kept for a sandboxed [`Desk`]'s one-shot read-only [`ReadViewerSnapshot`] ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.viewer_snapshot")]
+pub struct DeskViewerSnapshot;
 
 impl Desk {
     /// Whether this [`Desk`] instance is running in an isolated offscreen environment (`PinMode::Offscreen` or `Frame::Texture`).
@@ -53,6 +58,7 @@ impl Desk {
             }
             _ => {
                 turn.to(path::<StageBus>(())).ask(&ReadStageSnapshot, &DeskStageSnapshot)?;
+                turn.to(path::<Viewers>(())).ask(&ReadViewerSnapshot, &DeskViewerSnapshot)?;
             }
         }
 
@@ -152,6 +158,13 @@ impl Desk {
         }
     }
 
+    pub fn on_sandbox_viewer_snapshot(&mut self, answered: Answered<ViewerSnapshot>) {
+        if let Answered::Yes(snapshot) = answered {
+            self.viewer = snapshot;
+            self.refresh_file_tree_cache();
+        }
+    }
+
     /// Executes a [`StageBusCommand`] purely in-memory against this sandboxed desk's local `stage_hub`, never sending
     /// any mutation to live [`StageBus`], `Screens`, or `QueueBridge`.
     fn sandbox_create_blank_stage(&mut self, title: &Str, min_project: ProjectId) {
@@ -241,8 +254,8 @@ impl Desk {
                 if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
                     stage.paused = *paused;
                 }
-                if let Some(active_tab) = self.stage_hub.viewer.active_stage_tab {
-                    if let Some(tab) = self.stage_hub.viewer.open_stages.iter_mut().find(|t| t.tab_id == active_tab) {
+                if let Some(active_tab) = self.viewer.active_stage_tab {
+                    if let Some(tab) = self.viewer.open_stages.iter_mut().find(|t| t.tab_id == active_tab) {
                         tab.paused = *paused;
                     }
                 }
@@ -302,20 +315,20 @@ impl Desk {
             | StageBusCommand::SetThemeDark(_)
             | StageBusCommand::SetBackdropVisible(_)
             | StageBusCommand::DismissStageUpgrade(_)
-            | StageBusCommand::Audio(_) => {}
-            StageBusCommand::Viewer(action) => self.apply_sandbox_viewer_action(action),
+            | StageBusCommand::Audio(_)
+            | StageBusCommand::SetStageCovered(_) => {}
         }
     }
 
-    fn apply_sandbox_viewer_action(&mut self, action: &StageViewerAction) {
+    pub fn apply_sandbox_viewer_action(&mut self, action: &ViewerAction) {
         match action {
-            StageViewerAction::OpenFile { pane, stage, head, path } => {
+            ViewerAction::OpenFile { pane, stage, head, path } => {
                 let mut detected_matchers = Vec::new();
                 if let Some(ext) = FileExtension::from_path(path) {
                     detected_matchers.push(ViewerMatcher::Extension(ext));
                 }
                 let mut candidates = Vec::new();
-                for spec in &self.stage_hub.viewer.registered {
+                for spec in &self.viewer.registered {
                     if spec.matchers.iter().any(|matcher| detected_matchers.contains(matcher)) {
                         candidates.push(ViewerCandidate {
                             kind: ViewerKind::Actor(spec.actor_kind.clone()),
@@ -336,7 +349,7 @@ impl Desk {
                 });
                 let selected =
                     candidates.first().map_or(ViewerKind::Builtin(BuiltinViewer::Text), |first| first.kind.clone());
-                self.stage_hub.viewer.active_target = Some(ResolvedFileViewer {
+                self.viewer.active_target = Some(ResolvedFileViewer {
                     pane: *pane,
                     stage: *stage,
                     head: head.clone(),
@@ -347,50 +360,48 @@ impl Desk {
                     fault_notice: None,
                 });
             }
-            StageViewerAction::SelectViewer { pane, stage, path, viewer } => {
-                if let Some(active) = self.stage_hub.viewer.active_target.as_mut() {
+            ViewerAction::SelectViewer { pane, stage, path, viewer } => {
+                if let Some(active) = self.viewer.active_target.as_mut() {
                     if active.pane == *pane && active.stage == *stage && active.path == *path {
                         active.selected = viewer.clone();
                         active.fault_notice = None;
                     }
                 }
             }
-            StageViewerAction::SetDefault { scope, matcher, viewer } => {
-                self.stage_hub.viewer.defaults.retain(|entry| !(entry.scope == *scope && entry.matcher == *matcher));
-                self.stage_hub.viewer.defaults.push(ViewerDefaultEntry {
+            ViewerAction::SetDefault { scope, matcher, viewer } => {
+                self.viewer.defaults.retain(|entry| !(entry.scope == *scope && entry.matcher == *matcher));
+                self.viewer.defaults.push(ViewerDefaultEntry {
                     scope: *scope,
                     matcher: matcher.clone(),
                     viewer: viewer.clone(),
                 });
             }
-            StageViewerAction::ClearDefault { scope, matcher } => {
-                self.stage_hub.viewer.defaults.retain(|entry| !(entry.scope == *scope && entry.matcher == *matcher));
+            ViewerAction::ClearDefault { scope, matcher } => {
+                self.viewer.defaults.retain(|entry| !(entry.scope == *scope && entry.matcher == *matcher));
             }
-            StageViewerAction::CloseFile { pane, stage, path } => {
+            ViewerAction::CloseFile { pane, stage, path } => {
                 if self
-                    .stage_hub
                     .viewer
                     .active_target
                     .as_ref()
                     .is_some_and(|active| active.pane == *pane && active.stage == *stage && active.path == *path)
                 {
-                    self.stage_hub.viewer.active_target = None;
+                    self.viewer.active_target = None;
                 }
             }
-            StageViewerAction::DeactivatePane { pane } => {
-                if self.stage_hub.viewer.active_target.as_ref().is_some_and(|active| active.pane == *pane) {
-                    self.stage_hub.viewer.active_target = None;
+            ViewerAction::DeactivatePane { pane } => {
+                if self.viewer.active_target.as_ref().is_some_and(|active| active.pane == *pane) {
+                    self.viewer.active_target = None;
                 }
-                for tab in &mut self.stage_hub.viewer.open_stages {
+                for tab in &mut self.viewer.open_stages {
                     if tab.pane == *pane {
                         tab.active = false;
                     }
                 }
-                self.stage_hub.viewer.active_stage_tab = None;
+                self.viewer.active_stage_tab = None;
             }
-            StageViewerAction::OpenStage { pane, project, actor_kind } => {
+            ViewerAction::OpenStage { pane, project, actor_kind } => {
                 let Some(manifest) = self
-                    .stage_hub
                     .viewer
                     .stages
                     .iter()
@@ -399,20 +410,19 @@ impl Desk {
                 else {
                     return;
                 };
-                for tab in &mut self.stage_hub.viewer.open_stages {
+                for tab in &mut self.viewer.open_stages {
                     if tab.pane == *pane {
                         tab.active = false;
                     }
                 }
                 let next_id = self
-                    .stage_hub
                     .viewer
                     .open_stages
                     .iter()
                     .map(|tab| tab.tab_id.0)
                     .max()
                     .map_or(StageTabId::FIRST, |max_id| StageTabId(max_id.saturating_add(1)));
-                self.stage_hub.viewer.open_stages.push(OpenStageTab {
+                self.viewer.open_stages.push(OpenStageTab {
                     tab_id: next_id,
                     pane: *pane,
                     project: *project,
@@ -428,36 +438,36 @@ impl Desk {
                     supports_playback: manifest.supports_playback,
                     fault_notice: None,
                 });
-                self.stage_hub.viewer.active_stage_tab = Some(next_id);
-                self.stage_hub.viewer.active_slot = None;
+                self.viewer.active_stage_tab = Some(next_id);
+                self.viewer.active_slot = None;
             }
-            StageViewerAction::SelectStageTab { pane, tab_id } => {
-                if self.stage_hub.viewer.open_stages.iter().any(|tab| tab.tab_id == *tab_id) {
-                    for tab in &mut self.stage_hub.viewer.open_stages {
+            ViewerAction::SelectStageTab { pane, tab_id } => {
+                if self.viewer.open_stages.iter().any(|tab| tab.tab_id == *tab_id) {
+                    for tab in &mut self.viewer.open_stages {
                         if tab.pane == *pane {
                             tab.active = tab.tab_id == *tab_id;
                         }
                     }
-                    self.stage_hub.viewer.active_stage_tab = Some(*tab_id);
-                    self.stage_hub.viewer.active_slot = None;
+                    self.viewer.active_stage_tab = Some(*tab_id);
+                    self.viewer.active_slot = None;
                 }
             }
-            StageViewerAction::CloseStageTab { pane, tab_id } => {
-                self.stage_hub.viewer.open_stages.retain(|tab| !(tab.pane == *pane && tab.tab_id == *tab_id));
-                if self.stage_hub.viewer.active_stage_tab == Some(*tab_id) {
-                    self.stage_hub.viewer.active_stage_tab = None;
+            ViewerAction::CloseStageTab { pane, tab_id } => {
+                self.viewer.open_stages.retain(|tab| !(tab.pane == *pane && tab.tab_id == *tab_id));
+                if self.viewer.active_stage_tab == Some(*tab_id) {
+                    self.viewer.active_stage_tab = None;
                 }
             }
-            StageViewerAction::ControlStageTab { pane: _, tab_id, control } => {
-                if let Some(tab) = self.stage_hub.viewer.open_stages.iter_mut().find(|tab| tab.tab_id == *tab_id) {
+            ViewerAction::ControlStageTab { pane: _, tab_id, control } => {
+                if let Some(tab) = self.viewer.open_stages.iter_mut().find(|tab| tab.tab_id == *tab_id) {
                     match control {
                         StageControl::SetActive(active) => tab.active = *active,
                         StageControl::TriggerAction(_) | StageControl::SetThemeDark(_) => {}
                     }
                 }
             }
-            StageViewerAction::PlaybackStageTab { pane: _, tab_id, playback } => {
-                if let Some(tab) = self.stage_hub.viewer.open_stages.iter_mut().find(|tab| tab.tab_id == *tab_id) {
+            ViewerAction::PlaybackStageTab { pane: _, tab_id, playback } => {
+                if let Some(tab) = self.viewer.open_stages.iter_mut().find(|tab| tab.tab_id == *tab_id) {
                     if tab.supports_playback {
                         match playback {
                             StagePlayback::SetPaused(paused) => tab.paused = *paused,
@@ -469,19 +479,18 @@ impl Desk {
                     }
                 }
             }
-            StageViewerAction::MoveStageTab { tab_id, project } => {
+            ViewerAction::MoveStageTab { tab_id, project } => {
                 let mut prev_project = None;
-                if let Some(tab) = self.stage_hub.viewer.open_stages.iter_mut().find(|tab| tab.tab_id == *tab_id) {
+                if let Some(tab) = self.viewer.open_stages.iter_mut().find(|tab| tab.tab_id == *tab_id) {
                     prev_project = Some(tab.project);
                     tab.project = *project;
                 }
                 if prev_project.is_some_and(|prev| prev != *project)
-                    && self.stage_hub.viewer.active_stage_tab == Some(*tab_id)
+                    && self.viewer.active_stage_tab == Some(*tab_id)
                     && *project != self.active_stage_id()
                 {
                     let active_project = self.active_stage_id();
-                    self.stage_hub.viewer.active_stage_tab = self
-                        .stage_hub
+                    self.viewer.active_stage_tab = self
                         .viewer
                         .open_stages
                         .iter()
@@ -490,19 +499,23 @@ impl Desk {
                         .map(|tab| tab.tab_id);
                 }
             }
-            StageViewerAction::CloseProjectStageTabs { pane, project } => {
-                self.stage_hub.viewer.open_stages.retain(|tab| !(tab.pane == *pane && tab.project == *project));
-                if let Some(active_id) = self.stage_hub.viewer.active_stage_tab {
-                    if !self.stage_hub.viewer.open_stages.iter().any(|tab| tab.tab_id == active_id) {
-                        self.stage_hub.viewer.active_stage_tab = None;
+            ViewerAction::CloseProjectStageTabs { pane, project } => {
+                self.viewer.open_stages.retain(|tab| !(tab.pane == *pane && tab.project == *project));
+                if let Some(active_id) = self.viewer.active_stage_tab {
+                    if !self.viewer.open_stages.iter().any(|tab| tab.tab_id == active_id) {
+                        self.viewer.active_stage_tab = None;
                     }
                 }
             }
-            StageViewerAction::OpenPatchStage { .. } | StageViewerAction::OpenInboxStage { .. } => {}
-            StageViewerAction::RegisterSpecs { specs } => {
+            ViewerAction::OpenPatchStage { .. }
+            | ViewerAction::OpenInboxStage { .. }
+            | ViewerAction::SetViewport(_)
+            | ViewerAction::SetThemeDark(_)
+            | ViewerAction::SetActiveStage(_) => {}
+            ViewerAction::RegisterSpecs { specs } => {
                 for spec in specs {
-                    self.stage_hub.viewer.registered.retain(|existing| existing.actor_kind != spec.actor_kind);
-                    self.stage_hub.viewer.registered.push(spec.clone());
+                    self.viewer.registered.retain(|existing| existing.actor_kind != spec.actor_kind);
+                    self.viewer.registered.push(spec.clone());
                 }
             }
         }

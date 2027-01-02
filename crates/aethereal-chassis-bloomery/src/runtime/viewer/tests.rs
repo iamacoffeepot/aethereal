@@ -1,13 +1,17 @@
 //! Unit and actor integration tests for ADR-0007 file viewer inspection, studio-local preferences, 4-tier OS-style
-//! default resolution, and `ViewerBridge` <-> `StageBus` <-> `Files` <-> `Screens` warm-slot lifecycle.
+//! default resolution, and `Viewers` <-> `StageBus` <-> `Files` <-> `Screens` warm-slot lifecycle.
 
 #![allow(clippy::disallowed_methods, reason = "viewer prefs persistence tests read/write temporary files")]
 
+use super::inspect::{InspectedTarget, UTF8_SNIFF_BYTES, inspect_blob_bytes, inspect_directory_manifest};
 use super::prefs::save;
+use super::prefs::{MAX_SAVED_STATE_ENTRIES, ViewerPrefsStore};
+use super::registry::ViewerRegistry;
 use super::*;
+use crate::runtime::ACTIVE_REACTORS;
+use crate::runtime::release::bundled_views_wasm;
 use crate::runtime::tests::booting::BenchFilesSettings;
 use crate::runtime::vfs::JournalMount;
-use crate::runtime::vfs::bench::deploy_branch_view;
 use crate::tests::{Bench, run, ticks_of, window_of};
 use aethereal_actor::{
     Answered, Beginning, Fault, Held, Prepare, Render, Reply, Services, Tick, Turn, actor, path, path_as,
@@ -15,24 +19,30 @@ use aethereal_actor::{
 use aethereal_bloomery_journal::harness::commit as commit_batch;
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Head, HeadRef, Journal, ProjectId, StageId, Vault};
-use aethereal_bloomery_reactor::Reactors;
+use aethereal_bloomery_journal::{Ref, Seq, Symbol};
+use aethereal_bloomery_reactor::{QueryView, ReactorSet, Reactors, View as _, ViewQueried, ViewRef};
+use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet};
 use aethereal_bloomery_stage::{
     BuiltinViewer, FileExtension, MAX_PIN_CONTEXT_FIELDS, MAX_PIN_CONTEXT_SUMMARY_BYTES, MAX_VIEWER_STATE_BYTES,
     OpenReason, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext, ProbeActiveViewerPin, ProbePin,
-    ProbePinReply, ReadStageSnapshot, SaveViewerState, SetViewerActive, SetViewerRect, StageBus, StageBusCommand,
-    StageControl, StageFrameUpdate, StagePlayback, StageRect, StageTabId, StageViewerAction, SubscribeFrameBridge,
-    SubscribeStage, SubscribeViewer, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin,
-    ViewerSpec, ViewerTargetKind,
+    ProbePinReply, ReadViewerSnapshot, SaveViewerState, SetViewerActive, SetViewerRect, StageBus, StageBusCommand,
+    StageControl, StageFrameUpdate, StagePlayback, StageRect, StageTabId, SubscribeFrameBridge, SubscribeStage,
+    SubscribeViewer, SubscribeViewers, ViewerAction, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher,
+    ViewerOrigin, ViewerSnapshot, ViewerSpec, ViewerTargetKind, ViewerViewport,
 };
+use aethereal_bloomery_tree::BranchMount;
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
+use aethereal_bloomery_views::{BranchQuery, BranchView, GenesisQuery, GenesisView};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_daemons::{Daemons, DaemonsTools};
 use aethereal_data::{ActorPath, Bound, Kind, KindName, PathSegment, Plain, Str, to_framed_bytes};
+use aethereal_data::{FilePath, FixedStr, to_bytes};
 use aethereal_files::{Files, Mount};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
 use aethereal_math::Vec2;
 use aethereal_render::Renderer;
+use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Inline, InlineBlocking};
 use aethereal_tools::{Toolbox, Tools};
@@ -324,22 +334,61 @@ fn registry_enforces_four_tier_default_cascade_and_project_scoping() {
 #[kind(name = "bloomery.viewer.test_frame_probe_config")]
 struct FrameProbeConfig;
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer.test_frame_probe_pin")]
+enum FrameProbePin {
+    #[default]
+    None,
+    Pinned(PinName),
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.viewer.test_frame_probe")]
 struct FrameProbe {
     updates: Vec<StageFrameUpdate>,
+    stage_pin: StageId,
+    viewer_pin: FrameProbePin,
 }
 
-#[actor(depends(StageBus))]
+impl FrameProbe {
+    fn active_viewer_pin(&self) -> Option<&PinName> {
+        match &self.viewer_pin {
+            FrameProbePin::None => None,
+            FrameProbePin::Pinned(pin) => Some(pin),
+        }
+    }
+
+    fn effective_stage_pin(&self) -> Option<StageId> {
+        match &self.viewer_pin {
+            FrameProbePin::Pinned(_) => None,
+            FrameProbePin::None => Some(self.stage_pin),
+        }
+    }
+}
+
+#[actor(depends(StageBus, Viewers<()>))]
 impl FrameProbe {
     fn begin(_: FrameProbeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<StageBus>(())).send(&SubscribeFrameBridge)?;
+        turn.to(path::<Viewers<()>>(())).send(&SubscribeViewers)?;
         Ok(Self::default())
     }
 
     #[tell]
     fn on_update(&mut self, update: StageFrameUpdate) -> Result<(), Fault> {
+        if let StageFrameUpdate::SetActivePin(stage) = update {
+            self.stage_pin = stage;
+        }
         self.updates.push(update);
+        Ok(())
+    }
+
+    #[tell]
+    fn on_viewer_snapshot(&mut self, snapshot: ViewerSnapshot) -> Result<(), Fault> {
+        self.viewer_pin = match snapshot.active_pin() {
+            Some(pin) => FrameProbePin::Pinned(pin.clone()),
+            None => FrameProbePin::None,
+        };
         Ok(())
     }
 }
@@ -392,10 +441,10 @@ struct MockViewer {
     held_probes: Vec<Held<ProbePinReply>>,
 }
 
-#[actor(key = u64, depends(StageBus as ViewerGuest))]
+#[actor(key = u64, depends(Viewers as ViewerGuest))]
 impl MockViewer {
     fn begin(config: MockViewerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        turn.to(path_as::<StageBus, ViewerGuest>(())).send(&SubscribeViewer { pin_name: config.pin_name })?;
+        turn.to(path_as::<Viewers, ViewerGuest>(())).send(&SubscribeViewer { pin_name: config.pin_name })?;
         Ok(Self::default())
     }
 
@@ -460,7 +509,7 @@ impl MockViewer {
     #[tell]
     #[allow(clippy::unused_self, reason = "actor handler takes &mut self")]
     fn reattach(&mut self, msg: SubscribeViewer, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        turn.to(path_as::<StageBus, ViewerGuest>(())).send(&msg)?;
+        turn.to(path_as::<Viewers, ViewerGuest>(())).send(&msg)?;
         Ok(())
     }
 
@@ -470,7 +519,7 @@ impl MockViewer {
         let Ok(blob) = turn.put(vec![req.tag, 0x55]) else {
             return Ok(());
         };
-        turn.to(path_as::<StageBus, ViewerGuest>(())).send(&SaveViewerState { path: req.path, state: blob })?;
+        turn.to(path_as::<Viewers, ViewerGuest>(())).send(&SaveViewerState { path: req.path, state: blob })?;
         Ok(())
     }
 }
@@ -507,25 +556,52 @@ impl StageProbe {
     }
 }
 
-/// A viewer bridge over a journal in memory, its branches mounted and `BranchView` deployed.
+/// Deploys both `GenesisView` and `BranchView` in `ACTIVE_REACTORS` and settles until `Viewers` is subscribed.
+fn deploy_views(harness: &mut Harness<Bench>) -> Result<Seq, Unheard> {
+    let mut batch = Batch::new();
+    let bundle = batch.stage(&Blob(bundled_views_wasm().expect("the views are bundled").to_vec()))?;
+    let mut reactors = ReactorSet::default();
+    reactors.views.insert(GenesisView::NAME, ViewRef { bundle, name: GenesisView::NAME });
+    reactors.views.insert(BranchView::NAME, ViewRef { bundle, name: BranchView::NAME });
+    let reactors = batch.stage(&reactors)?;
+    batch.event(&ACTIVE_REACTORS.move_to(reactors).into_event(), Cause::Seed)?;
+    let seq = commit_batch(harness, &batch)?.head;
+
+    harness.wait_until(|harness| {
+        harness.settle_blocking();
+        let reactors = harness.root::<Reactors>();
+        let branch_q = harness.put(to_bytes(&BranchQuery::All)?)?;
+        let branch_ask = harness.ask(reactors, &QueryView { view: BranchView::NAME, query: branch_q })?;
+        let genesis_q = harness.put(to_bytes(&GenesisQuery::Current)?)?;
+        let genesis_ask = harness.ask(reactors, &QueryView { view: GenesisView::NAME, query: genesis_q })?;
+        let branch_ok = matches!(harness.answer(branch_ask)?, Answered::Yes(ViewQueried::Answer { .. }));
+        let genesis_ok = matches!(harness.answer(genesis_ask)?, Answered::Yes(ViewQueried::Answer { .. }));
+        Ok((branch_ok && genesis_ok).then_some(()))
+    })?;
+    harness.settle_blocking();
+
+    Ok(seq)
+}
+
+/// A viewer host over a journal in memory, its branches mounted and `GenesisView` + `BranchView` deployed.
 fn bridged() -> Result<Harness<Bench>, Unheard> {
     let mut harness = started(&(Arc::new(Memory::default()) as Arc<dyn Vault>), BenchFilesSettings::default())?;
     run(&mut harness, 1);
-    deploy_branch_view(&mut harness)?;
+    deploy_views(&mut harness)?;
 
     Ok(harness)
 }
 
 /// A program with a viewer bridge started over the journal `vault` keeps, and not yet stepped.
 fn started(vault: &Arc<dyn Vault>, files: BenchFilesSettings) -> Result<Harness<Bench>, Unheard> {
-    started_with(vault, files, ViewerBridgeSettings::default())
+    started_with(vault, files, ViewersSettings::default())
 }
 
 /// A program as [`started`] starts one, its viewer bridge as `viewer` says.
 fn started_with(
     vault: &Arc<dyn Vault>,
     files: BenchFilesSettings,
-    viewer: ViewerBridgeSettings,
+    viewer: ViewersSettings,
 ) -> Result<Harness<Bench>, Unheard> {
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
     let built = Bench::program()
@@ -545,7 +621,7 @@ fn started_with(
         .root::<Screens>()
         .root::<Toolbox<(DaemonsTools, ScreensTools), Tools>>()
         .root::<crate::runtime::Colony>()
-        .root_with::<ViewerBridge<()>>(viewer)
+        .root_with::<Viewers<()>>(viewer)
         .draws::<(Screens,)>()
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
@@ -564,17 +640,17 @@ fn preferences_that_do_not_read_are_set_aside_before_a_choice_is_saved() -> Resu
     let dir = Scratch::new("viewer-prefs-unread");
     let prefs_path = dir.path("viewer-prefs.json");
     fs::write(&prefs_path, "{ cut short").expect("write what does not read");
-    let viewer = ViewerBridgeSettings { prefs_path: prefs_path.to_string_lossy().into_owned() };
+    let viewer = ViewersSettings { prefs_path: prefs_path.to_string_lossy().into_owned() };
     let vault = Arc::new(Memory::default()) as Arc<dyn Vault>;
     let mut harness = started_with(&vault, BenchFilesSettings::default(), viewer)?;
     run(&mut harness, 1);
 
-    let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     let scope = ViewerDefaultScope::Studio;
     let matcher = ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("ext"));
     let chosen = ViewerKind::Builtin(BuiltinViewer::Hex);
-    let choose = StageViewerAction::SetDefault { scope, matcher: matcher.clone(), viewer: chosen.clone() };
-    harness.tell(bus, &StageBusCommand::Viewer(choose))?;
+    let choose = ViewerAction::SetDefault { scope, matcher: matcher.clone(), viewer: chosen.clone() };
+    harness.tell(viewers, &choose)?;
     run(&mut harness, 8);
 
     let aside = fs::read_to_string(dir.path("viewer-prefs.json.unreadable-1"));
@@ -643,6 +719,7 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     let mut harness = bridged()?;
 
     let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     harness.add_root::<FrameProbe>(&(), FrameProbeConfig)?;
     harness.add_root::<StageProbe>(&(), StageProbeConfig)?;
     let frame_probe = harness.root::<FrameProbe>();
@@ -693,10 +770,19 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     let wren_viewer_1 = harness.keyed::<MockViewer>(&1);
     let sparrow_viewer = harness.keyed::<MockViewer>(&2);
     let wren_viewer_2 = harness.keyed::<MockViewer>(&3);
-    harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![sculpt_spec] }))?;
+    harness.tell(viewers, &ViewerAction::RegisterSpecs { specs: vec![sculpt_spec] })?;
     harness.tell(
         bus,
         &StageBusCommand::SetStageRect(Some(StageRect { x: 240.0, y: 40.0, width: 760.0, height: 640.0 })),
+    )?;
+    harness.tell(
+        viewers,
+        &ViewerAction::SetViewport(ViewerViewport::from_option(Some(StageRect {
+            x: 240.0,
+            y: 40.0,
+            width: 760.0,
+            height: 640.0,
+        }))),
     )?;
     run(&mut harness, 8);
 
@@ -705,29 +791,29 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     let wren_path = TreePath::parse("wren.sculpt").expect("path");
     let sparrow_path = TreePath::parse("sparrow.sculpt").expect("path");
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: stage1,
             head: head_ref.clone(),
             path: wren_path.clone(),
-        }),
+        },
     )?;
     run(&mut harness, 16);
 
-    let asked = harness.ask(bus, &ReadStageSnapshot)?;
+    let asked = harness.ask(viewers, &ReadViewerSnapshot)?;
     let Answered::Yes(snap1) = harness.answer(asked)? else {
-        panic!("ReadStageSnapshot must answer");
+        panic!("ReadViewerSnapshot must answer");
     };
-    assert_eq!(snap1.viewer.active_pin(), Some(&wren_pin_1));
+    assert_eq!(snap1.active_pin(), Some(&wren_pin_1));
     assert_eq!(
-        snap1.viewer.active_target.as_ref().map(|t| &t.selected),
+        snap1.active_target.as_ref().map(|t| &t.selected),
         Some(&ViewerKind::Actor(KindName::new("ichor.viewer.sculpt")))
     );
     assert_eq!(
-        harness.state(frame_probe)?.updates.last(),
-        Some(&StageFrameUpdate::SetActiveViewerPin(wren_pin_1.clone())),
-        "StageBus must direct Screens to display the active per-tab viewer pin"
+        harness.state(frame_probe)?.active_viewer_pin(),
+        Some(&wren_pin_1),
+        "Viewers must direct FrameProbe/StageFrameBridge to display the active per-tab viewer pin"
     );
     assert_eq!(
         harness.state(stage_probe)?.active_events.last(),
@@ -750,13 +836,13 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     run(&mut harness, 8);
 
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: stage1,
             head: head_ref.clone(),
             path: sparrow_path.clone(),
-        }),
+        },
     )?;
     run(&mut harness, 16);
     assert_eq!(
@@ -780,13 +866,13 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     // 3. Switch back to wren.sculpt -> resumes wren_viewer_1 cleanly without re-sending OpenTarget, and suspends
     // sparrow_viewer with SetViewerActive(false).
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: stage1,
             head: head_ref.clone(),
             path: wren_path.clone(),
-        }),
+        },
     )?;
     run(&mut harness, 16);
     assert_eq!(harness.state(sparrow_viewer)?.active_events.last(), Some(&false));
@@ -794,23 +880,17 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     assert_eq!(harness.state(wren_viewer_1)?.opens.len(), 1, "resuming open tab preserves live actor without reopen");
 
     // 4. Close wren.sculpt and re-open it -> allocates fresh StageTabId(3) and restores studio-local saved_state 0x42.
-    harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::CloseFile {
-            pane: PaneId::PRIMARY,
-            stage: stage1,
-            path: wren_path.clone(),
-        }),
-    )?;
+    harness
+        .tell(viewers, &ViewerAction::CloseFile { pane: PaneId::PRIMARY, stage: stage1, path: wren_path.clone() })?;
     run(&mut harness, 12);
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: stage1,
             head: head_ref.clone(),
             path: wren_path.clone(),
-        }),
+        },
     )?;
     run(&mut harness, 16);
     {
@@ -834,18 +914,13 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     commit_batch(&mut harness, &elsewhere)?;
     run(&mut harness, 20);
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
-            pane: PaneId::PRIMARY,
-            stage: stage1,
-            head: head_ref,
-            path: wren_path.clone(),
-        }),
+        viewers,
+        &ViewerAction::OpenFile { pane: PaneId::PRIMARY, stage: stage1, head: head_ref, path: wren_path.clone() },
     )?;
     run(&mut harness, 16);
     assert_eq!(harness.state(wren_viewer_2)?.opens.len(), 1, "only a move of the file's own branch reloads it");
 
-    // 6. Commit a fresh revision of wren.sculpt on project/1 -> ViewerBridge hot-reloads wren_viewer_2.
+    // 6. Commit a fresh revision of wren.sculpt on project/1 -> Viewers hot-reloads wren_viewer_2.
     let mut batch2 = Batch::new();
     let wren_ref_v2 = batch2.stage(&Blob(to_framed_bytes(&SampleSculptBlob { vertex_count: 999 }).expect("v2")))?;
     let mut entries2 = BTreeMap::new();
@@ -876,7 +951,7 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     }
 
     // 7. DeactivatePane (switching back to Stage tab) suspends the viewer and resumes the project Stage.
-    harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::DeactivatePane { pane: PaneId::PRIMARY }))?;
+    harness.tell(viewers, &ViewerAction::DeactivatePane { pane: PaneId::PRIMARY })?;
     run(&mut harness, 12);
     assert_eq!(
         harness.state(wren_viewer_2)?.active_events.last(),
@@ -884,8 +959,8 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
         "DeactivatePane must suspend the viewer actor"
     );
     assert_eq!(
-        harness.state(frame_probe)?.updates.last(),
-        Some(&StageFrameUpdate::SetActivePin(stage1)),
+        harness.state(frame_probe)?.effective_stage_pin(),
+        Some(stage1),
         "DeactivatePane must restore the project stage pin on Screens"
     );
     assert_eq!(
@@ -903,7 +978,7 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
     // the last file tab, or missing calm fallback to BuiltinViewer when Screens refuses to pin an unavailable viewer kind.
     let mut harness = bridged()?;
 
-    let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     run(&mut harness, 8);
 
     let p1 = ProjectId::new(1);
@@ -942,27 +1017,22 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
     run(&mut harness, 8);
 
     // 1. Register Character viewer without publishing its WASM module in Library -> Screens refuses PinScreen ->
-    // ViewerBridge falls back calmly to BuiltinViewer::Hex with a visible fault_notice.
+    // Viewers falls back calmly to BuiltinViewer::Hex with a visible fault_notice.
     let char_spec = character_viewer_spec(ViewerOrigin::Studio);
     let bundle_path = TreePath::parse("characters/wren/ichor.asset.bin").expect("path");
-    harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![char_spec.clone()] }))?;
+    harness.tell(viewers, &ViewerAction::RegisterSpecs { specs: vec![char_spec.clone()] })?;
     run(&mut harness, 6);
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
-            pane: PaneId::PRIMARY,
-            stage: stage1,
-            head: head_ref,
-            path: bundle_path.clone(),
-        }),
+        viewers,
+        &ViewerAction::OpenFile { pane: PaneId::PRIMARY, stage: stage1, head: head_ref, path: bundle_path.clone() },
     )?;
     run(&mut harness, 16);
 
-    let asked = harness.ask(bus, &ReadStageSnapshot)?;
+    let asked = harness.ask(viewers, &ReadViewerSnapshot)?;
     let Answered::Yes(snap_fallback) = harness.answer(asked)? else {
-        panic!("ReadStageSnapshot must answer");
+        panic!("ReadViewerSnapshot must answer");
     };
-    let target = snap_fallback.viewer.active_target.as_ref().expect("active_target populated");
+    let target = snap_fallback.active_target.as_ref().expect("active_target populated");
     assert_eq!(
         target.detected_matchers,
         vec![
@@ -973,7 +1043,7 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
     );
     assert_eq!(target.selected, ViewerKind::Builtin(BuiltinViewer::Hex));
     assert!(target.fault_notice.is_some(), "refused PinScreen must surface a calm fault notice");
-    assert_eq!(snap_fallback.viewer.active_slot, None);
+    assert_eq!(snap_fallback.active_slot, None);
 
     // 2. Now attach a live MockViewer for the Character viewer slot, select it, verify the descriptor is delivered,
     // and then close the file tab to confirm active_slot and active_target clear cleanly.
@@ -983,13 +1053,13 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
     run(&mut harness, 6);
 
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::SelectViewer {
+        viewers,
+        &ViewerAction::SelectViewer {
             pane: PaneId::PRIMARY,
             stage: stage1,
             path: bundle_path.clone(),
             viewer: ViewerKind::Actor(char_spec.actor_kind),
-        }),
+        },
     )?;
     run(&mut harness, 12);
     {
@@ -999,21 +1069,14 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
         assert_eq!(viewer_state.opens[0].kind, ViewerTargetKind::File);
     }
 
-    harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::CloseFile {
-            pane: PaneId::PRIMARY,
-            stage: stage1,
-            path: bundle_path,
-        }),
-    )?;
+    harness.tell(viewers, &ViewerAction::CloseFile { pane: PaneId::PRIMARY, stage: stage1, path: bundle_path })?;
     run(&mut harness, 12);
-    let asked_closed = harness.ask(bus, &ReadStageSnapshot)?;
+    let asked_closed = harness.ask(viewers, &ReadViewerSnapshot)?;
     let Answered::Yes(snap_closed) = harness.answer(asked_closed)? else {
-        panic!("ReadStageSnapshot must answer");
+        panic!("ReadViewerSnapshot must answer");
     };
-    assert_eq!(snap_closed.viewer.active_slot, None);
-    assert_eq!(snap_closed.viewer.active_target, None);
+    assert_eq!(snap_closed.active_slot, None);
+    assert_eq!(snap_closed.active_target, None);
 
     Ok(())
 }
@@ -1021,11 +1084,12 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
 #[test]
 #[allow(clippy::too_many_lines, reason = "one viewer bridge followed end to end, each step on the state the last left")]
 fn viewer_bridge_probes_active_viewer_sanitizes_context_and_falls_back_on_deadline() -> Result<(), Unheard> {
-    // Catches broken StageBus -> ViewerBridge -> ViewerActor ProbePin routing, coordinate loss, unsanitized oversized
+    // Catches broken StageBus -> Viewers -> ViewerActor ProbePin routing, coordinate loss, unsanitized oversized
     // PinContext payloads, or hanging viewers stalling pin drops past the 150ms deadline (ADR-0007 Phase 2).
     let mut harness = bridged()?;
 
     let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     run(&mut harness, 8);
 
     let p1 = ProjectId::new(1);
@@ -1067,21 +1131,16 @@ fn viewer_bridge_probes_active_viewer_sanitizes_context_and_falls_back_on_deadli
     run(&mut harness, 6);
 
     harness.tell(bus, &StageBusCommand::SelectStage(stage1))?;
-    harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![char_spec] }))?;
+    harness.tell(viewers, &ViewerAction::RegisterSpecs { specs: vec![char_spec] })?;
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
-            pane: PaneId::PRIMARY,
-            stage: stage1,
-            head: head_ref,
-            path: bundle_path.clone(),
-        }),
+        viewers,
+        &ViewerAction::OpenFile { pane: PaneId::PRIMARY, stage: stage1, head: head_ref, path: bundle_path.clone() },
     )?;
     run(&mut harness, 14);
 
     // 1. Live viewer answers ProbePin with semantic PinContext at exact viewer-local coordinates.
     let probe_point = Vec2::new(142.0, 88.0);
-    let asked = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: probe_point })?;
+    let asked = harness.ask(viewers, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: probe_point })?;
     run(&mut harness, 8);
     let Answered::Yes(reply) = harness.answer(asked)? else {
         panic!("ProbeActiveViewerPin must answer");
@@ -1094,7 +1153,8 @@ fn viewer_bridge_probes_active_viewer_sanitizes_context_and_falls_back_on_deadli
     // 2. Oversized PinContext is clamped to protocol limits and empty keys are stripped.
     harness.tell(mock_viewer, &SetMockProbeMode(MockProbeMode::Oversized))?;
     run(&mut harness, 2);
-    let asked_big = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(10.0, 20.0) })?;
+    let asked_big =
+        harness.ask(viewers, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(10.0, 20.0) })?;
     run(&mut harness, 8);
     let Answered::Yes(reply_big) = harness.answer(asked_big)? else {
         panic!("Oversized ProbeActiveViewerPin must answer");
@@ -1107,7 +1167,8 @@ fn viewer_bridge_probes_active_viewer_sanitizes_context_and_falls_back_on_deadli
     // 3. Empty background hit returns context: None cleanly.
     harness.tell(mock_viewer, &SetMockProbeMode(MockProbeMode::Empty))?;
     run(&mut harness, 2);
-    let asked_empty = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(1.0, 1.0) })?;
+    let asked_empty =
+        harness.ask(viewers, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(1.0, 1.0) })?;
     run(&mut harness, 8);
     let Answered::Yes(reply_empty) = harness.answer(asked_empty)? else {
         panic!("Empty ProbeActiveViewerPin must answer");
@@ -1117,27 +1178,22 @@ fn viewer_bridge_probes_active_viewer_sanitizes_context_and_falls_back_on_deadli
     // 4. Hanging viewer misses the 150ms PROBE_PIN_DEADLINE_MILLIS deadline -> clean fallback to context: None.
     harness.tell(mock_viewer, &SetMockProbeMode(MockProbeMode::Hang))?;
     run(&mut harness, 2);
-    let asked_hang = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(50.0, 50.0) })?;
+    let asked_hang =
+        harness.ask(viewers, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(50.0, 50.0) })?;
     run(&mut harness, 4);
     harness.advance(Duration::from_millis(u64::from(PROBE_PIN_DEADLINE_MILLIS).saturating_add(50)));
     run(&mut harness, 8);
     let Answered::Yes(reply_hang) = harness.answer(asked_hang)? else {
-        panic!("Expired ProbeActiveViewerPin must resolve calmly via ViewerBridge fallback");
+        panic!("Expired ProbeActiveViewerPin must resolve calmly via Viewers fallback");
     };
     assert_eq!(reply_hang.context, None);
 
     // 5. After closing the file tab, probing returns None immediately without touching the viewer.
     let probes_before_close = harness.state(mock_viewer)?.probe_points.len();
-    harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::CloseFile {
-            pane: PaneId::PRIMARY,
-            stage: stage1,
-            path: bundle_path,
-        }),
-    )?;
+    harness.tell(viewers, &ViewerAction::CloseFile { pane: PaneId::PRIMARY, stage: stage1, path: bundle_path })?;
     run(&mut harness, 8);
-    let asked_closed = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(5.0, 5.0) })?;
+    let asked_closed =
+        harness.ask(viewers, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(5.0, 5.0) })?;
     run(&mut harness, 6);
     let Answered::Yes(reply_closed) = harness.answer(asked_closed)? else {
         panic!("Closed-tab ProbeActiveViewerPin must answer immediately");
@@ -1224,8 +1280,8 @@ fn minimal_stage_wasm(declared_bytes: &[u8], manifest: &aethereal_bloomery_stage
     reason = "one viewer bridge followed end to end loading stages/active and opening a matched file"
 )]
 fn viewer_bridge_loads_active_stages_from_journal_exposing_standalone_stages_and_file_viewers() -> Result<(), Unheard> {
-    // Catches ViewerBridge failing to watch `stages/active`, decode `bloomery.stages` custom sections from deployed
-    // `.wasm` blobs, expose standalone stages in `StageViewerSnapshot::stages`, or register file-input stages in
+    // Catches Viewers failing to watch `stages/active`, decode `bloomery.stages` custom sections from deployed
+    // `.wasm` blobs, expose standalone stages in `ViewerSnapshot::stages`, or register file-input stages in
     // `ViewerRegistry` (Bloomery ADR-0003).
     use aethereal_bloomery_stage::{ACTIVE_STAGES, StageBundleManifest, StageInputKind, StageManifest, StageSet};
     use aethereal_data::FixedStr;
@@ -1233,6 +1289,7 @@ fn viewer_bridge_loads_active_stages_from_journal_exposing_standalone_stages_and
     let mut harness = bridged()?;
 
     let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     let p1 = ProjectId::new(1);
     let stage = StageId::Project(p1);
     let head_ref = HeadRef::Project(p1);
@@ -1243,6 +1300,15 @@ fn viewer_bridge_loads_active_stages_from_journal_exposing_standalone_stages_and
     harness.tell(
         bus,
         &StageBusCommand::SetStageRect(Some(StageRect { x: 240.0, y: 40.0, width: 760.0, height: 640.0 })),
+    )?;
+    harness.tell(
+        viewers,
+        &ViewerAction::SetViewport(ViewerViewport::from_option(Some(StageRect {
+            x: 240.0,
+            y: 40.0,
+            width: 760.0,
+            height: 640.0,
+        }))),
     )?;
     run(&mut harness, 8);
 
@@ -1293,33 +1359,33 @@ fn viewer_bridge_loads_active_stages_from_journal_exposing_standalone_stages_and
 
     commit_batch(&mut harness, &batch)?;
 
-    // Trigger ViewerBridge to scan journal heads & load `StageSet` from `ACTIVE_STAGES`.
+    // Trigger Viewers to scan journal heads & load `StageSet` from `ACTIVE_STAGES`.
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage,
             head: head_ref,
             path: TreePath::parse("hero.sculpt").expect("path"),
-        }),
+        },
     )?;
     run(&mut harness, 48);
 
-    let asked_snap = harness.ask(bus, &ReadStageSnapshot)?;
+    let asked_snap = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(snap) = harness.answer(asked_snap)? else {
-        panic!("ReadStageSnapshot must answer");
+        panic!("ReadViewerSnapshot must answer");
     };
 
-    // 1. Both standalone and file-backed stages are surfaced in `StageViewerSnapshot::stages`.
-    assert_eq!(snap.viewer.stages.len(), 2, "expected both bundles decoded from stages/active");
-    let standalone: Vec<_> = snap.viewer.standalone_stages().collect();
+    // 1. Both standalone and file-backed stages are surfaced in `ViewerSnapshot::stages`.
+    assert_eq!(snap.stages.len(), 2, "expected both bundles decoded from stages/active");
+    let standalone: Vec<_> = snap.standalone_stages().collect();
     assert_eq!(standalone.len(), 1);
     assert_eq!(standalone[0].actor_kind, expected_standalone_kind);
 
     // 2. The file-backed `Sculpt Viewer` stage was automatically registered in `ViewerRegistry` and matched
     //    `hero.sculpt` by its framed `SampleSculptBlob::KEY`!
-    let active = snap.viewer.active_target.as_ref().expect("hero.sculpt must be active");
+    let active = snap.active_target.as_ref().expect("hero.sculpt must be active");
     assert_eq!(active.selected, ViewerKind::Actor(MockViewer::NAME));
     assert_eq!(active.candidates[0].label.as_str(), "Sculpt Viewer");
     assert_eq!(harness.state(mock_actor)?.opens.len(), 1);
@@ -1422,7 +1488,7 @@ fn a_screen_nothing_happened_to_shows_on_its_new_code_what_it_showed_on_its_old(
 fn viewer_bridge_opens_multiple_independent_standalone_stage_tabs_with_isolated_control_and_unpin()
 -> Result<(), Unheard> {
     // Catches broken 1-tab = 1-actor standalone Stage instancing: opening two Pong tabs and one Sandbox tab must
-    // spawn three separate Screens actors from the code ViewerBridge itself published from `ACTIVE_STAGES`, suspend background tabs with SetActive(false), isolate ControlStageTab
+    // spawn three separate Screens actors from the code Viewers itself published from `ACTIVE_STAGES`, suspend background tabs with SetActive(false), isolate ControlStageTab
     // commands to the targeted tab, and unpin only the closed tab on CloseStageTab (Bloomery ADR-0003).
     use aethereal_bloomery_pong::Pong;
     use aethereal_bloomery_sandbox::Sandbox;
@@ -1433,6 +1499,7 @@ fn viewer_bridge_opens_multiple_independent_standalone_stage_tabs_with_isolated_
     let mut harness = bridged()?;
 
     let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     let board = harness.root::<Screens>();
 
     harness.add_root::<FrameProbe>(&(), FrameProbeConfig)?;
@@ -1440,6 +1507,15 @@ fn viewer_bridge_opens_multiple_independent_standalone_stage_tabs_with_isolated_
     harness.tell(
         bus,
         &StageBusCommand::SetStageRect(Some(StageRect { x: 240.0, y: 40.0, width: 760.0, height: 640.0 })),
+    )?;
+    harness.tell(
+        viewers,
+        &ViewerAction::SetViewport(ViewerViewport::from_option(Some(StageRect {
+            x: 240.0,
+            y: 40.0,
+            width: 760.0,
+            height: 640.0,
+        }))),
     )?;
 
     let pong_wasm = <Pong as DefaultPin>::WASM.to_vec();
@@ -1463,36 +1539,29 @@ fn viewer_bridge_opens_multiple_independent_standalone_stage_tabs_with_isolated_
 
     for kind in [Pong::NAME, Pong::NAME, Sandbox::NAME] {
         harness.tell(
-            bus,
-            &StageBusCommand::Viewer(StageViewerAction::OpenStage {
-                pane: PaneId::PRIMARY,
-                project: StageId::Void,
-                actor_kind: kind,
-            }),
+            viewers,
+            &ViewerAction::OpenStage { pane: PaneId::PRIMARY, project: StageId::Void, actor_kind: kind },
         )?;
         run(&mut harness, 16);
     }
 
-    let asked1 = harness.ask(bus, &ReadStageSnapshot)?;
+    let asked1 = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(snap1) = harness.answer(asked1)? else {
-        panic!("ReadStageSnapshot must answer");
+        panic!("ReadViewerSnapshot must answer");
     };
-    assert_eq!(snap1.viewer.open_stages.len(), 3, "three independent standalone stage tabs must be open");
-    let tab1 = snap1.viewer.open_stages[0].tab_id;
-    let tab2 = snap1.viewer.open_stages[1].tab_id;
-    let tab3 = snap1.viewer.open_stages[2].tab_id;
+    assert_eq!(snap1.open_stages.len(), 3, "three independent standalone stage tabs must be open");
+    let tab1 = snap1.open_stages[0].tab_id;
+    let tab2 = snap1.open_stages[1].tab_id;
+    let tab3 = snap1.open_stages[2].tab_id;
     assert_ne!(tab1, tab2);
     assert_ne!(tab2, tab3);
-    assert_eq!(snap1.viewer.active_stage_tab, Some(tab3), "open_stages: {:?}", snap1.viewer.open_stages);
-    assert!(!snap1.viewer.open_stages[0].active);
-    assert!(!snap1.viewer.open_stages[1].active);
-    assert!(snap1.viewer.open_stages[2].active);
-    assert_eq!(snap1.viewer.active_pin(), Some(&tab3.pin_name()));
-    assert_eq!(
-        harness.state(frame_probe)?.updates.last(),
-        Some(&StageFrameUpdate::SetActiveViewerPin(tab3.pin_name())),
-    );
+    assert_eq!(snap1.active_stage_tab, Some(tab3), "open_stages: {:?}", snap1.open_stages);
+    assert!(!snap1.open_stages[0].active);
+    assert!(!snap1.open_stages[1].active);
+    assert!(snap1.open_stages[2].active);
+    assert_eq!(snap1.active_pin(), Some(&tab3.pin_name()));
+    assert_eq!(harness.state(frame_probe)?.active_viewer_pin(), Some(&tab3.pin_name()));
     let list1 = harness.ask(board, &aethereal_ui::ListScreens)?;
     run(&mut harness, 4);
     let Answered::Yes(listed1) = harness.answer(list1)? else {
@@ -1500,44 +1569,38 @@ fn viewer_bridge_opens_multiple_independent_standalone_stage_tabs_with_isolated_
     };
     assert_eq!(listed1.screens.len(), 3, "three independent Screens actors must be pinned");
 
-    harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::SelectStageTab { pane: PaneId::PRIMARY, tab_id: tab1 }),
-    )?;
+    harness.tell(viewers, &ViewerAction::SelectStageTab { pane: PaneId::PRIMARY, tab_id: tab1 })?;
     run(&mut harness, 10);
-    assert!(snap1.viewer.open_stages[0].supports_playback, "Pong tab must report supports_playback = true");
+    assert!(snap1.open_stages[0].supports_playback, "Pong tab must report supports_playback = true");
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::PlaybackStageTab {
+        viewers,
+        &ViewerAction::PlaybackStageTab {
             pane: PaneId::PRIMARY,
             tab_id: tab1,
             playback: StagePlayback::SetPaused(true),
-        }),
+        },
     )?;
     run(&mut harness, 12);
 
-    let asked2 = harness.ask(bus, &ReadStageSnapshot)?;
+    let asked2 = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(snap2) = harness.answer(asked2)? else {
-        panic!("ReadStageSnapshot must answer");
+        panic!("ReadViewerSnapshot must answer");
     };
-    assert_eq!(snap2.viewer.active_stage_tab, Some(tab1));
-    assert!(snap2.viewer.open_stages.iter().find(|t| t.tab_id == tab1).expect("tab1").paused);
-    assert!(!snap2.viewer.open_stages.iter().find(|t| t.tab_id == tab2).expect("tab2").paused);
+    assert_eq!(snap2.active_stage_tab, Some(tab1));
+    assert!(snap2.open_stages.iter().find(|t| t.tab_id == tab1).expect("tab1").paused);
+    assert!(!snap2.open_stages.iter().find(|t| t.tab_id == tab2).expect("tab2").paused);
 
-    harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::CloseStageTab { pane: PaneId::PRIMARY, tab_id: tab1 }),
-    )?;
+    harness.tell(viewers, &ViewerAction::CloseStageTab { pane: PaneId::PRIMARY, tab_id: tab1 })?;
     run(&mut harness, 12);
 
-    let asked3 = harness.ask(bus, &ReadStageSnapshot)?;
+    let asked3 = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(snap3) = harness.answer(asked3)? else {
-        panic!("ReadStageSnapshot must answer");
+        panic!("ReadViewerSnapshot must answer");
     };
-    assert_eq!(snap3.viewer.open_stages.len(), 2);
-    assert!(snap3.viewer.open_stages.iter().all(|t| t.tab_id != tab1));
+    assert_eq!(snap3.open_stages.len(), 2);
+    assert!(snap3.open_stages.iter().all(|t| t.tab_id != tab1));
     let list2 = harness.ask(board, &aethereal_ui::ListScreens)?;
     run(&mut harness, 4);
     let Answered::Yes(listed2) = harness.answer(list2)? else {
@@ -1561,6 +1624,7 @@ fn viewer_bridge_publishes_deployed_stages_as_a_program_restarts_whatever_librar
     {
         let mut harness = started(&vault, BenchFilesSettings::default())?;
         run(&mut harness, 1);
+        deploy_views(&mut harness)?;
 
         let mut batch = Batch::new();
         let mut stage_set = StageSet::default();
@@ -1579,20 +1643,23 @@ fn viewer_bridge_publishes_deployed_stages_as_a_program_restarts_whatever_librar
 
     // `Library` compiles what `Code` holds before it opens, which reading a short journal outruns.
     let mut harness = started(&vault, BenchFilesSettings { has_code_module: true })?;
-    let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     let board = harness.root::<Screens>();
-    run(&mut harness, 32);
-    let open = StageViewerAction::OpenStage { pane: PaneId::PRIMARY, project: StageId::Void, actor_kind: Pong::NAME };
-    harness.tell(bus, &StageBusCommand::Viewer(open))?;
+    for _ in 0..4 {
+        harness.advance(Duration::from_millis(60));
+        run(&mut harness, 8);
+    }
+    let open = ViewerAction::OpenStage { pane: PaneId::PRIMARY, project: StageId::Void, actor_kind: Pong::NAME };
+    harness.tell(viewers, &open)?;
     run(&mut harness, 16);
 
-    let asked = harness.ask(bus, &ReadStageSnapshot)?;
+    let asked = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(snapshot) = harness.answer(asked)? else {
-        panic!("ReadStageSnapshot must answer");
+        panic!("ReadViewerSnapshot must answer");
     };
-    assert_eq!(snapshot.viewer.open_stages.len(), 1, "the deployed stage is offered, and opens");
-    assert_eq!(snapshot.viewer.open_stages[0].fault_notice, None);
+    assert_eq!(snapshot.open_stages.len(), 1, "the deployed stage is offered, and opens");
+    assert_eq!(snapshot.open_stages[0].fault_notice, None);
 
     let list = harness.ask(board, &aethereal_ui::ListScreens)?;
     run(&mut harness, 4);
@@ -1612,23 +1679,29 @@ fn who_awaits_the_stage_set_is_answered_once_its_stages_have_code() -> Result<()
     use aethereal_ui::DefaultPin;
 
     let vault: Arc<dyn Vault> = Arc::new(Memory::default());
-    {
+    let through = {
         let mut harness = started(&vault, BenchFilesSettings::default())?;
-        let bridge = harness.root::<ViewerBridge<()>>();
-        let asked = harness.ask(bridge, &AwaitStageSet { through: Seq::ZERO })?;
+        let viewers = harness.root::<Viewers<()>>();
+        let asked = harness.ask(viewers, &AwaitStageSet { through: Seq::ZERO })?;
         assert_eq!(harness.answer(asked)?, Answered::Yes(StageSetSettled));
+        deploy_views(&mut harness)?;
 
         let mut batch = Batch::new();
         let pong = batch.stage(&Blob(<Pong as DefaultPin>::WASM.to_vec()))?;
         let key = FixedStr::<64>::try_from(crate::runtime::release::PONG_STAGE_KEY).expect("pong key");
         let stages = batch.stage(&StageSet { bundles: BTreeMap::from([(key, pong)]) })?;
         batch.event(&ACTIVE_STAGES.move_to(stages).into_event(), Cause::Seed)?;
-        commit_batch(&mut harness, &batch)?;
-    }
+        commit_batch(&mut harness, &batch)?.head
+    };
 
     let mut harness = started(&vault, BenchFilesSettings { has_code_module: true })?;
-    let bridge = harness.root::<ViewerBridge<()>>();
-    let asked = harness.ask(bridge, &AwaitStageSet { through: Seq::new(1) })?;
+    let viewers = harness.root::<Viewers<()>>();
+    let asked = harness.ask(viewers, &AwaitStageSet { through })?;
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        h.advance(Duration::from_millis(60));
+        Ok(h.is_answered(&asked).then_some(()))
+    })?;
     assert_eq!(harness.answer(asked)?, Answered::Yes(StageSetSettled));
     assert!(Steps::engine(harness.host()).head(&Pong::NAME).is_some(), "the set's stage has its code");
 
@@ -1683,10 +1756,10 @@ fn bundled_ichor_wasm_embeds_character_and_sculpt_stages_without_internal_helper
 #[test]
 #[allow(
     clippy::too_many_lines,
-    reason = "end-to-end ViewerBridge discovery, pinning, and ProbePin for real compiled Ichor stages"
+    reason = "end-to-end Viewers discovery, pinning, and ProbePin for real compiled Ichor stages"
 )]
 fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_active_stages() -> Result<(), Unheard> {
-    // Catches ViewerBridge failing to discover multi-stage file viewers from `ACTIVE_STAGES` (`bloomery.stages`),
+    // Catches Viewers failing to discover multi-stage file viewers from `ACTIVE_STAGES` (`bloomery.stages`),
     // failing to publish their module to `Library`, failing to pin real compiled `CharacterViewer` / `SculptViewer` WASM actors on `Screens`, or failing to
     // round-trip `ProbePin` semantic context through `Stage::on_probe_pin` (ADR-0009 Phase 3).
     use aethereal_bloomery_ichor::{CharacterViewer, SculptViewer};
@@ -1697,11 +1770,21 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
     let mut harness = bridged()?;
 
     let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     let board = harness.root::<Screens>();
 
     harness.tell(
         bus,
         &StageBusCommand::SetStageRect(Some(StageRect { x: 240.0, y: 40.0, width: 760.0, height: 640.0 })),
+    )?;
+    harness.tell(
+        viewers,
+        &ViewerAction::SetViewport(ViewerViewport::from_option(Some(StageRect {
+            x: 240.0,
+            y: 40.0,
+            width: 760.0,
+            height: 640.0,
+        }))),
     )?;
 
     let ichor_wasm = aethereal_bloomery_ichor::wasm().to_vec();
@@ -1772,48 +1855,48 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
     commit_batch(&mut harness, &batch)?;
     run(&mut harness, 32);
 
-    // Verify ViewerBridge discovered both Ichor viewers from ACTIVE_STAGES (`bloomery.stages`).
-    let snap_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    // Verify Viewers discovered both Ichor viewers from ACTIVE_STAGES (`bloomery.stages`).
+    let snap_ask = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(snap) = harness.answer(snap_ask)? else {
-        panic!("ReadStageSnapshot must answer");
+        panic!("ReadViewerSnapshot must answer");
     };
     assert!(
-        snap.viewer.registered.iter().any(|spec| spec.actor_kind == CharacterViewer::NAME),
+        snap.registered.iter().any(|spec| spec.actor_kind == CharacterViewer::NAME),
         "CharacterViewer must be discovered from ACTIVE_STAGES: {:?}",
-        snap.viewer.registered,
+        snap.registered,
     );
     assert!(
-        snap.viewer.registered.iter().any(|spec| spec.actor_kind == SculptViewer::NAME),
+        snap.registered.iter().any(|spec| spec.actor_kind == SculptViewer::NAME),
         "SculptViewer must be discovered from ACTIVE_STAGES: {:?}",
-        snap.viewer.registered,
+        snap.registered,
     );
 
     // 1. Open the `wren` bundle by its descriptor and verify CharacterViewer pins and answers ProbePin.
     let project = StageId::Project(ProjectId::new(1));
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: project,
             head: branch_head.clone(),
             path: TreePath::parse("wren/ichor.asset.bin").expect("wren path"),
-        }),
+        },
     )?;
     run(&mut harness, 48);
 
-    let after_char_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    let after_char_ask = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(after_char) = harness.answer(after_char_ask)? else {
-        panic!("ReadStageSnapshot after char open");
+        panic!("ReadViewerSnapshot after char open");
     };
-    let char_resolved = after_char.viewer.active_target.as_ref().expect("character resolved");
+    let char_resolved = after_char.active_target.as_ref().expect("character resolved");
     assert_eq!(char_resolved.selected, ViewerKind::Actor(CharacterViewer::NAME));
     let offered: Vec<&str> = char_resolved.candidates.iter().map(|candidate| candidate.label.as_str()).collect();
     assert_eq!(offered, ["Character", "Text", "Hex"], "the descriptor still opens as text beside its bundle's viewer");
 
     let probe_char = harness
-        .ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: aethereal_math::Vec2::new(120.0, 80.0) })?;
+        .ask(viewers, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: aethereal_math::Vec2::new(120.0, 80.0) })?;
     run(&mut harness, 12);
     let Answered::Yes(char_reply) = harness.answer(probe_char)? else {
         panic!("expected ProbePin reply from CharacterViewer");
@@ -1829,17 +1912,17 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
 
     // 2. Open the descriptor at the root, whose bundle has no directory to name.
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: project,
             head: branch_head.clone(),
             path: TreePath::parse("ichor.asset.bin").expect("root descriptor path"),
-        }),
+        },
     )?;
     run(&mut harness, 48);
     let probe_root = harness
-        .ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: aethereal_math::Vec2::new(120.0, 80.0) })?;
+        .ask(viewers, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: aethereal_math::Vec2::new(120.0, 80.0) })?;
     run(&mut harness, 12);
     let Answered::Yes(root_reply) = harness.answer(probe_root)? else {
         panic!("expected ProbePin reply from the root CharacterViewer");
@@ -1849,26 +1932,26 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
 
     // 3. Open `head.sculpt` alongside `wren` and verify SculptViewer pins as a second independent actor.
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: project,
             head: branch_head.clone(),
             path: TreePath::parse("head.sculpt").expect("sculpt path"),
-        }),
+        },
     )?;
     run(&mut harness, 48);
 
-    let after_sculpt_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    let after_sculpt_ask = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(after_sculpt) = harness.answer(after_sculpt_ask)? else {
-        panic!("ReadStageSnapshot after sculpt open");
+        panic!("ReadViewerSnapshot after sculpt open");
     };
-    let sculpt_resolved = after_sculpt.viewer.active_target.as_ref().expect("sculpt resolved");
+    let sculpt_resolved = after_sculpt.active_target.as_ref().expect("sculpt resolved");
     assert_eq!(sculpt_resolved.selected, ViewerKind::Actor(SculptViewer::NAME));
 
     let probe_sculpt = harness
-        .ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: aethereal_math::Vec2::new(64.0, 64.0) })?;
+        .ask(viewers, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: aethereal_math::Vec2::new(64.0, 64.0) })?;
     run(&mut harness, 12);
     let Answered::Yes(sculpt_reply) = harness.answer(probe_sculpt)? else {
         panic!("expected ProbePin reply from SculptViewer");
@@ -1916,6 +1999,7 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
 
     let mut harness = bridged()?;
     let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     let board = harness.root::<Screens>();
 
     let patch_wasm = bundled_patch_wasm().expect("aethereal-bloomery-patch bundled wasm").to_vec();
@@ -1929,26 +2013,18 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
     run(&mut harness, 48);
 
     // 1. Both PatchStage (Input = Patch) and InboxStage (Input = HumanInbox) are discovered with playback disabled.
-    let snap_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    let snap_ask = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(snap) = harness.answer(snap_ask)? else {
-        panic!("ReadStageSnapshot after deploying aethereal-bloomery-patch");
+        panic!("ReadViewerSnapshot after deploying aethereal-bloomery-patch");
     };
-    let patch_manifest = snap
-        .viewer
-        .stages
-        .iter()
-        .find(|s| s.actor_kind == PatchStage::NAME)
-        .expect("PatchStage discovered in ACTIVE_STAGES");
+    let patch_manifest =
+        snap.stages.iter().find(|s| s.actor_kind == PatchStage::NAME).expect("PatchStage discovered in ACTIVE_STAGES");
     assert!(!patch_manifest.supports_playback, "PatchStage must opt out of playback bar (ADR-0006)");
     assert!(matches!(patch_manifest.input, StageInputKind::BlobKind(_)));
 
-    let inbox_manifest = snap
-        .viewer
-        .stages
-        .iter()
-        .find(|s| s.actor_kind == InboxStage::NAME)
-        .expect("InboxStage discovered in ACTIVE_STAGES");
+    let inbox_manifest =
+        snap.stages.iter().find(|s| s.actor_kind == InboxStage::NAME).expect("InboxStage discovered in ACTIVE_STAGES");
     assert!(!inbox_manifest.supports_playback, "InboxStage must opt out of playback bar (ADR-0006)");
     assert!(matches!(inbox_manifest.input, StageInputKind::BlobKind(_)));
 
@@ -2053,37 +2129,24 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
     run(&mut harness, 8);
 
     // 3. Open PatchStage and InboxStage via StageBus -> Screens pins both live wasm stages!
-    harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenPatchStage {
-            pane: PaneId::PRIMARY,
-            project: StageId::Void,
-            patch_id: 77,
-        }),
-    )?;
+    harness
+        .tell(viewers, &ViewerAction::OpenPatchStage { pane: PaneId::PRIMARY, project: StageId::Void, patch_id: 77 })?;
     run(&mut harness, 48);
-    harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenInboxStage { pane: PaneId::PRIMARY, project: StageId::Void }),
-    )?;
+    harness.tell(viewers, &ViewerAction::OpenInboxStage { pane: PaneId::PRIMARY, project: StageId::Void })?;
     run(&mut harness, 48);
 
-    let after_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    let after_ask = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(after_snap) = harness.answer(after_ask)? else {
-        panic!("ReadStageSnapshot after opening PatchStage + InboxStage");
+        panic!("ReadViewerSnapshot after opening PatchStage + InboxStage");
     };
-    let patch_tab = after_snap
-        .viewer
-        .open_stages
-        .iter()
-        .find(|t| t.tab_kind == StageTabKind::Patch(77))
-        .expect("PatchStage tab open");
+    let patch_tab =
+        after_snap.open_stages.iter().find(|t| t.tab_kind == StageTabKind::Patch(77)).expect("PatchStage tab open");
     assert!(!patch_tab.supports_playback);
     assert_eq!(patch_tab.actor_kind, PatchStage::NAME);
 
     let inbox_tab =
-        after_snap.viewer.open_stages.iter().find(|t| t.tab_kind == StageTabKind::Inbox).expect("InboxStage tab open");
+        after_snap.open_stages.iter().find(|t| t.tab_kind == StageTabKind::Inbox).expect("InboxStage tab open");
     assert!(!inbox_tab.supports_playback);
     assert_eq!(inbox_tab.actor_kind, InboxStage::NAME);
 
@@ -2107,7 +2170,7 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
 
 #[test]
 fn viewer_bridge_move_stage_tab_suspends_moved_active_tab_and_switches_or_reveals_void() -> Result<(), Unheard> {
-    // Catches `ViewerBridge::move_stage_tab` leaving a moved active Stage tab pinned and active in the old viewed
+    // Catches `Viewers::move_stage_tab` leaving a moved active Stage tab pinned and active in the old viewed
     // project's center well instead of suspending it and switching to another open tab or revealing Void backdrop.
     use aethereal_bloomery_pong::Pong;
     use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet};
@@ -2116,11 +2179,21 @@ fn viewer_bridge_move_stage_tab_suspends_moved_active_tab_and_switches_or_reveal
 
     let mut harness = bridged()?;
     let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     harness.add_root::<FrameProbe>(&(), FrameProbeConfig)?;
     let frame_probe = harness.root::<FrameProbe>();
     harness.tell(
         bus,
         &StageBusCommand::SetStageRect(Some(StageRect { x: 240.0, y: 40.0, width: 760.0, height: 640.0 })),
+    )?;
+    harness.tell(
+        viewers,
+        &ViewerAction::SetViewport(ViewerViewport::from_option(Some(StageRect {
+            x: 240.0,
+            y: 40.0,
+            width: 760.0,
+            height: 640.0,
+        }))),
     )?;
 
     let pong_wasm = <Pong as DefaultPin>::WASM.to_vec();
@@ -2137,61 +2210,52 @@ fn viewer_bridge_move_stage_tab_suspends_moved_active_tab_and_switches_or_reveal
 
     for _ in 0..2 {
         harness.tell(
-            bus,
-            &StageBusCommand::Viewer(StageViewerAction::OpenStage {
-                pane: PaneId::PRIMARY,
-                project: StageId::Void,
-                actor_kind: Pong::NAME,
-            }),
+            viewers,
+            &ViewerAction::OpenStage { pane: PaneId::PRIMARY, project: StageId::Void, actor_kind: Pong::NAME },
         )?;
         run(&mut harness, 16);
     }
 
-    let ask1 = harness.ask(bus, &ReadStageSnapshot)?;
+    let ask1 = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(snap1) = harness.answer(ask1)? else {
-        panic!("ReadStageSnapshot must answer");
+        panic!("ReadViewerSnapshot must answer");
     };
-    let tab1 = snap1.viewer.open_stages[0].tab_id;
-    let tab2 = snap1.viewer.open_stages[1].tab_id;
-    assert_eq!(snap1.viewer.active_stage_tab, Some(tab2));
+    let tab1 = snap1.open_stages[0].tab_id;
+    let tab2 = snap1.open_stages[1].tab_id;
+    assert_eq!(snap1.active_stage_tab, Some(tab2));
 
     // Move active `tab2` out of viewed Void into Project(1) -> suspends `tab2` and activates remaining `tab1`!
     let project_1 = StageId::Project(ProjectId::new(1));
-    harness
-        .tell(bus, &StageBusCommand::Viewer(StageViewerAction::MoveStageTab { tab_id: tab2, project: project_1 }))?;
+    harness.tell(viewers, &ViewerAction::MoveStageTab { tab_id: tab2, project: project_1 })?;
     run(&mut harness, 12);
 
-    let ask2 = harness.ask(bus, &ReadStageSnapshot)?;
+    let ask2 = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(snap2) = harness.answer(ask2)? else {
-        panic!("ReadStageSnapshot must answer");
+        panic!("ReadViewerSnapshot must answer");
     };
-    assert_eq!(snap2.viewer.active_stage_tab, Some(tab1), "remaining Void tab becomes active");
-    assert!(!snap2.viewer.open_stages.iter().find(|t| t.tab_id == tab2).expect("tab2").active);
-    assert_eq!(snap2.viewer.open_stages.iter().find(|t| t.tab_id == tab2).expect("tab2").project, project_1);
-    assert!(snap2.viewer.open_stages.iter().find(|t| t.tab_id == tab1).expect("tab1").active);
-    assert_eq!(
-        harness.state(frame_probe)?.updates.last(),
-        Some(&StageFrameUpdate::SetActiveViewerPin(tab1.pin_name())),
-    );
+    assert_eq!(snap2.active_stage_tab, Some(tab1), "remaining Void tab becomes active");
+    assert!(!snap2.open_stages.iter().find(|t| t.tab_id == tab2).expect("tab2").active);
+    assert_eq!(snap2.open_stages.iter().find(|t| t.tab_id == tab2).expect("tab2").project, project_1);
+    assert!(snap2.open_stages.iter().find(|t| t.tab_id == tab1).expect("tab1").active);
+    assert_eq!(harness.state(frame_probe)?.active_viewer_pin(), Some(&tab1.pin_name()));
 
     // Move last remaining Void tab `tab1` into Project(1) -> suspends `tab1` and clears active_stage_tab to None!
-    harness
-        .tell(bus, &StageBusCommand::Viewer(StageViewerAction::MoveStageTab { tab_id: tab1, project: project_1 }))?;
+    harness.tell(viewers, &ViewerAction::MoveStageTab { tab_id: tab1, project: project_1 })?;
     run(&mut harness, 12);
 
-    let ask3 = harness.ask(bus, &ReadStageSnapshot)?;
+    let ask3 = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(snap3) = harness.answer(ask3)? else {
-        panic!("ReadStageSnapshot must answer");
+        panic!("ReadViewerSnapshot must answer");
     };
-    assert_eq!(snap3.viewer.active_stage_tab, None, "no active stage tab remains in Void");
-    assert_eq!(snap3.viewer.active_pin(), None);
-    assert!(!snap3.viewer.open_stages.iter().find(|t| t.tab_id == tab1).expect("tab1").active);
+    assert_eq!(snap3.active_stage_tab, None, "no active stage tab remains in Void");
+    assert_eq!(snap3.active_pin(), None);
+    assert!(!snap3.open_stages.iter().find(|t| t.tab_id == tab1).expect("tab1").active);
     assert_eq!(
-        harness.state(frame_probe)?.updates.last(),
-        Some(&StageFrameUpdate::SetActivePin(StageId::Void)),
+        harness.state(frame_probe)?.effective_stage_pin(),
+        Some(StageId::Void),
         "moving the last active stage tab out reveals the Void backdrop"
     );
 
@@ -2291,7 +2355,7 @@ fn ichor_publish_auto_starts_baker_daemon_shared_by_viewers_and_reconnects_on_re
         .root::<Screens>()
         .root::<Toolbox<(DaemonsTools, ScreensTools), Tools>>()
         .root::<crate::runtime::Colony>()
-        .root_with::<ViewerBridge<()>>(ViewerBridgeSettings::default())
+        .root_with::<Viewers<()>>(ViewersSettings::default())
         .draws::<(Screens,)>()
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
@@ -2300,12 +2364,13 @@ fn ichor_publish_auto_starts_baker_daemon_shared_by_viewers_and_reconnects_on_re
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     run(&mut harness, 1);
-    deploy_branch_view(&mut harness)?;
+    deploy_views(&mut harness)?;
 
     let library = harness.root::<Library>();
     let tools = harness.root::<Tools>();
     let daemons = harness.root::<Daemons>();
     let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     let board = harness.root::<Screens>();
     let control_bridge = harness.root::<DaemonsControlBridge>();
 
@@ -2369,10 +2434,19 @@ fn ichor_publish_auto_starts_baker_daemon_shared_by_viewers_and_reconnects_on_re
         .expect("BakerDaemon gen0 bound in engine Table")
         .id;
 
-    // 2. Seed ACTIVE_STAGES + a character bundle and sculpt file, and open BOTH viewers via ViewerBridge.
+    // 2. Seed ACTIVE_STAGES + a character bundle and sculpt file, and open BOTH viewers via Viewers.
     harness.tell(
         bus,
         &StageBusCommand::SetStageRect(Some(StageRect { x: 240.0, y: 40.0, width: 760.0, height: 640.0 })),
+    )?;
+    harness.tell(
+        viewers,
+        &ViewerAction::SetViewport(ViewerViewport::from_option(Some(StageRect {
+            x: 240.0,
+            y: 40.0,
+            width: 760.0,
+            height: 640.0,
+        }))),
     )?;
     let mut batch = Batch::new();
     let ichor_ref = batch.stage(&Blob(ichor_wasm))?;
@@ -2430,24 +2504,24 @@ fn ichor_publish_auto_starts_baker_daemon_shared_by_viewers_and_reconnects_on_re
     run(&mut harness, 32);
 
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: project,
             head: branch_head.clone(),
             path: TreePath::parse("wren/ichor.asset.bin").expect("wren path"),
-        }),
+        },
     )?;
     run(&mut harness, 48);
 
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: project,
             head: branch_head.clone(),
             path: TreePath::parse("head.sculpt").expect("sculpt path"),
-        }),
+        },
     )?;
     run(&mut harness, 48);
 
@@ -2552,18 +2626,18 @@ fn ichor_publish_auto_starts_baker_daemon_shared_by_viewers_and_reconnects_on_re
     // issues a fresh `Replace` -> `Bake` through the SetBaker-reconnected BakerDaemon gen1 (would fail with an
     // AssetStatus::Error `status` field if Stage were still pointing at the ended BakerDaemon gen0).
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: project,
             head: branch_head,
             path: TreePath::parse("torso.sculpt").expect("torso sculpt path"),
-        }),
+        },
     )?;
     run(&mut harness, 48);
 
     let probe_ask = harness
-        .ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: aethereal_math::Vec2::new(64.0, 64.0) })?;
+        .ask(viewers, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: aethereal_math::Vec2::new(64.0, 64.0) })?;
     run(&mut harness, 12);
     let Answered::Yes(probe_reply) = harness.answer(probe_ask)? else {
         panic!("SculptViewer must remain responsive after BakerDaemon restart");
@@ -2671,10 +2745,10 @@ fn build_valid_character_bundle_blobs(
 )]
 fn viewer_bridge_reloads_bundle_on_sibling_edit_ignores_unrelated_commits_and_keeps_viewer_pinned()
 -> Result<(), Unheard> {
-    // Catches ViewerBridge reloading a bundle viewer on unrelated branch edits, failing to detect sibling edits inside
+    // Catches Viewers reloading a bundle viewer on unrelated branch edits, failing to detect sibling edits inside
     // the enclosing bundle directory, or unpinning/respawning an open bundle viewer on temporary malformed edits.
     let mut harness = bridged()?;
-    let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     let p1 = ProjectId::new(1);
     let stage1 = StageId::Project(p1);
     let head_ref = HeadRef::Branch(Str::from_static("main"));
@@ -2684,7 +2758,7 @@ fn viewer_bridge_reloads_bundle_on_sibling_edit_ignores_unrelated_commits_and_ke
     let pin1 = StageTabId(1).pin_name();
     harness.add_root::<MockViewer>(&1, MockViewerConfig { pin_name: pin1.clone() })?;
     let viewer_actor = harness.keyed::<MockViewer>(&1);
-    harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![bundle_spec] }))?;
+    harness.tell(viewers, &ViewerAction::RegisterSpecs { specs: vec![bundle_spec] })?;
     run(&mut harness, 8);
 
     // Commit 1: characters/figure/{ichor.asset.bin, materials.bin} and unrelated docs/notes.txt.
@@ -2725,13 +2799,13 @@ fn viewer_bridge_reloads_bundle_on_sibling_edit_ignores_unrelated_commits_and_ke
 
     let bundle_path = TreePath::parse("characters/figure/ichor.asset.bin").expect("bundle path");
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: stage1,
             head: head_ref.clone(),
             path: bundle_path.clone(),
-        }),
+        },
     )?;
     run(&mut harness, 20);
     {
@@ -2823,12 +2897,12 @@ fn viewer_bridge_reloads_bundle_on_sibling_edit_ignores_unrelated_commits_and_ke
     );
     assert_eq!(harness.state(viewer_actor)?.opens[2].reason, OpenReason::BranchUpdated);
 
-    let snap_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    let snap_ask = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(snap) = harness.answer(snap_ask)? else {
-        panic!("ReadStageSnapshot must answer");
+        panic!("ReadViewerSnapshot must answer");
     };
-    assert_eq!(snap.viewer.active_pin(), Some(&pin1), "pinned viewer slot must stay identical across reloads");
+    assert_eq!(snap.active_pin(), Some(&pin1), "pinned viewer slot must stay identical across reloads");
 
     Ok(())
 }
@@ -2841,7 +2915,7 @@ fn viewer_bridge_reloads_bundle_on_sibling_edit_ignores_unrelated_commits_and_ke
 fn viewer_bridge_reloads_sculpt_on_file_edit_ignores_unrelated_commits_and_coalesces_bursts() -> Result<(), Unheard> {
     // Catches spurious sculpt reloads on unrelated branch commits and uncoalesced reload storms during rapid commit bursts.
     let mut harness = bridged()?;
-    let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     let p1 = ProjectId::new(1);
     let stage1 = StageId::Project(p1);
     let head_ref = HeadRef::Branch(Str::from_static("main"));
@@ -2851,7 +2925,7 @@ fn viewer_bridge_reloads_sculpt_on_file_edit_ignores_unrelated_commits_and_coale
     let pin1 = StageTabId(1).pin_name();
     harness.add_root::<MockViewer>(&1, MockViewerConfig { pin_name: pin1 })?;
     let viewer_actor = harness.keyed::<MockViewer>(&1);
-    harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![sculpt_spec] }))?;
+    harness.tell(viewers, &ViewerAction::RegisterSpecs { specs: vec![sculpt_spec] })?;
     run(&mut harness, 8);
 
     let commit_sculpts = |harness: &mut Harness<Bench>,
@@ -2885,13 +2959,8 @@ fn viewer_bridge_reloads_sculpt_on_file_edit_ignores_unrelated_commits_and_coale
 
     let figure_path = TreePath::parse("figure.sculpt").expect("figure path");
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
-            pane: PaneId::PRIMARY,
-            stage: stage1,
-            head: head_ref,
-            path: figure_path,
-        }),
+        viewers,
+        &ViewerAction::OpenFile { pane: PaneId::PRIMARY, stage: stage1, head: head_ref, path: figure_path },
     )?;
     run(&mut harness, 20);
     assert_eq!(harness.state(viewer_actor)?.opens.len(), 1);
@@ -2998,6 +3067,7 @@ fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_an
     let mut harness = bridged()?;
     let library = harness.root::<Library>();
     let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     let windows = harness.root::<Windows>();
     let windows_ask = harness.ask(windows, &aethereal_window::ListWindows)?;
     run(&mut harness, 2);
@@ -3017,7 +3087,7 @@ fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_an
     assert!(matches!(harness.answer(publish)?, Answered::Yes(BytesPublished::Published { .. })));
 
     // Register viewer specs and spawn native CharacterViewer (tab 1) and SculptViewer (tab 2) so we can inspect their
-    // exact ViewerState directly while driving real UI interactions and live ViewerBridge branch reloads.
+    // exact ViewerState directly while driving real UI interactions and live Viewers branch reloads.
     let char_spec = ViewerSpec {
         actor_kind: CharacterViewer::NAME,
         label: Str::from_static("Character"),
@@ -3034,12 +3104,18 @@ fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_an
         supports_playback: false,
         origin: ViewerOrigin::Studio,
     };
-    harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![char_spec, sculpt_spec] }),
-    )?;
+    harness.tell(viewers, &ViewerAction::RegisterSpecs { specs: vec![char_spec, sculpt_spec] })?;
     harness
         .tell(bus, &StageBusCommand::SetStageRect(Some(StageRect { x: 0.0, y: 0.0, width: 960.0, height: 640.0 })))?;
+    harness.tell(
+        viewers,
+        &ViewerAction::SetViewport(ViewerViewport::from_option(Some(StageRect {
+            x: 0.0,
+            y: 0.0,
+            width: 960.0,
+            height: 640.0,
+        }))),
+    )?;
 
     let char_pin = StageTabId(1).pin_name();
     let sculpt_pin = StageTabId(2).pin_name();
@@ -3121,13 +3197,13 @@ fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_an
 
     // 1. Open CharacterViewer on characters/figure/ichor.asset.json and wait for AssetStatus::Loaded.
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: project,
             head: head_ref.clone(),
             path: TreePath::parse("characters/figure/ichor.asset.bin").expect("bundle path"),
-        }),
+        },
     )?;
     run(&mut harness, 48);
     assert_eq!(harness.state(char_viewer)?.viewer_state().asset(), &AssetStatus::Loaded);
@@ -3198,7 +3274,8 @@ fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_an
     assert_eq!(char_after.speed_preset(), SpeedPreset::Half);
     assert_eq!(char_after.locomotion_mode(), LocomotionMode::Walk);
 
-    let probe_v2 = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(100.0, 100.0) })?;
+    let probe_v2 =
+        harness.ask(viewers, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(100.0, 100.0) })?;
     run(&mut harness, 8);
     let Answered::Yes(probe_v2_reply) = harness.answer(probe_v2)? else {
         panic!("ProbePin after character reload must answer");
@@ -3249,13 +3326,13 @@ fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_an
 
     // 5. Open SculptViewer on head.sculpt, drive interactive controls, live-reload, break, and recover!
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: project,
             head: head_ref,
             path: TreePath::parse("head.sculpt").expect("sculpt path"),
-        }),
+        },
     )?;
     run(&mut harness, 48);
     assert_eq!(harness.state(sculpt_viewer)?.viewer_state().asset(), &AssetStatus::Loaded);
@@ -3309,7 +3386,8 @@ fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_an
     assert_eq!(sculpt_after.mood_preset(), StorybookMood::MoonlitDream);
     assert_eq!(sculpt_after.show_ground(), sculpt_before.show_ground());
 
-    let probe_s2 = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(100.0, 100.0) })?;
+    let probe_s2 =
+        harness.ask(viewers, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(100.0, 100.0) })?;
     run(&mut harness, 8);
     let Answered::Yes(probe_s2_reply) = harness.answer(probe_s2)? else {
         panic!("ProbePin on SculptViewer after reload must answer");
@@ -3338,7 +3416,8 @@ fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_an
     assert_eq!(sculpt_recovered.mood_preset(), StorybookMood::MoonlitDream);
     assert_eq!(sculpt_recovered.show_ground(), sculpt_before.show_ground());
 
-    let probe_s3 = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(100.0, 100.0) })?;
+    let probe_s3 =
+        harness.ask(viewers, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(100.0, 100.0) })?;
     run(&mut harness, 8);
     let Answered::Yes(probe_s3_reply) = harness.answer(probe_s3)? else {
         panic!("ProbePin on SculptViewer after recovery must answer");
@@ -3374,7 +3453,7 @@ fn bundled_wasm_ichor_viewers_live_reload_and_recover_without_unpinning() -> Res
     use aethereal_math::Vec3;
 
     let mut harness = bridged()?;
-    let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     let board = harness.root::<Screens>();
 
     let ichor_wasm = aethereal_bloomery_ichor::wasm().to_vec();
@@ -3422,13 +3501,13 @@ fn bundled_wasm_ichor_viewers_live_reload_and_recover_without_unpinning() -> Res
     run(&mut harness, 48);
 
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: project,
             head: head_ref.clone(),
             path: TreePath::parse("figure/ichor.asset.bin").expect("figure path"),
-        }),
+        },
     )?;
     run(&mut harness, 48);
 
@@ -3474,7 +3553,7 @@ fn bundled_wasm_ichor_viewers_live_reload_and_recover_without_unpinning() -> Res
     assert_eq!(screens_after.screens[0].actor, pinned_char_actor, "wasm CharacterViewer must reload in place");
     assert_eq!(screens_after.screens[0].name, pinned_char_name);
 
-    let probe = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(64.0, 64.0) })?;
+    let probe = harness.ask(viewers, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(64.0, 64.0) })?;
     run(&mut harness, 12);
     let Answered::Yes(reply) = harness.answer(probe)? else {
         panic!("ProbePin on wasm CharacterViewer must answer");
@@ -3572,9 +3651,19 @@ fn viewer_bridge_discovers_and_pins_bundled_kind_viewer_on_materials_envelope() 
 
     let mut harness = bridged()?;
     let bus = harness.root::<StageBus>();
+    let viewers = harness.root::<Viewers<()>>();
     harness.tell(
         bus,
         &StageBusCommand::SetStageRect(Some(StageRect { x: 240.0, y: 40.0, width: 760.0, height: 640.0 })),
+    )?;
+    harness.tell(
+        viewers,
+        &ViewerAction::SetViewport(ViewerViewport::from_option(Some(StageRect {
+            x: 240.0,
+            y: 40.0,
+            width: 760.0,
+            height: 640.0,
+        }))),
     )?;
 
     let kind_wasm = crate::runtime::release::bundled_kind_wasm().expect("bundled kind wasm").to_vec();
@@ -3606,26 +3695,26 @@ fn viewer_bridge_discovers_and_pins_bundled_kind_viewer_on_materials_envelope() 
 
     let project = StageId::Project(ProjectId::new(1));
     harness.tell(
-        bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+        viewers,
+        &ViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: project,
             head: branch_head,
             path: TreePath::parse("materials.bin").expect("materials path"),
-        }),
+        },
     )?;
     run(&mut harness, 48);
 
-    let snap_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    let snap_ask = harness.ask(viewers, &ReadViewerSnapshot)?;
     run(&mut harness, 4);
     let Answered::Yes(snap) = harness.answer(snap_ask)? else {
-        panic!("ReadStageSnapshot must answer");
+        panic!("ReadViewerSnapshot must answer");
     };
-    let active = snap.viewer.active_target.as_ref().expect("materials.bin resolved");
+    let active = snap.active_target.as_ref().expect("materials.bin resolved");
     assert_eq!(active.selected, ViewerKind::Actor(KindViewer::NAME));
 
     let probe_ask = harness
-        .ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: aethereal_math::Vec2::new(32.0, 32.0) })?;
+        .ask(viewers, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: aethereal_math::Vec2::new(32.0, 32.0) })?;
     run(&mut harness, 12);
     let Answered::Yes(probe_reply) = harness.answer(probe_ask)? else {
         panic!("KindViewer ProbePin must answer");

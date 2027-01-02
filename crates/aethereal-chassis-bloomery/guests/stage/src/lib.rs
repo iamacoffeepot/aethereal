@@ -67,16 +67,18 @@ pub use tools::{
 };
 pub use upgrade::{StageUpgradeNotice, StageUpgradeState};
 pub use viewer::{
-    BinaryKindBadge, BuiltinViewer, FileExtension, MAX_FILE_EXTENSION_BYTES, MAX_PIN_CONTEXT_FIELDS,
+    AwaitStageSet, BinaryKindBadge, BuiltinViewer, FileExtension, MAX_FILE_EXTENSION_BYTES, MAX_PIN_CONTEXT_FIELDS,
     MAX_PIN_CONTEXT_KEY_BYTES, MAX_PIN_CONTEXT_SUMMARY_BYTES, MAX_PIN_CONTEXT_VALUE_BYTES, MAX_VIEWER_STATE_BYTES,
-    OfferViewers, OpenReason, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext,
-    ProbeActiveViewerPin, ProbePin, ProbePinReply, ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect,
-    StageTabId, StageTabKind, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot,
-    StageViewerSync, SubscribeViewer, SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate,
-    ViewerDefaultEntry, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey,
-    ViewerSpec, ViewerTargetKind, ViewersOffered, peek_blob_kind_key, peek_envelope_schema_type,
-    resolve_binary_kind_badge,
+    OfferViewers, OpenReason, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext, PrefsPath,
+    ProbeActiveViewerPin, ProbePin, ProbePinReply, ReadViewerSnapshot, ResolvedFileViewer, SaveViewerState,
+    SeedViewerSnapshot, SetViewerActive, SetViewerRect, StageSetSettled, StageTabId, StageTabKind, SubscribeViewer,
+    SubscribeViewers, UnsubscribeViewers, ViewerAction, ViewerActiveSlot, ViewerActor, ViewerCandidate,
+    ViewerDefaultEntry, ViewerDefaultScope, ViewerGuest, ViewerHearing, ViewerKind, ViewerMatcher, ViewerOrigin,
+    ViewerSlotKey, ViewerSnapshot, ViewerSpec, ViewerTargetKind, ViewerViewport, Viewers, ViewersConfig,
+    ViewersOffered, ViewersSettings, peek_blob_kind_key, peek_envelope_schema_type, resolve_binary_kind_badge,
 };
+#[cfg(feature = "host")]
+pub use viewer::{inspect, prefs, registry, watch};
 
 use aethereal_actor::{
     Beginning, Checks, Conforms, Ended, Fault, Guard, Held, Kinds, Listed, ProtocolRef, Reply, Sender, SenderTypes,
@@ -122,7 +124,11 @@ macro_rules! stage_handles {
 #[macro_export]
 macro_rules! stage_depends {
     ($($own:ty),* $(,)?) => {
-        ($crate::__private::ProtocolPath<$crate::StageBus, $crate::StageGuest>, $($own,)*)
+        (
+            $crate::__private::ProtocolPath<$crate::StageBus, $crate::StageGuest>,
+            $crate::__private::ProtocolPath<$crate::Viewers, $crate::ViewerGuest>,
+            $($own,)*
+        )
     };
 }
 
@@ -449,7 +455,6 @@ pub struct StageHubSnapshot {
     pub audio: AudioSettingsSnapshot,
     /// Each project moved between active, archived, and deleted, as it stands now.
     pub project_roster: Vec<ProjectRosterChanged>,
-    pub viewer: StageViewerSnapshot,
 }
 
 impl Default for StageHubSnapshot {
@@ -465,7 +470,6 @@ impl Default for StageHubSnapshot {
             runtime_settings: StageAgentRuntimeSettings::default(),
             audio: AudioSettingsSnapshot::default(),
             project_roster: Vec::new(),
-            viewer: StageViewerSnapshot::default(),
         }
     }
 }
@@ -485,7 +489,7 @@ pub enum StageControl {
     SetThemeDark(bool),
 }
 
-/// Opt-in playback transport messages routed from [`StageBus`] or `ViewerBridge` strictly to stages that declare
+/// Opt-in playback transport messages routed from [`StageBus`] or [`Viewers`] strictly to stages that declare
 /// handling `StagePlayback` in `aethereal.declared` (Bloomery ADR-0003 §2.2, ADR-0007 §2.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.playback")]
@@ -583,7 +587,8 @@ pub enum StageBusCommand {
     SetThemeDark(bool),
     SetBackdropVisible(bool),
     Agent(StageAgentAction),
-    Viewer(StageViewerAction),
+    /// Marks whether an active viewer or standalone stage tab covers the bound project stage viewport.
+    SetStageCovered(bool),
     Audio(StageAudioAction),
     /// Dismisses a failed stage-upgrade notice for `stage` so it stays hidden across Desk reloads.
     DismissStageUpgrade(ProjectId),
@@ -614,13 +619,32 @@ pub struct AllocateProjectId {
     pub min_project: ProjectId,
 }
 
+/// Host-only request sent by [`Viewers`] to claim exclusive ownership of a newly pinned standalone stage actor so
+/// [`StageBus`] never sends project-stage `SetActive` controls to it.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.claim_actor")]
+pub struct ClaimStageActor {
+    pub actor: ActorPath,
+}
+
+/// Answer to [`ClaimStageActor`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.actor_claimed")]
+pub struct StageActorClaimed;
+
+/// Host-only notification sent by [`Viewers`] when a claimed standalone stage tab closes or ends.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.unclaim_actor")]
+pub struct UnclaimStageActor {
+    pub actor: ActorPath,
+}
+
 /// Native host layout commands forwarded from [`StageBus`] to `StageFrameBridge` / `Screens`.
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.frame_update")]
 pub enum StageFrameUpdate {
     SetRect(Option<StageRect>),
     SetActivePin(StageId),
-    SetActiveViewerPin(PinName),
 }
 
 /// User queue/review commands forwarded from [`StageBus`] to the host `QueueBridge`.
@@ -813,8 +837,6 @@ type BackdropHearing = (BackdropControl,);
 #[protocol(
     SubscribeStage,
     PublishStageState,
-    SubscribeViewer,
-    SaveViewerState,
     OfferStageTools(answers = StageToolsOffered),
     WithdrawStageTools,
 )]
@@ -826,7 +848,6 @@ type FrameBridgeHearing = (StageFrameUpdate,);
 type QueueBridgeHearing = (StageQueueAction,);
 type AudioBridgeHearing = (StageAudioAction,);
 type RosterHearing = (ProjectRosterChanged,);
-type ViewerBridgeHearing = (StageViewerEvent,);
 
 /// Current stage viewport rectangle tracked by [`StageBus`].
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
@@ -858,12 +879,6 @@ struct PendingFileDiff {
     path: Str,
 }
 
-#[derive(Bound)]
-#[kind(name = "bloomery.stage.pending_viewer_probe")]
-struct PendingViewerProbe {
-    held: Held<ProbePinReply>,
-}
-
 /// Checked sender handed to [`StageBus::subscribe_stage`]: every stage speaks [`StageActor`], and stages opting
 /// into playback controls additionally speak [`PlaybackStage`] as declared in `aethereal.declared`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -878,12 +893,12 @@ pub struct StageSubscriber {
 /// [`PlaybackStage`] via `aethereal.declared` (Bloomery ADR-0003 §2.2).
 pub struct SubscribesStage;
 
-impl Guard<StageBus> for SubscribesStage {
+impl<A> Guard<A> for SubscribesStage {
     type Sent = StageSubscriber;
 }
 
-impl Checks<StageBus, SubscribeStage> for SubscribesStage {
-    fn admits(_: &StageBus, _: &SubscribeStage, sender: &Sender<'_>) -> Option<StageSubscriber> {
+impl<A> Checks<A, SubscribeStage> for SubscribesStage {
+    fn admits(_: &A, _: &SubscribeStage, sender: &Sender<'_>) -> Option<StageSubscriber> {
         StageSubscriber::from_sender(sender)
     }
 }
@@ -934,21 +949,14 @@ struct PendingToolOffer {
     worker: ProtocolRef<Tooling>,
 }
 
-/// One live pinned file viewer actor connected via [`SubscribeViewer`].
-#[derive(Bound)]
-#[kind(name = "bloomery.stage.attached_viewer")]
-struct AttachedViewer {
-    pin_name: PinName,
-    actor: ProtocolRef<ViewerActor>,
-    path: ActorPath,
-}
-
 /// Root pub-sub coordinator connecting `Desk`, hosted stages, and `Screens` framing.
 #[derive(Bound)]
 #[kind(name = "bloomery.stage.bus")]
 pub struct StageBus {
     stages: Subscribers<StageActor>,
     actor_bindings: BTreeMap<ActorPath, ProjectId>,
+    claimed_actors: BTreeSet<ActorPath>,
+    stage_covered: bool,
     bound_stages: Vec<BoundStageActor>,
     unbound_stages: Vec<UnboundStageActor>,
     pending_reports: BTreeMap<ActorPath, PublishStageState>,
@@ -960,9 +968,7 @@ pub struct StageBus {
     queue_bridges: Subscribers<QueueBridgeHearing>,
     audio_bridges: Subscribers<AudioBridgeHearing>,
     roster_listeners: Subscribers<RosterHearing>,
-    viewer_bridges: Subscribers<ViewerBridgeHearing>,
     colony_directive_listeners: Subscribers<ColonyDirectiveHearing>,
-    attached_viewers: Vec<AttachedViewer>,
     stage_tools: tools::StageToolsRegistry,
     active_stage: StageId,
     stage_rect: StageRectState,
@@ -974,15 +980,12 @@ pub struct StageBus {
     available_profiles: Vec<Str>,
     runtime_settings: StageAgentRuntimeSettings,
     audio: AudioSettingsSnapshot,
-    viewer: StageViewerSnapshot,
     title_overrides: Vec<(ProjectId, Str)>,
     next_blank_stage: ProjectId,
     theme_dark: bool,
     backdrop_visible: bool,
     next_file_diff_request: u64,
     pending_file_diffs: BTreeMap<u64, PendingFileDiff>,
-    next_viewer_probe_request: u64,
-    pending_viewer_probes: BTreeMap<u64, PendingViewerProbe>,
     stage_upgrades: BTreeMap<ProjectId, StageUpgradeNotice>,
     /// The last notice of guests kept over an upgrade, told to each observer that comes: none once all are up to date.
     kept_guests: Vec<Str>,
@@ -1003,10 +1006,7 @@ impl StageBus {
     }
 
     fn active_frame_pin_update(&self) -> StageFrameUpdate {
-        self.viewer.active_pin().map_or_else(
-            || StageFrameUpdate::SetActivePin(self.active_board_pin()),
-            |pin| StageFrameUpdate::SetActiveViewerPin(pin.clone()),
-        )
+        StageFrameUpdate::SetActivePin(self.active_board_pin())
     }
 
     fn snapshot(&self) -> StageHubSnapshot {
@@ -1025,7 +1025,6 @@ impl StageBus {
                 .iter()
                 .map(|(&project, &state)| ProjectRosterChanged { project, state })
                 .collect(),
-            viewer: self.viewer.clone(),
         }
     }
 
@@ -1151,7 +1150,7 @@ impl StageBus {
     }
 
     fn sync_active_stages(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let target = if self.viewer.active_pin().is_some() {
+        let target = if self.stage_covered {
             None
         } else {
             self.active_stage.project()
@@ -1264,9 +1263,6 @@ impl StageBus {
             supports_playback: false,
         });
         self.active_stage = id;
-        if !self.viewer_bridges.references().is_empty() {
-            turn.to(&self.viewer_bridges).send(&StageViewerEvent::ActiveStageChanged(id))?;
-        }
         turn.to(&self.frame_bridges).send(&self.active_frame_pin_update())?;
         self.sync_active_stages(turn)?;
         self.broadcast_snapshot(turn)
@@ -1311,9 +1307,6 @@ impl StageBus {
     fn set_stage_rect(&mut self, rect: Option<StageRect>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.stage_rect = StageRectState::from_option(rect);
         turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetRect(rect))?;
-        if !self.viewer_bridges.references().is_empty() {
-            turn.to(&self.viewer_bridges).send(&StageViewerEvent::ViewportChanged(rect))?;
-        }
         Ok(())
     }
 
@@ -1355,9 +1348,6 @@ impl StageBus {
         for state in &mut self.stage_states {
             state.active = state.id == target;
         }
-        if !self.viewer_bridges.references().is_empty() {
-            turn.to(&self.viewer_bridges).send(&StageViewerEvent::ActiveStageChanged(target))?;
-        }
         turn.to(&self.frame_bridges).send(&self.active_frame_pin_update())?;
         self.sync_active_stages(turn)?;
         self.broadcast_snapshot(turn)
@@ -1371,100 +1361,11 @@ impl StageBus {
     }
 
     pub fn build_load_patch(&self, patch_id: u64) -> Option<LoadPatch> {
-        if let Some(queued) = self.patches.iter().find(|item| item.id == patch_id) {
-            let author = match &queued.branch {
-                HeadRef::DeskAgent(agent) => *agent,
-                _ => AgentId::new(1),
-            };
-            let diff_text = if queued.diff_lines.is_empty() {
-                Str::empty()
-            } else {
-                let mut buf = String::new();
-                for (index, line) in queued.diff_lines.iter().enumerate() {
-                    if index > 0 {
-                        buf.push('\n');
-                    }
-                    buf.push_str(line.as_str());
-                }
-                Str::from_owned(buf)
-            };
-            let summary = if queued.summary.is_empty() {
-                queued.title.clone()
-            } else {
-                queued.summary.clone()
-            };
-            let patch = Patch {
-                patch_id: PatchId::new(queued.id),
-                author,
-                source_branch: queued.branch.clone(),
-                target_branch: HeadRef::EngineMain,
-                summary,
-                diff_blob: Self::queued_patch_diff_blob(queued),
-                build_ids: Vec::new(),
-                review_card: PatchReviewCard::Absent,
-                sabi_evidence: Vec::new(),
-                preview_wasm: PatchPreviewWasm::Absent,
-            };
-            let cost = queued.cost.is_present().then(|| queued.cost.clone());
-            let attention =
-                (queued.attention.has_findings() || queued.attention.has_overrides()).then(|| queued.attention.clone());
-            return Some(LoadPatch { patch, diff_text, cost, attention, review_cards: queued.review_cards.clone() });
-        }
-        None
+        self.patches.iter().find(|item| item.id == patch_id).map(build_load_patch_from_queued)
     }
 
     pub fn build_load_inbox(&self) -> LoadInbox {
-        let mut inbox = HumanInbox::default();
-        let mut next_entry_id: u64 = 0;
-        for queued in &self.patches {
-            next_entry_id = next_entry_id.saturating_add(1);
-            let sender_agent = match &queued.branch {
-                HeadRef::DeskAgent(agent) => *agent,
-                _ => AgentId::new(1),
-            };
-            let sender = colony_agent_path(
-                &ActorPath::new("bloomery.colony.runtime"),
-                aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
-                u64::from(sender_agent.raw()),
-            );
-            let body = if queued.summary.is_empty() {
-                queued.files_touched.clone()
-            } else {
-                queued.summary.clone()
-            };
-            inbox.push(InboxEntry {
-                id: InboxEntryId::new(next_entry_id),
-                kind: InboxEntryKind::Patch,
-                sender,
-                title: queued.title.clone(),
-                body,
-                attachments: vec![DataLink {
-                    kind_key: <Patch as Kind>::KEY,
-                    blob: Self::queued_patch_diff_blob(queued),
-                    label: text!("Patch #{}", queued.id),
-                    patch: DataLinkPatch::None,
-                }],
-                created_at_millis: 0,
-                read: false,
-                resolved: false,
-            });
-        }
-        LoadInbox { inbox }
-    }
-
-    fn push_hydration_updates(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.viewer_bridges.references().is_empty() {
-            return Ok(());
-        }
-        let inbox_payload = self.build_load_inbox();
-        turn.to(&self.viewer_bridges).send(&StageViewerEvent::HydrateInbox { payload: inbox_payload })?;
-        for queued in &self.patches {
-            if let Some(payload) = self.build_load_patch(queued.id) {
-                turn.to(&self.viewer_bridges)
-                    .send(&StageViewerEvent::HydratePatch { patch_id: queued.id, payload: Box::new(payload) })?;
-            }
-        }
-        Ok(())
+        build_load_inbox_from_queued(&self.patches)
     }
 
     fn rename_stage(&mut self, project: ProjectId, title: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -1485,6 +1386,91 @@ impl StageBus {
     }
 }
 
+/// Builds a [`LoadPatch`] hydration payload for `PatchStage` from one [`QueuedPatch`].
+#[must_use]
+pub fn build_load_patch_from_queued(queued: &QueuedPatch) -> LoadPatch {
+    let author = match &queued.branch {
+        HeadRef::DeskAgent(agent) => *agent,
+        _ => AgentId::new(1),
+    };
+    let diff_text = if queued.diff_lines.is_empty() {
+        Str::empty()
+    } else {
+        let mut buf = String::new();
+        for (index, line) in queued.diff_lines.iter().enumerate() {
+            if index > 0 {
+                buf.push('\n');
+            }
+            buf.push_str(line.as_str());
+        }
+        Str::from_owned(buf)
+    };
+    let summary = if queued.summary.is_empty() {
+        queued.title.clone()
+    } else {
+        queued.summary.clone()
+    };
+    let patch = Patch {
+        patch_id: PatchId::new(queued.id),
+        author,
+        source_branch: queued.branch.clone(),
+        target_branch: HeadRef::EngineMain,
+        summary,
+        diff_blob: StageBus::queued_patch_diff_blob(queued),
+        build_ids: Vec::new(),
+        review_card: PatchReviewCard::Absent,
+        sabi_evidence: Vec::new(),
+        preview_wasm: PatchPreviewWasm::Absent,
+    };
+    let cost = queued.cost.is_present().then(|| queued.cost.clone());
+    let attention =
+        (queued.attention.has_findings() || queued.attention.has_overrides()).then(|| queued.attention.clone());
+
+    LoadPatch { patch, diff_text, cost, attention, review_cards: queued.review_cards.clone() }
+}
+
+/// Builds a [`LoadInbox`] hydration payload for `InboxStage` from queued patches.
+#[must_use]
+pub fn build_load_inbox_from_queued(patches: &[QueuedPatch]) -> LoadInbox {
+    let mut inbox = HumanInbox::default();
+    let mut next_entry_id: u64 = 0;
+    for queued in patches {
+        next_entry_id = next_entry_id.saturating_add(1);
+        let sender_agent = match &queued.branch {
+            HeadRef::DeskAgent(agent) => *agent,
+            _ => AgentId::new(1),
+        };
+        let sender = colony_agent_path(
+            &ActorPath::new("bloomery.colony.runtime"),
+            KindName::new(DEFAULT_AGENT_KIND_NAME),
+            u64::from(sender_agent.raw()),
+        );
+        let body = if queued.summary.is_empty() {
+            queued.files_touched.clone()
+        } else {
+            queued.summary.clone()
+        };
+        inbox.push(InboxEntry {
+            id: InboxEntryId::new(next_entry_id),
+            kind: InboxEntryKind::Patch,
+            sender,
+            title: queued.title.clone(),
+            body,
+            attachments: vec![DataLink {
+                kind_key: <Patch as Kind>::KEY,
+                blob: StageBus::queued_patch_diff_blob(queued),
+                label: text!("Patch #{}", queued.id),
+                patch: DataLinkPatch::None,
+            }],
+            created_at_millis: 0,
+            read: false,
+            resolved: false,
+        });
+    }
+
+    LoadInbox { inbox }
+}
+
 #[actor]
 impl StageBus {
     #[allow(clippy::unnecessary_wraps, reason = "actor begin returns Result")]
@@ -1492,6 +1478,8 @@ impl StageBus {
         Ok(Self {
             stages: Subscribers::new(),
             actor_bindings: BTreeMap::new(),
+            claimed_actors: BTreeSet::new(),
+            stage_covered: false,
             bound_stages: Vec::new(),
             unbound_stages: Vec::new(),
             pending_reports: BTreeMap::new(),
@@ -1503,9 +1491,7 @@ impl StageBus {
             queue_bridges: Subscribers::new(),
             audio_bridges: Subscribers::new(),
             roster_listeners: Subscribers::new(),
-            viewer_bridges: Subscribers::new(),
             colony_directive_listeners: Subscribers::new(),
-            attached_viewers: Vec::new(),
             stage_tools: tools::StageToolsRegistry::new(),
             active_stage: StageId::Void,
             stage_rect: StageRectState::Unlaid,
@@ -1517,15 +1503,12 @@ impl StageBus {
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
             audio: AudioSettingsSnapshot::default(),
-            viewer: StageViewerSnapshot::default(),
             title_overrides: Vec::new(),
             next_blank_stage: ProjectId::new(1),
             theme_dark: true,
             backdrop_visible: true,
             next_file_diff_request: 1,
             pending_file_diffs: BTreeMap::new(),
-            next_viewer_probe_request: 1,
-            pending_viewer_probes: BTreeMap::new(),
             stage_upgrades: BTreeMap::new(),
             kept_guests: Vec::new(),
             project_roster: BTreeMap::new(),
@@ -1535,10 +1518,15 @@ impl StageBus {
     #[tell]
     fn subscribe_stage(&mut self, _: SubscribeStage, turn: &mut Turn<'_, Self, SubscribesStage>) -> Result<(), Fault> {
         let StageSubscriber { actor: who, playback, patch_stage, inbox_stage } = *turn.from();
+        let path = turn.path_of(who.into());
+        if let Some(actor_path) = &path {
+            if self.claimed_actors.contains(actor_path) {
+                return Ok(());
+            }
+        }
         if !self.stages.subscribe(turn, who) {
             return Ok(());
         }
-        let path = turn.path_of(who.into());
         if let Some(actor_path) = path {
             if let Some(&project) = self.actor_bindings.get(&actor_path) {
                 let is_active = self.active_stage == StageId::Project(project);
@@ -1571,15 +1559,6 @@ impl StageBus {
                 patch_stage,
                 inbox_stage,
             });
-            if !self.viewer_bridges.references().is_empty() {
-                turn.to(&self.viewer_bridges).send(&StageViewerEvent::StageAttached {
-                    actor: who,
-                    playback,
-                    patch_stage,
-                    inbox_stage,
-                    path: actor_path,
-                })?;
-            }
         }
         turn.to(who).send(&StageControl::SetActive(false))?;
         turn.to(who).send(&StageControl::SetThemeDark(self.theme_dark))?;
@@ -1644,6 +1623,22 @@ impl StageBus {
         Ok(project)
     }
 
+    #[request]
+    #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result<_, Fault>")]
+    fn claim_stage_actor(&mut self, claim: ClaimStageActor) -> Result<StageActorClaimed, Fault> {
+        self.claimed_actors.insert(claim.actor.clone());
+        self.unbound_stages.retain(|item| item.path != claim.actor);
+        self.pending_reports.remove(&claim.actor);
+        Ok(StageActorClaimed)
+    }
+
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+    fn unclaim_stage_actor(&mut self, unclaim: UnclaimStageActor) -> Result<(), Fault> {
+        self.claimed_actors.remove(&unclaim.actor);
+        Ok(())
+    }
+
     #[tell]
     fn subscribe_backdrop(
         &mut self,
@@ -1674,7 +1669,6 @@ impl StageBus {
         self.steering_cadence = snapshot.steering_cadence;
         self.available_profiles = snapshot.available_profiles;
         self.runtime_settings = snapshot.runtime_settings;
-        self.viewer = snapshot.viewer;
         self.project_roster.clear();
         for changed in snapshot.project_roster {
             self.project_roster.insert(changed.project, changed.state);
@@ -1835,148 +1829,6 @@ impl StageBus {
     }
 
     #[tell]
-    fn subscribe_viewer_bridge(
-        &mut self,
-        _: SubscribeViewerBridge,
-        turn: &mut Turn<'_, Self, Speaks<ViewerBridgeHearing>>,
-    ) -> Result<(), Fault> {
-        let who = *turn.from();
-        if self.viewer_bridges.subscribe(turn, who) {
-            turn.to(who).send(&StageViewerEvent::ActiveStageChanged(self.active_stage))?;
-            turn.to(who).send(&StageViewerEvent::ViewportChanged(self.stage_rect.as_option()))?;
-            for attached in &self.attached_viewers {
-                turn.to(who).send(&StageViewerEvent::Attached {
-                    pin_name: attached.pin_name.clone(),
-                    actor: attached.actor,
-                    path: attached.path.clone(),
-                })?;
-            }
-            for unbound in &self.unbound_stages {
-                turn.to(who).send(&StageViewerEvent::StageAttached {
-                    actor: unbound.actor,
-                    playback: unbound.playback,
-                    patch_stage: unbound.patch_stage,
-                    inbox_stage: unbound.inbox_stage,
-                    path: unbound.path.clone(),
-                })?;
-            }
-            for (path, report) in &self.pending_reports {
-                turn.to(who)
-                    .send(&StageViewerEvent::StageStateReported { path: path.clone(), report: report.clone() })?;
-            }
-            turn.to(who).send(&StageViewerEvent::ThemeChanged(self.theme_dark))?;
-            let inbox_payload = self.build_load_inbox();
-            turn.to(who).send(&StageViewerEvent::HydrateInbox { payload: inbox_payload })?;
-        }
-        Ok(())
-    }
-
-    #[tell]
-    fn sync_viewer(&mut self, sync: StageViewerSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let prev_pin = self.active_frame_pin_update();
-        self.viewer = sync.snapshot;
-        let next_pin = self.active_frame_pin_update();
-        if next_pin != prev_pin {
-            turn.to(&self.frame_bridges).send(&next_pin)?;
-        }
-        self.sync_active_stages(turn)?;
-        self.broadcast_snapshot(turn)
-    }
-
-    #[request]
-    fn probe_active_viewer_pin(
-        &mut self,
-        request: ProbeActiveViewerPin,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<ProbePinReply>, Fault> {
-        if self.viewer_bridges.references().is_empty() {
-            return Ok(Reply::Now(ProbePinReply::empty()));
-        }
-        let request_id = self.next_viewer_probe_request;
-        self.next_viewer_probe_request = self.next_viewer_probe_request.saturating_add(1);
-        let (held, later) = turn.hold();
-        self.pending_viewer_probes.insert(request_id, PendingViewerProbe { held });
-        turn.to(&self.viewer_bridges).send(&StageViewerEvent::ProbePin {
-            request_id,
-            pane: request.pane,
-            point: request.point,
-        })?;
-        Ok(Reply::Later(later))
-    }
-
-    #[tell]
-    fn viewer_probe_result(&mut self, result: StageViewerProbeResult, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(pending) = self.pending_viewer_probes.remove(&result.request_id) {
-            turn.answer(pending.held, &result.reply)?;
-        }
-        Ok(())
-    }
-
-    #[tell]
-    fn subscribe_viewer(
-        &mut self,
-        msg: SubscribeViewer,
-        turn: &mut Turn<'_, Self, Speaks<ViewerActor>>,
-    ) -> Result<(), Fault> {
-        let who = *turn.from();
-        let Some(actor_path) = turn.path_of(who.into()) else {
-            return Ok(());
-        };
-        turn.watch(who);
-        self.attached_viewers
-            .retain(|item| item.actor.id() != who.id() && item.path != actor_path && item.pin_name != msg.pin_name);
-        self.attached_viewers.push(AttachedViewer {
-            pin_name: msg.pin_name.clone(),
-            actor: who,
-            path: actor_path.clone(),
-        });
-        if !self.viewer_bridges.references().is_empty() {
-            turn.to(&self.viewer_bridges).send(&StageViewerEvent::Attached {
-                pin_name: msg.pin_name,
-                actor: who,
-                path: actor_path,
-            })?;
-        }
-        Ok(())
-    }
-
-    #[tell]
-    fn save_viewer_state(&mut self, state: SaveViewerState, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if turn.read(&state.state).len() > MAX_VIEWER_STATE_BYTES {
-            return Ok(());
-        }
-        let sender = *turn.from();
-        let Some(actor_path) = turn.path_of(sender) else {
-            return Ok(());
-        };
-        if !self.viewer_bridges.references().is_empty() {
-            turn.to(&self.viewer_bridges).send(&StageViewerEvent::SaveState { actor_path, state })?;
-        }
-        Ok(())
-    }
-
-    #[request]
-    fn offer_viewers(&mut self, offer: OfferViewers, turn: &mut Turn<'_, Self>) -> Result<ViewersOffered, Fault> {
-        let sender = *turn.from();
-        let Some(actor_path) = turn.path_of(sender) else {
-            return Ok(ViewersOffered::Refused(Str::from_static("viewer offer sender identity is unavailable")));
-        };
-        for spec in &offer.specs {
-            if spec.label.as_str().trim().is_empty() {
-                return Ok(ViewersOffered::Refused(Str::from_static("viewer spec label must not be empty")));
-            }
-            if spec.matchers.is_empty() {
-                return Ok(ViewersOffered::Refused(Str::from_static("viewer spec must declare at least one matcher")));
-            }
-        }
-        let count = u32::try_from(offer.specs.len()).unwrap_or(u32::MAX);
-        if !self.viewer_bridges.references().is_empty() {
-            turn.to(&self.viewer_bridges).send(&StageViewerEvent::Offered { actor_path, specs: offer.specs })?;
-        }
-        Ok(ViewersOffered::Accepted { count })
-    }
-
-    #[tell]
     fn report_runtime_fault(&mut self, fault: StageRuntimeFault, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.to(&self.observers).send(&fault)?;
         Ok(())
@@ -2027,7 +1879,6 @@ impl StageBus {
         self.steering_cadence = sync.steering_cadence;
         self.available_profiles = sync.available_profiles;
         self.runtime_settings = sync.runtime_settings;
-        self.push_hydration_updates(turn)?;
         self.broadcast_snapshot(turn)
     }
 
@@ -2045,10 +1896,10 @@ impl StageBus {
         if let Some(&project) = self.actor_bindings.get(&actor_path) {
             return self.apply_guest_report(project, report, turn);
         }
-        self.pending_reports.insert(actor_path.clone(), report.clone());
-        if !self.viewer_bridges.references().is_empty() {
-            turn.to(&self.viewer_bridges).send(&StageViewerEvent::StageStateReported { path: actor_path, report })?;
+        if self.claimed_actors.contains(&actor_path) {
+            return Ok(());
         }
+        self.pending_reports.insert(actor_path, report);
         Ok(())
     }
 
@@ -2115,9 +1966,6 @@ impl StageBus {
                 self.theme_dark = dark;
                 turn.to(&self.stages).send(&StageControl::SetThemeDark(dark))?;
                 turn.to(&self.backdrops).send(&BackdropControl::SetThemeDark(dark))?;
-                if !self.viewer_bridges.references().is_empty() {
-                    turn.to(&self.viewer_bridges).send(&StageViewerEvent::ThemeChanged(dark))?;
-                }
             }
             StageBusCommand::SetBackdropVisible(visible) => {
                 if self.backdrop_visible != visible {
@@ -2128,24 +1976,10 @@ impl StageBus {
             StageBusCommand::Agent(action) => {
                 self.dispatch_queue_action(StageQueueAction::Agent(action), turn)?;
             }
-            StageBusCommand::Viewer(action) => {
-                if !self.viewer_bridges.references().is_empty() {
-                    match &action {
-                        StageViewerAction::OpenPatchStage { patch_id, .. } => {
-                            if let Some(payload) = self.build_load_patch(*patch_id) {
-                                turn.to(&self.viewer_bridges).send(&StageViewerEvent::HydratePatch {
-                                    patch_id: *patch_id,
-                                    payload: Box::new(payload),
-                                })?;
-                            }
-                        }
-                        StageViewerAction::OpenInboxStage { .. } => {
-                            let payload = self.build_load_inbox();
-                            turn.to(&self.viewer_bridges).send(&StageViewerEvent::HydrateInbox { payload })?;
-                        }
-                        _ => {}
-                    }
-                    turn.to(&self.viewer_bridges).send(&StageViewerEvent::Action(action))?;
+            StageBusCommand::SetStageCovered(covered) => {
+                if self.stage_covered != covered {
+                    self.stage_covered = covered;
+                    self.sync_active_stages(turn)?;
                 }
             }
             StageBusCommand::ColonyDirective(directive) => {
@@ -2278,9 +2112,6 @@ impl StageBus {
         for removed in removed_paths {
             self.actor_bindings.remove(&removed);
             self.pending_reports.remove(&removed);
-            if !self.viewer_bridges.references().is_empty() {
-                turn.to(&self.viewer_bridges).send(&StageViewerEvent::StageDetached { path: removed })?;
-            }
         }
         let dead_offer_paths: Vec<ActorPath> = self
             .pending_tool_offers
@@ -2314,36 +2145,13 @@ impl StageBus {
         self.audio_bridges.ended(&ended);
         self.roster_listeners.ended(&ended);
         self.colony_directive_listeners.ended(&ended);
-        self.viewer_bridges.ended(&ended);
-        if self.viewer_bridges.references().is_empty() && !self.pending_viewer_probes.is_empty() {
-            let pending = mem::take(&mut self.pending_viewer_probes);
-            for (_, item) in pending {
-                turn.answer(item.held, &ProbePinReply::empty())?;
-            }
-        }
-        let mut detached_paths = Vec::new();
-        self.attached_viewers.retain(|item| {
-            if item.actor.id() == gone {
-                detached_paths.push(item.path.clone());
-                false
-            } else {
-                true
-            }
-        });
-        if !self.viewer_bridges.references().is_empty() {
-            for path in detached_paths {
-                turn.to(&self.viewer_bridges).send(&StageViewerEvent::Detached { path })?;
-            }
-        }
         self.stage_tools.ended(&ended, turn)
     }
 }
 
 const _: () = {
     const fn assert_stage_bus_conforms_to_stage_guest<T: Conforms<StageGuest>>() {}
-    const fn assert_stage_bus_conforms_to_viewer_guest<T: Conforms<ViewerGuest>>() {}
     assert_stage_bus_conforms_to_stage_guest::<StageBus>();
-    assert_stage_bus_conforms_to_viewer_guest::<StageBus>();
 };
 
 #[cfg(feature = "host")]
@@ -2367,10 +2175,11 @@ impl<H: aethereal_substrate::Host> aethereal_substrate::Bootstrap<H> for StageBu
 mod tests {
     use super::{
         AllocateProjectId, BackdropControl, BindStageActor, ControlStageActor, ControlStageActorReply, HeadRef,
-        OfferStageTools, PlaybackStage, ProjectId, PublishStageState, Stage, StageAction, StageActor,
-        StageActorCommand, StageBus, StageBusCommand, StageBusConfig, StageControl, StageGuest, StageHubSnapshot,
-        StageId, StagePlayback, StageRuntimeFault, StageToolsOffered, StageUpgradeNotice, StageUpgradeState,
-        SubscribeBackdrop, SubscribeObserver, SubscribeStage, WithdrawStageTools, stage,
+        OfferStageTools, OfferViewers, PlaybackStage, ProjectId, PublishStageState, SaveViewerState, Stage,
+        StageAction, StageActor, StageActorCommand, StageBus, StageBusCommand, StageBusConfig, StageControl,
+        StageGuest, StageHubSnapshot, StageId, StagePlayback, StageRuntimeFault, StageToolsOffered, StageUpgradeNotice,
+        StageUpgradeState, SubscribeBackdrop, SubscribeObserver, SubscribeStage, SubscribeViewer, SubscribesStage,
+        ViewerGuest, ViewersOffered, WithdrawStageTools, stage,
     };
     use aethereal_actor::{
         Actor, Answered, Beginning, Conforms, Ended, Fault, Listed, ProtocolRef, Root, Speaks, Subscribers, Turn,
@@ -2488,6 +2297,66 @@ mod tests {
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.stage.test.stub_viewers_config")]
+    struct StubViewersConfig;
+
+    /// Minimal `Viewers` stub carrying the real `Viewers::NAME` (`"bloomery.viewer.root"`) and conforming strictly to
+    /// [`ViewerGuest`] so `StageBus` unit tests run with `--no-default-features` without booting the full host runtime.
+    #[derive(Bound)]
+    #[kind(name = "bloomery.viewers")]
+    struct StubViewers {
+        subscribed_count: u32,
+        published: Vec<PublishStageState>,
+    }
+
+    #[actor]
+    impl StubViewers {
+        #[allow(clippy::unnecessary_wraps, reason = "actor begin returns Result")]
+        fn begin(_: StubViewersConfig) -> Result<Self, Fault> {
+            Ok(Self { subscribed_count: 0, published: Vec::new() })
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn subscribe_viewer(&mut self, _: SubscribeViewer) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn save_viewer_state(&mut self, _: SaveViewerState) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[request]
+        #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
+        fn offer_viewers(&mut self, _: OfferViewers) -> Result<ViewersOffered, Fault> {
+            Ok(ViewersOffered::Accepted { count: 0 })
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn subscribe_stage(&mut self, _: SubscribeStage, _: &mut Turn<'_, Self, SubscribesStage>) -> Result<(), Fault> {
+            self.subscribed_count = self.subscribed_count.saturating_add(1);
+            Ok(())
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn publish_stage_state(&mut self, report: PublishStageState) -> Result<(), Fault> {
+            self.published.push(report);
+            Ok(())
+        }
+    }
+
+    fn bare_stage_engine() -> Result<Engine, Unheard> {
+        let mut engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0).with_cycle::<()>().ready();
+        engine.add_root::<StageBus>(&(), StageBusConfig)?;
+        engine.add_root::<StubViewers>(&(), StubViewersConfig)?;
+        Ok(engine)
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
     #[kind(name = "bloomery.stage.test.backdrop_probe_config")]
     struct BackdropProbeConfig;
 
@@ -2516,12 +2385,9 @@ mod tests {
     fn backdrop_visibility_routes_exclusively_to_backdrop_subscribers_and_never_to_stages() -> Result<(), Unheard> {
         // Catches Studio-internal VoidBackdrop occlusion signals leaking into StageControl or failing to reach
         // VoidBackdrop subscribers while theme changes still reach both.
-        let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
-            .with_cycle::<()>()
-            .add_root::<StageBus>(&(), StageBusConfig)?
-            .add_root::<StageProbe>(&(), StageProbeConfig)?
-            .add_root::<BackdropProbe>(&(), BackdropProbeConfig)?
-            .ready();
+        let mut engine = bare_stage_engine()?;
+        engine.add_root::<StageProbe>(&(), StageProbeConfig)?;
+        engine.add_root::<BackdropProbe>(&(), BackdropProbeConfig)?;
         let mut harness = Harness::<Bench>::bare(engine)?;
         harness.settle();
         let bus = harness.root::<StageBus>();
@@ -2722,18 +2588,6 @@ mod tests {
 
         #[tell]
         #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
-        fn subscribe_viewer(&mut self, _: crate::SubscribeViewer) -> Result<(), Fault> {
-            Ok(())
-        }
-
-        #[tell]
-        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
-        fn save_viewer_state(&mut self, _: crate::SaveViewerState) -> Result<(), Fault> {
-            Ok(())
-        }
-
-        #[tell]
-        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
         fn withdraw_stage_tools(&mut self, _: WithdrawStageTools) -> Result<(), Fault> {
             self.withdraw_count = self.withdraw_count.saturating_add(1);
             Ok(())
@@ -2750,12 +2604,9 @@ mod tests {
     #[test]
     fn stage_upgrade_notices_route_only_to_observers_and_replay_for_late_subscribers() -> Result<(), Unheard> {
         // Catches upgrade status notices leaking into user stages or being lost when Desk subscribes after Boot.
-        let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
-            .with_cycle::<()>()
-            .add_root::<StageBus>(&(), StageBusConfig)?
-            .add_root::<StageProbe>(&(), StageProbeConfig)?
-            .add_root::<BackdropProbe>(&(), BackdropProbeConfig)?
-            .ready();
+        let mut engine = bare_stage_engine()?;
+        engine.add_root::<StageProbe>(&(), StageProbeConfig)?;
+        engine.add_root::<BackdropProbe>(&(), BackdropProbeConfig)?;
         let mut harness = Harness::<Bench>::bare(engine)?;
         harness.settle();
         let bus = harness.root::<StageBus>();
@@ -2823,13 +2674,14 @@ mod tests {
         fn assert_conforms<T: Conforms<StageGuest>>() {}
         assert_conforms::<StageBus>();
         assert_conforms::<EvolvedStageBus>();
-        assert_eq!(StageGuest::RELYING.len(), 6, "StageGuest freezes strictly the 6 user-stage messages");
+        assert_eq!(StageGuest::RELYING.len(), 4, "StageGuest freezes strictly the 4 user-stage messages");
+        assert_eq!(ViewerGuest::RELYING.len(), 5, "ViewerGuest freezes strictly the 5 viewer/stage-tab messages");
 
-        let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
-            .with_cycle::<()>()
-            .add_root::<StageBus>(&(), StageBusConfig)?
-            .add_root::<NarrowStage>(&(), NarrowStageConfig)?
-            .ready();
+        fn assert_viewer_conforms<T: Conforms<ViewerGuest>>() {}
+        assert_viewer_conforms::<StubViewers>();
+
+        let mut engine = bare_stage_engine()?;
+        engine.add_root::<NarrowStage>(&(), NarrowStageConfig)?;
         let mut harness = Harness::<Bench>::bare(engine)?;
         harness.settle();
         let stage = harness.root::<NarrowStage>();
@@ -2853,6 +2705,9 @@ mod tests {
         let mut evolved = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0).ready();
         let Ok(_) = evolved.add_root::<EvolvedStageBus>(&(), StageBusConfig) else {
             panic!("evolved StageBus begins");
+        };
+        let Ok(_) = evolved.add_root::<StubViewers>(&(), StubViewersConfig) else {
+            panic!("stub Viewers begins");
         };
         let Ok(_) = evolved.add_root::<NarrowStage>(&(), NarrowStageConfig) else {
             panic!("NarrowStage spawns against evolved StageBus with unrelated handlers dropped");
@@ -2878,12 +2733,9 @@ mod tests {
     fn host_assigned_bindings_isolate_two_instances_of_same_stage_actor_without_collision() -> Result<(), Unheard> {
         // Catches two instances of the same guest stage colliding on a hardcoded ProjectId or receiving each other's
         // SetActive / SetPaused / StepFrames / TriggerAction controls.
-        let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
-            .with_cycle::<()>()
-            .add_root::<StageBus>(&(), StageBusConfig)?
-            .add_root::<MultiStageProbe>(&1, MultiStageProbeConfig { title: Str::from_static("Pong Alpha") })?
-            .add_root::<MultiStageProbe>(&2, MultiStageProbeConfig { title: Str::from_static("Pong Beta") })?
-            .ready();
+        let mut engine = bare_stage_engine()?;
+        engine.add_root::<MultiStageProbe>(&1, MultiStageProbeConfig { title: Str::from_static("Pong Alpha") })?;
+        engine.add_root::<MultiStageProbe>(&2, MultiStageProbeConfig { title: Str::from_static("Pong Beta") })?;
         let mut harness = Harness::<Bench>::bare(engine)?;
         harness.settle();
 
@@ -3066,11 +2918,8 @@ mod tests {
         assert_stage_actor::<LifecycleStage>();
         assert_eq!(StageActor::RELYING.len(), 2, "StageActor freezes StageControl and Unpin");
 
-        let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
-            .with_cycle::<()>()
-            .add_root::<StageBus>(&(), StageBusConfig)?
-            .add_root::<LifecycleStage>(&(), LifecycleStageConfig)?
-            .ready();
+        let mut engine = bare_stage_engine()?;
+        engine.add_root::<LifecycleStage>(&(), LifecycleStageConfig)?;
         let mut harness = Harness::<Bench>::bare(engine)?;
         let bus = harness.root::<StageBus>();
         let demo = harness.root::<LifecycleStage>();
@@ -3174,12 +3023,9 @@ mod tests {
         fn assert_playback_stage<T: Conforms<PlaybackStage>>() {}
         assert_playback_stage::<LifecycleStage>();
 
-        let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
-            .with_cycle::<()>()
-            .add_root::<StageBus>(&(), StageBusConfig)?
-            .add_root::<StageProbe>(&(), StageProbeConfig)?
-            .add_root::<LifecycleStage>(&(), LifecycleStageConfig)?
-            .ready();
+        let mut engine = bare_stage_engine()?;
+        engine.add_root::<StageProbe>(&(), StageProbeConfig)?;
+        engine.add_root::<LifecycleStage>(&(), LifecycleStageConfig)?;
         let mut harness = Harness::<Bench>::bare(engine)?;
         let bus = harness.root::<StageBus>();
         let static_path = ActorPath::from_root(&PathSegment::new(StageProbe::NAME, &()));

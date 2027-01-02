@@ -9,7 +9,7 @@ use aethereal_bloomery_agent::ColonyAction;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_stage::{
     AgentId, HumanInbox, InboxEntryId, InboxEntryKind as ColonyInboxEntryKind, PaneId, PatchId, QueuedPatch,
-    StageBusCommand, StageId, StageInputKind, StageViewerAction, is_human_actor_path,
+    StageBusCommand, StageId, StageInputKind, ViewerAction, is_human_actor_path,
 };
 use aethereal_data::Kind;
 use aethereal_data::{Str, text};
@@ -283,14 +283,7 @@ impl Desk {
     pub fn open_patch_stage(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         self.close_popovers();
         let project = self.active_stage_id();
-        self.send_stage_command(
-            &StageBusCommand::Viewer(StageViewerAction::OpenPatchStage {
-                pane: PaneId::PRIMARY,
-                project,
-                patch_id: id,
-            }),
-            turn,
-        )?;
+        self.send_viewer_action(&ViewerAction::OpenPatchStage { pane: PaneId::PRIMARY, project, patch_id: id }, turn)?;
         self.sync_stage_rect(turn)
     }
 
@@ -326,21 +319,14 @@ impl Desk {
     }
 
     /// Opens `HumanInbox` in the deployed `InboxStage` (`Input = HumanInbox`, Bloomery ADR-0006 §2.4), falling back
-    /// to Desk's lightweight overlay when `ViewerBridge` has not deployed `InboxStage` (such as isolated Desk tests).
+    /// to Desk's lightweight overlay when `Viewers` has not deployed `InboxStage` (such as isolated Desk tests).
     pub fn open_inbox_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let has_deployed_inbox = self
-            .stage_hub
-            .viewer
-            .stages
-            .iter()
-            .any(|stage| stage.input == StageInputKind::BlobKind(<HumanInbox as Kind>::NAME));
+        let has_deployed_inbox =
+            self.viewer.stages.iter().any(|stage| stage.input == StageInputKind::BlobKind(<HumanInbox as Kind>::NAME));
         if has_deployed_inbox {
             self.close_popovers();
             let project = self.active_stage_id();
-            self.send_stage_command(
-                &StageBusCommand::Viewer(StageViewerAction::OpenInboxStage { pane: PaneId::PRIMARY, project }),
-                turn,
-            )?;
+            self.send_viewer_action(&ViewerAction::OpenInboxStage { pane: PaneId::PRIMARY, project }, turn)?;
             return self.sync_stage_rect(turn);
         }
         self.drawer_cache.inbox.stage_tab_open = true;

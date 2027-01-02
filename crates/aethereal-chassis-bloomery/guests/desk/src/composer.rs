@@ -948,12 +948,12 @@ impl Desk {
                 if let Some(item) = matched {
                     let action_id = item.id.clone();
                     let display_label = item.label.clone();
-                    self.send_stage_command(
-                        &StageBusCommand::Viewer(aethereal_bloomery_stage::StageViewerAction::ControlStageTab {
+                    self.send_viewer_action(
+                        &aethereal_bloomery_stage::ViewerAction::ControlStageTab {
                             pane: aethereal_bloomery_stage::PaneId::PRIMARY,
                             tab_id,
                             control: aethereal_bloomery_stage::StageControl::TriggerAction(action_id),
-                        }),
+                        },
                         turn,
                     )?;
                     self.thread.notice(text!("Triggered stage action **{display_label}**."), now_secs);
