@@ -48,10 +48,10 @@ mod native {
         NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors, NativeTestRunner,
     };
     use aethereal_chassis_bloomery::runtime::{
-        AgentBridge, BloomeryEnvironments, BloomeryEnvironmentsSettings, Boot, BuildSandboxTool, BuildTools,
-        DaemonsBridge, EnvironmentTools, GitBridge, HostWriteTool, JournalMount, JournalMountSettings, MOST_BLOB_BYTES,
-        ProofTools, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed, SabiSeedSettings, SourceTools, StorageBridge,
-        StorageBridgeSettings, ViewerBridge, ViewerBridgeSettings,
+        AgentBridge, AudioBridgeSettings, AudioOutputBridge, BloomeryEnvironments, BloomeryEnvironmentsSettings, Boot,
+        BuildTools, DaemonsBridge, EnvironmentScreenTools, EnvironmentTools, GitBridge, HostWriteTool, JournalMount,
+        JournalMountSettings, MOST_BLOB_BYTES, ProofTools, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed,
+        SabiSeedSettings, SourceTools, StorageBridge, StorageBridgeSettings, ViewerBridge, ViewerBridgeSettings,
     };
     use aethereal_chassis_bloomery::{AgentBus, BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -74,7 +74,7 @@ mod native {
     use aethereal_tcp::Tcp;
     use aethereal_tls::Tls;
     use aethereal_tools::{EngineStatsTool, LogsTool, RecentStallsTool, Toolbox, Tools};
-    use aethereal_ui::{BoardPinFilter, Screens, ScreensTools, SetActiveBoardPin, SetBoardViewport, UiSandbox};
+    use aethereal_ui::{BoardPinFilter, Screens, ScreensTools, SetActiveBoardPin, SetBoardViewport};
     use aethereal_wasi::{Wasi, WasiSettings};
     use aethereal_window::{InputTool, Mode, PickFile, ReadClipboard, SaveFile, WindowTool, Windows, WriteClipboard};
     use core::error::Error;
@@ -243,16 +243,15 @@ mod native {
             .root::<DaemonsBridge>()
             .root::<AgentBridge>()
             .root::<StudioBoard>()
-            .root::<UiSandbox>()
             .root_by::<BloomeryEnvironments>(BloomeryEnvironmentsSettings::default())
             .root::<StageFrameBridge>()
             .root::<Toolbox<
                 (
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
-                    (CaptureTool, RecordTool, TargetTool, StatsTool, BuildSandboxTool),
+                    (CaptureTool, RecordTool, TargetTool, StatsTool),
                     (BuildTools, SourceTools, ProofTools, QueueBridge, EngineStatsTool),
                     (RecentStallsTool, GitBridge, ReactorTools, ReadTool, ListMountsTool),
-                    (DaemonsTools, ScreensTools, TestTools, EnvironmentTools),
+                    (DaemonsTools, ScreensTools, TestTools, EnvironmentTools, EnvironmentScreenTools),
                 ),
                 Tools,
             >>()
@@ -276,11 +275,15 @@ mod native {
                 let sabi = SabiSeedSettings::take(&mut config, "sabi")?;
                 let storage = StorageBridgeSettings::from_resolved(&journal, &wasi, &reactors, &sabi);
                 let viewer = ViewerBridgeSettings::from_journal(&journal);
+                let audio_bridge = AudioBridgeSettings::from_journal(&journal);
                 let mut beside_journal = Overlay::new("beside the journal");
                 beside_journal.set(&ready.parts()?, &format!("viewer.prefs_path={}", viewer.prefs_path))?;
                 let mount = JournalMountSettings::from_journal(&journal);
-                let program =
-                    ready.layer(beside_journal).root_with::<JournalMount>(mount).root_with::<StorageBridge>(storage);
+                let program = ready
+                    .layer(beside_journal)
+                    .root_with::<JournalMount>(mount)
+                    .root_with::<StorageBridge>(storage)
+                    .root_with::<AudioOutputBridge>(audio_bridge);
                 Launched::Ran(program.run()?)
             }
             Invoked::Help(text) | Invoked::Describe(text) => {

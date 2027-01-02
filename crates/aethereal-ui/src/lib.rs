@@ -133,7 +133,6 @@ pub mod math;
 mod part;
 mod pin;
 pub mod pixels;
-mod sandbox;
 pub mod screen;
 mod style;
 pub mod svg;
@@ -170,18 +169,7 @@ pub use input::{
 #[doc(hidden)]
 pub use part::{Given, Maybe, Nothing};
 pub use part::{Part, PartMethod, PartResult, part_handed, part_plain};
-pub use pin::{DefaultPin, PinConfig, PinLayer, PinName, Pinned, Unpin};
-pub use sandbox::{
-    CaptureUiSandbox, CloseUiSandbox, DEFAULT_SANDBOX_HEIGHT, DEFAULT_SANDBOX_SCALE, DEFAULT_SANDBOX_WIDTH,
-    DriveUiSandbox, InspectUiSandbox, ListUiSandboxes, MAX_SANDBOX_DIMENSION, OpenUiSandbox, OpenUiSandboxBlob,
-    SandboxInfo, SandboxScreen, UiSandboxCaptureReply, UiSandboxControl, UiSandboxDriveReply, UiSandboxInspectReply,
-    UiSandboxList, UiSandboxReply,
-};
-#[cfg(feature = "board")]
-pub use sandbox::{
-    DEFAULT_MAX_SANDBOXES, SandboxHost, SandboxHostConfig, SandboxOrigin, SandboxSetupReply, SetupSandbox,
-    ShutdownSandbox, UiSandbox, UiSandboxConfig, UiSandboxTools, UiSandboxToolsConfig,
-};
+pub use pin::{DefaultPin, PinConfig, PinLayer, PinMode, PinName, Pinned, Unpin};
 pub use screen::{
     AnimChannel, AuditLevel, Clipping, Copying, DEFAULT_LAYOUT_SHIFT_TOLERANCE_PIXELS, DrawKey, Heard, HoldsScreen,
     ImeAsked, InspectScreen, InspectedNode, Instancing, Landing, LayoutFinding, LayoutFindingKind, LayoutSeverity,
@@ -230,10 +218,10 @@ pub mod prelude {
     pub use crate::{
         Alignment, AnimChannel, Border, CallArea, Called, Controls, Cycle, DefaultWith, Distribute, DragSource,
         DropTarget, Easing, Edges, EventData, Gap, Inside, ItemKey, Key, KeyCode, KeyPath, Length, Motion,
-        MotionPolicy, Node, Overflow, Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises, Resize, Rope,
-        Rows, Screen, Segment, Selects, SelfAlign, Shadow, Shaping, Shortcut, ShortcutBinding, ShortcutConflict,
-        ShortcutMap, ShortcutModifiers, ShortcutStyle, Side, Space, Spring, Str, Style, Subview, SubviewNode,
-        SvgSource, Target, Track, Transition, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
+        MotionPolicy, Node, Overflow, Part, Payload, PinConfig, PinMode, PinName, Pinned, Placed, Raised, Raises,
+        Resize, Rope, Rows, Screen, Segment, Selects, SelfAlign, Shadow, Shaping, Shortcut, ShortcutBinding,
+        ShortcutConflict, ShortcutMap, ShortcutModifiers, ShortcutStyle, Side, Space, Spring, Str, Style, Subview,
+        SubviewNode, SvgSource, Target, Track, Transition, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
     };
 }
 

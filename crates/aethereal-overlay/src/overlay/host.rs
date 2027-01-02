@@ -10,7 +10,7 @@ use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::frame::Frame;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::Unlisted;
-use aethereal_ui::{PinConfig, PinName, Resize, Viewport};
+use aethereal_ui::{PinConfig, PinMode, PinName, Resize, Viewport};
 use aethereal_window::{self as window, Event, InitialWindow, InitialWindows};
 
 /// The child key under which [`OverlayHost`] spawns [`Overlay`].
@@ -65,6 +65,7 @@ impl OverlayHost {
             frame: Frame::Main(config.window.id()),
             viewport: Viewport::window(1, 1, 1.0),
             name: PinName::new("overlay"),
+            mode: PinMode::Live,
         };
         let Ok(overlay) = turn.spawn::<Overlay>(&OVERLAY_SLOT, pin) else {
             return Err(Fault::new(&Unlisted::Unspawned(Str::copy_str(Overlay::NAME.as_str())))?);

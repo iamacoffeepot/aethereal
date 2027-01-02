@@ -9,14 +9,16 @@ use aethereal_bloomery_llm::{SessionOpened, SlotName, ToolOffer, TurnCompleted, 
 use aethereal_bloomery_program::{EffectResult, Program, ResumeInput, Run, Step, decode};
 use aethereal_bloomery_programs::{
     AgentAction, AgentOutput, AgentSnapshotList, AgentSpawned, AgentTranscript, BoardAction, BoardOutput,
-    BuildPublished, BuildQueued, CommitWorkspace, ControlStageActorTool, CrateDeployed, DeployCrate,
-    DeployCrateProgram, DeployPin, DeployTarget, DescribeSabiBaseProgram, DiagnosticsOutput, DiagnosticsQuery,
-    GitLinkAction, GitLinkOutput, HistoryOutput, HistoryQuery, InspectScreenInput, InspectScreenProgram,
-    InspectScreenReport, InspectTarget, ManageAgentsInput, ManageAgentsProgram, ManageBoardInput, ManageBoardProgram,
-    ManageGitLinksInput, ManageGitLinksProgram, PlanCrateGraph, PointerTarget, PublishBuild, ReadAgentTranscript,
-    ReadDiagnosticsInput, ReadDiagnosticsProgram, ReadHistoryInput, ReadHistoryProgram, RequestBuild,
-    SandboxStageCommand, ScreenTestStep, ScreenTestStepOutcome, ScreenTestTarget, SearchTreeProgram, TestScreenInput,
-    TestScreenProgram, TestScreenReport, WaitForBuild, WorkspaceCommitted,
+    BuildPublished, BuildQueued, CloseEnvironmentInput, ClosedEnvironmentOutput, CommitWorkspace,
+    ControlEnvironmentStage, CrateDeployed, DeployCrate, DeployCrateProgram, DeployPin, DeployTarget,
+    DescribeSabiBaseProgram, DiagnosticsOutput, DiagnosticsQuery, DriveEnvironmentScreen, EnvironmentActorLogs,
+    EnvironmentScreenInfo, EnvironmentStageCommand, GitLinkAction, GitLinkOutput, HistoryOutput, HistoryQuery,
+    InspectScreenInput, InspectScreenProgram, InspectScreenReport, InspectTarget, ManageAgentsInput,
+    ManageAgentsProgram, ManageBoardInput, ManageBoardProgram, ManageGitLinksInput, ManageGitLinksProgram,
+    PlanCrateGraph, PointerTarget, PublishBuild, ReadAgentTranscript, ReadDiagnosticsInput, ReadDiagnosticsProgram,
+    ReadHistoryInput, ReadHistoryProgram, RequestBuild, ScreenActorRef, ScreenTestStep, ScreenTestStepOutcome,
+    ScreenTestTarget, SearchTreeProgram, TestScreenInput, TestScreenProgram, TestScreenReport, WaitForBuild,
+    WorkspaceCommitted,
 };
 use aethereal_bloomery_reactor::{ReactorResume, ReactorRun, ReactorSet, ReactorStep, ViewQueryReply, to_bare};
 use aethereal_bloomery_reactors::DeskReactor;
@@ -29,11 +31,12 @@ use aethereal_bloomery_views::{
 use aethereal_data::{
     ActorPath, Budget, Decode, Encode, FixedStr, Kind, KindId, KindName, Plain, Str, from_bytes, text, to_bytes,
 };
+use aethereal_environments::EnvironmentId;
 use aethereal_math::Vec2;
-use aethereal_tools::{ActorLog, Done, EngineFigures, LogEntry, LogLevel, Meter, ProcessMemory, RecentLog};
+use aethereal_tools::{Done, EngineFigures, Meter, ProcessMemory, RecentLog};
 use aethereal_ui::{
-    PinLayer, PinName, PinScreen, PinnedScreen, SandboxAction, SandboxInfo, SandboxInputApplied, ScreenInspected,
-    ScreenList, Viewport,
+    PinLayer, PinName, PinScreen, PinnedScreen, SandboxAction, SandboxInputApplied, ScreenInspected, ScreenList,
+    Viewport,
 };
 use std::collections::BTreeMap;
 
@@ -218,13 +221,16 @@ fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
         "wait_for_build",
         "build_status",
         "capture_frame",
-        "open_ui_sandbox",
-        "open_build_ui_sandbox",
-        "inspect_ui_sandbox",
-        "sandbox_input",
-        "capture_ui_sandbox",
-        "close_ui_sandbox",
-        "list_ui_sandboxes",
+        "open_environment",
+        "open_screen_environment",
+        "open_build_environment",
+        "inspect_environment",
+        "drive_environment",
+        "drive_environment_screen",
+        "capture_environment",
+        "capture_environment_image",
+        "close_environment",
+        "list_environments",
         "read_recent",
         "actor_logs",
         "engine_stats",
@@ -1213,20 +1219,20 @@ fn test_screen_runs_declarative_steps_captures_png_collects_logs_and_auto_closes
     let mut stage_cmds = Vec::new();
     let (media, seen_tools, staged_map): (MediaResult, _, _) =
         drive_program::<TestScreenProgram>(&input, &BTreeMap::new(), |tool, req| match tool {
-            "open_build_ui_sandbox" => tool_ok(&SandboxInfo {
-                sandbox_id: 42,
-                name: PinName::new("sandbox-42"),
+            "open_build_environment" => tool_ok(&EnvironmentScreenInfo {
+                id: EnvironmentId(42),
+                name: PinName::new("env-42"),
                 kind: KindName::new("bloomery.pong"),
-                width: 1280,
-                height: 720,
+                width_pixels: 1280,
+                height_pixels: 720,
                 scale: 1.0,
                 locked_blob: true,
                 actor: actor.clone(),
             }),
-            "inspect_ui_sandbox" => tool_ok(&sample_inspected),
-            "sandbox_input" => {
-                let drive: aethereal_ui::DriveUiSandbox = decode_input(req);
-                assert_eq!(drive.sandbox_id, 42);
+            "inspect_environment" => tool_ok(&sample_inspected),
+            "drive_environment_screen" => {
+                let drive: DriveEnvironmentScreen = decode_input(req);
+                assert_eq!(drive.id, EnvironmentId(42));
                 assert!(matches!(
                     drive.action,
                     SandboxAction::ClickLabel { .. }
@@ -1238,30 +1244,32 @@ fn test_screen_runs_declarative_steps_captures_png_collects_logs_and_auto_closes
                 ));
                 tool_ok(&sample_applied)
             }
-            "control_stage_actor" => {
-                let ctrl: ControlStageActorTool = decode_input(req);
+            "control_environment_stage" => {
+                let ctrl: ControlEnvironmentStage = decode_input(req);
+                assert_eq!(ctrl.id, EnvironmentId(42));
                 assert_eq!(ctrl.actor, actor);
                 stage_cmds.push(ctrl.command);
                 tool_ok(&Done {})
             }
-            "capture_ui_sandbox" => ToolOutcome::Image { png: png_bytes.clone(), text: text!("1280x720") },
-            "actor_logs" => tool_ok(&ActorLog {
-                entries: vec![LogEntry {
-                    n: 1,
-                    entry: aethereal_tools::LoggedEntry::Line { level: LogLevel::Warn, text: text!("paddle clamped") },
-                }],
-                next: 2,
-                skipped: 0,
-            }),
-            "close_ui_sandbox" => tool_ok(&Done {}),
+            "capture_environment_image" => ToolOutcome::Image { png: png_bytes.clone(), text: text!("1280x720") },
+            "read_environment_logs" => tool_ok(&EnvironmentActorLogs { lines: vec![text!("[Warn] paddle clamped")] }),
+            "close_environment" => {
+                let close: CloseEnvironmentInput = decode_input(req);
+                assert_eq!(close.id, EnvironmentId(42));
+                tool_ok(&ClosedEnvironmentOutput { id: EnvironmentId(42), written: Vec::new(), removed: Vec::new() })
+            }
             other => panic!("unexpected tool in test_screen: {other}"),
         });
 
     assert_eq!(
         stage_cmds,
-        vec![SandboxStageCommand::TriggerAction(text!("serve")), SandboxStageCommand::StepFrames(10)]
+        vec![EnvironmentStageCommand::TriggerAction(text!("serve")), EnvironmentStageCommand::StepFrames(10)]
     );
-    assert_eq!(seen_tools.last().map(String::as_str), Some("close_ui_sandbox"), "sandbox must auto-close on return");
+    assert_eq!(
+        seen_tools.last().map(String::as_str),
+        Some("close_environment"),
+        "environment must auto-close on return"
+    );
     assert_eq!(media.attachments.len(), 1);
     assert_eq!(media.attachments[0].media_type, MediaType::ImagePng);
     let stored_png: Blob =
@@ -1272,7 +1280,8 @@ fn test_screen_runs_declarative_steps_captures_png_collects_logs_and_auto_closes
     let report_bytes =
         from_json(&report_schema, media.text.as_str(), &mut Budget::new(1 << 20)).expect("parse report JSON");
     let report: TestScreenReport = decode(&report_bytes).expect("decode TestScreenReport");
-    assert_eq!(report.sandbox_id, 42);
+    assert_eq!(report.environment_id, EnvironmentId(42));
+    assert_eq!(report.actor, ScreenActorRef::Path(actor));
     assert!(report.closed);
     assert_eq!(report.steps.len(), 10);
     assert_eq!(report.actor_logs, vec![text!("[Warn] paddle clamped")]);
@@ -1313,25 +1322,27 @@ fn inspect_screen_build_target_preserves_multimodal_png_and_auto_closes() {
     };
     let (media, seen_tools, staged_map): (MediaResult, _, _) =
         drive_program::<InspectScreenProgram>(&input, &BTreeMap::new(), |tool, _| match tool {
-            "open_build_ui_sandbox" => tool_ok(&SandboxInfo {
-                sandbox_id: 9,
-                name: PinName::new("sandbox-9"),
+            "open_build_environment" => tool_ok(&EnvironmentScreenInfo {
+                id: EnvironmentId(9),
+                name: PinName::new("env-9"),
                 kind: KindName::new("bloomery.pong"),
-                width: 1280,
-                height: 720,
+                width_pixels: 1280,
+                height_pixels: 720,
                 scale: 1.0,
                 locked_blob: true,
-                actor: ActorPath::new("aether.ui.sandbox/bloomery.pong:0"),
+                actor: ActorPath::new("aether.ui.screens/bloomery.pong:0"),
             }),
-            "inspect_ui_sandbox" => tool_ok(&sample_inspected),
-            "capture_ui_sandbox" => ToolOutcome::Image { png: png_bytes.clone(), text: text!("1024x576") },
-            "close_ui_sandbox" => tool_ok(&Done {}),
+            "inspect_environment" => tool_ok(&sample_inspected),
+            "capture_environment_image" => ToolOutcome::Image { png: png_bytes.clone(), text: text!("1024x576") },
+            "close_environment" => {
+                tool_ok(&ClosedEnvironmentOutput { id: EnvironmentId(9), written: Vec::new(), removed: Vec::new() })
+            }
             other => panic!("unexpected tool in inspect_screen: {other}"),
         });
 
     assert_eq!(
         seen_tools,
-        vec!["open_build_ui_sandbox", "inspect_ui_sandbox", "capture_ui_sandbox", "close_ui_sandbox"]
+        vec!["open_build_environment", "inspect_environment", "capture_environment_image", "close_environment"]
     );
     assert_eq!(media.attachments.len(), 1);
     assert_eq!(media.attachments[0].media_type, MediaType::ImagePng);

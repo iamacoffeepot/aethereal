@@ -42,6 +42,18 @@ static DECLARED: Declared = Declared::taking_every_kind(
     KindId::of::<<Outside as Actor>::Config>(),
 );
 
+/// Host-side inbox receiving mail addressed to a quietly seated [`Outside`] actor.
+#[derive(Clone)]
+pub struct OutsideInbox(Arc<SegQueue<Arrival>>);
+
+impl OutsideInbox {
+    /// Pops the next arrival delivered to the outside seat, if any.
+    #[must_use]
+    pub fn pop(&self) -> Option<Arrival> {
+        self.0.pop()
+    }
+}
+
 /// What a piece of mail that reached the outside is to a request (ADR-0017).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reached {
@@ -361,14 +373,25 @@ pub enum Unsent {
 }
 
 impl Engine {
+    /// Seats the outside without enabling per-turn recording, returning its seat and host-readable inbox.
+    pub fn seat_outside_quiet(&mut self) -> Result<(Seated, OutsideInbox), Refused> {
+        let (seated, arrivals) = self.seat_outside_raw()?;
+
+        Ok((seated, OutsideInbox(arrivals)))
+    }
+
     /// Seats the outside, and answers with who it is and the queue what it takes goes onto, and records every turn from
     /// now on. What the outside takes keeps the pins its bytes hold until the host lets it go; a turn record keeps none.
     pub fn seat_outside(&mut self) -> Result<(Seated, Arc<SegQueue<Arrival>>), Refused> {
+        self.recording = true;
+        self.seat_outside_raw()
+    }
+
+    fn seat_outside_raw(&mut self) -> Result<(Seated, Arc<SegQueue<Arrival>>), Refused> {
         let arrivals = Arc::new(SegQueue::new());
         let taking = Taking { arrivals: Arc::clone(&arrivals), limit: self.read_limit };
         let segment = PathSegment::new(Outside::NAME, &());
         let declared = &DECLARED;
-        self.recording = true;
         self.add_root_made(&segment, Code::Linked(declared), Vec::new(), |_, _, _, _, _, _| Ok(Box::new(taking)))?;
         let root_path = ActorPath::from_root(&segment);
         let seated = table::reach(&self.table, self.table.resolve_concrete(&root_path), &root_path, declared.key());

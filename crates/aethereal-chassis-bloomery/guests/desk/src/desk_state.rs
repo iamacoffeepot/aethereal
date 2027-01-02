@@ -1051,6 +1051,7 @@ pub enum SettingsTab {
     GitRemotes,
     FileViewers,
     Daemons,
+    Audio,
     Storage,
 }
 

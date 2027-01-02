@@ -107,6 +107,7 @@ While actors own their internal coordination and lifecycle policies, the host en
 - **Autonomous turn circuit breaker:** Consecutive autonomous agent-to-agent turns without human input are bounded by a configurable hard cap; hitting the cap pauses the participating subtree and sends a `CircuitBreaker` mail to `HumanActor`'s `ActorPath`.
 - **Native subtree cascades:**
   - **Pause / Stop** on a parent cascades to active descendants (emergency brake for a subtree).
+  - **A pause is the colony's to lift.** It stands until the agent is resumed, woken, or archived: what the agent reports of work it did before the pause reached it does not replace `Paused`, and an actor that comes to stand at a paused agent's path (a first spawn, a new generation, a nested child) is told of the pause, since a control sent while no actor stood there reached nobody.
   - **Force teardown / Archive** uses Aethereal's parent-owned supervision tree (`turn.terminate_child` for hard teardown, cascading `AgentControl::Archive` for graceful archival), archiving a persistent parent and its subtree together (restoring unarchives cleanly, or individual children can be restored as persistent agents).
 
 ### 2.9 Self-Editing `#[agent]` Loop

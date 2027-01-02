@@ -265,6 +265,20 @@ impl PartitionedConvolver {
         }
     }
 
+    /// Updates the convolver sample rate in hertz off the real-time audio thread and resizes predelay buffers if needed.
+    pub fn set_sample_rate_hertz(&mut self, sample_rate_hertz: u32) {
+        let safe_rate = sample_rate_hertz.max(8_000);
+        self.sample_rate_hertz = safe_rate;
+        let predelay_capacity = (millis_to_frames(MAX_PREDELAY_MILLIS, safe_rate) as usize).max(1) + 1;
+        if self.predelay_left.len() != predelay_capacity {
+            self.predelay_left.resize(predelay_capacity, 0.0);
+            self.predelay_right.resize(predelay_capacity, 0.0);
+        }
+        self.predelay_left.fill(0.0);
+        self.predelay_right.fill(0.0);
+        self.predelay_write_index = 0;
+    }
+
     /// Installs `next` and returns the previously installed `Arc<ConvolverIr>` so the caller can retire it off the
     /// audio thread without dropping it inside the real-time callback.
     pub fn swap_ir(&mut self, next: Option<Arc<ConvolverIr>>) -> Option<Arc<ConvolverIr>> {

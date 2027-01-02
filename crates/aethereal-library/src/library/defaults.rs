@@ -183,7 +183,7 @@ impl Library {
                 );
             } else {
                 publishing.insert(at);
-                kinds.push(kind);
+                kinds.push((kind, modules[at].clone()));
             }
         }
         let published = u32::try_from(kinds.len()).unwrap_or(u32::MAX);

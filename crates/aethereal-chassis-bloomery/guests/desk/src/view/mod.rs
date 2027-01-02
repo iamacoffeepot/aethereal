@@ -3,6 +3,7 @@
 pub mod lens_strip;
 pub mod projects_sidebar;
 pub mod right_panel;
+mod settings_audio;
 mod settings_daemons;
 pub mod settings_modal;
 mod settings_storage;
@@ -17,6 +18,7 @@ pub use right_panel::chat::{ChatPaneNode, ChatThreadNode};
 pub use right_panel::composer::ComposerNode;
 pub use right_panel::files::FilesPaneNode;
 pub use right_panel::inbox::InboxPaneNode;
+pub use settings_audio::SettingsAudioPaneNode;
 pub use settings_daemons::SettingsDaemonsPaneNode;
 pub use settings_modal::SettingsModalNode;
 pub use settings_storage::SettingsStoragePaneNode;
@@ -304,5 +306,10 @@ impl DeskNode {
     #[must_use]
     pub const fn settings_daemons(node: SettingsDaemonsPaneNode) -> Self {
         Self::SettingsModal(SettingsModalNode::SettingsDaemonsPane(node))
+    }
+
+    #[must_use]
+    pub const fn settings_audio(node: SettingsAudioPaneNode) -> Self {
+        Self::SettingsModal(SettingsModalNode::SettingsAudioPane(node))
     }
 }

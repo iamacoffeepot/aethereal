@@ -253,7 +253,11 @@ impl Library {
             );
             return Ok(Grouped::Refused);
         };
-        let refused = match self.publish(&modules, made.into_iter().flatten(), turn) {
+        let kind_blobs = made
+            .into_iter()
+            .zip(modules.iter())
+            .flat_map(|(kinds, blob)| kinds.into_iter().map(move |kind| (kind, blob.clone())));
+        let refused = match self.publish(&modules, kind_blobs, turn) {
             Ok((publish, kinds)) => return Ok(Grouped::Published { publish, modules, made: made_bytes, kinds }),
             Err(refused) => refused,
         };

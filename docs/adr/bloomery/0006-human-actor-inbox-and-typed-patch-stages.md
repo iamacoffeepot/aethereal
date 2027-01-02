@@ -51,7 +51,7 @@ Retiring the bespoke Patch Queue subsystem, patch review is simply a deployed ty
   - **Unified diff** and merge cleanliness against its target branch (`engine/main` or nearest code ancestor).
   - **Sabi Cost & Sabi Attention cards:** Deterministic compiler-emitted `.cost.ledger` complexity bounds/certificates and Sabi Attention diagnostics alongside user verdict recording (`AttentionVerdictRecorded`).
   - **Typed `DomainReviewCard` attachments (`bloomery.review.domain_card`):** Optional visual contact sheets (`VisualComparison`), quantitative budget metrics (`ReviewMetric` classified into `Pass` / `Neutral` / `Warn` / `Regressed`), review critiques (`ReviewCritique`), and A/B audio comparisons (`AudioComparison`).
-  - **Isolated Live Preview:** Opens the patch's compiled candidate `.wasm` in an offscreen `UiSandbox` (Bloomery ADR-0002) without mutating `engine/main` or `Library`.
+  - **Isolated Live Preview:** Opens the patch's compiled candidate `.wasm` in an isolated child-`Engine` `Environment` (ADR-0077, Bloomery ADR-0002) without mutating `engine/main` or `Library`.
   - **Explicit Human Actions:** **`Apply to main`** (executes three-way merge into `engine/main` + atomic `publish_build` deploy per Bloomery ADR-0001 and marks the entry resolved on `HumanActor`), **`Dismiss`**, and **`Chat: <Agent>`** to jump straight to the author agent to steer changes.
 
 ### 2.6 `Inbox` as Panel Tab and as a Stage

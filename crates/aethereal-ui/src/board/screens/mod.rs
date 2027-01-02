@@ -25,7 +25,7 @@ use super::{
     BoardDriveReply, BoardEvent, BoardInspectReply, BoardReply, BoardSubscribe, DriveBoardScreen, InspectBoardScreen,
     ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
 };
-use crate::{PinLayer, PinName, Pinned, Viewport};
+use crate::{PinLayer, PinMode, PinName, Pinned, Viewport};
 use aethereal_actor::{Held, ProtocolRef, Reply, Speaks, Subscribers, actor};
 use aethereal_data::{
     ActorPath, Bound, Boundary, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema,
@@ -114,6 +114,7 @@ pub(super) struct Pin {
 pub struct Screens<D = ()> {
     pub(super) frame: Frame,
     pub(super) viewport: Viewport,
+    pub(super) mode: PinMode,
     pub(super) board_rect: Option<Rect2>,
     pub(super) active_board_pin: BoardPinFilter,
     pub(super) pins: Vec<Pin>,
@@ -132,6 +133,7 @@ impl<D> Schema for Screens<D> {
         fields: &[
             Field { name: "frame", shape: Frame::SHAPE },
             Field { name: "viewport", shape: Viewport::SHAPE },
+            Field { name: "mode", shape: PinMode::SHAPE },
             Field { name: "board_rect", shape: Option::<Rect2>::SHAPE },
             Field { name: "active_board_pin", shape: BoardPinFilter::SHAPE },
             Field { name: "pins", shape: Vec::<Pin>::SHAPE },
@@ -154,6 +156,7 @@ impl<D, B: Boundary> Encode<B> for Screens<D>
 where
     Frame: Encode<B>,
     Viewport: Encode<B>,
+    PinMode: Encode<B>,
     Option<Rect2>: Encode<B>,
     BoardPinFilter: Encode<B>,
     Vec<Pin>: Encode<B>,
@@ -166,6 +169,7 @@ where
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
         self.frame.encode(out)?;
         self.viewport.encode(out)?;
+        self.mode.encode(out)?;
         self.board_rect.encode(out)?;
         self.active_board_pin.encode(out)?;
         self.pins.encode(out)?;
@@ -182,6 +186,7 @@ impl<D, B: Boundary> Decode<B> for Screens<D>
 where
     Frame: Decode<B>,
     Viewport: Decode<B>,
+    PinMode: Decode<B>,
     Option<Rect2>: Decode<B>,
     BoardPinFilter: Decode<B>,
     Vec<Pin>: Decode<B>,
@@ -195,6 +200,7 @@ where
         Ok(Self {
             frame: Frame::decode(input)?,
             viewport: Viewport::decode(input)?,
+            mode: PinMode::decode(input)?,
             board_rect: Option::<Rect2>::decode(input)?,
             active_board_pin: BoardPinFilter::decode(input)?,
             pins: Vec::decode(input)?,

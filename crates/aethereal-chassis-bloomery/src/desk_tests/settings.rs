@@ -1,4 +1,4 @@
-//! End-to-end `UiSandbox` and 4-theme strict `Screen::inspect` tests for the centered Studio Settings modal
+//! End-to-end offscreen `Environments` and 4-theme strict `Screen::inspect` tests for the centered Studio Settings modal
 //! (`Appearance | Agents | Git Remotes`) and multi-remote Git manager across projects and heads.
 
 use super::driving::{
@@ -10,16 +10,18 @@ use crate::Desk;
 use crate::tests::{Bench, desk_of};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_desk::{
-    DeskNode, FilesPaneNode, RightPanelNode, SettingsDaemonsPaneNode, SettingsModalNode, SettingsStoragePaneNode,
-    SettingsTab, TitlebarNode,
+    DeskNode, FilesPaneNode, RightPanelNode, SettingsAudioPaneNode, SettingsDaemonsPaneNode, SettingsModalNode,
+    SettingsStoragePaneNode, SettingsTab, TitlebarNode,
 };
 use aethereal_bloomery_journal::Symbol;
 use aethereal_bloomery_stage::{
-    BlobCategory, BlobCategoryStat, GitRemoteConfig, GitSyncDirection, JournalStorageStats, StageBus,
-    StageDaemonAction, StageDaemonControlPhase, StageDaemonNotice, StageDaemonRecord, StageDaemonsAvailability,
-    StageDaemonsSnapshot, StageDaemonsSync, StageGitPhase, StageGitRemoteStatus, StageGitSync, StageHibernationPolicy,
-    StageStorageAction, StageStorageSnapshot, StageStorageSync, StorageLocationKind, StorageLocationStat,
-    StorageLocationStatus, SubscribeDaemonsBridge, SubscribeStorageBridge,
+    AudioDeviceSelection, AudioInactiveReason, AudioOutputDevice, AudioOutputNotice, AudioOutputStatus,
+    AudioSettingsSnapshot, BlobCategory, BlobCategoryStat, GitRemoteConfig, GitSyncDirection, JournalStorageStats,
+    StageAudioAction, StageAudioSync, StageBus, StageDaemonAction, StageDaemonControlPhase, StageDaemonNotice,
+    StageDaemonRecord, StageDaemonsAvailability, StageDaemonsSnapshot, StageDaemonsSync, StageGitPhase,
+    StageGitRemoteStatus, StageGitSync, StageHibernationPolicy, StageStorageAction, StageStorageSnapshot,
+    StageStorageSync, StorageLocationKind, StorageLocationStat, StorageLocationStatus, SubscribeAudioBridge,
+    SubscribeDaemonsBridge, SubscribeStorageBridge,
 };
 use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::git::pack::GitLinkPolicy;
@@ -350,6 +352,36 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
             assert_clean_audit(
                 &inspect(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Daemons (populated)"),
+            );
+
+            // Audio tab: inactive (no hardware output device) state.
+            harness.tell(
+                bus,
+                &StageAudioSync {
+                    snapshot: AudioSettingsSnapshot {
+                        revision: 1,
+                        status: AudioOutputStatus::Inactive { reason: AudioInactiveReason::NoOutputDevice },
+                        selection: AudioDeviceSelection::SystemDefault,
+                        devices: Vec::new(),
+                        master_gain: 1.0,
+                        muted: false,
+                        notice: AudioOutputNotice::None,
+                    },
+                },
+            )?;
+            run(&mut harness, 2);
+            click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabAudioBtn))?;
+            assert_clean_audit(
+                &inspect(&mut harness, desk)?,
+                &format!("{viewport_label} {theme:?} Settings Audio (inactive)"),
+            );
+
+            // Audio tab: active stream with multiple devices, fallback notice, and partial master gain.
+            harness.tell(bus, &StageAudioSync { snapshot: sample_audio_snapshot(2) })?;
+            run(&mut harness, 2);
+            assert_clean_audit(
+                &inspect(&mut harness, desk)?,
+                &format!("{viewport_label} {theme:?} Settings Audio (active)"),
             );
 
             // Storage tab: populated stats + proportional breakdown bar + blob categories + folders.
@@ -826,6 +858,168 @@ fn settings_daemons_tab_renders_live_states_controls_and_routes_actions() -> Res
     ];
     for action in &expected {
         probe_harness.tell(probe_bus, &StageBusCommand::Daemon(action.clone()))?;
+    }
+    probe_harness.settle();
+    assert_eq!(probe_harness.state(probe)?.actions, expected);
+
+    Ok(())
+}
+
+fn sample_audio_snapshot(revision: u64) -> AudioSettingsSnapshot {
+    AudioSettingsSnapshot {
+        revision,
+        status: AudioOutputStatus::Active {
+            device_name: Str::from_static("MacBook Pro Speakers"),
+            sample_rate_hertz: 48_000,
+            channel_count: 2,
+        },
+        selection: AudioDeviceSelection::SystemDefault,
+        devices: vec![
+            AudioOutputDevice { name: Str::from_static("MacBook Pro Speakers"), is_default: true },
+            AudioOutputDevice { name: Str::from_static("Studio Headphones (USB-C DAC)"), is_default: false },
+            AudioOutputDevice { name: Str::from_static("External Display Audio Output"), is_default: false },
+        ],
+        master_gain: 0.75,
+        muted: false,
+        notice: AudioOutputNotice::Message(Str::from_static(
+            "Output device 'Bluetooth Headset' is unavailable; switched to System Default.",
+        )),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
+#[kind(name = "bloomery.test.audio_probe_config")]
+struct AudioProbeConfig;
+
+#[derive(aethereal_data::Bound)]
+#[kind(name = "bloomery.test.audio_probe")]
+struct AudioProbe {
+    actions: Vec<StageAudioAction>,
+}
+
+#[aethereal_actor::actor(depends(StageBus))]
+impl AudioProbe {
+    fn begin(
+        _: AudioProbeConfig,
+        turn: &mut aethereal_actor::Beginning<'_, Self>,
+    ) -> Result<Self, aethereal_actor::Fault> {
+        turn.to(aethereal_actor::path::<StageBus>(())).send(&SubscribeAudioBridge)?;
+        Ok(Self { actions: Vec::new() })
+    }
+
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+    fn on_action(&mut self, action: StageAudioAction) -> Result<(), aethereal_actor::Fault> {
+        self.actions.push(action);
+        Ok(())
+    }
+}
+
+#[test]
+fn settings_audio_tab_controls_status_devices_volume_mute_and_bus_bridge() -> Result<(), Unheard> {
+    // Catches broken Settings -> Audio tab rendering, device switching, mute/volume controls, notice dismissal, or
+    // StageBus -> AudioOutputBridge action routing.
+    use aethereal_bloomery_stage::{StageBusCommand, StageBusConfig};
+    use aethereal_substrate::Engine;
+    use aethereal_substrate::harness::Bench as BareBench;
+    use std::num::NonZeroUsize;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    resize_window(&mut harness, desk, 1280, 820)?;
+
+    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabAudioBtn))?;
+    assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::Audio);
+    assert!(!harness.state(desk)?.audio_can_control(), "unconfigured audio disables controls cleanly");
+    assert_eq!(harness.state(desk)?.audio_status_badge_label(), "Inactive");
+    let _ = assert_screen_clean(&harness.state(desk)?.ui);
+
+    // Push an active audio snapshot with multiple devices and a fallback notice.
+    harness.tell(bus, &StageAudioSync { snapshot: sample_audio_snapshot(1) })?;
+    run(&mut harness, 2);
+
+    assert!(harness.state(desk)?.audio_can_control());
+    assert_eq!(harness.state(desk)?.audio_status_badge_label(), "Active");
+    assert_eq!(harness.state(desk)?.audio_status_device_label().as_str(), "MacBook Pro Speakers");
+    assert_eq!(harness.state(desk)?.audio_status_meta_label().as_str(), "48 kHz · 2 ch");
+    assert_eq!(harness.state(desk)?.audio_master_volume_label().as_str(), "75%");
+    assert!(harness.state(desk)?.audio_is_system_default_selected());
+    assert_eq!(harness.state(desk)?.audio_device_rows().len(), 3);
+    assert!(harness.state(desk)?.audio_has_notice());
+
+    let report = assert_screen_clean(&harness.state(desk)?.ui);
+    assert_clean_audit(&report, "Settings -> Audio (active populated)");
+
+    // Dismissing the fallback notice clears it cleanly.
+    let alert_prefix = DeskNode::settings_audio(SettingsAudioPaneNode::SettingsAudioNoticeAlert).path().format_str();
+    let dismiss_path = report
+        .nodes
+        .iter()
+        .find(|node| node.path.as_str().starts_with(alert_prefix.as_str()) && node.text.as_str() == "Dismiss")
+        .map(|node| node.path.clone())
+        .expect("dismiss button on audio notice alert");
+    let dismissed = send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: dismiss_path })?;
+    assert!(dismissed.applied);
+    assert!(!harness.state(desk)?.audio_has_notice());
+
+    // Selecting the second enumerated device marks it selected and deselects System Default.
+    let list_prefix = DeskNode::settings_audio(SettingsAudioPaneNode::SettingsAudioDeviceList).path().format_str();
+    let device_row_path = Str::copy_str(&format!("{list_prefix}/#1"));
+    let selected_row = send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: device_row_path })?;
+    assert!(selected_row.applied);
+    assert!(!harness.state(desk)?.audio_is_system_default_selected());
+    assert!(harness.state(desk)?.audio_device_rows()[1].selected);
+
+    // Clicking System Default restores automatic OS routing.
+    click_desk_node(
+        &mut harness,
+        desk,
+        DeskNode::settings_audio(SettingsAudioPaneNode::SettingsAudioDefaultDeviceBtn),
+    )?;
+    assert!(harness.state(desk)?.audio_is_system_default_selected());
+
+    // Clicking Mute toggles muted state and button label cleanly.
+    assert_eq!(harness.state(desk)?.audio_mute_button_label(), "Mute");
+    click_desk_node(&mut harness, desk, DeskNode::settings_audio(SettingsAudioPaneNode::SettingsAudioMuteBtn))?;
+    assert!(harness.state(desk)?.audio_is_muted());
+    assert_eq!(harness.state(desk)?.audio_mute_button_label(), "Unmute");
+    click_desk_node(&mut harness, desk, DeskNode::settings_audio(SettingsAudioPaneNode::SettingsAudioMuteBtn))?;
+    assert!(!harness.state(desk)?.audio_is_muted());
+
+    // Clicking the center of the master volume slider sets master volume to 50%.
+    click_desk_node(&mut harness, desk, DeskNode::settings_audio(SettingsAudioPaneNode::SettingsAudioVolumeSlider))?;
+    assert_eq!(harness.state(desk)?.audio_master_volume_label().as_str(), "50%");
+
+    // Refresh and Reconnect buttons remain clickable and layout-clean.
+    click_desk_node(&mut harness, desk, DeskNode::settings_audio(SettingsAudioPaneNode::SettingsAudioRefreshBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::settings_audio(SettingsAudioPaneNode::SettingsAudioReconnectBtn))?;
+    let _ = assert_screen_clean(&harness.state(desk)?.ui);
+
+    // Verify end-to-end StageBusCommand::Audio delivery to a subscribed host AudioProbe.
+    let probe_engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
+        .with_cycle::<()>()
+        .add_root::<StageBus>(&(), StageBusConfig)?
+        .add_root::<AudioProbe>(&(), AudioProbeConfig)?
+        .ready();
+    let mut probe_harness = Harness::<BareBench>::bare(probe_engine)?;
+    let probe_bus = probe_harness.root::<StageBus>();
+    let probe = probe_harness.root::<AudioProbe>();
+    probe_harness.settle();
+
+    let expected = vec![
+        StageAudioAction::RefreshDevices,
+        StageAudioAction::Reconnect,
+        StageAudioAction::SelectDevice(AudioDeviceSelection::Named(Str::from_static("Studio Headphones"))),
+        StageAudioAction::PreviewMasterGain(0.6),
+        StageAudioAction::SetMasterGain(0.6),
+        StageAudioAction::SetMuted(true),
+        StageAudioAction::DismissNotice,
+    ];
+    for action in &expected {
+        probe_harness.tell(probe_bus, &StageBusCommand::Audio(action.clone()))?;
     }
     probe_harness.settle();
     assert_eq!(probe_harness.state(probe)?.actions, expected);

@@ -84,6 +84,24 @@ pub struct StageBytes {
     pub module: Bytes,
 }
 
+/// Reads the currently published `.wasm` module blob backing `kind`'s head from [`Library`](crate::Library): answered
+/// a [`HeadBytes`] (ADR-0054, ADR-0077).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.read_head_bytes")]
+pub struct ReadHeadBytes {
+    pub kind: KindName,
+}
+
+/// What became of a [`ReadHeadBytes`] ask.
+#[derive(Debug, Bound)]
+#[kind(name = "aether.library.head_bytes")]
+pub enum HeadBytes {
+    /// Current published module blob exporting the requested kind.
+    Found { module: Bytes },
+    /// No module has been published for the requested kind yet.
+    NotFound,
+}
+
 /// What became of a [`StageBytes`] ask. No live head was moved in any case.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.library.bytes_staged")]

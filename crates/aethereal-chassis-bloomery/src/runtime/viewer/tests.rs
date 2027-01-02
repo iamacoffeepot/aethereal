@@ -2558,7 +2558,7 @@ fn build_valid_character_bundle_blobs(
 #[test]
 #[allow(
     clippy::too_many_lines,
-    reason = "verifies bundle Merkle directory watching, unrelated-commit suppression, and in-place error/recovery reloads"
+    reason = "verifies bundle Merkle watching, unrelated-commit suppression, and error/recovery reloads"
 )]
 fn viewer_bridge_reloads_bundle_on_sibling_edit_ignores_unrelated_commits_and_keeps_viewer_pinned()
 -> Result<(), Unheard> {
@@ -2869,7 +2869,7 @@ fn viewer_bridge_reloads_sculpt_on_file_edit_ignores_unrelated_commits_and_coale
 #[test]
 #[allow(
     clippy::too_many_lines,
-    reason = "verifies full CharacterViewer and SculptViewer state preservation, material/likeness reload, and error recovery"
+    reason = "verifies CharacterViewer and SculptViewer state preservation, reload, and error recovery"
 )]
 fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_and_recover() -> Result<(), Unheard> {
     // Catches CharacterViewer or SculptViewer resetting camera orbit/zoom, mood, ground toggle, or playback controls on
@@ -2883,7 +2883,7 @@ fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_an
     use aethereal_math::Vec3;
     use aethereal_render::frame::Frame;
     use aethereal_ui::{
-        InspectScreen, PinConfig, SandboxAction, SandboxInput, SandboxInputApplied, Viewport as UiViewport,
+        InspectScreen, PinConfig, PinMode, SandboxAction, SandboxInput, SandboxInputApplied, Viewport as UiViewport,
     };
 
     let mut harness = bridged()?;
@@ -2936,11 +2936,21 @@ fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_an
     let sculpt_pin = StageTabId(2).pin_name();
     harness.add_root::<CharacterViewer>(
         &1,
-        PinConfig { frame: Frame::Main(window), viewport: UiViewport::window(960, 640, 1.0), name: char_pin },
+        PinConfig {
+            frame: Frame::Main(window),
+            viewport: UiViewport::window(960, 640, 1.0),
+            name: char_pin,
+            mode: PinMode::Live,
+        },
     )?;
     harness.add_root::<SculptViewer>(
         &2,
-        PinConfig { frame: Frame::Main(window), viewport: UiViewport::window(960, 640, 1.0), name: sculpt_pin },
+        PinConfig {
+            frame: Frame::Main(window),
+            viewport: UiViewport::window(960, 640, 1.0),
+            name: sculpt_pin,
+            mode: PinMode::Live,
+        },
     )?;
     let char_viewer = harness.keyed::<CharacterViewer>(&1);
     let sculpt_viewer = harness.keyed::<SculptViewer>(&2);

@@ -195,6 +195,12 @@ impl StereoThreeBandEq {
         ));
     }
 
+    /// Updates the sample rate in hertz and recomputes filter coefficients for `settings`.
+    pub fn set_sample_rate_hertz(&mut self, sample_rate_hertz: u32, settings: ThreeBandEq) {
+        self.sample_rate_hertz = sample_rate_hertz.max(8_000);
+        self.configure(settings);
+    }
+
     /// Clears internal filter delay state.
     pub fn reset(&mut self) {
         self.low_shelf.reset();

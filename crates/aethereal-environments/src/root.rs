@@ -5,14 +5,14 @@
 //! interactive session commands at `path::<Environments>(())` without linking any host runtime.
 
 use crate::{
-    CapabilityList, CaptureSessionFrame, CloseSession, DriveSessionInput, EnvironmentResult, EnvironmentSpec,
-    ListCapabilities, ListSessions, OpenSession, OverlayPersistence, ResetSession, ResizeSession, RunEnvironment,
-    SessionClosed, SessionFrameCaptured, SessionInput, SessionInputApplied, SessionList, SessionOpened,
-    SessionPlayback, SessionPlaybackSet, SessionReset, SessionResized, SessionStepped, SessionTexture,
-    SetSessionPlayback, StepSession,
+    CapabilityList, CaptureSessionFrame, CloseSession, CommandSession, DriveSessionInput, EnvironmentResult,
+    EnvironmentSpec, ListCapabilities, ListSessions, OpenSession, OverlayPersistence, ResetSession, ResizeSession,
+    RunEnvironment, SessionClosed, SessionCommandReplied, SessionFrameCaptured, SessionInput, SessionInputApplied,
+    SessionList, SessionOpened, SessionPlayback, SessionPlaybackSet, SessionReset, SessionResized, SessionStepped,
+    SessionTexture, SetSessionPlayback, StepSession,
 };
-use aethereal_actor::{ActorRef, Given, Handle, Held, Reply, actor};
-use aethereal_data::{Bound, Plain};
+use aethereal_actor::{ActorRef, Bytes, Given, Handle, Held, Reply, actor};
+use aethereal_data::{Bound, KindName, Plain};
 use aethereal_render::Renderer;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
@@ -84,6 +84,7 @@ pub(crate) enum QueuedSessionOp {
     AutoStep,
     Drive { events: Vec<SessionInput>, held: Held<SessionInputApplied> },
     Capture { held: Held<SessionFrameCaptured> },
+    Command { command: KindName, payload: Bytes, held: Held<SessionCommandReplied> },
     Resize { width_pixels: u32, height_pixels: u32, held: Held<SessionResized> },
     Reset { held: Held<SessionReset> },
     Close { persistence: OverlayPersistence, held: Held<SessionClosed> },
@@ -98,6 +99,7 @@ pub(crate) enum InFlightSessionReply {
     AutoStep,
     Drive(Held<SessionInputApplied>),
     Capture(Held<SessionFrameCaptured>),
+    Command(Held<SessionCommandReplied>),
     Resize(Held<SessionResized>),
     Reset(Held<SessionReset>),
     Close(Held<SessionClosed>),
@@ -279,6 +281,15 @@ impl Environments {
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<SessionFrameCaptured>, Fault> {
         self.handle_capture_session_frame(request, turn)
+    }
+
+    #[request]
+    fn command_session(
+        &mut self,
+        request: CommandSession,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<SessionCommandReplied>, Fault> {
+        self.handle_command_session(request, turn)
     }
 
     #[request]

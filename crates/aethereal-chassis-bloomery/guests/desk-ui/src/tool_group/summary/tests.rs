@@ -31,8 +31,8 @@ fn full_edit_build_retry_sandbox_patch_cycle_summarizes_into_five_scannable_pill
     );
     group.began(text!("c7"), &reported("edit_file", None, Some(r#"{"path":"src/audio.rs"}"#)), ToolStatus::Done);
     group.began(text!("c8"), &reported("wait_for_build", Some("Build #14"), Some(r#"{"build":14}"#)), ToolStatus::Done);
-    group.began(text!("c9"), &reported("open_ui_sandbox", None, None), ToolStatus::Done);
-    group.began(text!("c10"), &reported("inspect_ui_sandbox", Some("UiSandbox 0 findings"), None), ToolStatus::Done);
+    group.began(text!("c9"), &reported("open_screen_environment", None, None), ToolStatus::Done);
+    group.began(text!("c10"), &reported("inspect_environment", Some("Environment 0 findings"), None), ToolStatus::Done);
     group.began(text!("c11"), &reported("submit_patch", None, Some(r#"{"intent":"audio"}"#)), ToolStatus::Done);
     group.settle(4 * SECOND_NANOS);
 
@@ -49,7 +49,7 @@ fn full_edit_build_retry_sandbox_patch_cycle_summarizes_into_five_scannable_pill
             "Read 3 files",
             "Edited audio.rs, toolbar.rs",
             "Build #13 err → fixed",
-            "UiSandbox 0 findings",
+            "Environment 0 findings",
             "Queued patch",
         ]
     );

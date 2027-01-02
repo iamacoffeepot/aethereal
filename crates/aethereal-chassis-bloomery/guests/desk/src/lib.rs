@@ -9,12 +9,14 @@
 
 mod agent_config;
 mod agents;
+mod audio;
 mod colony;
 mod composer;
 mod daemons;
 mod desk_state;
 mod diff;
 mod drawer;
+mod environment;
 mod events;
 mod git;
 mod inbox;
@@ -24,7 +26,6 @@ mod live;
 mod outgoing;
 pub mod pins;
 mod sabi_view;
-mod sandbox;
 mod stage;
 mod storage;
 mod upgrade;
@@ -37,6 +38,7 @@ pub use aethereal_bloomery_desk_ui::{DiffLineKind, code, marks, styles, syntax, 
 use aethereal_bloomery_desk_ui::{canvas, state, thread};
 use aethereal_bloomery_views::ListedLink;
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
+pub use audio::AudioDeviceRowItem;
 pub use canvas::{DockAnchor, ToolMode};
 pub use colony::{
     AgentCode, AgentLifecycleState, AttentionLevel, CodeSourceState, ColonyCommand, ColonyMoveTargetItem, ColonyNodeId,
@@ -55,6 +57,7 @@ use desk_state::{
     DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, OpenFile, PenPreview,
     PendingDraftBind, ProjectClickTracker, StageRectSync, StepPending, VoidDrawerDrag, VoidDrawerPos,
 };
+pub use environment::DeskStageSnapshot;
 pub use git::{GitEditorMode, GitHeadOptionItem, GitRemoteCardItem, GitTargetSelection};
 pub use inbox::{InboxAlertItem, InboxEntry, InboxEntryKind, InboxReturnBar};
 pub use items::{
@@ -66,7 +69,6 @@ pub use items::{
 };
 pub use live::{DeskAppend, DeskArtifactRead, DeskLink, DeskModelQuery, DeskQuery, DeskStageMedia, DeskToolCall};
 pub use pins::HeldPin;
-pub use sandbox::DeskStageSnapshot;
 pub use state::{Activity, DeskState, Placement, Visibility};
 pub use styles::WorkbenchTheme;
 pub use thread::{ChatMessage, ChatPatchRef, ChatRole, MessageSource, Moment, Thread};
@@ -77,8 +79,8 @@ pub use upgrade::{
 };
 pub use view::{
     AgentStageNode, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, FileStageNode, FilesPaneNode, HistoryStageNode,
-    InboxPaneNode, InboxStageNode, LensStripNode, ProjectsSidebarNode, RightPanelNode, SettingsDaemonsPaneNode,
-    SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
+    InboxPaneNode, InboxStageNode, LensStripNode, ProjectsSidebarNode, RightPanelNode, SettingsAudioPaneNode,
+    SettingsDaemonsPaneNode, SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
 };
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
@@ -829,12 +831,15 @@ impl Desk {
 impl Desk {
     #[allow(clippy::too_many_lines, reason = "initializes flat actor state fields on Desk startup")]
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        let window = match config.frame {
-            Frame::Main(window) => DeskWindow::Main(window),
-            Frame::Texture(_) | Frame::Compute(_) => DeskWindow::Offscreen,
+        let window = match (config.frame, config.mode) {
+            (Frame::Main(window), PinMode::Live) => DeskWindow::Main(window),
+            _ => DeskWindow::Offscreen,
         };
         let target = Target::of::<Interface>(config.frame);
-        let ui = Screen::begin(target, config.viewport, turn)?;
+        let mut ui = Screen::begin(target, config.viewport, turn)?;
+        if matches!(window, DeskWindow::Offscreen) {
+            ui.set_motion_policy(MotionPolicy::Instant);
+        }
         let initial_stage_hub =
             StageHubSnapshot { active_stage: StageId::Void, stages: Vec::new(), ..StageHubSnapshot::default() };
         let theme = WorkbenchTheme::default();

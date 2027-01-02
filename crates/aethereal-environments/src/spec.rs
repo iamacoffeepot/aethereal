@@ -252,14 +252,25 @@ impl CapabilitySpec {
     }
 }
 
+/// Top-level workload launched when a child environment boots (Rule 7: explicit enum, no sentinel empty kind).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.entry")]
+pub enum EnvironmentEntry {
+    /// Spawns a guest `Scenario` actor beneath `TestControl` and delivers `StartScenario`.
+    Scenario(KindName),
+    /// Boots only the requested host capabilities and modules with no `TestControl` scenario actor, ready for
+    /// interactive host commands (`CommandSession`, `DriveSessionInput`, `StepSession`, `CaptureSessionFrame`).
+    HostDriven,
+}
+
 /// Complete declarative specification for spawning and running one sandboxed child environment over actor mail
 /// (ADR-0042, ADR-0077).
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "aether.env.spec")]
 pub struct EnvironmentSpec {
-    /// Guest actor kind exported by one of [`Self::modules`] that drives the scenario (`parent = TestControl`).
-    pub scenario_kind: KindName,
-    /// Startup config passed when spawning [`Self::scenario_kind`].
+    /// Workload entry mode (`Scenario(kind)` under `TestControl`, or `HostDriven` for interactive host sessions).
+    pub entry: EnvironmentEntry,
+    /// Startup config passed when spawning [`EnvironmentEntry::Scenario`].
     pub scenario_config: ScenarioConfig,
     /// Guest `.wasm` modules loaded into the child `Engine`.
     pub modules: Vec<ModuleSource>,
@@ -280,7 +291,22 @@ impl EnvironmentSpec {
     #[must_use]
     pub fn new(scenario_kind: KindName) -> Self {
         Self {
-            scenario_kind,
+            entry: EnvironmentEntry::Scenario(scenario_kind),
+            scenario_config: ScenarioConfig::Empty,
+            modules: Vec::new(),
+            capabilities: Vec::new(),
+            clock: ClockMode::default(),
+            missing_capability: MissingCapabilityPolicy::default(),
+            persistence: OverlayPersistence::default(),
+            timeout_millis: DEFAULT_TIMEOUT_MILLIS,
+        }
+    }
+
+    /// Creates an interactive host-driven specification with no `TestControl` scenario actor.
+    #[must_use]
+    pub fn host_driven() -> Self {
+        Self {
+            entry: EnvironmentEntry::HostDriven,
             scenario_config: ScenarioConfig::Empty,
             modules: Vec::new(),
             capabilities: Vec::new(),

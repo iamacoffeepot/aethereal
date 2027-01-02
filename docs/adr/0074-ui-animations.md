@@ -11,7 +11,7 @@ Screens built with `aethereal-ui` (ADR-0056: `Screen`, `Style`, `Draws`, `Listin
 - **Deterministic time (ADR-0001, ADR-0045):** Nothing reads wall-clock time (`Instant::now()`). Every animation advances strictly from the chassis `Time` handed into `Screen::prepare_at`.
 - **Zero layout reflow:** Animating visual polish must never invalidate Taffy (`Layouts::lay_out`) or shift pointer hit targets (`Entry::Hit`).
 - **Zero idle cost:** When no animation is active and the view tree is unchanged, `Screen::prepare_at` must remain an `Outcome::Unchanged` no-op emitting zero GPU orders (ADR-0031, ADR-0056).
-- **Deterministic offscreen verification:** Offscreen `UiSandbox` frames (`Frame::Texture`) and `ScreenDriver` / `settle_for_verify` invariant checks must remain bit-exact and free of mid-flight animation variance unless explicitly opted into motion testing.
+- **Deterministic offscreen verification:** Offscreen `Environments` frames (`PinMode::Offscreen` / `Frame::Texture`) and `ScreenDriver` / `settle_for_verify` invariant checks must remain bit-exact and free of mid-flight animation variance unless explicitly opted into motion testing.
 
 This design builds directly on existing renderer primitives: `Entry::Shift { origin, clip }` / `Entry::Unshift` (ADR-0055) for GPU subtree translation, and `PlaceText { opacity, .. }` / `MoveText { opacity, .. }` (ADR-0052) for zero-reshape text opacity fading.
 
@@ -24,7 +24,7 @@ This design builds directly on existing renderer primitives: `Entry::Shift { ori
 - **`Spring`:** `{ stiffness: f32, damping: f32, mass: f32 }` with critically damped presets (`Spring::snappy()` ~130 ms, `Spring::gentle()` ~220 ms) and `Spring::step(value, velocity, target, dt_seconds)` clamped to `MAX_SPRING_STEP_SECONDS = 0.033` s and sub-stepped via unconditionally stable implicit Euler so large frame hitches never diverge or oscillate.
 - **`Motion`:** Unified curve enum (`Motion::Instant` | `Motion::Ease(Transition)` | `Motion::Spring(Spring)`), defaulting to `Motion::Instant` so existing screens keep 100% identical behaviour until opted in.
 - **`Cycle`:** Stateless periodic source `{ period_millis: u32 }` providing `phase(now_nanos)`, `radians(now_nanos)`, and cosine `pulse(now_nanos)` with zero mutable state.
-- **`MotionPolicy`:** `Full` (live window `Frame::Main` default), `Reduced` (collapses spatial `translate`/`scale` tracks to instant while keeping smooth colour/opacity fades), and `Instant` (snaps all tracks at `t = 1.0`, default for offscreen `Frame::Texture` `UiSandbox` screens and `Screen::settle_for_verify`).
+- **`MotionPolicy`:** `Full` (live window `Frame::Main` default), `Reduced` (collapses spatial `translate`/`scale` tracks to instant while keeping smooth colour/opacity fades), and `Instant` (snaps all tracks at `t = 1.0`, default for offscreen `PinMode::Offscreen` / `Frame::Texture` screens and `Screen::settle_for_verify`).
 - **`lerp_colour`:** Premultiplied linear-light colour interpolation preventing dark RGB fringing across `Colour::CLEAR` endpoints.
 
 ### Paint-only `Style` channels and `style!` support
@@ -68,9 +68,9 @@ This design builds directly on existing renderer primitives: `Entry::Shift { ori
 
 ## Consequences
 
-- **Zero visual or performance regression on existing screens:** Default `Motion::Instant` keeps existing draw lists, `Listings` cache hits, and `UiSandbox` captures unchanged until a style or widget opts in.
+- **Zero visual or performance regression on existing screens:** Default `Motion::Instant` keeps existing draw lists, `Listings` cache hits, and offscreen `Environments` captures unchanged until a style or widget opts in.
 - **Zero Taffy reflow and `O(dirty)` steady-state animation ticks:** `Style::same_layout` ignores all six fields and `Layouts::lay_out` returns its cached `Laidout` immediately on full passes, while steady-state paint/opacity/scale/custom ticks bypass `Screen::lay_out` altogether via `targeted::try_repaint` (~1–2 µs per animation tick for a single hovered control or `Button { Text }` in a 2,000+ node tree, versus ~970 µs for a full `lay_out` pass).
-- **Restrained motion by default across stock widgets and `aethereal-lattice`:** Stock controls (`Toggle`, `Slider`, `Tabs`, `TextInput`, `Popup`, `Tooltip`, `Svg`) and lattice controls (`toned` buttons/chips/menu items, `PrimaryButton`, `ActionButton`, `IconButton`, `ListRow`, `TabButton`, `Disclosure`) carry smooth, critically damped micro-interactions by default while offscreen `UiSandbox` and `settle_for_verify` screens stay bit-exact under `MotionPolicy::Instant`.
+- **Restrained motion by default across stock widgets and `aethereal-lattice`:** Stock controls (`Toggle`, `Slider`, `Tabs`, `TextInput`, `Popup`, `Tooltip`, `Svg`) and lattice controls (`toned` buttons/chips/menu items, `PrimaryButton`, `ActionButton`, `IconButton`, `ListRow`, `TabButton`, `Disclosure`) carry smooth, critically damped micro-interactions by default while offscreen `Environments` and `settle_for_verify` screens stay bit-exact under `MotionPolicy::Instant`.
 - **Ephemeral state across hot upgrades:** Live code swaps (ADR-0054) drop in-flight tracks and re-seed cleanly at the next frame's targets.
 
 ## Alternatives considered

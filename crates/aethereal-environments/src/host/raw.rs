@@ -1,7 +1,10 @@
 //! Host-side materialized environment specifications and outcomes holding owned byte buffers (`Vec<u8>`) detached from
 //! any parent `Engine` blob store (ADR-0042, ADR-0077).
 
-use crate::{ClockMode, DEFAULT_TIMEOUT_MILLIS, FilesAccess, MissingCapabilityPolicy, OverlayPersistence, RenderMode};
+use crate::{
+    ClockMode, DEFAULT_TIMEOUT_MILLIS, EnvironmentEntry, FilesAccess, MissingCapabilityPolicy, OverlayPersistence,
+    RenderMode,
+};
 use aethereal_actor::Resource;
 use aethereal_data::{Digest, FilePath, KindName, Str, text};
 use std::vec::Vec;
@@ -63,7 +66,7 @@ impl RawCapabilitySpec {
 /// Complete host-side environment specification executable directly via [`EnvironmentHost::run_sync`](super::EnvironmentHost::run_sync).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawEnvironmentSpec {
-    pub scenario_kind: KindName,
+    pub entry: EnvironmentEntry,
     pub scenario_config: Vec<u8>,
     pub modules: Vec<RawModuleSource>,
     pub capabilities: Vec<RawCapabilitySpec>,
@@ -80,7 +83,22 @@ impl RawEnvironmentSpec {
     #[must_use]
     pub fn new(scenario_kind: KindName) -> Self {
         Self {
-            scenario_kind,
+            entry: EnvironmentEntry::Scenario(scenario_kind),
+            scenario_config: Vec::new(),
+            modules: Vec::new(),
+            capabilities: Vec::new(),
+            clock: ClockMode::default(),
+            missing_capability: MissingCapabilityPolicy::default(),
+            persistence: OverlayPersistence::default(),
+            timeout_millis: DEFAULT_TIMEOUT_MILLIS,
+        }
+    }
+
+    /// Creates an interactive host-driven specification with no `TestControl` scenario actor.
+    #[must_use]
+    pub fn host_driven() -> Self {
+        Self {
+            entry: EnvironmentEntry::HostDriven,
             scenario_config: Vec::new(),
             modules: Vec::new(),
             capabilities: Vec::new(),

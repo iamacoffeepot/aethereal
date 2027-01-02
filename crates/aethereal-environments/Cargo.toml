@@ -37,7 +37,7 @@ aethereal-files = { path = "../aethereal-files", optional = true }
 aethereal-library = { path = "../aethereal-library", optional = true }
 aethereal-pace = { path = "../aethereal-pace", default-features = false, features = ["host"], optional = true }
 aethereal-render = { path = "../aethereal-render", default-features = false }
-aethereal-substrate = { path = "../aethereal-substrate", optional = true }
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"], optional = true }
 aethereal-window = { path = "../aethereal-window", default-features = false }
 pollster = { workspace = true, optional = true }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl"], optional = true }

@@ -31,6 +31,8 @@ aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", default-f
 # What `build_status` asks and answers: `BuildView`'s query and snapshot (ADR-0071).
 aethereal-bloomery-views = { path = "../views", default-features = false }
 aethereal-data = { path = "../../../aethereal-data" }
+# Sandboxed child-Engine environment protocol types (`EnvironmentId`, `OverlayPersistence`, `SessionList`), `no_std`.
+aethereal-environments = { path = "../../../aethereal-environments", default-features = false }
 # The renderer's `capture_frame` and `render_stats` specs, plain data without the GPU host (ADR-0043).
 aethereal-render = { path = "../../../aethereal-render", default-features = false }
 # Screen-space coordinates (`Vec2`) for declarative sandbox testing.

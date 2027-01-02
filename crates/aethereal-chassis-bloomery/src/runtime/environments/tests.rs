@@ -933,7 +933,7 @@ fn shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                     },
                 ],
                 blend: aethereal_render::program::Blend::Opaque,
-                shape: aethereal_render::shape::Shape::flat(aethereal_render::shape::ColourFormat::Rgba8),
+                shape: aethereal_render::shape::Shape::flat(aethereal_render::shape::ColourFormat::Rgba8Srgb),
             };
             self.phase = ParentPhase::MakingEffect { session: info.id, adopted: texture };
             turn.to(path::<aethereal_render::Renderer>(())).ask(&create, &ParentCtx::Effect)?;
@@ -960,7 +960,7 @@ fn shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let frame = aethereal_render::frame::CreateFrame {
                 ends: aethereal_render::frame::Ends::Texture {
                     size: aethereal_render::frame::Size { width: 320, height: 200 },
-                    format: aethereal_render::texture::TextureFormat::Rgba8,
+                    format: aethereal_render::texture::TextureFormat::Rgba8Srgb,
                 },
                 targets: Vec::new(),
                 passes: vec![aethereal_render::frame::PassSpec::of::<SampleAdoptedPass>(

@@ -888,7 +888,7 @@ mod tests {
     #[test]
     fn guest_engine_supports_stack_frames_above_512_kib_under_single_pass_regalloc() {
         // Catches `guest_engine` leaving Wasmtime's 512 KiB default `max_wasm_stack`, which caused large `SinglePass`
-        // guest screens (such as `bloomery.desk` inside `UiSandbox`) to trap with stack exhaustion.
+        // guest screens (such as `bloomery.desk` inside an offscreen `Environment`) to trap with stack exhaustion.
         let wasm = recursive_module();
         let stack_bytes = match worker_stack(GUEST_MAX_WASM_STACK_BYTES as u64) {
             WorkerStack::Sized(bytes) => bytes,

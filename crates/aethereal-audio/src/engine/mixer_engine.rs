@@ -355,6 +355,23 @@ impl MixerEngine {
         self.sample_rate_hertz
     }
 
+    /// Reconfigures the mixer DSP sample rate in hertz off the real-time audio thread (for example after an OS audio
+    /// output device switch changes hardware sample rate).
+    pub fn set_sample_rate_hertz(&mut self, sample_rate_hertz: u32) {
+        let next_rate = sample_rate_hertz.max(8_000);
+        if next_rate == self.sample_rate_hertz {
+            return;
+        }
+        self.sample_rate_hertz = next_rate;
+        self.ramp_frames = millis_to_frames(PARAMETER_RAMP_MILLIS, next_rate).max(1);
+        for slot in &mut self.tracks {
+            slot.eq.set_sample_rate_hertz(next_rate, slot.strip.eq);
+        }
+        self.convolver.set_sample_rate_hertz(next_rate);
+        self.compressor.set_sample_rate_hertz(next_rate);
+        self.limiter.set_sample_rate_hertz(next_rate);
+    }
+
     /// Number of currently sounding voices.
     #[must_use]
     pub fn active_voices(&self) -> usize {
