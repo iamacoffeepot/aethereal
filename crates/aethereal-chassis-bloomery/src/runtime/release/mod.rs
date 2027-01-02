@@ -12,9 +12,9 @@ pub use self::kept::{
 };
 pub use aethereal_bloomery_views::{
     ACTIVE_REACTORS, AgentView, BACKDROP_SCREEN, BASE_LAYER, BranchView, BuildEntry, BuildQuery, BuildSnapshot,
-    BuildView, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, GenesisQuery, GenesisSnapshot, GenesisView, GitView, MAIN_SOURCE,
-    ProofView, RELEASE_HEAD, Release, ReleaseVersion, ReviewView, SABI_TOOLCHAIN, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
-    VersionError,
+    BuildView, COLONY_PANEL_SCREEN, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, GenesisQuery, GenesisSnapshot, GenesisView,
+    GitView, HISTORY_PANEL_SCREEN, MAIN_SOURCE, ProofView, RELEASE_HEAD, Release, ReleaseVersion, ReviewView,
+    SABI_TOOLCHAIN, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
 
 use self::kept::{NextGuests, ShippedGuests, settle};
@@ -89,6 +89,32 @@ pub const fn bundled_backdrop_wasm() -> Option<&'static [u8]> {
     {
         use aethereal_ui::DefaultPin;
         Some(aethereal_bloomery_backdrop::VoidBackdrop::WASM)
+    }
+    #[cfg(not(feature = "bundled"))]
+    {
+        None
+    }
+}
+
+/// Returns the compiled Colony Workbench child panel `.wasm` module (`ColonyPanel`), when built with `bundled`.
+#[must_use]
+pub const fn bundled_colony_wasm() -> Option<&'static [u8]> {
+    #[cfg(feature = "bundled")]
+    {
+        Some(aethereal_bloomery_colony::wasm())
+    }
+    #[cfg(not(feature = "bundled"))]
+    {
+        None
+    }
+}
+
+/// Returns the compiled History Stage child panel `.wasm` module (`HistoryPanel`), when built with `bundled`.
+#[must_use]
+pub const fn bundled_history_wasm() -> Option<&'static [u8]> {
+    #[cfg(feature = "bundled")]
+    {
+        Some(aethereal_bloomery_history::wasm())
     }
     #[cfg(not(feature = "bundled"))]
     {
@@ -744,6 +770,8 @@ impl GenesisPreparer {
             insert_bundled(&mut programs, TREE_PROGRAMS_KEY, bundled_programs_wasm());
             insert_bundled(&mut screens, DEFAULT_SHELL_SCREEN, bundled_shell_wasm());
             insert_bundled(&mut screens, BACKDROP_SCREEN, bundled_backdrop_wasm());
+            insert_bundled(&mut screens, COLONY_PANEL_SCREEN, bundled_colony_wasm());
+            insert_bundled(&mut screens, HISTORY_PANEL_SCREEN, bundled_history_wasm());
             stages = bundled_stages();
             insert_bundled(&mut agents, STARTER_AGENTS_KEY, bundled_agents_wasm());
             (bundled_views_wasm(), bundled_reactors_wasm())
@@ -804,6 +832,8 @@ impl GenesisPreparer {
         insert_bundled(&mut programs, TREE_PROGRAMS_KEY, bundled_programs_wasm());
         insert_bundled(&mut screens, DEFAULT_SHELL_SCREEN, bundled_shell_wasm());
         insert_bundled(&mut screens, BACKDROP_SCREEN, bundled_backdrop_wasm());
+        insert_bundled(&mut screens, COLONY_PANEL_SCREEN, bundled_colony_wasm());
+        insert_bundled(&mut screens, HISTORY_PANEL_SCREEN, bundled_history_wasm());
         insert_bundled(&mut agents, STARTER_AGENTS_KEY, bundled_agents_wasm());
 
         let input = BundledRefreshInput {

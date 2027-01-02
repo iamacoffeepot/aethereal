@@ -24,6 +24,7 @@ mod items;
 mod layout;
 mod live;
 mod outgoing;
+mod panel;
 pub mod pins;
 mod review;
 mod sabi_view;
@@ -69,10 +70,10 @@ pub use environment::{DeskStageSnapshot, DeskViewerSnapshot};
 pub use git::{GitEditorMode, GitHeadOptionItem, GitRemoteCardItem, GitTargetSelection};
 pub use inbox::{InboxAlertItem, InboxEntry, InboxEntryKind, InboxReturnBar};
 pub use items::{
-    AgentStageTimelineItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ChatSegmentItem, DrawerTab, EffortLevel,
-    FileEntry, FileLineItem, FileTreeRow, HistoryAgentItem, HistoryPopoverItem, ModelSubmenuItem, OpenFileTabItem,
-    PatchItem, ProjectSearchResultRow, ProjectSidebarItem, QueueFilter, QueuedMessage, QueuedMessageItem, RailSide,
-    RecordedFrame, RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem,
+    ArchivedProjectItem, AttachmentChipItem, ChatItem, ChatSegmentItem, DrawerTab, EffortLevel, FileEntry,
+    FileLineItem, FileTreeRow, HistoryPopoverItem, ModelSubmenuItem, OpenFileTabItem, PatchItem,
+    ProjectSearchResultRow, ProjectSidebarItem, QueueFilter, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame,
+    RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem,
 };
 pub use live::{DeskAppend, DeskArtifactRead, DeskLink, DeskModelQuery, DeskQuery, DeskStageMedia, DeskToolCall};
 pub use pins::HeldPin;
@@ -91,9 +92,9 @@ pub use upgrade::{
     build_stage_port_prompt,
 };
 pub use view::{
-    AgentStageNode, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, FileStageNode, FilesPaneNode, HistoryStageNode,
-    InboxPaneNode, InboxStageNode, LensStripNode, ProjectsSidebarNode, RightPanelNode, SettingsAudioPaneNode,
-    SettingsDaemonsPaneNode, SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
+    AppStageNode, ChatPaneNode, ComposerNode, DeskNode, FileStageNode, FilesPaneNode, InboxPaneNode, InboxStageNode,
+    LensStripNode, ProjectsSidebarNode, RightPanelNode, SettingsAudioPaneNode, SettingsDaemonsPaneNode,
+    SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
 };
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
@@ -111,8 +112,9 @@ use aethereal_bloomery_git::{GitActivitySnapshot, GitBridge};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, Journal, Ref, Staged, StatsRead};
 use aethereal_bloomery_reactor::{Reactors, ViewAvailable, ViewQueried, ViewUpdated, ViewWatched};
 use aethereal_bloomery_stage::{
-    ProbePinReply, ProjectId, ReviewActivitySnapshot, ReviewQueue, StageBus, StageBusCommand, StageHubSnapshot,
-    StageId, StageRuntimeFault, StageUpgradeNotice, ViewerSnapshot, Viewers,
+    ColonyPanelEvent, ColonyPanelProtocol, HistoryPanelEvent, HistoryPanelProtocol, ProbePinReply, ProjectId,
+    ReviewActivitySnapshot, ReviewQueue, StageBus, StageBusCommand, StageHubSnapshot, StageId, StageRuntimeFault,
+    StageUpgradeNotice, ViewerSnapshot, Viewers,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_daemons::{DaemonEvent, DaemonList, Daemons, DaemonsQuery, RestartResult, StopResult};
@@ -342,7 +344,6 @@ pub struct Desk {
     pub agent_rename: InlineAgentRename,
     #[upgrade(reset = FollowedAgentSession::None)]
     pub followed_agent_session: FollowedAgentSession,
-    pub stage_agent_timeline: Vec<AgentStageTimelineItem>,
     pub selected_profile: Str,
     pub selected_model: SessionModelChoice,
     pub session_capabilities: SessionCapabilities,
@@ -350,7 +351,6 @@ pub struct Desk {
     provider_model_catalog: Vec<(Str, Vec<Str>)>,
     #[upgrade(reset = PendingAgentConfig::None)]
     pub pending_agent_config: PendingAgentConfig,
-    pub history_filter: HistoryFilter,
     pub history_search: Str,
     pub draft_agent_tabs: Vec<DraftAgentTab>,
     #[upgrade(reset)]
@@ -369,6 +369,7 @@ pub struct Desk {
     daemons_control: DaemonsControlBinding,
     #[upgrade(default = ColonyBinding::Unbound)]
     colony_binding: ColonyBinding,
+    panel_slots: panel::PanelSlots,
     #[upgrade(reset)]
     pub daemons: DaemonsState,
     #[upgrade(reset)]
@@ -865,6 +866,7 @@ impl Desk {
         Daemons as DaemonsQuery,
         Viewers,
     ),
+    spawns(ColonyPanelProtocol, HistoryPanelProtocol),
     with(aethereal_ui::screen)
 )]
 impl Desk {
@@ -957,13 +959,11 @@ impl Desk {
             agent_notice: AgentConnectionNotice::Healthy,
             agent_rename: InlineAgentRename::Idle,
             followed_agent_session: FollowedAgentSession::None,
-            stage_agent_timeline: Vec::new(),
             selected_profile: Str::empty(),
             selected_model: SessionModelChoice::ProviderDefault,
             session_capabilities: SessionCapabilities::default(),
             provider_model_catalog: Vec::new(),
             pending_agent_config: PendingAgentConfig::None,
-            history_filter: HistoryFilter::All,
             history_search: Str::empty(),
             draft_agent_tabs: Vec::new(),
             project_active_agent: Vec::new(),
@@ -975,6 +975,7 @@ impl Desk {
             storage: StorageState::default(),
             daemons_control: DaemonsControlBinding::ReadOnly,
             colony_binding: ColonyBinding::Unbound,
+            panel_slots: panel::PanelSlots::new(config.frame, config.mode),
             daemons: DaemonsState::default(),
             audio: DeskAudioState::default(),
         };
@@ -1360,6 +1361,16 @@ impl Desk {
     #[tell]
     fn grant_colony(&mut self, grant: GrantColony, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.on_grant_colony(grant, turn)
+    }
+
+    #[tell]
+    fn colony_panel_event(&mut self, event: ColonyPanelEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_colony_panel_event(event, turn)
+    }
+
+    #[tell]
+    fn history_panel_event(&mut self, event: HistoryPanelEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_history_panel_event(event, turn)
     }
 
     #[tell]

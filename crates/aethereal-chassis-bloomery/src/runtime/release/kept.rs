@@ -165,8 +165,12 @@ pub struct NextGuests {
 }
 
 /// The crate each bundled screen is built from, by its key in the release.
-const SCREEN_CRATES: [(&str, &str); 2] =
-    [(super::DEFAULT_SHELL_SCREEN, "aethereal-bloomery-desk"), (super::BACKDROP_SCREEN, "aethereal-bloomery-backdrop")];
+const SCREEN_CRATES: [(&str, &str); 4] = [
+    (super::DEFAULT_SHELL_SCREEN, "aethereal-bloomery-desk"),
+    (super::BACKDROP_SCREEN, "aethereal-bloomery-backdrop"),
+    (super::COLONY_PANEL_SCREEN, "aethereal-bloomery-colony"),
+    (super::HISTORY_PANEL_SCREEN, "aethereal-bloomery-history"),
+];
 
 /// Nothing, installed in a journal from its start.
 impl Default for BundledGuests {

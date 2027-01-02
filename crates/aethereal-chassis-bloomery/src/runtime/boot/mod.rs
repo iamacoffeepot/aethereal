@@ -54,7 +54,7 @@ use aethereal_data::{
     Bound, Boundary, Budget, Decode, DecodeError, Digest, Encode, EncodeError, Field, Kind, KindName, Plain, Reader,
     Schema, Shape, Str, Writer, from_bytes, to_bytes,
 };
-use aethereal_library::{BytesPublished, Library};
+use aethereal_library::{BytesPublished, Defaulted, Defaults, Library};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{Called, ListTools, Sheets, Tools};
 use aethereal_ui::{
@@ -157,6 +157,11 @@ pub enum ReadingArtifact {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.preparing")]
 pub struct Preparing;
+
+/// Context kept while bundled child UI panels (`ColonyPanel`, `HistoryPanel`) register with `Library::Defaults`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.panel_defaults")]
+pub struct PanelDefaults;
 
 /// Context kept while preparing a bundled guest refresh batch (`RELEASE_HEAD`, `ACTIVE_REACTORS`, open sessions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -572,6 +577,7 @@ impl<D: DefaultPins> Boot<D> {
         }
         match &event {
             BoardEvent::Ready { screens } => {
+                self.register_bundled_child_panels(turn)?;
                 for screen in screens {
                     self.grant_desk_capabilities(screen, turn)?;
                 }
@@ -633,6 +639,17 @@ impl<D: DefaultPins> Boot<D> {
 
     /// The tools' list, answered after every offer asked before it: scans the journal for existing release, bundled
     /// guest heads, and deployed user stages.
+    #[answer]
+    fn panel_defaults_loaded(
+        &mut self,
+        (answered, _): (Answered<Defaulted>, PanelDefaults),
+        turn: &mut Turn<'_, Self>,
+    ) {
+        if !matches!(answered, Answered::Yes(Defaulted::Taken { .. })) {
+            turn.log(Level::Warn, format_args!("bundled child UI panel defaults not loaded: {answered:?}"));
+        }
+    }
+
     #[answer]
     fn listed(
         &mut self,
@@ -1311,6 +1328,24 @@ impl<D: DefaultPins> Boot<D> {
 
     /// Grants [`Desk`] its host-owned [`ProtocolRef<DaemonsControl>`] and [`ProtocolRef<ColonyControl>`] tokens
     /// whenever a `Desk` screen pins.
+    /// Registers Bloomery's bundled `child { ... }` UI panels (`ColonyPanel` and `HistoryPanel`) via
+    /// `Library::Defaults` so `Desk` can spawn them on demand with `turn.spawn_named` while letting user `Code`
+    /// overrides or live `PublishBytes` hot-swaps take precedence.
+    fn register_bundled_child_panels(&self, turn: &mut Turn<'_, Self, ActorRef<Screens<D>>>) -> Result<(), Fault> {
+        let mut modules = Vec::new();
+        for wasm in
+            [super::release::bundled_colony_wasm(), super::release::bundled_history_wasm()].into_iter().flatten()
+        {
+            if let Ok(blob) = turn.put(wasm.to_vec()) {
+                modules.push(blob);
+            }
+        }
+        if !modules.is_empty() {
+            turn.to(path::<Library>(())).ask(&Defaults { modules }, &PanelDefaults)?;
+        }
+        Ok(())
+    }
+
     fn grant_desk_capabilities<G: Guard<Self>>(
         &self,
         screen: &PinnedScreen,

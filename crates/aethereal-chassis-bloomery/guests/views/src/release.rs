@@ -36,6 +36,14 @@ pub const DEFAULT_SHELL_SCREEN: &str = "bloomery";
 /// in [`Release`].
 pub const BACKDROP_SCREEN: &str = "backdrop";
 
+/// The screen map key under which Bloomery's bundled Colony Workbench child panel (`ColonyPanel`) is recorded in
+/// [`Release`].
+pub const COLONY_PANEL_SCREEN: &str = "colony";
+
+/// The screen map key under which Bloomery's bundled History Stage child panel (`HistoryPanel`) is recorded in
+/// [`Release`].
+pub const HISTORY_PANEL_SCREEN: &str = "history";
+
 /// The program map key under which Bloomery's bundled tree tools (`list_tree`, `read_file`, `edit_file`, `diff_trees`)
 /// are recorded in [`Release::programs`].
 pub const TREE_PROGRAMS_KEY: &str = "tree";

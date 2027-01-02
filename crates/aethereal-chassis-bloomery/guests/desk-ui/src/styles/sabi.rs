@@ -142,7 +142,7 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
 
-    /// Compact option button inside [`segment_bar`].
+    /// Compact option button inside `segment_bar`.
     pub segment_btn(theme: WorkbenchTheme, active: bool) {
         let palette = chrome(theme);
         height: px(24),

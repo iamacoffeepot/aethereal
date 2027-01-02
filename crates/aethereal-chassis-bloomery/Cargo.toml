@@ -12,7 +12,9 @@ default = ["bundled"]
 # bundles (programs, views, reactors) as hot-reloadable WASM modules (ADR-0054, ADR-0064, ADR-0065, ADR-0071).
 bundled = [
     "aethereal-bloomery-backdrop/bundled",
+    "aethereal-bloomery-colony/bundled",
     "aethereal-bloomery-desk/bundled",
+    "aethereal-bloomery-history/bundled",
     "aethereal-bloomery-agents/bundled",
     "aethereal-bloomery-ichor/bundled",
     "aethereal-bloomery-kind/bundled",
@@ -47,6 +49,8 @@ aethereal-bloomery-agents = { path = "../aethereal-bloomery-agents" }
 aethereal-bloomery-build = { path = "../aethereal-bloomery-build" }
 aethereal-bloomery-effects = { path = "../aethereal-bloomery-effects", features = ["https", "tools", "library"] }
 aethereal-bloomery-git = { path = "../aethereal-bloomery-git" }
+aethereal-bloomery-colony = { path = "guests/colony" }
+aethereal-bloomery-history = { path = "guests/history" }
 aethereal-bloomery-ichor = { path = "guests/ichor" }
 aethereal-bloomery-kind = { path = "guests/kind" }
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }

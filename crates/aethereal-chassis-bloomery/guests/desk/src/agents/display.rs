@@ -2,11 +2,9 @@
 
 use crate::Desk;
 use crate::desk_state::{ActiveAgent, AgentConnectionNotice, DraftAgentTab};
-use crate::items::{ActiveAgentCardItem, AgentStageTimelineItem, StageLens};
+use crate::items::{ActiveAgentCardItem, StageLens};
 use aethereal_bloomery_desk_ui::styles;
-use aethereal_bloomery_stage::{
-    StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentSummary, StageThoughtLevel,
-};
+use aethereal_bloomery_stage::{StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentSummary};
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
 
@@ -63,11 +61,6 @@ impl Desk {
     #[must_use]
     pub fn agent_pop_glyph_colour(&self) -> Colour {
         self.agent_bar_glyph_colour(false)
-    }
-
-    #[must_use]
-    pub fn show_stage_agent_empty(&self) -> bool {
-        self.stage_agent_timeline.is_empty()
     }
 
     /// Colour representing one [`StageAgentPhase`].
@@ -306,42 +299,5 @@ impl Desk {
                 }
             },
         )
-    }
-
-    /// Title shown in the full-stage `StageLens::Agent` header.
-    #[must_use]
-    pub fn stage_agent_title(&self) -> Str {
-        self.stage_agent_summary().map_or_else(|| Str::from_static("Agent"), |agent| agent.title.clone())
-    }
-
-    /// Metadata subtitle (`branch · profile · phase`) shown in the full-stage `StageLens::Agent` header.
-    #[must_use]
-    pub fn stage_agent_meta(&self) -> Str {
-        self.stage_agent_summary().map_or_else(Str::empty, |agent| {
-            let phase = match agent.phase {
-                StageAgentPhase::Idle => "Idle",
-                StageAgentPhase::Running => "Running",
-                StageAgentPhase::Stopped => "Stopped",
-                StageAgentPhase::Faulted => "Faulted",
-            };
-            let model_label = if agent.model.is_empty() {
-                crate::agent_config::provider_display_name(agent.profile.as_str())
-            } else {
-                agent.model.clone()
-            };
-            let thought = match agent.thought_level {
-                StageThoughtLevel::ProviderDefault => "default",
-                StageThoughtLevel::Low => "low",
-                StageThoughtLevel::Medium => "med",
-                StageThoughtLevel::High => "high",
-            };
-            text!("{} · gen {} · {model_label} ({thought}) · {phase}", agent.branch, agent.session.generation)
-        })
-    }
-
-    /// Append-only timeline items rendered inside `StageLens::Agent`.
-    #[must_use]
-    pub fn stage_agent_timeline_items(&self) -> Vec<AgentStageTimelineItem> {
-        self.stage_agent_timeline.clone()
     }
 }

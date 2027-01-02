@@ -780,17 +780,6 @@ pub struct ActiveAgentCardItem {
     pub dot_colour: Colour,
 }
 
-/// View projection for one append-only timeline entry inside full-stage `StageLens::Agent`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.agent_stage_timeline_item")]
-pub struct AgentStageTimelineItem {
-    pub id: u64,
-    pub kind_label: Str,
-    pub body: Str,
-    pub is_divider: bool,
-    pub is_error: bool,
-}
-
 /// One provider choice row inside the composer provider popover, pairing an original monochrome geometric mark
 /// with its friendly provider name and optional muted vendor subtitle.
 #[derive(Debug, Clone, PartialEq)]
@@ -801,19 +790,6 @@ pub struct ProviderOptionItem {
     pub has_subtitle: bool,
     pub icon: SvgSource,
     pub active: bool,
-}
-
-/// One searchable agent entry inside full-stage `StageLens::History`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HistoryAgentItem {
-    pub id: u64,
-    pub title: Str,
-    pub meta: Str,
-    pub branch: Str,
-    pub detail: Str,
-    pub bucket_label: Str,
-    pub archived: bool,
-    pub dot_colour: Colour,
 }
 
 #[cfg(test)]
