@@ -243,7 +243,7 @@ impl<A: Actor> Runs for A {
     fn prepare(&mut self, _: Preparing<'_>) {}
 
     fn turn(&mut self, item: Item<'_>, turning: Turning<'_>) -> Result<(), Fault> {
-        A::Handles::dispatch(self, item, turning, Declared::of::<A>())
+        A::Handles::turn(self, item, turning, Declared::of::<A>())
     }
 
     fn end(self: Box<Self>, closing: Closing<'_>) -> Result<(), Fault> {

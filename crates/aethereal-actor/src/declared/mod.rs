@@ -20,7 +20,9 @@ mod state;
 mod tests;
 
 pub use depends::{Depends, DependsOn, DependsOnProtocol, Last, LastProtocol, ProtocolRootsHold, RootIs, RootsHold};
-pub use handles::{Both, Handled, HandledList, Handles, Others, Reached, Received, Receives, Takes, Untaken};
+pub use handles::{
+    Both, Handled, HandledList, Handles, Others, Reached, Received, Receives, Takes, Untaken, Watched, Watches,
+};
 pub use list::{ByName, Down, Each, Many, Narrow, One, Pick, Through, TypeList, Whole};
 pub use lists::{At, Lists};
 pub use protocols::{AnsweredAlike, CarriedBy, Carries, Conforms, Covers, HandledBy, Kinds, Listed, Protocol};

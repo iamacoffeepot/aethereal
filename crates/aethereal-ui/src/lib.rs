@@ -183,14 +183,14 @@ pub use sandbox::{
     ShutdownSandbox, UiSandbox, UiSandboxConfig, UiSandboxTools, UiSandboxToolsConfig,
 };
 pub use screen::{
-    AnimChannel, AuditLevel, Clipping, Copying, DEFAULT_LAYOUT_SHIFT_TOLERANCE_PIXELS, DrawKey, Heard, ImeAsked,
-    InspectScreen, InspectedNode, Instancing, Landing, LayoutFinding, LayoutFindingKind, LayoutSeverity, LayoutShift,
-    LayoutShiftKind, Marking, Meshing, MetricsAsked, NodeVisibility, Ordering, Orders, Outcome, Pasting, Picturing,
-    Placing, PopupDismiss, Prepared, Programming, RowPlaces, Rows, SandboxAction, SandboxInput, SandboxInputApplied,
-    Sandboxable, Screen, ScreenDriver, ScreenInspected, Shaping, Target, TextPlacing, TextStats, Texting, Texturing,
-    Tipping, UiInvariantError, Uniforming, Viewport, Whitening, assert_disabled_inert, assert_interactive_hover,
-    assert_no_layout_shift, assert_popup_dismisses, assert_screen_clean, check_disabled_inert, check_interactive_hover,
-    check_no_layout_shift, check_popup_dismisses, check_screen_clean,
+    AnimChannel, AuditLevel, Clipping, Copying, DEFAULT_LAYOUT_SHIFT_TOLERANCE_PIXELS, DrawKey, Heard, HoldsScreen,
+    ImeAsked, InspectScreen, InspectedNode, Instancing, Landing, LayoutFinding, LayoutFindingKind, LayoutSeverity,
+    LayoutShift, LayoutShiftKind, Marking, Meshing, MetricsAsked, NodeVisibility, Ordering, Orders, Outcome, Pasting,
+    Picturing, Placing, PopupDismiss, Prepared, Programming, RowPlaces, Rows, SandboxAction, SandboxInput,
+    SandboxInputApplied, Sandboxable, Screen, ScreenDriver, ScreenInspected, Shaping, Target, TextPlacing, TextStats,
+    Texting, Texturing, Tipping, Turned, UiInvariantError, Uniforming, Viewport, Whitening, assert_disabled_inert,
+    assert_interactive_hover, assert_no_layout_shift, assert_popup_dismisses, assert_screen_clean,
+    check_disabled_inert, check_interactive_hover, check_no_layout_shift, check_popup_dismisses, check_screen_clean,
 };
 pub use style::{
     Alignment, Border, Cycle, Distribute, Easing, Edges, Gap, Length, MAX_SPRING_STEP_SECONDS, Motion, MotionPolicy,
@@ -246,7 +246,7 @@ pub mod __private {
     pub use crate::view::{EventArg, assert_handed};
     pub use aethereal_actor::{
         Answer, Answered, Anyone, Carries, Fault, Handles, On, Path, Prepare, ProtocolRef, Receives, Slept, Speaks,
-        Takes, Turn,
+        Takes, Turn, Watched,
     };
     pub use aethereal_math::Vec2;
     pub use aethereal_render::Renderer;
@@ -273,7 +273,7 @@ pub mod __private {
 #[macro_export]
 macro_rules! handles {
     ($($own:ty),* $(,)?) => {
-        (
+        $crate::__private::Watched<$crate::Turned, (
             $crate::__private::On<$crate::__private::Prepare>,
             $crate::__private::Pointed,
             $crate::__private::Keyed,
@@ -300,7 +300,7 @@ macro_rules! handles {
             $crate::InspectScreen,
             $crate::SandboxInput,
             $($own,)*
-        )
+        )>
     };
 }
 
@@ -316,8 +316,8 @@ macro_rules! depends {
 }
 
 /// Writes a screen's handlers of what is the library's, for the screen `$screen`, whose [`Screen`] is in its `$field`:
-/// its `Prepare`, which builds the tree with its [`View`] and hands it to the screen with its [`Controls::HOTKEYS`],
-/// once it has said whether it takes every key ([`Controls::takes_every_key`]); the pointer and the keys its list
+/// its `Prepare`, which builds the tree with its [`View`], when the screen wants it ([`Screen::wants_view`]), and hands
+/// it to the screen with its [`Controls::HOTKEYS`], once it has said whether it takes every key ([`Controls::takes_every_key`]); the pointer and the keys its list
 /// reaches, whose raised events call its methods through [`View::on`] and whose keys left over call [`Controls::key`],
 /// after which its view is built again for the next input to reach; each answer the
 /// library's asks bring; the end of each tooltip's sleep; the clipboard's answers, which paste into the widget that
@@ -338,9 +338,21 @@ macro_rules! screen {
             ) -> ::core::result::Result<(), $crate::__private::Fault> {
                 let every = <Self as $crate::Controls>::takes_every_key(self);
                 self.$field.take_keys(every);
-                let tree = <Self as $crate::View>::view(self);
                 let hotkeys = <Self as $crate::Controls>::HOTKEYS;
-                self.$field.prepare_at(tree, hotkeys, turn.now()).orders.send(turn)
+                let prepared = if self.$field.wants_view() {
+                    let tree = <Self as $crate::View>::view(self);
+                    self.$field.prepare_at(tree, hotkeys, turn.now())
+                } else {
+                    self.$field.prepare_last_at(hotkeys, turn.now())
+                };
+
+                prepared.orders.send(turn)
+            }
+        }
+
+        impl $crate::HoldsScreen for $screen {
+            fn screen_mut(&mut self) -> &mut $crate::Screen {
+                &mut self.$field
             }
         }
 

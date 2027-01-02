@@ -41,7 +41,7 @@ use core::fmt::Debug;
 /// The most bytes a widget's state may decode into: far past a widget's hover, scroll offset, or caret.
 pub const MOST_STATE_BYTES: usize = 64 * 1024;
 
-/// A primitive widget: its settings, as the view builds them each `Prepare`, compared with the last by value.
+/// A primitive widget: its settings, as the view builds them, compared with the last by value.
 ///
 /// It says how it arranges its children, measures itself when it is a leaf, and draws itself where layout put it. Its
 /// state is [`Self::State`], made with `Default` the first time its key appears, kept across rebuilds and moves onto new

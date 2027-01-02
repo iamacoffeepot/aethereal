@@ -574,6 +574,24 @@ pub trait HandledList<A: Actor>: 'static {
     /// Each thing handled, as the engine reads them.
     const HANDLERS: &'static [Handler];
 
+    /// Tells each library whose handlers are in the list, through its [`Watches`], that a turn handling an item of
+    /// `role` is about to run, whichever library or block wrote the handler. A list with no [`Watched`] in it does
+    /// nothing.
+    #[inline]
+    fn before(_: &mut A, _: Role) {}
+
+    /// Runs the turn that handles `item`: [`Self::before`], then [`Self::dispatch`].
+    ///
+    /// # Errors
+    ///
+    /// The fault the handler returned.
+    #[inline]
+    fn turn(actor: &mut A, item: Item<'_>, turning: Turning<'_>, declared: &'static Declared) -> Result<(), Fault> {
+        Self::before(actor, role(&item));
+
+        Self::dispatch(actor, item, turning, declared)
+    }
+
     /// Hands `item` to the handler for it: the one for its kind or for endings, else the fallback for mail, in a turn
     /// of an actor whose type declares `declared`.
     ///
@@ -746,6 +764,43 @@ impl<A: Actor> HandledList<A> for () {
     }
 }
 
+/// What a library does before every turn of an actor that takes it in, to keep what it holds of the actor true of the
+/// turns it does not handle itself (ADR-0059).
+pub trait Watches<A: Actor>: 'static {
+    /// A turn of `actor` handling an item of `role` is about to run. A stage's item is mail of the stage's kind, a
+    /// [`Role::Kind`], as the engine sends it (ADR-0020).
+    fn before(actor: &mut A, role: Role);
+}
+
+/// The handler list `L`, whose library's `W` is told of every turn of the actor (ADR-0059).
+///
+/// A library's `handles!` answers it in place of a bare tuple. In a list joined with others by [`Both`], `W` is told of
+/// the turns the others' handlers take too.
+pub struct Watched<W, L>(PhantomData<fn() -> (W, L)>);
+
+impl<A: Actor, W: Watches<A>, L: HandledList<A>> HandledList<A> for Watched<W, L> {
+    const HANDLERS: &'static [Handler] = L::HANDLERS;
+
+    #[inline]
+    fn before(actor: &mut A, role: Role) {
+        W::before(actor, role);
+        L::before(actor, role);
+    }
+
+    fn dispatch(actor: &mut A, item: Item<'_>, turning: Turning<'_>, declared: &'static Declared) -> Result<(), Fault> {
+        L::dispatch(actor, item, turning, declared)
+    }
+
+    fn reread_context(
+        answer: KindId,
+        context: &Written,
+        limit: usize,
+        reading: (Refs<'_>, Tickets<'_>),
+    ) -> Result<(), DecodeError> {
+        L::reread_context(answer, context, limit, reading)
+    }
+}
+
 /// Two handler lists joined into one: what `#[actor(with(a, b, …))]` writes when an actor takes in more than one
 /// library's handlers beside its own (ADR-0059).
 pub struct Both<L, R>(PhantomData<fn() -> (L, R)>);
@@ -814,6 +869,12 @@ fn has_answer(handlers: &[Handler], answer: KindId) -> bool {
 
 impl<A: Actor, L: HandledList<A>, R: HandledList<A>> HandledList<A> for Both<L, R> {
     const HANDLERS: &'static [Handler] = BothHandlers::<A, L, R>::JOINED.entries();
+
+    #[inline]
+    fn before(actor: &mut A, role: Role) {
+        L::before(actor, role);
+        R::before(actor, role);
+    }
 
     fn dispatch(actor: &mut A, item: Item<'_>, turning: Turning<'_>, declared: &'static Declared) -> Result<(), Fault> {
         let item_role = role(&item);

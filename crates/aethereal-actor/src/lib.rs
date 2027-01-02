@@ -96,7 +96,7 @@ pub use declared::{
     DependsOn, DependsOnProtocol, Down, Each, Handled, HandledBy, HandledList, Handler, Handles, Kinds, Last,
     LastProtocol, Listed, Listing, Lists, Many, Narrow, One, Others, Pick, Protocol, ProtocolRootsHold, Reached,
     Received, Receives, Role, RootIs, RootsHold, SpawnedProtocolsIter, Spawns, StateSchema, Takes, Through, TypeList,
-    Unreached, Untaken, Whole,
+    Unreached, Untaken, Watched, Watches, Whole,
 };
 pub use due::Due;
 pub use effect::{BlobType, Code, Effect, Level, Line, Mailed, Seen, Terminated, Tie, Tied, What};
