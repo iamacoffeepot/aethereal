@@ -1,4 +1,5 @@
 use super::{Fitted, Moved, Piece, SculptRead, SculptRefused, SculptVertex};
+use crate::pack::write_indices;
 use crate::part::including;
 use crate::{BakedLevel, Delta, Layer, PartLabel, Progress, RestVertex, Span};
 use aethereal_ichor_sdf::{BoneId, Form};
@@ -131,7 +132,7 @@ impl SculptPart {
         let mut taken = self.indices.len() / 4;
         for level in &piece.levels {
             let new = &level.indices[taken.min(level.indices.len())..];
-            self.indices.extend(new.iter().flat_map(|index| index.to_le_bytes()));
+            write_indices(new, &mut self.indices);
             taken = taken.saturating_sub(level.indices.len());
         }
     }

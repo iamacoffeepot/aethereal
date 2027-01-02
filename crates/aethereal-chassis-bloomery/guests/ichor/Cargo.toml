@@ -30,5 +30,13 @@ aethereal-math = { path = "../../../aethereal-math" }
 aethereal-render = { path = "../../../aethereal-render", default-features = false }
 aethereal-ui = { path = "../../../aethereal-ui" }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-ichor-mesh = { path = "../../../aethereal-ichor-mesh", features = ["host"] }
+aethereal-ichor-render = { path = "../../../aethereal-ichor-render", features = ["harness"] }
+aethereal-ichor-rig = { path = "../../../aethereal-ichor-rig" }
+aethereal-render = { path = "../../../aethereal-render", features = ["harness"] }
+aethereal-substrate = { path = "../../../aethereal-substrate", features = ["harness"] }
+aethereal-window = { path = "../../../aethereal-window", features = ["harness"] }
+
 [lints]
 workspace = true

@@ -44,7 +44,8 @@ mod wind;
 
 pub use clock::{SetSuspended, SetTimeScale, StepStage};
 pub use entity::{
-    Character, CharacterRefused, Direct, Enter, Entered, EntityId, Leave, Left, Prop, Replace, Replaced, Subject,
+    Character, CharacterRefused, Direct, Enter, Entered, EntityId, Leave, Left, Prop, Replace, Replaced, Restyle,
+    RestyleTarget, Restyled, SlotChange, Subject,
 };
 pub use ground::{GroundRefused, Grounded, SetGround};
 pub use light::{EntityLights, LocalLight, MOST_LIGHTS, MOST_SOLES};

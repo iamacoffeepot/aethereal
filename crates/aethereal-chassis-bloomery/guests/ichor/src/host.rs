@@ -81,11 +81,33 @@ impl StageHost {
             + DependsOnProtocol<Viewers, ViewerGuest, V>,
         A::Spawns: ListsChild<A, IchorStage, S>,
     {
-        turn.subscribe::<Tick>();
-        let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;
         let baker = turn
             .found(&path_as::<BakerDaemon, Baking>(()))
             .ok_or_else(|| stage_fault(Str::from_static("BakerDaemon is not running")))?;
+        let (ui, viewport, host) = Self::begin_with_baker(config.clone(), controls, baker, turn)?;
+        stage::begin_viewer(config.name, turn)?;
+        Ok((ui, viewport, host))
+    }
+
+    /// Initializes a [`Screen`], [`IchorViewport`], watched baker, and child [`IchorStage`] using an explicit
+    /// `Baking` protocol handle.
+    pub fn begin_with_baker<A, R, S>(
+        config: PinConfig,
+        controls: ViewerControls,
+        baker: aethereal_actor::ProtocolRef<Baking>,
+        turn: &mut Beginning<'_, A>,
+    ) -> Result<(Screen, IchorViewport, Self), Fault>
+    where
+        A: Actor
+            + Receives<On<Tick>>
+            + Receives<On<Prepare>>
+            + Receives<Ended>
+            + Receives<Answer<Shaped, Shaping>>
+            + DependsOn<Renderer, R>,
+        A::Spawns: ListsChild<A, IchorStage, S>,
+    {
+        turn.subscribe::<Tick>();
+        let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;
         turn.watch(baker);
         let render_stage = if turn.found(&path::<Renderer>(())).is_some() {
             let spawned = turn
@@ -123,8 +145,6 @@ impl StageHost {
             pending_picks: Vec::new(),
             next_pick_id: 0,
         };
-        stage::begin_viewer(config.name, turn)?;
-
         Ok((ui, IchorViewport::new(state), host))
     }
 

@@ -8,7 +8,7 @@ mod tests;
 
 use crate::coat::{Coat, Strand};
 use crate::detail::Detail;
-use crate::pack::{Skin, fraction8, pack_direction};
+use crate::pack::{Skin, fraction8, pack_direction, rest_vertex};
 use crate::work::Work;
 use crate::{BakeRefused, Progress, RestVertex, SolidMesh};
 use aethereal_ichor_sdf::{Influences, Ribbon, Station};
@@ -146,20 +146,9 @@ fn vertex(ribbon: &Ribbon, ring: &Ring, reached: f32, skin: Skin, point: &Point)
     let mass_normal = (side * point.mass.x + outward * point.mass.y + lean).normalize();
     let strand = Strand::Ribbon { across: point.across, along: reached };
     let coat = Coat { paint: ribbon.paint, crest: point.crest, crevice: point.crevice, strand };
-    RestVertex {
-        position: at + (side * point.at.x + outward * point.at.y) * ring.scale,
-        normal: pack_direction(normal),
-        mass_normal: pack_direction(mass_normal),
-        flow: pack_direction((along - normal * normal.dot(along)).normalize_or(along)),
-        bones: skin.bones,
-        weights: skin.weights,
-        material: ribbon.paint.material.0,
-        crest: coat.crest(),
-        cover: coat.cover(),
-        paint: coat.paint(),
-        line: coat.line(),
-        wash: coat.wash(),
-    }
+    let position = at + (side * point.at.x + outward * point.at.y) * ring.scale;
+    let flow = (along - normal * normal.dot(along)).normalize_or(along);
+    rest_vertex(position, normal, mass_normal, flow, skin, ribbon.paint.material, &coat)
 }
 
 /// Joins the four vertices of `face`, cut along its shorter way across. In a tube they go round as its outline does and

@@ -4,8 +4,8 @@
 use crate::stage::Stage;
 use crate::{
     Character, Direct, Enter, Entered, EntityId, Grounded, Leave, Left, Likeness, Look, Material, Mount, Opens, Output,
-    OutputTexture, Prop, Replace, Replaced, SetGround, SetMood, SetSuspended, SetTimeScale, SetWind, StageSettings,
-    StepStage, StorybookMood, Subject,
+    OutputTexture, Prop, Replace, Replaced, Restyle, RestyleTarget, Restyled, SetGround, SetMood, SetSuspended,
+    SetTimeScale, SetWind, SlotChange, StageSettings, StepStage, StorybookMood, Subject,
 };
 use aethereal_actor::{Answered, Prepare, Render, Tick};
 use aethereal_data::{Plain, to_bytes};
@@ -321,6 +321,13 @@ impl Studio {
     pub fn replace(&mut self, entity: u16, subject: impl Into<Subject>) -> Result<Answered<Replaced>, Unheard> {
         let stage = self.harness.root::<Stage>();
         let asked = self.harness.ask(stage, &Replace { entity: EntityId(entity), subject: subject.into() })?;
+        self.hear(asked)
+    }
+
+    /// Applies an in-place zero-bake slot update to `target`.
+    pub fn restyle(&mut self, target: RestyleTarget, change: SlotChange) -> Result<Answered<Restyled>, Unheard> {
+        let stage = self.harness.root::<Stage>();
+        let asked = self.harness.ask(stage, &Restyle { target, change })?;
         self.hear(asked)
     }
 
