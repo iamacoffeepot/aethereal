@@ -8,7 +8,7 @@ use aethereal_actor::{Requests, Service};
 use aethereal_audio::{AudioAssetStore, AudioSink};
 use aethereal_bloomery_desk::{ComposerNode, DeskNode, RightPanelNode};
 use aethereal_data::Plain;
-use aethereal_data::{ActorPath, Bound, Kind, PathSegment, text};
+use aethereal_data::{ActorId, ActorPath, Bound, Kind, PathSegment, text};
 use aethereal_lattice::palette::{Opacity, Palette, Surface, Theme};
 use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::frame::Frame;
@@ -542,6 +542,26 @@ pub fn window_of(harness: &mut Harness<Bench>) -> Result<WindowId, Unheard> {
     };
 
     Ok(window.window())
+}
+
+/// Hands the program `event` as the host's window hears it, to be taken in by the next step.
+pub fn window_hears(harness: &mut Harness<Bench>, event: Event) -> Result<(), Unheard> {
+    let Some(window) = harness.host().kept().windows.first() else {
+        return Err(Unheard::Program(String::from("the window root opened no window")));
+    };
+    window.push(event).map_err(|_| Unheard::Program(String::from("the window's feed is closed")))
+}
+
+/// How many times the actor of the id `actor` handled `Tick` over the next `cycles` cycles, each settled.
+pub fn ticks_of(harness: &mut Harness<Bench>, actor: ActorId, cycles: u32) -> usize {
+    let mut ticks = 0;
+    for _ in 0..cycles {
+        harness.advance(CYCLE);
+        let turned = harness.settle_turns();
+        ticks += turned.iter().filter(|turn| turn.actor.id == actor && turn.read::<Tick>().is_ok()).count();
+    }
+
+    ticks
 }
 
 /// The live [`Desk`] hosted by `TestHost`.

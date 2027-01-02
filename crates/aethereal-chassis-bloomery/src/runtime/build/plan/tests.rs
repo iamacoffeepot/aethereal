@@ -108,6 +108,7 @@ fn the_backdrop_plans_as_one_guest_crate_over_the_prebuilt_sdk() {
         "aethereal_lattice",
         "aethereal_render",
         "aethereal_ui",
+        "aethereal_window",
     ];
 
     let graph = planned(&store, root, dir, &prebuilt).unwrap_or_else(|why| panic!("the backdrop plans: {why}"));

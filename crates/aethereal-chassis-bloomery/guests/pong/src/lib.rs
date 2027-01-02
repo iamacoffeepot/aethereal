@@ -214,7 +214,24 @@ impl Pong {
         }
     }
 
+    /// Whether the match moves by itself: shown, not held by the studio's playback, and being played.
+    fn is_running(&self) -> bool {
+        self.stage_active && !self.stage_paused && self.screen == PongScreen::Playing
+    }
+
+    /// Ticks while it runs, and not otherwise: each `Tick` it handles has its whole view built again.
+    fn follow_ticks(&self, turn: &mut Turn<'_, Self>) {
+        if self.is_running() {
+            turn.subscribe::<Tick>();
+        } else {
+            turn.unsubscribe::<Tick>();
+        }
+    }
+
+    /// Publishes what the stage shows of itself, as whatever changes it does last, and ticks as it now needs.
     fn publish_state(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.follow_ticks(turn);
+
         stage::publish(self, turn)
     }
 
@@ -532,7 +549,6 @@ impl aethereal_ui::DefaultPin for Pong {
 #[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen))]
 impl Pong {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        turn.subscribe::<Tick>();
         let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;
         let pong = Self {
             ui,
@@ -559,7 +575,8 @@ impl Pong {
 
     #[on]
     fn on_tick(&mut self, tick: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.stage_active || self.stage_paused || self.screen != PongScreen::Playing {
+        if !self.is_running() {
+            turn.unsubscribe::<Tick>();
             return Ok(());
         }
         #[allow(clippy::cast_precision_loss)]
@@ -614,12 +631,15 @@ impl Pong {
     }
 
     #[stage]
-    fn on_active(&mut self, active: bool) {
+    fn on_viewer_active(&mut self, active: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.stage_active = active;
         if !active {
             self.left_vy = 0.0;
             self.right_vy = 0.0;
         }
+        self.follow_ticks(turn);
+
+        Ok(())
     }
 
     #[tell]
@@ -646,7 +666,7 @@ impl Pong {
     }
 
     #[stage]
-    fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn on_action(&mut self, action: &str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Some(target) = PongScreen::parse(action) {
             if matches!(target, PongScreen::Playing | PongScreen::Paused) && self.screen == PongScreen::Title {
                 self.left_score = 2;
@@ -660,6 +680,8 @@ impl Pong {
             }
             self.screen = target;
         }
+        self.follow_ticks(turn);
+
         Ok(())
     }
 }

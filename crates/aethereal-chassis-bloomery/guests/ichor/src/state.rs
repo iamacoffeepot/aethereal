@@ -127,6 +127,11 @@ impl BakerLink {
         }
     }
 
+    /// Whether the `BakerDaemon` it watched ended and none took its place yet, which each `Tick` looks for.
+    pub const fn is_reconnecting(&self) -> bool {
+        matches!(self, Self::Reconnecting { .. })
+    }
+
     /// Advances the tick retry countdown while reconnecting, returning `true` when it is time to probe `BakerDaemon`.
     pub(crate) fn should_retry_on_tick(&mut self, delta_nanos: u64) -> bool {
         let Self::Reconnecting { previous, retry_in_nanos } = *self else {

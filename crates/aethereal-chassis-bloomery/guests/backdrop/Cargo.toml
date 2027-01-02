@@ -27,6 +27,7 @@ aethereal-data = { path = "../../../aethereal-data" }
 aethereal-lattice = { path = "../../../aethereal-lattice" }
 aethereal-render = { path = "../../../aethereal-render", default-features = false }
 aethereal-ui = { path = "../../../aethereal-ui" }
+aethereal-window = { path = "../../../aethereal-window", default-features = false }
 
 [dev-dependencies]
 aethereal-math = { path = "../../../aethereal-math" }

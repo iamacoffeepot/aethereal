@@ -21,6 +21,8 @@
 mod desk_tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod idle_tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]

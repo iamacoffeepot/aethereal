@@ -45,6 +45,7 @@ use aethereal_render::texture::{CreateTexture, TextureFormat, TextureId, Texture
 use aethereal_render::uniforms::{CreateUniforms, Uniformed, UniformsId, WriteUniforms};
 use aethereal_render::{Release, Renderer};
 use aethereal_ui::{PinConfig, Resize, Unpin, Viewport};
+use aethereal_window::{Event, Subscribe, Window, Windows};
 use shaders::{
     FIELD_WGSL, GLYPH_SLOT_BYTES, MAPPER_WGSL, PARAMS_BYTES, WORD_BANK_HEIGHT, WORD_BANK_ROWS, WORD_BANK_WIDTH,
     word_bank_pixels,
@@ -260,6 +261,18 @@ impl Pipeline {
     }
 }
 
+/// Whether the window the backdrop fills has the keyboard, as far as it has heard.
+#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
+#[kind(name = "bloomery.void_attention")]
+pub enum Attention {
+    /// It has not asked its window yet: its next `Tick` does.
+    Unasked,
+    /// The window has the keyboard, or the backdrop fills no window: the ocean moves.
+    Held,
+    /// The person is at another window: the ocean stands still where it is, and costs nothing.
+    Away,
+}
+
 /// The back-layer screen filling the window with Bloomery's GPU typographic Ukiyo-e ocean swells.
 #[derive(Bound, Portability)]
 #[kind(name = "bloomery.void_backdrop")]
@@ -270,7 +283,9 @@ pub struct VoidBackdrop {
     style: BackdropStyle,
     dark_mode: bool,
     visible: bool,
+    attention: Attention,
     range_per_cell: f32,
+    /// How long the ocean has moved: it stands still while the backdrop does not tick, and goes on from there.
     elapsed_nanos: u64,
     last_uniform_nanos: u64,
     pipeline: Pipeline,
@@ -319,7 +334,40 @@ impl VoidBackdrop {
         self.visible
     }
 
-    /// Elapsed time in nanoseconds of the most recent uniform buffer upload.
+    /// Whether the window it fills has the keyboard, as far as it has heard.
+    #[must_use]
+    pub const fn attention(&self) -> Attention {
+        self.attention
+    }
+
+    /// Whether its ocean moves: it is seen, and the person is at its window.
+    const fn is_moving(&self) -> bool {
+        self.visible && !matches!(self.attention, Attention::Away)
+    }
+
+    /// Asks the window it fills for its events, whose first say how it stands: whether it has the keyboard among them.
+    /// A backdrop of an offscreen frame fills no window, and its ocean always moves.
+    fn attend(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.attention = Attention::Held;
+        if let Frame::Main(window) = self.frame {
+            turn.to(path::<Window>(window)).send(&Subscribe)?;
+        }
+
+        Ok(())
+    }
+
+    /// Has its ocean move again, first making its pipeline again when it was made from another recipe than this code's.
+    fn resume(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.subscribe::<Tick>();
+        if self.pipeline.is_stale(RECIPE) {
+            return self.remake(turn);
+        }
+        self.sync_draw_list(turn)?;
+
+        self.write_uniforms(turn)
+    }
+
+    /// How long the ocean had moved as of the most recent uniform buffer upload, in nanoseconds.
     #[must_use]
     pub const fn last_uniform_nanos(&self) -> u64 {
         self.last_uniform_nanos
@@ -399,7 +447,7 @@ impl aethereal_ui::DefaultPin for VoidBackdrop {
     const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_BACKDROP_WASM"));
 }
 
-#[actor(parent = aethereal_actor::Anywhere, key = u64, depends(Renderer, StageBus))]
+#[actor(parent = aethereal_actor::Anywhere, key = u64, depends(Renderer, StageBus, Windows))]
 impl VoidBackdrop {
     /// Starts the two-stage GPU setup against `config.frame`'s `Interface` pass, subscribes to `Tick`, and registers
     /// with [`StageBus`] so `Sumi` / `Washi` theme switches update the void instantaneously.
@@ -415,6 +463,7 @@ impl VoidBackdrop {
             style: BackdropStyle::default(),
             dark_mode: true,
             visible: true,
+            attention: Attention::Unasked,
             range_per_cell: 0.14,
             elapsed_nanos: 0,
             last_uniform_nanos: 0,
@@ -427,14 +476,17 @@ impl VoidBackdrop {
     /// it is, so the first tick on the new code is where the backdrop finds it moved.
     #[on]
     fn tick(&mut self, tick: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.elapsed_nanos = tick.elapsed_nanos;
+        if self.attention == Attention::Unasked {
+            self.attend(turn)?;
+        }
         if self.pipeline.is_stale(RECIPE) {
             return self.remake(turn);
         }
-        if !self.visible {
+        if !self.is_moving() {
             turn.unsubscribe::<Tick>();
             return Ok(());
         }
+        self.elapsed_nanos = self.elapsed_nanos.saturating_add(tick.delta_nanos);
         if self.elapsed_nanos.saturating_sub(self.last_uniform_nanos) < AMBIENT_STEP_NANOS {
             return Ok(());
         }
@@ -470,18 +522,33 @@ impl VoidBackdrop {
                 if self.visible != visible {
                     self.visible = visible;
                     if self.visible {
-                        turn.subscribe::<Tick>();
-                        if self.pipeline.is_stale(RECIPE) {
-                            return self.remake(turn);
-                        }
-                        self.sync_draw_list(turn)?;
-                        self.write_uniforms(turn)?;
+                        self.resume(turn)?;
                     } else {
                         turn.unsubscribe::<Tick>();
                         self.sync_draw_list(turn)?;
                     }
                 }
             }
+        }
+
+        Ok(())
+    }
+
+    /// Has the ocean stand still while the person is at another window, and go on as they come back to this one.
+    #[tell]
+    fn window_event(&mut self, event: Event, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match event {
+            Event::FocusLost => {
+                self.attention = Attention::Away;
+                turn.unsubscribe::<Tick>();
+            }
+            Event::FocusGained if self.attention == Attention::Away => {
+                self.attention = Attention::Held;
+                if self.visible {
+                    self.resume(turn)?;
+                }
+            }
+            _ => {}
         }
 
         Ok(())
@@ -809,6 +876,7 @@ impl Upgrades for VoidBackdrop {
             style: old.form.style.ok().flatten().unwrap_or_default(),
             dark_mode: old.form.dark_mode.ok().flatten().unwrap_or(true),
             visible: old.form.visible.ok().flatten().unwrap_or(true),
+            attention: old.form.attention.ok().flatten().unwrap_or(Attention::Unasked),
             range_per_cell: old.form.range_per_cell.ok().flatten().unwrap_or(0.14),
             elapsed_nanos: old.form.elapsed_nanos.ok().flatten().unwrap_or(0),
             last_uniform_nanos: old.form.last_uniform_nanos.ok().flatten().unwrap_or(0),

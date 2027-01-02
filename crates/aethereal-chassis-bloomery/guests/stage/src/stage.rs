@@ -137,7 +137,8 @@ pub trait Stage: Actor<Mode = SyncTurn> {
         }
     }
 
-    /// Called when [`StageBus`] marks this stage foreground (`true`) or background (`false`).
+    /// Called when this stage is marked foreground (`true`) or background (`false`), unless it overrides
+    /// [`Self::on_viewer_active`], which is handed a turn.
     fn on_active(&mut self, _active: bool) {}
 
     /// Called when the studio theme switches between Sumi Dark (`true`) and Washi Light (`false`).
@@ -155,10 +156,12 @@ pub trait Stage: Actor<Mode = SyncTurn> {
         Ok(())
     }
 
-    /// Called when host `ViewerBridge` marks a file-backed stage tab foreground (`true`) or background (`false`).
+    /// Called when [`StageBus`] marks this stage foreground (`true`) or background (`false`), or host `ViewerBridge`
+    /// marks its file-backed tab so.
     ///
-    /// Defaults to forwarding to [`Self::on_active`]; stages that spawn child GPU actors can override this hook to
-    /// suspend or resume child actors with `turn`.
+    /// Defaults to forwarding to [`Self::on_active`]. A stage that does something with `turn` as it is shown or hidden
+    /// overrides this hook: one that moves by itself subscribes to `Tick` only while it is shown, as each `Tick` it
+    /// handles has its view built again, and one that spawned GPU actors suspends and resumes them.
     fn on_viewer_active(&mut self, active: bool, _turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.on_active(active);
         Ok(())
@@ -236,7 +239,7 @@ where
     match control {
         StageControl::SetActive(active) => {
             let was_active = stage.active();
-            stage.on_active(active);
+            stage.on_viewer_active(active, turn)?;
             if stage.active() != was_active {
                 publish(stage, turn)?;
             }
