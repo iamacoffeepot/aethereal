@@ -3,24 +3,25 @@
 //! see that it moved.
 
 use crate::said::{Program, say};
-use aethereal_actor::{Answered, Beginning, Fault, Render, Start, Tick, Turn, actor, path};
+use aethereal_actor::{Answered, Beginning, Fault, Refused, Render, Start, Tick, Turn, actor, path};
 use aethereal_chassis_browser::Browser;
 use aethereal_data::{Bound, Plain, text};
 use aethereal_render::Renderer;
-use aethereal_render::compute::{ComputeId, Computed, CreateCompute};
-use aethereal_render::dispatch::{CreateDispatch, Dispatch, Dispatched, Invocations, Runs};
+use aethereal_render::bundle::{
+    BundleBind, BundleBuilder, BundleDispatch, BundleDispatchTarget, BundleDrawn, BundleFrameRef, BundleInvocations,
+    BundleJoin, BundlePlace, Bundled, CreateBundle, Slot,
+};
+use aethereal_render::compute::CreateCompute;
+use aethereal_render::dispatch::{DispatchId, Runs};
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::frame::{Frame, ShapeOf, Shaped};
-use aethereal_render::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat, VertexLayout};
+use aethereal_render::mesh::FullscreenQuad;
 use aethereal_render::pass::{Compute, Main};
-use aethereal_render::placement::{Bind, Drawn, Join, Place, Placed, PlacementId, Resource};
-use aethereal_render::program::{
-    Access, Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance, ProgramId,
-    Programmed,
-};
+use aethereal_render::placement::PlacementId;
+use aethereal_render::program::{Access, Binding, BindingKind, CreateProgram};
 use aethereal_render::readback::{ReadStorage, StorageContents};
 use aethereal_render::shape::Shape;
-use aethereal_render::storage::{CreateStorage, StorageId, Stored};
+use aethereal_render::storage::{CreateStorage, StorageId};
 use aethereal_render::timing::{TimeFrame, Timed};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
 use aethereal_window::{InitialWindows, WindowId, Windows};
@@ -79,13 +80,6 @@ struct Shows {
     window: WindowId,
 }
 
-/// What was learned before the quad was asked for: the shape the program draws into.
-#[derive(Plain)]
-#[kind(name = "aether.example.learned")]
-struct Learned {
-    shape: Shape,
-}
-
 /// A compute program that moves each particle of the field by its speed, turning it back at the canvas's edges. The
 /// last workgroup's invocations past the field's end stop.
 const SIMULATE: &str = "
@@ -117,8 +111,8 @@ const PARTICLES: u32 = 256;
 /// The frames drawn before the field is first read back, and between the two reads.
 const SETTLED: u32 = 3;
 
-/// The simulator: it makes what it runs and draws one ask after another, each answer carrying what was made so far,
-/// dispatches and places it, lists both, then reads the field back twice, a few frames apart.
+/// The simulator: it asks for all it runs and draws in one bundle, dispatched and placed there, lists both, then reads
+/// the field back twice, a few frames apart.
 #[derive(Bound)]
 #[kind(name = "aether.example.simulator")]
 enum Simulator {
@@ -159,37 +153,13 @@ impl Digest {
     }
 }
 
-/// What was made before the compute program was asked for.
+/// Where what the simulator lists and reads back is in the bundle it asked for.
 #[derive(Plain)]
-#[kind(name = "aether.example.drawing")]
-struct Drawing {
-    mesh: MeshId,
-    dots: ProgramId,
-}
-
-/// What was made before the field was asked for.
-#[derive(Plain)]
-#[kind(name = "aether.example.made_programs")]
-struct MadePrograms {
-    mesh: MeshId,
-    dots: ProgramId,
-    simulate: ComputeId,
-}
-
-/// What the placement was asked for with: what is dispatched once it is made.
-#[derive(Plain)]
-#[kind(name = "aether.example.placing")]
-struct Placing {
-    simulate: ComputeId,
-    storage: StorageId,
-}
-
-/// What the dispatch was asked for with: the field it moves, and the placement that draws it.
-#[derive(Plain)]
-#[kind(name = "aether.example.dispatching")]
-struct Dispatching {
-    storage: StorageId,
-    placement: PlacementId,
+#[kind(name = "aether.example.asked")]
+struct Asked {
+    storage: Slot<StorageId>,
+    placement: Slot<PlacementId>,
+    dispatch: Slot<DispatchId>,
 }
 
 #[actor(depends(Renderer))]
@@ -240,167 +210,41 @@ impl Simulator {
             say(format!("the window's main pass has no shape: {answered:?}"));
             return Ok(());
         };
-        let quad = floats([-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0]);
-        let (vertices, indices) = match (turn.put(quad), turn.put(bytes([0, 1, 2, 0, 2, 3]))) {
-            (Ok(vertices), Ok(indices)) => (vertices, indices),
-            (Err(why), _) | (_, Err(why)) => {
+        let Self::Making { window } = *self else {
+            return Ok(());
+        };
+        let (bundle, asked) = match drawn(window, shape, turn) {
+            Ok(drawn) => drawn,
+            Err(why) => {
                 say(format!("nothing asked: {why}"));
                 return Ok(());
             }
         };
-        let corner = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
-        let layout = VertexLayout { stride: 8, attributes: vec![corner] };
-        turn.to(path::<Renderer>(())).ask(&CreateMesh { layout, vertices, indices }, &Learned { shape })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn meshed(
-        &mut self,
-        (answered, learned): (Answered<Meshed>, Learned),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Meshed::Made(mesh)) = answered else {
-            say(format!("the quad was not made: {answered:?}"));
-            return Ok(());
-        };
-        let wgsl = match turn.put(Vec::from(DOTS)) {
-            Ok(wgsl) => wgsl,
-            Err(why) => {
-                say(format!("no dots asked: {why}"));
-                return Ok(());
-            }
-        };
-        let corner = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
-        let dots = CreateProgram {
-            wgsl,
-            vertex: text!("place"),
-            fragment: text!("shade"),
-            layout: VertexLayout { stride: 8, attributes: vec![corner] },
-            instances: PerInstance::None,
-            bindings: vec![field(Access::Read)],
-            reads: Vec::new(),
-            state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
-            shape: learned.shape,
-        };
-        turn.to(path::<Renderer>(())).ask(&dots, &mesh)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn programmed(
-        &mut self,
-        (answered, mesh): (Answered<Programmed>, MeshId),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Programmed::Made(dots)) = answered else {
-            say(format!("the dots were not made: {answered:?}"));
-            return Ok(());
-        };
-        let wgsl = match turn.put(Vec::from(SIMULATE)) {
-            Ok(wgsl) => wgsl,
-            Err(why) => {
-                say(format!("no compute program asked: {why}"));
-                return Ok(());
-            }
-        };
-        let simulate =
-            CreateCompute { wgsl, entry: text!("simulate"), bindings: vec![field(Access::Write)], reads: Vec::new() };
-        turn.to(path::<Renderer>(())).ask(&simulate, &Drawing { mesh, dots })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn computed(
-        &mut self,
-        (answered, drawing): (Answered<Computed>, Drawing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Computed::Made(simulate)) = answered else {
-            say(format!("the compute program was not made: {answered:?}"));
-            return Ok(());
-        };
-        let bytes = match turn.put(seeded()) {
-            Ok(bytes) => bytes,
-            Err(why) => {
-                say(format!("no field asked: {why}"));
-                return Ok(());
-            }
-        };
-        let made = MadePrograms { mesh: drawing.mesh, dots: drawing.dots, simulate };
-        turn.to(path::<Renderer>(())).ask(&CreateStorage { bytes }, &made)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn stored(
-        &mut self,
-        (answered, made): (Answered<Stored>, MadePrograms),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Stored::Made(storage)) = answered else {
-            say(format!("the field was not made: {answered:?}"));
-            return Ok(());
-        };
-        let Self::Making { window } = *self else {
-            return Ok(());
-        };
-        let bindings = vec![Bind { group: 0, binding: 0, to: Resource::Storage(storage) }];
-        let place = Place {
-            mesh: made.mesh,
-            instances: Drawn::Count(PARTICLES),
-            joins: vec![Join::to::<Main>(Frame::Main(window), made.dots, bindings)],
-        };
-        turn.to(path::<Renderer>(())).ask(&place, &Placing { simulate: made.simulate, storage })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn placed(
-        &mut self,
-        (answered, placing): (Answered<Placed>, Placing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Placed::Made(placement)) = answered else {
-            say(format!("the dots were not placed: {answered:?}"));
-            return Ok(());
-        };
-        let Self::Making { window } = *self else {
-            return Ok(());
-        };
-        let storage = placing.storage;
-        let bindings = vec![Bind { group: 0, binding: 0, to: Resource::Storage(storage) }];
-        // Run in the compute pass before the one the dots are drawn in, so each frame draws where it moved them.
-        let dispatch = CreateDispatch {
-            join: Dispatch::to::<Compute>(Frame::Main(window), placing.simulate, bindings),
-            size: Invocations::PerElement(storage),
-            runs: Runs::UntilReleased,
-        };
-        turn.to(path::<Renderer>(())).ask(&dispatch, &Dispatching { storage, placement })?;
+        turn.to(path::<Renderer>(())).ask(&bundle, &asked)?;
 
         Ok(())
     }
 
     /// The dispatch made is listed, run before the dots are drawn.
     #[answer]
-    fn dispatched(
+    fn bundled(
         &mut self,
-        (answered, dispatching): (Answered<Dispatched>, Dispatching),
+        (answered, asked): (Answered<Bundled>, Asked),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Answered::Yes(Dispatched::Made(dispatch)) = answered else {
-            say(format!("the field was not dispatched: {answered:?}"));
+        let Answered::Yes(Bundled::Made(made)) = answered else {
+            say(format!("the field was not made: {answered:?}"));
             return Ok(());
         };
-        let drawn = Entry::Draw { placement: dispatching.placement, pointer: Pointer::Ignores };
+        let made = (made.storage(asked.storage), made.placement(asked.placement), made.dispatch(asked.dispatch));
+        let (Some(storage), Some(placement), Some(dispatch)) = made else {
+            say(format!("the field is not where it was asked for: {made:?}"));
+            return Ok(());
+        };
+        let drawn = Entry::Draw { placement, pointer: Pointer::Ignores };
         turn.to(path::<Renderer>(())).send(&DrawList { entries: vec![Entry::Run(dispatch), drawn] })?;
         say(format!("placed dispatched particles={PARTICLES}"));
-        *self = Self::Running { storage: dispatching.storage, drawn: 0 };
+        *self = Self::Running { storage, drawn: 0 };
 
         Ok(())
     }
@@ -446,6 +290,32 @@ impl Simulator {
 
         Ok(())
     }
+}
+
+/// The field as one bundle, run and drawn in the main frame of `window`, whose main pass is of `shape`: the particles,
+/// the program that draws them and its placement, and the one that moves them and its dispatch, each step naming those
+/// before it.
+fn drawn(window: WindowId, shape: Shape, turn: &mut Turn<'_, Simulator>) -> Result<(CreateBundle, Asked), Refused> {
+    let main = BundleFrameRef::Main(window);
+    let mut bundle = BundleBuilder::new();
+    let storage = bundle.storage(CreateStorage { bytes: turn.put(seeded())? });
+
+    let quad = bundle.fullscreen_quad(turn)?;
+    let wgsl = turn.put(Vec::from(DOTS))?;
+    let dots = CreateProgram::new(wgsl, text!("place"), text!("shade"), FullscreenQuad::layout(), shape);
+    let dots = bundle.program(dots.with_bindings(vec![field(Access::Read)]));
+    let join = BundleJoin::to::<Main>(main, dots, vec![BundleBind::new(0, 0, storage)]);
+    let placement = bundle.place(BundlePlace::new(quad, BundleDrawn::Count(PARTICLES), vec![join]));
+
+    let wgsl = turn.put(Vec::from(SIMULATE))?;
+    let bindings = vec![field(Access::Write)];
+    let simulate = bundle.compute(CreateCompute { wgsl, entry: text!("simulate"), bindings, reads: Vec::new() });
+    // Run in the compute pass before the one the dots are drawn in, so each frame draws where it moved them.
+    let join = BundleDispatchTarget::to::<Compute>(main, simulate, vec![BundleBind::new(0, 0, storage)]);
+    let size = BundleInvocations::PerElement(storage.into());
+    let dispatch = bundle.dispatch(BundleDispatch::new(join, size, Runs::UntilReleased));
+
+    Ok((bundle.build(), Asked { storage, placement, dispatch }))
 }
 
 /// The bytes of `values`, as a blob is put.

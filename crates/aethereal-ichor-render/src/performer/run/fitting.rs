@@ -9,6 +9,7 @@ use aethereal_actor::{Bytes, Fault, Level, Refused, Turn, path};
 use aethereal_ichor_mesh::{BakedForm, Layer, Morphs, RestVertex};
 use aethereal_ichor_rig::Posed;
 use aethereal_math::Aabb;
+use aethereal_render::bundle::{BundleHandles, BundleOutput, BundleStep, CreateBundle};
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::mesh::CreateMesh;
 use aethereal_render::placement::{Bind, Drawn, Join, Place, Resource};
@@ -17,21 +18,34 @@ use aethereal_render::uniforms::{CreateUniforms, UniformsId};
 use aethereal_render::{Release, Renderer};
 use core::iter;
 
-/// The pieces every wardrobe has, whatever its parts: its entity, its palette, and its rows.
-const SHARED_PIECES: usize = 3;
+/// Asks the renderer for what each of `steps` makes in one bundle, for the fitting or the move of this `number`.
+pub fn sew(number: u64, steps: Vec<(Piece, BundleStep)>, turn: &mut Turn<'_, Performer>) -> Result<(), Fault> {
+    let (pieces, steps) = steps.into_iter().unzip();
+    turn.to(path::<Renderer>(())).ask(&CreateBundle { steps }, &Sewing { number, pieces })?;
 
-impl Cut {
-    /// The pieces it has before it is placed: its mesh, its deltas, what of them shows, and the records of its levels.
-    const fn pieces(&self) -> usize {
-        if self.has_levels() {
-            4
-        } else {
-            3
-        }
+    Ok(())
+}
+
+impl Sewing {
+    /// Each piece with what the renderer made for it in `made`.
+    pub fn of(&self, made: &BundleHandles) -> Vec<(Piece, Sewn)> {
+        let pieces = self.pieces.iter().zip(made.outputs());
+        pieces.filter_map(|(piece, output)| Some((*piece, Sewn::of(output)?))).collect()
     }
 }
 
 impl Sewn {
+    /// What one step of a bundle made, of the kinds an entity is drawn from.
+    const fn of(output: &BundleOutput) -> Option<Self> {
+        match output {
+            BundleOutput::Mesh(id) => Some(Self::Mesh(*id)),
+            BundleOutput::Storage(id) => Some(Self::Storage(*id)),
+            BundleOutput::Uniforms(id) => Some(Self::Uniforms(*id)),
+            BundleOutput::Placement(id) => Some(Self::Placement(*id)),
+            _ => None,
+        }
+    }
+
     pub const fn release(self) -> Release {
         match self {
             Self::Mesh(id) => Release::Mesh(id),
@@ -75,9 +89,10 @@ impl Wardrobe {
         DrawList { entries: self.pieces.iter().filter_map(drawn).collect() }
     }
 
-    /// The placements of every part of it in the frames of `studio`.
-    pub fn places(&self, studio: &Studio) -> Vec<(Piece, Place)> {
-        self.cuts().filter_map(|(place, cut)| self.place(place, cut, studio)).flatten().collect()
+    /// The placements of every part of it in the frames of `studio`, each a step of a bundle.
+    pub fn places(&self, studio: &Studio) -> Vec<(Piece, BundleStep)> {
+        let places = self.cuts().filter_map(|(place, cut)| self.place(place, cut, studio)).flatten();
+        places.map(|(piece, place)| (piece, BundleStep::Place(place.into()))).collect()
     }
 
     /// Takes its placements out, for others to stand in their place.
@@ -201,16 +216,6 @@ impl Wardrobe {
     }
 }
 
-impl Stitch {
-    /// With so many placements still to be made.
-    fn placing(left: usize) -> Self {
-        match u32::try_from(left) {
-            Ok(0) => Self::Ready,
-            left => Self::Placing { left: left.unwrap_or(u32::MAX) },
-        }
-    }
-}
-
 impl Fitting {
     /// Asks the renderer for everything `baked` is drawn from but its placements, or answers why there is no room for
     /// what it would be asked with.
@@ -220,17 +225,17 @@ impl Fitting {
         role: Role,
         turn: &mut Turn<'_, Performer>,
     ) -> Result<Result<(), Refused>, Fault> {
-        let number = self.number;
-        let sewing = |what| Sewing { number, what };
         let shared = match self.shared(role, &self.lenses(&baked, turn), turn) {
             Ok(shared) => shared,
             Err(refused) => return Ok(Err(refused)),
         };
         let [entity, palette, rows, still] = shared;
-        turn.to(path::<Renderer>(()))
-            .ask(&CreateUniforms { bytes: entity }, &sewing(Piece::Entity))?
-            .ask(&CreateStorage { bytes: palette }, &sewing(Piece::Palette))?
-            .ask(&CreateStorage { bytes: rows }, &sewing(Piece::Rows))?;
+        let stored = |bytes| BundleStep::Storage(CreateStorage { bytes });
+        let mut steps = vec![
+            (Piece::Entity, BundleStep::Uniforms(CreateUniforms { bytes: entity })),
+            (Piece::Palette, stored(palette)),
+            (Piece::Rows, stored(rows)),
+        ];
 
         for (place, part) in (0..).zip(baked.parts) {
             let (spans, deltas) = match part.morphs {
@@ -239,10 +244,11 @@ impl Fitting {
             };
             let shown = CreateZeroedStorage { bytes: layout::shown_bytes(spans.len()) };
             let mesh = CreateMesh { layout: layout::vertices(), vertices: part.vertices, indices: part.indices };
-            turn.to(path::<Renderer>(()))
-                .ask(&mesh, &sewing(Piece::Mesh(place)))?
-                .ask(&CreateStorage { bytes: deltas }, &sewing(Piece::Deltas(place)))?
-                .ask(&shown, &sewing(Piece::Shown(place)))?;
+            steps.extend([
+                (Piece::Mesh(place), BundleStep::Mesh(mesh)),
+                (Piece::Deltas(place), stored(deltas)),
+                (Piece::Shown(place), BundleStep::ZeroedStorage(shown)),
+            ]);
             let cut =
                 Cut { layer: part.layer, spans, levels: part.levels, drawn: 0, bone: part.bone, bounds: part.bounds };
             if cut.has_levels() {
@@ -250,11 +256,12 @@ impl Fitting {
                     Ok(bytes) => bytes,
                     Err(refused) => return Ok(Err(refused)),
                 };
-                turn.to(path::<Renderer>(())).ask(&CreateStorage { bytes }, &sewing(Piece::Records(place)))?;
+                steps.push((Piece::Records(place), stored(bytes)));
             }
             self.wardrobe.cuts.push(cut);
         }
 
+        sew(self.number, steps, turn)?;
         self.stitch = Stitch::Sewing;
 
         Ok(Ok(()))
@@ -291,23 +298,19 @@ impl Fitting {
         ])
     }
 
-    /// Keeps a piece made, and goes on to what waited for it.
+    /// Keeps the pieces a bundle made, and goes on to what waited for them: a placement joins a frame, which the stage
+    /// may have changed since, so they are asked for apart from what they draw with (ICDR-0004).
     pub fn keep(
         &mut self,
-        piece: Piece,
-        sewn: Sewn,
+        pieces: Vec<(Piece, Sewn)>,
         studio: &Studio,
         turn: &mut Turn<'_, Performer>,
     ) -> Result<(), Fault> {
-        self.wardrobe.pieces.push((piece, sewn));
-        let sewn = SHARED_PIECES + self.wardrobe.cuts.iter().map(Cut::pieces).sum::<usize>();
-        let held = self.wardrobe.pieces.len();
+        self.wardrobe.pieces.extend(pieces);
         match self.stitch {
-            Stitch::Sewing if held == sewn => {
-                self.place(studio, turn)?;
-            }
-            Stitch::Placing { left } => self.stitch = Stitch::placing(left as usize - 1),
-            Stitch::Baking | Stitch::Sewing | Stitch::Ready => {}
+            Stitch::Sewing => self.place(studio, turn)?,
+            Stitch::Placing => self.stitch = Stitch::Ready,
+            Stitch::Baking | Stitch::Ready => {}
         }
 
         Ok(())
@@ -315,11 +318,13 @@ impl Fitting {
 
     /// Asks for its placements in the frames of `studio`.
     fn place(&mut self, studio: &Studio, turn: &mut Turn<'_, Performer>) -> Result<(), Fault> {
-        let placing = self.wardrobe.places(studio);
-        for (what, place) in &placing {
-            turn.to(path::<Renderer>(())).ask(place, &Sewing { number: self.number, what: *what })?;
-        }
-        self.stitch = Stitch::placing(placing.len());
+        let places = self.wardrobe.places(studio);
+        self.stitch = if places.is_empty() {
+            Stitch::Ready
+        } else {
+            sew(self.number, places, turn)?;
+            Stitch::Placing
+        };
 
         Ok(())
     }
@@ -329,7 +334,7 @@ impl Fitting {
     pub fn place_again(&mut self, number: u64, studio: &Studio, turn: &mut Turn<'_, Performer>) -> Result<(), Fault> {
         match self.stitch {
             Stitch::Baking | Stitch::Sewing => return Ok(()),
-            Stitch::Placing { .. } | Stitch::Ready => {}
+            Stitch::Placing | Stitch::Ready => {}
         }
         for placed in self.wardrobe.unplace() {
             turn.to(path::<Renderer>(())).send(&placed.release())?;

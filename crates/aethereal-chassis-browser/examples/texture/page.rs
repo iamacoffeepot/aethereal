@@ -3,19 +3,20 @@
 //! actor that keeps a glow past one in a frame that ends in floats and darkens it into another.
 
 use crate::said::{Program, say};
-use aethereal_actor::{Answered, Beginning, Bytes, Fault, Render, Start, Tick, Turn, actor, path};
+use aethereal_actor::{Answered, Beginning, Bytes, Fault, Refused, Render, Start, Tick, Turn, actor, path};
 use aethereal_chassis_browser::Browser;
 use aethereal_data::{Bound, Plain, Str, text};
+use aethereal_render::bundle::{
+    BundleBind, BundleBuilder, BundleDrawn, BundleFrameRef, BundleJoin, BundlePlace, Bundled, CreateBundle, Slot,
+};
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::effect::{CreateEffect, EffectId, Effected};
 use aethereal_render::frame::builder::{Effect, FrameBuilder, Onto, depth};
 use aethereal_render::frame::{CreateFrame, Ends, Frame, FrameId, FrameRefused, Framed, ShapeOf, Shaped, Size};
-use aethereal_render::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat, VertexLayout};
+use aethereal_render::mesh::FullscreenQuad;
 use aethereal_render::pass::{Main, Pass};
-use aethereal_render::placement::{Bind, Drawn, Filter, Join, Place, Placed, PlacementId, Resource, Sampling, Wrap};
-use aethereal_render::program::{
-    Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance, ProgramId, Programmed,
-};
+use aethereal_render::placement::{Bind, Filter, PlacementId, Resource, Sampling, Wrap};
+use aethereal_render::program::{Binding, BindingKind, Blend, CreateProgram};
 use aethereal_render::readback::{Pixels, ReadBack, Readable};
 use aethereal_render::shape::{ColourFormat, Shape};
 use aethereal_render::texture::{TextureFormat, TextureId};
@@ -154,9 +155,9 @@ const MAP_SIZE: Size = Size { width: 64, height: 64 };
 /// The frames drawn before the mapper reads one back, and between releasing the map and reading again.
 const SETTLED: u32 = 3;
 
-/// The mapper: it makes what it draws one ask after another, each answer carrying what was made so far: the map's
-/// frame, a placement in it, the window's main frame, and the quad that shows the map in it, and lists both
-/// placements, the map's frame's root list as the mapper is its maker. Once a few frames are
+/// The mapper: it asks for all it draws in one bundle: the map's frame, a placement in it, the window's main frame, and
+/// the quad that shows the map in it, and lists both placements, the map's frame's root list as the mapper is its maker.
+/// Once a few frames are
 /// drawn it reads back the window and the map, releases the map's frame, and reads the window back again.
 #[derive(Bound)]
 #[kind(name = "aether.example.mapper")]
@@ -171,41 +172,14 @@ enum Mapper {
     Done,
 }
 
-/// What was learned before the quad was asked for: the window's colour, which the quad is drawn in.
+/// Where what the mapper lists and reads back is in the bundle it asked for.
 #[derive(Plain)]
-#[kind(name = "aether.example.learned")]
-struct Learned {
-    window: ColourFormat,
-}
-
-/// Which program was asked for, with what was made before it.
-#[derive(Plain)]
-#[kind(name = "aether.example.making")]
-enum Making {
-    /// The map's, once the quad was made.
-    Map { window: ColourFormat, mesh: MeshId },
-    /// The quad's, once the map's was.
-    Show { mesh: MeshId, map: ProgramId },
-}
-
-/// Which frame was asked for, with what was made before it.
-#[derive(Plain)]
-#[kind(name = "aether.example.framing")]
-enum Framing {
-    /// The map's, once both programs were made.
-    Map { mesh: MeshId, map: ProgramId, show: ProgramId },
-    /// The window's, once the map was placed in its frame as `placed`.
-    Main { mesh: MeshId, show: ProgramId, map: FrameId, texture: TextureId, placed: PlacementId },
-}
-
-/// Which placement was asked for, with what was made before it.
-#[derive(Plain)]
-#[kind(name = "aether.example.placing")]
-enum Placing {
-    /// The map's, in its frame.
-    Map { mesh: MeshId, show: ProgramId, map: FrameId, texture: TextureId },
-    /// The quad that shows it, in the window's, the map placed as `placed`.
-    Show { map: FrameId, texture: TextureId, placed: PlacementId },
+#[kind(name = "aether.example.asked")]
+struct Asked {
+    map: Slot<FrameId>,
+    main: Slot<FrameId>,
+    mapped: Slot<PlacementId>,
+    shown: Slot<PlacementId>,
 }
 
 /// What was asked to be read back.
@@ -275,156 +249,59 @@ impl Mapper {
             say(format!("the window's main pass has no shape: {answered:?}"));
             return Ok(());
         };
-        let quad = bytes([-1.0_f32, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0].map(f32::to_bits));
-        let (vertices, indices) = match (turn.put(quad), turn.put(bytes([0, 1, 2, 0, 2, 3]))) {
-            (Ok(vertices), Ok(indices)) => (vertices, indices),
+        let Self::Making { window } = *self else {
+            return Ok(());
+        };
+        let Some(colour) = shape.colour() else {
+            say("the window's main pass has no colour target".to_owned());
+            return Ok(());
+        };
+        let frames = match (map_frame(), main_frame(window)) {
+            (Ok(map), Ok(main)) => (map, main),
             (Err(why), _) | (_, Err(why)) => {
+                say(format!("a frame was not built: {why:?}"));
+                return Ok(());
+            }
+        };
+        let (bundle, asked) = match mapped(window, colour, frames, turn) {
+            Ok(mapped) => mapped,
+            Err(why) => {
                 say(format!("nothing asked: {why}"));
                 return Ok(());
             }
         };
-        let Some(window) = shape.colour() else {
-            say("the window's main pass has no colour target".to_owned());
-            return Ok(());
-        };
-        let quad = CreateMesh { layout: corners(), vertices, indices };
-        turn.to(path::<Renderer>(())).ask(&quad, &Learned { window })?;
+        turn.to(path::<Renderer>(())).ask(&bundle, &asked)?;
 
         Ok(())
     }
 
+    /// All of it made, both placements are listed, and the claimer is told to ask for the main frame.
     #[answer]
-    fn meshed(
+    fn bundled(
         &mut self,
-        (answered, learned): (Answered<Meshed>, Learned),
+        (answered, asked): (Answered<Bundled>, Asked),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Answered::Yes(Meshed::Made(mesh)) = answered else {
-            say(format!("the quad was not made: {answered:?}"));
-            return Ok(());
-        };
-        let wgsl = match turn.put(Vec::from(MAP)) {
-            Ok(wgsl) => wgsl,
-            Err(why) => {
-                say(format!("no map asked: {why}"));
-                return Ok(());
-            }
-        };
-        let map = program(wgsl, Shape::flat(ColourFormat::Rgba8), Vec::new());
-        turn.to(path::<Renderer>(())).ask(&map, &Making::Map { window: learned.window, mesh })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn programmed(
-        &mut self,
-        (answered, making): (Answered<Programmed>, Making),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Programmed::Made(made)) = answered else {
-            say(format!("a program was not made: {answered:?}"));
-            return Ok(());
-        };
-        let (mesh, map) = match making {
-            Making::Map { window, mesh } => {
-                let bindings = vec![
-                    Binding { group: 0, binding: 0, kind: BindingKind::Texture },
-                    Binding { group: 0, binding: 1, kind: BindingKind::Sampler },
-                ];
-                let wgsl = match turn.put(Vec::from(SHOW)) {
-                    Ok(wgsl) => wgsl,
-                    Err(why) => {
-                        say(format!("no show asked: {why}"));
-                        return Ok(());
-                    }
-                };
-                let show = program(wgsl, Shape::with_depth(window), bindings);
-                turn.to(path::<Renderer>(())).ask(&show, &Making::Show { mesh, map: made })?;
-                return Ok(());
-            }
-            Making::Show { mesh, map } => (mesh, map),
-        };
-        let create = match FrameBuilder::on(Ends::Texture { size: MAP_SIZE, format: TextureFormat::Rgba8 })
-            .finish(Mapping, Onto(depth::Off, ()))
-        {
-            Ok(create) => create,
-            Err(why) => {
-                say(format!("the map's frame was not built: {why:?}"));
-                return Ok(());
-            }
-        };
-        turn.to(path::<Renderer>(())).ask(&create, &Framing::Map { mesh, map, show: made })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn framed(
-        &mut self,
-        (answered, framing): (Answered<Framed>, Framing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Self::Making { window } = *self else {
-            return Ok(());
-        };
-        match (answered, framing) {
-            (Answered::Yes(Framed::Texture { frame, texture }), Framing::Map { mesh, map, show }) => {
-                say(format!("made map {frame:?} {texture:?}"));
-                let join = Join::to::<Mapping>(Frame::Texture(frame), map, Vec::new());
-                let place = Place { mesh, instances: Drawn::Count(1), joins: vec![join] };
-                turn.to(path::<Renderer>(())).ask(&place, &Placing::Map { mesh, show, map: frame, texture })?;
-            }
-            (Answered::Yes(Framed::Made(main)), Framing::Main { mesh, show, map, texture, placed }) => {
-                say(format!("made main {main:?}"));
-                let sampling = Sampling { filter: Filter::Nearest, wrap: Wrap::Clamp };
-                let bindings = vec![
-                    Bind { group: 0, binding: 0, to: Resource::Texture(texture) },
-                    Bind { group: 0, binding: 1, to: Resource::Sampler(sampling) },
-                ];
-                let join = Join::to::<Main>(Frame::Main(window), show, bindings);
-                let place = Place { mesh, instances: Drawn::Count(1), joins: vec![join] };
-                turn.to(path::<Renderer>(())).ask(&place, &Placing::Show { map, texture, placed })?;
-                turn.to(path::<Claimer>(())).send(&Claim { window })?;
-            }
-            (answered, _) => say(format!("a frame was not made: {answered:?}")),
-        }
-
-        Ok(())
-    }
-
-    /// The map placed, the window's main frame is asked for; the quad placed, both are listed.
-    #[answer]
-    fn placed(
-        &mut self,
-        (answered, placing): (Answered<Placed>, Placing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Placed::Made(placement)) = answered else {
-            say(format!("a placement was not made: {answered:?}"));
+        let Answered::Yes(Bundled::Made(made)) = answered else {
+            say(format!("the map was not made: {answered:?}"));
             return Ok(());
         };
         let Self::Making { window } = *self else {
             return Ok(());
         };
-        let (mesh, show, map, texture) = match placing {
-            Placing::Map { mesh, show, map, texture } => (mesh, show, map, texture),
-            Placing::Show { map, texture, placed } => {
-                let entries = [placed, placement].map(|placement| Entry::Draw { placement, pointer: Pointer::Ignores });
-                turn.to(path::<Renderer>(())).send(&DrawList { entries: entries.to_vec() })?;
-                say(String::from("placed map show"));
-                *self = Self::Drawing { window, map, texture, drawn: 0 };
-                return Ok(());
-            }
+        let frames = (made.frame(asked.map), made.frame_texture(asked.map), made.frame(asked.main));
+        let placed = (made.placement(asked.mapped), made.placement(asked.shown));
+        let ((Some(map), Some(texture), Some(main)), (Some(mapped), Some(shown))) = (frames, placed) else {
+            say(format!("the map is not where it was asked for: {made:?}"));
+            return Ok(());
         };
-        let create = match main_frame(window) {
-            Ok(create) => create,
-            Err(why) => {
-                say(format!("the main frame was not built: {why:?}"));
-                return Ok(());
-            }
-        };
-        turn.to(path::<Renderer>(())).ask(&create, &Framing::Main { mesh, show, map, texture, placed: placement })?;
+        say(format!("made map {map:?} {texture:?}"));
+        say(format!("made main {main:?}"));
+        let entries = [mapped, shown].map(|placement| Entry::Draw { placement, pointer: Pointer::Ignores });
+        turn.to(path::<Renderer>(())).send(&DrawList { entries: entries.to_vec() })?;
+        turn.to(path::<Claimer>(())).send(&Claim { window })?;
+        say(String::from("placed map show"));
+        *self = Self::Drawing { window, map, texture, drawn: 0 };
 
         Ok(())
     }
@@ -454,31 +331,45 @@ impl Mapper {
     }
 }
 
-/// The bytes of `values`, as a blob is put.
-fn bytes(values: impl IntoIterator<Item = u32>) -> Vec<u8> {
-    values.into_iter().flat_map(u32::to_ne_bytes).collect()
+/// The map and the quad that shows it as one bundle: `map`, the frame the map is drawn into, `main`, the main frame of
+/// `window`, in place of the renderer's own and of `colour`, and a program and a placement for each, each step naming
+/// those before it.
+fn mapped(
+    window: WindowId,
+    colour: ColourFormat,
+    (map, main): (CreateFrame, CreateFrame),
+    turn: &mut Turn<'_, Mapper>,
+) -> Result<(CreateBundle, Asked), Refused> {
+    let mut bundle = BundleBuilder::new();
+    let (map, main) = (bundle.frame(map), bundle.frame(main));
+    let quad = bundle.fullscreen_quad(turn)?;
+
+    let map_shape = Shape::flat(ColourFormat::Rgba8);
+    let draw_map = bundle.program(program(turn.put(Vec::from(MAP))?, map_shape));
+    let join = BundleJoin::to::<Mapping>(map.as_texture_frame(), draw_map, Vec::new());
+    let mapped = bundle.place(BundlePlace::new(quad, BundleDrawn::Count(1), vec![join]));
+
+    let show = program(turn.put(Vec::from(SHOW))?, Shape::with_depth(colour))
+        .with_binding(0, 0, BindingKind::Texture)
+        .with_binding(0, 1, BindingKind::Sampler);
+    let show = bundle.program(show);
+    let sampling = Sampling { filter: Filter::Nearest, wrap: Wrap::Clamp };
+    let bindings = vec![BundleBind::new(0, 0, map), BundleBind::new(0, 1, sampling)];
+    let join = BundleJoin::to::<Main>(BundleFrameRef::Main(window), show, bindings);
+    let shown = bundle.place(BundlePlace::new(quad, BundleDrawn::Count(1), vec![join]));
+
+    Ok((bundle.build(), Asked { map, main, mapped, shown }))
 }
 
-/// How the quad's corners are laid out: a place of two floats.
-fn corners() -> VertexLayout {
-    let corner = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
-
-    VertexLayout { stride: 8, attributes: vec![corner] }
+/// A program of the WGSL the blob `wgsl` holds over the quad, drawing into `shape`.
+fn program(wgsl: Bytes, shape: Shape) -> CreateProgram {
+    CreateProgram::new(wgsl, text!("place"), text!("shade"), FullscreenQuad::layout(), shape)
 }
 
-/// A program of the WGSL the blob `wgsl` holds over the quad, drawing into `shape`, binding `bindings`.
-fn program(wgsl: Bytes, shape: Shape, bindings: Vec<Binding>) -> CreateProgram {
-    CreateProgram {
-        wgsl,
-        vertex: text!("place"),
-        fragment: text!("shade"),
-        layout: corners(),
-        instances: PerInstance::None,
-        bindings,
-        reads: Vec::new(),
-        state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
-        shape,
-    }
+/// The map's frame: one pass, [`Mapping`], onto a texture of its own.
+fn map_frame() -> Result<CreateFrame, FrameRefused> {
+    FrameBuilder::on(Ends::Texture { size: MAP_SIZE, format: TextureFormat::Rgba8 })
+        .finish(Mapping, Onto(depth::Off, ()))
 }
 
 /// The window's main frame: one pass, [`Main`], onto it, writing depth, as the renderer's own is.

@@ -1,19 +1,13 @@
 //! How a performer moves to another frame: a placement joins the frame it was made for (ADR-0023), so all of them are
 //! made again beside those that are drawn, and stand in their place in one turn (ICDR-0004).
 
-use crate::performer::state::{Act, Hanging, Moving, Next, Sewn, Stitch, Telling};
-use crate::performer::{Advance, Cue, Performer, Piece, Restage, Restaged, Sewing};
+use super::fitting::sew;
+use crate::performer::state::{Act, Hanging, Hung, Moving, Next, Stitch, Telling};
+use crate::performer::{Advance, Cue, Performer, Restage, Restaged};
 use crate::stage::Studio;
 use aethereal_actor::{Fault, Reply, Turn, path};
 use aethereal_render::Renderer;
 use core::mem;
-
-impl Moving {
-    pub fn keep(&mut self, piece: Piece, sewn: Sewn) {
-        self.placed.push((piece, sewn));
-        self.left = self.left.saturating_sub(1);
-    }
-}
 
 impl Performer {
     /// The studio whose frames a placement made now joins: the next, while it moves there.
@@ -37,14 +31,16 @@ impl Performer {
             Act::On { wardrobe, .. } => wardrobe.places(&studio),
             Act::Offstage => Vec::new(),
         };
-        for (what, place) in &places {
-            turn.to(path::<Renderer>(())).ask(place, &Sewing { number, what: *what })?;
-        }
+        let hung = if places.is_empty() {
+            Hung::Placed(Vec::new())
+        } else {
+            sew(number, places, turn)?;
+            Hung::Asked
+        };
 
         let (held, later) = turn.hold();
-        let left = u32::try_from(places.len()).unwrap_or(u32::MAX);
         let telling = Telling::Owed(held);
-        self.hanging = Hanging::Moving(Box::new(Moving { number, screen, left, placed: Vec::new(), telling }));
+        self.hanging = Hanging::Moving(Box::new(Moving { number, screen, hung, telling }));
         self.place_fitting_again(turn)?;
         self.tell_restaged(turn)?;
 
@@ -68,10 +64,10 @@ impl Performer {
             return Ok(());
         };
         let is_placing = match &self.next {
-            Next::Fitting(fitting) => matches!(fitting.stitch, Stitch::Placing { .. }),
+            Next::Fitting(fitting) => fitting.stitch == Stitch::Placing,
             Next::Nothing => false,
         };
-        if is_placing || moving.left > 0 {
+        if is_placing || moving.hung == Hung::Asked {
             return Ok(());
         }
         if let Telling::Owed(held) = mem::replace(&mut moving.telling, Telling::Told) {
@@ -96,7 +92,9 @@ impl Performer {
         self.studio.screen = moving.screen;
         if let Act::On { wardrobe, .. } = &mut self.act {
             let last = wardrobe.unplace();
-            wardrobe.pieces.extend(moving.placed);
+            if let Hung::Placed(placed) = moving.hung {
+                wardrobe.pieces.extend(placed);
+            }
             turn.to(path::<Renderer>(())).send(&wardrobe.list())?;
             for placed in last {
                 turn.to(path::<Renderer>(())).send(&placed.release())?;
@@ -120,8 +118,10 @@ impl Performer {
         let Hanging::Moving(moving) = mem::replace(&mut self.hanging, Hanging::Settled) else {
             return Ok(());
         };
-        for (_, placed) in &moving.placed {
-            turn.to(path::<Renderer>(())).send(&placed.release())?;
+        if let Hung::Placed(placed) = &moving.hung {
+            for (_, placed) in placed {
+                turn.to(path::<Renderer>(())).send(&placed.release())?;
+            }
         }
         if let Telling::Owed(held) = moving.telling {
             turn.answer(held, &Restaged::Refused)?;

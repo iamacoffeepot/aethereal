@@ -13,8 +13,8 @@ use aethereal_ichor_mesh::{
 use aethereal_ichor_rig::{Intent, Wanted};
 use aethereal_ichor_sdf::{Expression, ExpressionId, Form, MaterialId, RigidPose};
 use aethereal_math::{Quat, Vec3};
+use aethereal_render::bundle::{BundleDrawn, BundlePlace, BundleStep, CreateBundle};
 use aethereal_render::pass::PassName;
-use aethereal_render::placement::{Drawn, Place};
 use aethereal_substrate::harness::{Handed, Turned, Unheard};
 use core::time::Duration;
 
@@ -164,8 +164,10 @@ fn what_casts_of_a_sculpt_is_drawn_by_the_second_of_its_records() -> Result<(), 
     studio.enter(1, Vec3::Y, character)?;
     let turns = studio.turned();
     let mut drawn: Vec<(u64, Vec<PassName>)> = Vec::new();
-    for Place { instances, joins, .. } in turns.iter().filter_map(handed::<Place>) {
-        if let Drawn::Indirect { at, .. } = instances {
+    // The bundle of what it is drawn from holds blobs, which a record does not keep: only the one that places it reads.
+    let placing = turns.iter().filter_map(|turned| turned.read::<CreateBundle>().ok());
+    for step in placing.flat_map(|bundle| bundle.steps) {
+        if let BundleStep::Place(BundlePlace { instances: BundleDrawn::Indirect { at, .. }, joins, .. }) = step {
             drawn.push((at, joins.into_iter().map(|join| join.pass).collect()));
         }
     }

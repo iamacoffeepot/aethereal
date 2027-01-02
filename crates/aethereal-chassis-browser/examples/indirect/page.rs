@@ -1,30 +1,31 @@
-//! The page's entry points, and an actor that makes items in storage, makes the window's main frame with three compute
-//! passes before the one that draws, dispatches into them the three passes of an ordered compaction that culls the
-//! items into a list and a count each frame, and places a program drawn as many times as the count says, lists them
-//! all, the root list's one root, then reads the count and the list back to see that the GPU kept what it expects, in
-//! order.
+//! The page's entry points, and an actor that asks in one bundle for items in storage, the window's main frame with three
+//! compute passes before the one that draws, the dispatches into them of the three passes of an ordered compaction that
+//! culls the items into a list and a count each frame, and the placement of a program drawn as many times as the count
+//! says, lists them all, the root list's one root, then reads the count and the list back to see that the GPU kept what
+//! it expects, in order.
 
 use crate::said::{Program, say};
-use aethereal_actor::{Answered, Beginning, Fault, Render, Start, Tick, Turn, actor, path};
+use aethereal_actor::{Answered, Beginning, Fault, Refused, Render, Start, Tick, Turn, actor, path};
 use aethereal_chassis_browser::Browser;
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_render::Renderer;
-use aethereal_render::compute::{ComputeId, Computed, CreateCompute};
-use aethereal_render::dispatch::{CreateDispatch, Dispatch, Dispatched, Invocations, Runs};
+use aethereal_render::bundle::{
+    BundleBind, BundleBuilder, BundleDispatch, BundleDispatchTarget, BundleDrawn, BundleFrameRef, BundleInvocations,
+    BundleJoin, BundlePlace, Bundled, CreateBundle, Slot,
+};
+use aethereal_render::compute::CreateCompute;
+use aethereal_render::dispatch::{DispatchId, Runs};
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::frame::builder::{FrameBuilder, Onto, depth};
-use aethereal_render::frame::{Ends, Frame, Framed, ShapeOf, Shaped};
-use aethereal_render::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat, VertexLayout};
+use aethereal_render::frame::{CreateFrame, Ends, Frame, FrameRefused, ShapeOf, Shaped};
+use aethereal_render::mesh::FullscreenQuad;
 use aethereal_render::pass::{Main, Pass};
-use aethereal_render::placement::{Bind, Drawn, Join, Place, Placed, Resource};
-use aethereal_render::program::{
-    Access, Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance, ProgramId,
-    Programmed,
-};
+use aethereal_render::placement::PlacementId;
+use aethereal_render::program::{Access, Binding, BindingKind, CreateProgram};
 use aethereal_render::readback::{ReadStorage, StorageContents};
 use aethereal_render::shaders::WORKGROUP_SIZE;
 use aethereal_render::shape::Shape;
-use aethereal_render::storage::{CreateStorage, StorageId, Stored};
+use aethereal_render::storage::{CreateStorage, StorageId};
 use aethereal_render::timing::{TimeFrame, Timed};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
 use aethereal_window::{InitialWindows, WindowId, Windows};
@@ -81,13 +82,6 @@ struct Nothing;
 #[kind(name = "aether.example.shows")]
 struct Shows {
     window: WindowId,
-}
-
-/// What was learned before the quad was asked for: the shape the program draws into.
-#[derive(Plain)]
-#[kind(name = "aether.example.learned")]
-struct Learned {
-    shape: Shape,
 }
 
 /// The compaction's first pass: each workgroup counts the items inside the disc it keeps.
@@ -158,9 +152,8 @@ const QUAD_INDICES: u32 = 6;
 /// The frames drawn before the arguments and the list are read back.
 const SETTLED: u32 = 3;
 
-/// The culler: it makes what it runs and draws one ask after another, each answer carrying what was made so far, makes
-/// the frame, places and dispatches into it, lists them, and reads the arguments and the list back once a few frames
-/// have passed.
+/// The culler: it asks for all it runs and draws in one bundle, the frame among it, dispatched and placed there, lists
+/// it, and reads the arguments and the list back once a few frames have passed.
 #[derive(Bound)]
 #[kind(name = "aether.example.culler")]
 enum Culler {
@@ -202,73 +195,15 @@ fn words(bytes: &[u8]) -> Vec<u32> {
     bytes.chunks_exact(4).filter_map(|word| word.try_into().ok()).map(u32::from_ne_bytes).collect()
 }
 
-/// The three compute programs of the compaction, one for each of its passes.
+/// Where what the culler lists and reads back is in the bundle it asked for.
 #[derive(Plain)]
-#[kind(name = "aether.example.culls")]
-struct Culls {
-    tally: ComputeId,
-    offsets: ComputeId,
-    scatter: ComputeId,
-}
-
-/// What was made before the compute programs were asked for.
-#[derive(Plain)]
-#[kind(name = "aether.example.drawing")]
-struct Drawing {
-    mesh: MeshId,
-    dots: ProgramId,
-}
-
-/// Which compute program was asked for, and what was made before it.
-#[derive(Plain)]
-#[kind(name = "aether.example.computing")]
-enum Computing {
-    Tally { drawing: Drawing },
-    Offsets { drawing: Drawing, tally: ComputeId },
-    Scatter { drawing: Drawing, tally: ComputeId, offsets: ComputeId },
-}
-
-/// What was made before the storage was asked for.
-#[derive(Plain)]
-#[kind(name = "aether.example.made_programs")]
-struct MadePrograms {
-    mesh: MeshId,
-    dots: ProgramId,
-    culls: Culls,
-}
-
-/// Which storage was asked for, and what was made before it: the items, the totals, the visible list, then the
-/// arguments.
-#[derive(Plain)]
-#[kind(name = "aether.example.storing")]
-enum Storing {
-    Items { made: MadePrograms },
-    Totals { made: MadePrograms, items: StorageId },
-    Visible { made: MadePrograms, items: StorageId, totals: StorageId },
-    Arguments { made: MadePrograms, items: StorageId, totals: StorageId, visible: StorageId },
-}
-
-/// Everything made before the frame was asked for, which the placement and the dispatches are made with.
-#[derive(Plain)]
-#[kind(name = "aether.example.made")]
-struct Made {
-    mesh: MeshId,
-    dots: ProgramId,
-    culls: Culls,
-    items: StorageId,
-    totals: StorageId,
-    visible: StorageId,
-    arguments: StorageId,
-}
-
-/// Which pass's dispatch was asked for, with everything made, and the entries of the culler's list so far: the
-/// placement, then each dispatch made, in the order made.
-#[derive(Bound)]
-#[kind(name = "aether.example.dispatching")]
-enum Dispatching {
-    Tally { made: Made, entries: Vec<Entry> },
-    Offsets { made: Made, entries: Vec<Entry> },
-    Scatter { made: Made, entries: Vec<Entry> },
+#[kind(name = "aether.example.asked")]
+struct Asked {
+    arguments: Slot<StorageId>,
+    visible: Slot<StorageId>,
+    placement: Slot<PlacementId>,
+    /// The dispatches of the compaction's passes, in their order.
+    dispatches: Vec<Slot<DispatchId>>,
 }
 
 /// Which storage a reading is of.
@@ -322,246 +257,50 @@ impl Culler {
             say(format!("the window's main pass has no shape: {answered:?}"));
             return Ok(());
         };
-        let quad = floats([-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0]);
-        let (vertices, indices) = match (turn.put(quad), turn.put(bytes([0, 1, 2, 0, 2, 3]))) {
-            (Ok(vertices), Ok(indices)) => (vertices, indices),
-            (Err(why), _) | (_, Err(why)) => {
+        let Self::Making { window } = *self else {
+            return Ok(());
+        };
+        let main = match main_frame(window) {
+            Ok(main) => main,
+            Err(why) => {
+                say(format!("the frame was not built: {why:?}"));
+                return Ok(());
+            }
+        };
+        let (bundle, asked) = match culled((window, main), shape, turn) {
+            Ok(culled) => culled,
+            Err(why) => {
                 say(format!("nothing asked: {why}"));
                 return Ok(());
             }
         };
-        let corner = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
-        let layout = VertexLayout { stride: 8, attributes: vec![corner] };
-        turn.to(path::<Renderer>(())).ask(&CreateMesh { layout, vertices, indices }, &Learned { shape })?;
+        turn.to(path::<Renderer>(())).ask(&bundle, &asked)?;
 
         Ok(())
     }
 
+    /// All of it made, the placement and the three dispatches are listed.
     #[answer]
-    fn meshed(
+    fn bundled(
         &mut self,
-        (answered, learned): (Answered<Meshed>, Learned),
+        (answered, asked): (Answered<Bundled>, Asked),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Answered::Yes(Meshed::Made(mesh)) = answered else {
-            say(format!("the quad was not made: {answered:?}"));
+        let Answered::Yes(Bundled::Made(made)) = answered else {
+            say(format!("the cull was not made: {answered:?}"));
             return Ok(());
         };
-        let wgsl = match turn.put(Vec::from(DOTS)) {
-            Ok(wgsl) => wgsl,
-            Err(why) => {
-                say(format!("no dots asked: {why}"));
-                return Ok(());
-            }
-        };
-        let corner = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
-        // Nothing per instance: the shader reads the item its instance names from storage.
-        let dots = CreateProgram {
-            wgsl,
-            vertex: text!("place"),
-            fragment: text!("shade"),
-            layout: VertexLayout { stride: 8, attributes: vec![corner] },
-            instances: PerInstance::None,
-            bindings: vec![stored(0, 8, Access::Read), stored(1, 4, Access::Read)],
-            reads: Vec::new(),
-            state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
-            shape: learned.shape,
-        };
-        turn.to(path::<Renderer>(())).ask(&dots, &mesh)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn programmed(
-        &mut self,
-        (answered, mesh): (Answered<Programmed>, MeshId),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Programmed::Made(dots)) = answered else {
-            say(format!("the dots were not made: {answered:?}"));
+        let held = (made.storage(asked.arguments), made.storage(asked.visible), made.placement(asked.placement));
+        let (Some(arguments), Some(visible), Some(placement)) = held else {
+            say(format!("the cull is not where it was asked for: {made:?}"));
             return Ok(());
         };
-        let tally = match cull("tally", turn) {
-            Ok(tally) => tally,
-            Err(why) => {
-                say(why);
-                return Ok(());
-            }
-        };
-        turn.to(path::<Renderer>(())).ask(&tally, &Computing::Tally { drawing: Drawing { mesh, dots } })?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn computed(
-        &mut self,
-        (answered, computing): (Answered<Computed>, Computing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Computed::Made(made)) = answered else {
-            say(format!("a compute program was not made: {answered:?}"));
-            return Ok(());
-        };
-        let (entry, next) = match computing {
-            Computing::Tally { drawing } => ("offsets", Computing::Offsets { drawing, tally: made }),
-            Computing::Offsets { drawing, tally } => ("scatter", Computing::Scatter { drawing, tally, offsets: made }),
-            Computing::Scatter { drawing, tally, offsets } => {
-                let culls = Culls { tally, offsets, scatter: made };
-                let made = MadePrograms { mesh: drawing.mesh, dots: drawing.dots, culls };
-                let bytes = match turn.put(floats(places().flatten())) {
-                    Ok(bytes) => bytes,
-                    Err(why) => {
-                        say(format!("no items asked: {why}"));
-                        return Ok(());
-                    }
-                };
-                turn.to(path::<Renderer>(())).ask(&CreateStorage { bytes }, &Storing::Items { made })?;
-                return Ok(());
-            }
-        };
-        let create = match cull(entry, turn) {
-            Ok(create) => create,
-            Err(why) => {
-                say(why);
-                return Ok(());
-            }
-        };
-        turn.to(path::<Renderer>(())).ask(&create, &next)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn stored(
-        &mut self,
-        (answered, storing): (Answered<Stored>, Storing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Stored::Made(storage)) = answered else {
-            say(format!("storage was not made: {answered:?}"));
-            return Ok(());
-        };
-        let Self::Making { window } = *self else {
-            return Ok(());
-        };
-        let (bytes, next) = match storing {
-            // A word for each workgroup of the first and third passes.
-            Storing::Items { made } => (bytes((0..GROUPS).map(|_| 0)), Storing::Totals { made, items: storage }),
-            // Room for every item, as many as the cull could keep.
-            Storing::Totals { made, items } => {
-                (bytes((0..ITEMS).map(|_| 0)), Storing::Visible { made, items, totals: storage })
-            }
-            // The quad's indices, and a count the second pass writes at every `Render`.
-            Storing::Visible { made, items, totals } => {
-                (bytes([QUAD_INDICES, 0, 0, 0, 0]), Storing::Arguments { made, items, totals, visible: storage })
-            }
-            Storing::Arguments { made: programs, items, totals, visible } => {
-                let made = Made {
-                    mesh: programs.mesh,
-                    dots: programs.dots,
-                    culls: programs.culls,
-                    items,
-                    totals,
-                    visible,
-                    arguments: storage,
-                };
-                // The window's main frame: the compaction's three passes, each run after the one before, then the one
-                // that draws what they kept, onto the window with depth, as the renderer's own `Main` is.
-                let mut frame = FrameBuilder::on(Ends::Window(window));
-                frame.compute(Tally, ());
-                frame.compute(Offsets, ());
-                frame.compute(Scatter, ());
-                let create = match frame.finish(Main, Onto(depth::Write, ())) {
-                    Ok(create) => create,
-                    Err(why) => {
-                        say(format!("the frame was not built: {why:?}"));
-                        return Ok(());
-                    }
-                };
-                turn.to(path::<Renderer>(())).ask(&create, &made)?;
-                return Ok(());
-            }
-        };
-        let bytes = match turn.put(bytes) {
-            Ok(bytes) => bytes,
-            Err(why) => {
-                say(format!("no storage asked: {why}"));
-                return Ok(());
-            }
-        };
-        turn.to(path::<Renderer>(())).ask(&CreateStorage { bytes }, &next)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn framed(&mut self, (answered, made): (Answered<Framed>, Made), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Answered::Yes(Framed::Made(_)) = answered else {
-            say(format!("the frame was not made: {answered:?}"));
-            return Ok(());
-        };
-        let Self::Making { window } = *self else {
-            return Ok(());
-        };
-        let bindings = bound(&[(0, made.items), (1, made.visible)]);
-        let place = Place {
-            mesh: made.mesh,
-            instances: Drawn::Indirect { storage: made.arguments, at: 0 },
-            joins: vec![Join::to::<Main>(Frame::Main(window), made.dots, bindings)],
-        };
-        turn.to(path::<Renderer>(())).ask(&place, &made)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn placed(&mut self, (answered, made): (Answered<Placed>, Made), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Answered::Yes(Placed::Made(placement)) = answered else {
-            say(format!("the dots were not placed: {answered:?}"));
-            return Ok(());
-        };
-        let Self::Making { window } = *self else {
-            return Ok(());
-        };
-        let dispatching =
-            Dispatching::Tally { made, entries: vec![Entry::Draw { placement, pointer: Pointer::Ignores }] };
-        turn.to(path::<Renderer>(())).ask(&dispatch(window, &dispatching), &dispatching)?;
-
-        Ok(())
-    }
-
-    /// Each pass's dispatch made, the next is asked for; the last made, the placement and the three are listed.
-    #[answer]
-    fn dispatched(
-        &mut self,
-        (answered, dispatching): (Answered<Dispatched>, Dispatching),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(Dispatched::Made(dispatched)) = answered else {
-            say(format!("a pass of the cull was not dispatched: {answered:?}"));
-            return Ok(());
-        };
-        let Self::Making { window } = *self else {
-            return Ok(());
-        };
-        let ran = Entry::Run(dispatched);
-        let next = match dispatching {
-            Dispatching::Tally { made, entries } => {
-                Dispatching::Offsets { made, entries: [entries, vec![ran]].concat() }
-            }
-            Dispatching::Offsets { made, entries } => {
-                Dispatching::Scatter { made, entries: [entries, vec![ran]].concat() }
-            }
-            Dispatching::Scatter { made, entries } => {
-                turn.to(path::<Renderer>(())).send(&DrawList { entries: [entries, vec![ran]].concat() })?;
-                say(format!("placed dispatched items={ITEMS} workgroups={GROUPS}"));
-                *self = Self::Running { arguments: made.arguments, visible: made.visible, drawn: 0 };
-                return Ok(());
-            }
-        };
-        turn.to(path::<Renderer>(())).ask(&dispatch(window, &next), &next)?;
+        let ran = asked.dispatches.iter().filter_map(|dispatch| made.dispatch(*dispatch)).map(Entry::Run);
+        let drawn = Entry::Draw { placement, pointer: Pointer::Ignores };
+        let entries = [drawn].into_iter().chain(ran).collect();
+        turn.to(path::<Renderer>(())).send(&DrawList { entries })?;
+        say(format!("placed dispatched items={ITEMS} workgroups={GROUPS}"));
+        *self = Self::Running { arguments, visible, drawn: 0 };
 
         Ok(())
     }
@@ -616,49 +355,74 @@ const fn stored(binding: u32, bytes: u32, access: Access) -> Binding {
     Binding { group: 0, binding, kind: BindingKind::Storage { bytes, access } }
 }
 
-/// The compute program of the cull's entry point `entry`, binding what that pass binds: the items at 0, the totals at
-/// 1, the visible list at 2, the arguments at 3, and the totals again at 4, to read the offsets.
-fn cull(entry: &'static str, turn: &mut Turn<'_, Culler>) -> Result<CreateCompute, String> {
-    let bindings = match entry {
-        "tally" => vec![stored(0, 8, Access::Read), stored(1, 4, Access::Write)],
-        "offsets" => vec![stored(1, 4, Access::Write), stored(3, 20, Access::Write)],
-        _ => vec![stored(0, 8, Access::Read), stored(2, 4, Access::Write), stored(4, 4, Access::Read)],
+/// The window's main frame: the compaction's three passes, each run after the one before, then the one that draws what
+/// they kept, onto the window with depth, as the renderer's own `Main` is.
+fn main_frame(window: WindowId) -> Result<CreateFrame, FrameRefused> {
+    let mut frame = FrameBuilder::on(Ends::Window(window));
+    frame.compute(Tally, ());
+    frame.compute(Offsets, ());
+    frame.compute(Scatter, ());
+
+    frame.finish(Main, Onto(depth::Write, ()))
+}
+
+/// The cull as one bundle, in `main`, the main frame of `window`, whose main pass is of `shape`: the storage it reads
+/// and writes, the frame, the dispatch of each of its passes, and the placement of what it keeps, each step naming those
+/// before it. It binds the items at 0, the totals at 1, the visible list at 2, the arguments at 3, and the totals again
+/// at 4, to read the offsets.
+fn culled(
+    (window, main): (WindowId, CreateFrame),
+    shape: Shape,
+    turn: &mut Turn<'_, Culler>,
+) -> Result<(CreateBundle, Asked), Refused> {
+    let mut bundle = BundleBuilder::new();
+    let items = bundle.storage(CreateStorage { bytes: turn.put(floats(places().flatten()))? });
+    // A word for each workgroup of the first and third passes.
+    let totals = bundle.storage(CreateStorage { bytes: turn.put(bytes((0..GROUPS).map(|_| 0)))? });
+    // Room for every item, as many as the cull could keep.
+    let visible = bundle.storage(CreateStorage { bytes: turn.put(bytes((0..ITEMS).map(|_| 0)))? });
+    // The quad's indices, and a count the second pass writes at every `Render`.
+    let arguments = bundle.storage(CreateStorage { bytes: turn.put(bytes([QUAD_INDICES, 0, 0, 0, 0]))? });
+    bundle.frame(main);
+
+    let main = BundleFrameRef::Main(window);
+    let bound = |bindings: &[(u32, Slot<StorageId>)]| {
+        bindings.iter().map(|(binding, storage)| BundleBind::new(0, *binding, *storage)).collect::<Vec<BundleBind>>()
     };
-    let wgsl = turn.put(Vec::from(CULL)).map_err(|why| format!("no {entry} asked: {why}"))?;
+    let each_item = BundleInvocations::PerElement(items.into());
+
+    let tally = vec![stored(0, 8, Access::Read), stored(1, 4, Access::Write)];
+    let tally = bundle.compute(cull("tally", tally, turn)?);
+    let tally = BundleDispatchTarget::to::<Tally>(main, tally, bound(&[(0, items), (1, totals)]));
+    let tally = bundle.dispatch(BundleDispatch::new(tally, each_item, Runs::UntilReleased));
+
+    let offsets = vec![stored(1, 4, Access::Write), stored(3, 20, Access::Write)];
+    let offsets = bundle.compute(cull("offsets", offsets, turn)?);
+    let offsets = BundleDispatchTarget::to::<Offsets>(main, offsets, bound(&[(1, totals), (3, arguments)]));
+    let once = BundleInvocations::Workgroups([1, 1, 1]);
+    let offsets = bundle.dispatch(BundleDispatch::new(offsets, once, Runs::UntilReleased));
+
+    let scatter = vec![stored(0, 8, Access::Read), stored(2, 4, Access::Write), stored(4, 4, Access::Read)];
+    let scatter = bundle.compute(cull("scatter", scatter, turn)?);
+    let bindings = bound(&[(0, items), (2, visible), (4, totals)]);
+    let scatter = BundleDispatchTarget::to::<Scatter>(main, scatter, bindings);
+    let scatter = bundle.dispatch(BundleDispatch::new(scatter, each_item, Runs::UntilReleased));
+
+    let quad = bundle.fullscreen_quad(turn)?;
+    let wgsl = turn.put(Vec::from(DOTS))?;
+    // Nothing per instance: the shader reads the item its instance names from storage.
+    let dots = CreateProgram::new(wgsl, text!("place"), text!("shade"), FullscreenQuad::layout(), shape);
+    let dots = bundle.program(dots.with_bindings(vec![stored(0, 8, Access::Read), stored(1, 4, Access::Read)]));
+    let join = BundleJoin::to::<Main>(main, dots, bound(&[(0, items), (1, visible)]));
+    let drawn = BundleDrawn::Indirect { storage: arguments.into(), at: 0 };
+    let placement = bundle.place(BundlePlace::new(quad, drawn, vec![join]));
+
+    Ok((bundle.build(), Asked { arguments, visible, placement, dispatches: vec![tally, offsets, scatter] }))
+}
+
+/// The compute program of the cull's entry point `entry`, binding `bindings`.
+fn cull(entry: &'static str, bindings: Vec<Binding>, turn: &mut Turn<'_, Culler>) -> Result<CreateCompute, Refused> {
+    let wgsl = turn.put(Vec::from(CULL))?;
 
     Ok(CreateCompute { wgsl, entry: Str::from_static(entry), bindings, reads: Vec::new() })
-}
-
-/// `storage` bound at each of `bindings`, in group 0.
-fn bound(bindings: &[(u32, StorageId)]) -> Vec<Bind> {
-    bindings
-        .iter()
-        .map(|(binding, storage)| Bind { group: 0, binding: *binding, to: Resource::Storage(*storage) })
-        .collect()
-}
-
-/// The dispatch of the compaction's pass `dispatching` names, into the main frame of `window`: the first and third
-/// one invocation for each item, the second one workgroup.
-fn dispatch(window: WindowId, dispatching: &Dispatching) -> CreateDispatch {
-    let frame = Frame::Main(window);
-    match dispatching {
-        Dispatching::Tally { made, .. } => CreateDispatch {
-            join: Dispatch::to::<Tally>(frame, made.culls.tally, bound(&[(0, made.items), (1, made.totals)])),
-            size: Invocations::PerElement(made.items),
-            runs: Runs::UntilReleased,
-        },
-        Dispatching::Offsets { made, .. } => CreateDispatch {
-            join: Dispatch::to::<Offsets>(frame, made.culls.offsets, bound(&[(1, made.totals), (3, made.arguments)])),
-            size: Invocations::Workgroups([1, 1, 1]),
-            runs: Runs::UntilReleased,
-        },
-        Dispatching::Scatter { made, .. } => {
-            let bindings = bound(&[(0, made.items), (2, made.visible), (4, made.totals)]);
-            CreateDispatch {
-                join: Dispatch::to::<Scatter>(frame, made.culls.scatter, bindings),
-                size: Invocations::PerElement(made.items),
-                runs: Runs::UntilReleased,
-            }
-        }
-    }
 }

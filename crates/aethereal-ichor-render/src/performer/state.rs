@@ -42,10 +42,15 @@ pub enum Hanging {
 pub struct Moving {
     pub number: u64,
     pub screen: Screen,
-    /// How many are asked for and not made.
-    pub left: u32,
-    pub placed: Vec<(Piece, Sewn)>,
+    pub hung: Hung,
     pub telling: Telling,
+}
+
+/// Whether what is drawn now is placed in the next frame.
+#[derive(Debug, Clone, PartialEq, Plain)]
+pub enum Hung {
+    Asked,
+    Placed(Vec<(Piece, Sewn)>),
 }
 
 /// Whether the stage was told that all of it is made.
@@ -111,11 +116,10 @@ pub struct Wardrobe {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub enum Stitch {
     Baking,
+    /// All it is drawn from but its placements is asked for.
     Sewing,
-    /// So many placements are asked for and not made.
-    Placing {
-        left: u32,
-    },
+    /// Its placements are asked for.
+    Placing,
     /// It waits for an `Advance` to be swapped in at.
     Ready,
 }

@@ -16,10 +16,7 @@ use aethereal_ichor_rig::{Contact, Intent};
 use aethereal_ichor_sdf::RigidPose;
 use aethereal_math::{Aabb, Vec3};
 use aethereal_render::Renderer;
-use aethereal_render::mesh::Meshed;
-use aethereal_render::placement::Placed;
-use aethereal_render::storage::Stored;
-use aethereal_render::uniforms::Uniformed;
+use aethereal_render::bundle::Bundled;
 use state::{Act, Hanging, Next, Underfoot};
 
 /// What a [`Performer`] begins with.
@@ -139,18 +136,25 @@ pub struct GroundLaid {
     pub terrain: Bytes,
 }
 
-/// Which fitting, or which move to another frame, a bake or a thing the renderer was asked for is of.
+/// Which fitting a bake was asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.measuring")]
+pub struct Measuring {
+    number: u64,
+}
+
+/// Which fitting, or which move to another frame, a bundle was asked of the renderer for, and the piece each of its
+/// steps makes, in their order.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.sewing")]
 pub struct Sewing {
     number: u64,
-    what: Piece,
+    pieces: Vec<Piece>,
 }
 
 /// One thing an entity is drawn from. A part is a place among the baked form's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub enum Piece {
-    Bake,
     Entity,
     Palette,
     Rows,
@@ -262,27 +266,12 @@ impl Performer {
     }
 
     #[answer]
-    fn baked(&mut self, mail: (Answered<Baked>, Sewing), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn baked(&mut self, mail: (Answered<Baked>, Measuring), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_baked(mail, turn)
     }
 
     #[answer]
-    fn meshed(&mut self, mail: (Answered<Meshed>, Sewing), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_meshed(mail, turn)
-    }
-
-    #[answer]
-    fn stored(&mut self, mail: (Answered<Stored>, Sewing), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_stored(mail, turn)
-    }
-
-    #[answer]
-    fn uniformed(&mut self, mail: (Answered<Uniformed>, Sewing), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_uniformed(mail, turn)
-    }
-
-    #[answer]
-    fn placed(&mut self, mail: (Answered<Placed>, Sewing), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_placed(mail, turn)
+    fn bundled(&mut self, mail: (Answered<Bundled>, Sewing), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_bundled(mail, turn)
     }
 }

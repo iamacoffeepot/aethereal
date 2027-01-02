@@ -37,7 +37,7 @@ use std::sync::Mutex;
 const SURFACE: WindowSurface = WindowSurface { width: 1280, height: 720, scale: 1.0 };
 
 /// A cycle of the program's time: a frame at 60 Hz.
-const CYCLE: Duration = Duration::from_nanos(16_666_667);
+pub const CYCLE: Duration = Duration::from_nanos(16_666_667);
 
 const VOID_SLOT: u64 = 0;
 const DESK_SLOT: u64 = 1;

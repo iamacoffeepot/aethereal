@@ -1,10 +1,11 @@
 //! Atomic multi-resource GPU creation bundles and safe reverse-dependency teardown (ADR-0021, ADR-0025).
 //!
-//! Instead of chaining a multi-step CPS waterfall of `CreateUniforms` -> `CreateMesh` -> `CreateProgram` ->
-//! `CreateEffect` -> `CreateFrame` -> `Place` asks, an actor builds a [`CreateBundle`] with [`BundleBuilder`], wiring
-//! later steps to earlier steps through typed [`Slot`] handles. The renderer validates and creates every step
-//! atomically in one turn, rolling back all earlier allocations on any refusal so zero GPU memory or slots leak, and
-//! answers with [`BundleHandles`] supporting safe reverse-dependency teardown via [`BundleHandles::releases`] and
+//! An actor that sets up several resources that are of no use without each other asks for them in one
+//! [`CreateBundle`], built with [`BundleBuilder`], wiring later steps to earlier steps through typed [`Slot`] handles,
+//! rather than one ask after another, each answer carrying what was made so far. One resource, or one made later on its
+//! own, is asked for with its own `Create`. The renderer validates and creates every step atomically in one turn,
+//! rolling back all earlier allocations on any refusal so zero GPU memory or slots leak, and answers with
+//! [`BundleHandles`] supporting safe reverse-dependency teardown via [`BundleHandles::releases`] and
 //! [`BundleHandles::release_all`].
 
 use crate::compute::{ComputeId, CreateCompute};
@@ -257,6 +258,13 @@ impl From<TextureId> for BundleResource {
 impl From<Slot<TextureId>> for BundleResource {
     fn from(slot: Slot<TextureId>) -> Self {
         Self::Texture(slot.into())
+    }
+}
+
+impl From<Slot<FrameId>> for BundleResource {
+    /// Binds the texture the frame ends on.
+    fn from(slot: Slot<FrameId>) -> Self {
+        Self::Texture(BundleRef::Slot(slot.index()))
     }
 }
 

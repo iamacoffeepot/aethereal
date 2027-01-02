@@ -9,9 +9,9 @@ use aethereal_data::{Decode, Kind, KindId};
 use aethereal_ichor_rig::Intent;
 use aethereal_math::Vec3;
 use aethereal_render::Release;
+use aethereal_render::bundle::{BundleOutput, Bundled};
 use aethereal_render::draw_list::DrawList;
 use aethereal_render::frame::{CreateFrame, Frame, Framed, Size};
-use aethereal_render::placement::Placed;
 use aethereal_render::texture::{TextureFormat, TextureId};
 use aethereal_substrate::harness::{Asked, Handed, Turned, Unheard};
 use core::time::Duration;
@@ -81,8 +81,11 @@ fn kept(turns: &[Turned]) -> (usize, usize) {
         if let Some(Framed::Texture { frame, .. }) = handed(turned) {
             frames.push(frame);
         }
-        if let Some(Placed::Made(placement)) = handed(turned) {
-            placements.push(placement);
+        if let Some(Bundled::Made(made)) = handed(turned) {
+            placements.extend(made.outputs().iter().filter_map(|output| match output {
+                BundleOutput::Placement(placement) => Some(*placement),
+                _ => None,
+            }));
         }
         match handed(turned) {
             Some(Release::Frame(released)) => frames.retain(|frame| *frame != released),

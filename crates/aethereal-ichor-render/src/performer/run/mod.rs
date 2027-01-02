@@ -9,9 +9,10 @@ mod restaging;
 pub use lens::Lens;
 pub use part::MOST_ADVANCED_NANOS;
 
-use super::state::{Act, Fitting, Hanging, Next, Sewn, Stitch, Underfoot, Wardrobe};
+use super::state::{Act, Fitting, Hanging, Hung, Next, Stitch, Underfoot, Wardrobe};
 use super::{
-    Advance, Floor, Footprint, GroundLaid, Perform, Performed, Performer, PerformerConfig, Piece, Role, Sewing, Vantage,
+    Advance, Floor, Footprint, GroundLaid, Measuring, Perform, Performed, Performer, PerformerConfig, Role, Sewing,
+    Vantage,
 };
 use crate::{CharacterRefused, EntityLights};
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Level, Reply, Turn, path};
@@ -20,11 +21,7 @@ use aethereal_ichor_rig::{Footing, Ground, Intent};
 use aethereal_ichor_sdf::{Heights, Terrain};
 use aethereal_math::Vec3;
 use aethereal_render::Renderer;
-use aethereal_render::mesh::Meshed;
-use aethereal_render::placement::Placed;
-use aethereal_render::storage::Stored;
-use aethereal_render::uniforms::Uniformed;
-use core::fmt::Debug;
+use aethereal_render::bundle::{BundleHandles, Bundled};
 use core::mem;
 use part::{Baking, read, terrain};
 
@@ -79,10 +76,10 @@ impl Performer {
         };
 
         let number = self.number();
-        let sewing = Sewing { number, what: Piece::Bake };
+        let measuring = Measuring { number };
         match baking {
-            Baking::Form(bake) => turn.to(self.baker).ask(&bake, &sewing)?,
-            Baking::Ground(bake) => turn.to(self.baker).ask(&bake, &sewing)?,
+            Baking::Form(bake) => turn.to(self.baker).ask(&bake, &measuring)?,
+            Baking::Ground(bake) => turn.to(self.baker).ask(&bake, &measuring)?,
         };
         let (held, later) = turn.hold();
         self.next = Next::Fitting(Box::new(Fitting {
@@ -231,7 +228,7 @@ impl Performer {
 
     pub fn handle_baked(
         &mut self,
-        (answered, Sewing { number, .. }): (Answered<Baked>, Sewing),
+        (answered, Measuring { number }): (Answered<Baked>, Measuring),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Next::Fitting(fitting) = &mut self.next else {
@@ -253,74 +250,44 @@ impl Performer {
         }
     }
 
-    pub fn handle_meshed(
+    /// What the renderer made of a bundle, or that it made none of it.
+    pub fn handle_bundled(
         &mut self,
-        (answered, sewing): (Answered<Meshed>, Sewing),
+        (answered, sewing): (Answered<Bundled>, Sewing),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match answered {
-            Answered::Yes(Meshed::Made(id)) => self.sewn(sewing, Sewn::Mesh(id), turn),
-            refused => self.unsewn(sewing, &refused, turn),
-        }
-    }
-
-    pub fn handle_stored(
-        &mut self,
-        (answered, sewing): (Answered<Stored>, Sewing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        match answered {
-            Answered::Yes(Stored::Made(id)) => self.sewn(sewing, Sewn::Storage(id), turn),
-            refused => self.unsewn(sewing, &refused, turn),
-        }
-    }
-
-    pub fn handle_uniformed(
-        &mut self,
-        (answered, sewing): (Answered<Uniformed>, Sewing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        match answered {
-            Answered::Yes(Uniformed::Made(id)) => self.sewn(sewing, Sewn::Uniforms(id), turn),
-            refused => self.unsewn(sewing, &refused, turn),
-        }
-    }
-
-    pub fn handle_placed(
-        &mut self,
-        (answered, sewing): (Answered<Placed>, Sewing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        match answered {
-            Answered::Yes(Placed::Made(id)) => self.sewn(sewing, Sewn::Placement(id), turn),
-            refused => self.unsewn(sewing, &refused, turn),
+            Answered::Yes(Bundled::Made(made)) => self.sewn(&sewing, &made, turn),
+            refused => {
+                turn.log(Level::Error, format_args!("{:?} were not made: {refused:?}", sewing.pieces));
+                self.unsewn(sewing.number, turn)
+            }
         }
     }
 
     /// Keeps what the renderer made for the fitting or the move under way, and lets go of what it made for one that is
     /// no more.
-    fn sewn(&mut self, sewing: Sewing, sewn: Sewn, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn sewn(&mut self, sewing: &Sewing, made: &BundleHandles, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let studio = self.placing_studio();
         match (&mut self.next, &mut self.hanging) {
             (Next::Fitting(fitting), _) if fitting.number == sewing.number => {
-                fitting.keep(sewing.what, sewn, &studio, turn)?;
+                fitting.keep(sewing.of(made), &studio, turn)?;
             }
-            (_, Hanging::Moving(moving)) if moving.number == sewing.number => moving.keep(sewing.what, sewn),
-            _ => {
-                turn.to(path::<Renderer>(())).send(&sewn.release())?;
+            (_, Hanging::Moving(moving)) if moving.number == sewing.number => {
+                moving.hung = Hung::Placed(sewing.of(made));
             }
+            _ => made.release_all(turn, path::<Renderer>(()))?,
         }
 
         self.tell_restaged(turn)
     }
 
-    fn unsewn(&mut self, sewing: Sewing, why: &impl Debug, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        turn.log(Level::Error, format_args!("{:?} was not made: {why:?}", sewing.what));
+    fn unsewn(&mut self, number: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match (&self.next, &self.hanging) {
-            (Next::Fitting(fitting), _) if fitting.number == sewing.number => {
+            (Next::Fitting(fitting), _) if fitting.number == number => {
                 self.drop_fitting(CharacterRefused::Renderer, turn)
             }
-            (_, Hanging::Moving(moving)) if moving.number == sewing.number => self.strike(turn),
+            (_, Hanging::Moving(moving)) if moving.number == number => self.strike(turn),
             _ => Ok(()),
         }
     }

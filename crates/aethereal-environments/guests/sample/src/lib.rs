@@ -1,7 +1,7 @@
 //! Sample WASM guest scenario actors for `aethereal-environments` integration tests (ADR-0077).
 
 use aethereal_actor::{
-    Answered, Fault, Portability, Sleep, Slept, Time, Turn, Upgrade, Upgrades, actor, path, path_as,
+    Answered, Fault, Portability, Refused, Sleep, Slept, Time, Turn, Upgrade, Upgrades, actor, path, path_as,
 };
 use aethereal_daemons::{DaemonList, Daemons, DaemonsQuery, ListDaemons};
 use aethereal_data::{FilePath, Plain, text};
@@ -11,15 +11,17 @@ use aethereal_environments::{
 };
 use aethereal_files::{FileRead, FileRemoved, FileWritten, Files, Mount, ReadFile, RemoveFile, WriteFile, Writes};
 use aethereal_render::Renderer;
+use aethereal_render::bundle::{
+    BundleBind, BundleBuilder, BundleDrawn, BundleFrameRef, BundleJoin, BundlePlace, Bundled, CreateBundle, Slot,
+};
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::frame::Frame;
-use aethereal_render::mesh::{FullscreenQuad, MeshId, Meshed};
+use aethereal_render::mesh::FullscreenQuad;
 use aethereal_render::pass::Interface;
-use aethereal_render::placement::{Bind, Drawn, Join, Place, Placed, Resource as RenderResource};
-use aethereal_render::program::{Binding, BindingKind};
-use aethereal_render::program::{CreateProgram, ProgramId, Programmed};
+use aethereal_render::placement::PlacementId;
+use aethereal_render::program::{BindingKind, CreateProgram};
 use aethereal_render::shape::{ColourFormat, Shape};
-use aethereal_render::uniforms::{CreateUniforms, Uniformed, UniformsId, WriteUniforms};
+use aethereal_render::uniforms::{CreateUniforms, UniformsId, WriteUniforms};
 use aethereal_window::{Event, KeyEvent, KeySet, Keyed, Subscribe, Window, WindowId};
 
 /// Basic passing scenario that emits evidence and reports [`ReportPass`].
@@ -449,119 +451,49 @@ fn fs() -> @location(0) vec4<f32> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.env.sample.render_ctx")]
 pub enum RenderCtx {
-    MakeMesh,
-    MakeProgram,
-    PlaceQuad,
+    /// The quad was asked for, placed at `placement` of its bundle.
+    Make {
+        placement: Slot<PlacementId>,
+    },
     Advance,
     Capture,
-}
-
-/// Resource setup phase inside [`OffscreenRenderScenario`] (Rule 7: explicit enum, no `Option`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "aether.env.sample.render_setup")]
-pub enum RenderSetup {
-    #[default]
-    Waiting,
-    HaveMesh(MeshId),
-    HaveProgram(ProgramId),
-    Ready,
 }
 
 /// Scenario that renders a solid coral fullscreen quad into the offscreen window, steps a frame, captures a PNG via
 /// [`ReadFrame`], checks the PNG magic signature, and reports [`ReportPass`].
 #[derive(Debug, Default, Plain, Portability)]
 #[kind(name = "aether.env.sample.offscreen_render")]
-pub struct OffscreenRenderScenario {
-    setup: RenderSetup,
-}
+pub struct OffscreenRenderScenario;
 
 #[actor(parent = TestControl, depends(Renderer))]
 impl OffscreenRenderScenario {
     fn begin(_: NoConfig) -> Result<Self, Fault> {
-        Ok(Self::default())
+        Ok(Self)
     }
 
     #[tell]
     fn start(&mut self, _: StartScenario, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Ok(mesh) = FullscreenQuad::create_mesh(turn) else {
-            turn.to(turn.parent()).send(&ReportFail { reason: text!("failed to allocate mesh blobs") })?;
+        let Ok((bundle, placement)) = solid_quad(turn) else {
+            turn.to(turn.parent()).send(&ReportFail { reason: text!("failed to allocate the quad's blobs") })?;
             return Ok(());
         };
-        let Ok(wgsl) = turn.put(SOLID_QUAD_WGSL.as_bytes().to_vec()) else {
-            turn.to(turn.parent()).send(&ReportFail { reason: text!("failed to allocate WGSL blob") })?;
-            return Ok(());
-        };
-        let program = CreateProgram::new(
-            wgsl,
-            text!("vs"),
-            text!("fs"),
-            FullscreenQuad::layout(),
-            Shape::flat(ColourFormat::Bgra8Srgb),
-        );
-        turn.to(path::<Renderer>(())).ask(&mesh, &RenderCtx::MakeMesh)?.ask(&program, &RenderCtx::MakeProgram)?;
+        turn.to(path::<Renderer>(())).ask(&bundle, &RenderCtx::Make { placement })?;
 
         Ok(())
     }
 
     #[answer]
-    fn on_mesh(
+    fn on_bundled(
         &mut self,
-        (answered, ctx): (Answered<Meshed>, RenderCtx),
+        (answered, ctx): (Answered<Bundled>, RenderCtx),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        if ctx != RenderCtx::MakeMesh {
-            return Ok(());
-        }
-        let Answered::Yes(Meshed::Made(mesh)) = answered else {
-            turn.to(turn.parent()).send(&ReportFail { reason: text!("mesh creation refused: {answered:?}") })?;
-            return Ok(());
+        let placement = match (&answered, ctx) {
+            (Answered::Yes(Bundled::Made(made)), RenderCtx::Make { placement }) => made.placement(placement),
+            _ => None,
         };
-        match self.setup {
-            RenderSetup::HaveProgram(program) => {
-                self.setup = RenderSetup::Ready;
-                self.place_quad(mesh, program, turn)?;
-            }
-            _ => self.setup = RenderSetup::HaveMesh(mesh),
-        }
-
-        Ok(())
-    }
-
-    #[answer]
-    fn on_program(
-        &mut self,
-        (answered, ctx): (Answered<Programmed>, RenderCtx),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        if ctx != RenderCtx::MakeProgram {
-            return Ok(());
-        }
-        let Answered::Yes(Programmed::Made(program)) = answered else {
-            turn.to(turn.parent()).send(&ReportFail { reason: text!("program creation refused: {answered:?}") })?;
-            return Ok(());
-        };
-        match self.setup {
-            RenderSetup::HaveMesh(mesh) => {
-                self.setup = RenderSetup::Ready;
-                self.place_quad(mesh, program, turn)?;
-            }
-            _ => self.setup = RenderSetup::HaveProgram(program),
-        }
-
-        Ok(())
-    }
-
-    #[answer]
-    fn on_placed(
-        &mut self,
-        (answered, ctx): (Answered<Placed>, RenderCtx),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        if ctx != RenderCtx::PlaceQuad {
-            return Ok(());
-        }
-        let Answered::Yes(Placed::Made(placement)) = answered else {
-            turn.to(turn.parent()).send(&ReportFail { reason: text!("quad placement refused: {answered:?}") })?;
+        let Some(placement) = placement else {
+            turn.to(turn.parent()).send(&ReportFail { reason: text!("the quad was not made: {answered:?}") })?;
             return Ok(());
         };
 
@@ -618,17 +550,19 @@ impl OffscreenRenderScenario {
 
         Ok(())
     }
+}
 
-    fn place_quad(&self, mesh: MeshId, program: ProgramId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let place = Place {
-            mesh,
-            instances: Drawn::Count(1),
-            joins: vec![Join::to::<Interface>(Frame::Main(WindowId::PRIMARY), program, Vec::new())],
-        };
-        turn.to(path::<Renderer>(())).ask(&place, &RenderCtx::PlaceQuad)?;
+/// The coral quad as one bundle, over the whole of the first window, and where it is placed.
+fn solid_quad(turn: &mut Turn<'_, OffscreenRenderScenario>) -> Result<(CreateBundle, Slot<PlacementId>), Refused> {
+    let wgsl = turn.put(SOLID_QUAD_WGSL.as_bytes().to_vec())?;
+    let shape = Shape::flat(ColourFormat::Bgra8Srgb);
+    let mut bundle = BundleBuilder::new();
+    let mesh = bundle.fullscreen_quad(turn)?;
+    let program = bundle.program(CreateProgram::new(wgsl, text!("vs"), text!("fs"), FullscreenQuad::layout(), shape));
+    let join = BundleJoin::to::<Interface>(BundleFrameRef::Main(WindowId::PRIMARY), program, Vec::new());
+    let placement = bundle.place(BundlePlace::new(mesh, BundleDrawn::Count(1), vec![join]));
 
-        Ok(())
-    }
+    Ok((bundle.build(), placement))
 }
 
 /// Scenario that requests [`ReadFrame`] in a CPU-only child environment and asserts `FrameCapture::Failed`.
@@ -704,29 +638,20 @@ fn fs() -> @location(0) vec4<f32> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.env.sample.interactive_ctx")]
 pub enum InteractiveCtx {
-    MakeMesh,
-    MakeProgram,
-    MakeUniforms,
-    PlaceQuad,
+    /// The quad was asked for, its tint and its place at these slots of its bundle.
+    Make {
+        uniforms: Slot<UniformsId>,
+        placement: Slot<PlacementId>,
+    },
     WriteOverlay,
 }
 
-/// Explicit linear setup lifecycle inside [`InteractivePlaytestScenario`] (Rule 7: no `Option` or phase flags).
+/// Whether [`InteractivePlaytestScenario`]'s quad is made, and the tint it writes once it is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "aether.env.sample.interactive_phase")]
 pub enum InteractivePhase {
     #[default]
     Waiting,
-    MakingProgram {
-        mesh: MeshId,
-    },
-    MakingUniforms {
-        mesh: MeshId,
-        program: ProgramId,
-    },
-    Placing {
-        uniforms: UniformsId,
-    },
     Ready {
         uniforms: UniformsId,
     },
@@ -759,6 +684,27 @@ impl InteractivePlaytestScenario {
         bytes
     }
 
+    /// The tinted quad as one bundle, over the whole of the first window, and where its tint and its place are.
+    fn quad(&self, turn: &mut Turn<'_, Self>) -> Result<(CreateBundle, Slot<UniformsId>, Slot<PlacementId>), Refused> {
+        let wgsl = turn.put(TINTED_QUAD_WGSL.as_bytes().to_vec())?;
+        let shape = Shape::flat(ColourFormat::Bgra8Srgb);
+        let mut bundle = BundleBuilder::new();
+        let mesh = bundle.fullscreen_quad(turn)?;
+        let uniforms = bundle.uniforms(CreateUniforms { bytes: turn.put(self.encode_tint())? });
+        let program = bundle.program(
+            CreateProgram::new(wgsl, text!("vs"), text!("fs"), FullscreenQuad::layout(), shape).with_binding(
+                0,
+                0,
+                BindingKind::Uniform { bytes: 16 },
+            ),
+        );
+        let bindings = vec![BundleBind::new(0, 0, uniforms)];
+        let join = BundleJoin::to::<Interface>(BundleFrameRef::Main(WindowId::PRIMARY), program, bindings);
+        let placement = bundle.place(BundlePlace::new(mesh, BundleDrawn::Count(1), vec![join]));
+
+        Ok((bundle.build(), uniforms, placement))
+    }
+
     fn update_tint(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let InteractivePhase::Ready { uniforms } = self.phase else {
             return Ok(());
@@ -781,10 +727,10 @@ impl InteractivePlaytestScenario {
     #[tell]
     fn start(&mut self, _: StartScenario, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.to(path::<Window>(WindowId::PRIMARY)).send(&Subscribe)?;
-        let Ok(mesh) = FullscreenQuad::create_mesh(turn) else {
+        let Ok((bundle, uniforms, placement)) = self.quad(turn) else {
             return Ok(());
         };
-        turn.to(path::<Renderer>(())).ask(&mesh, &InteractiveCtx::MakeMesh)?;
+        turn.to(path::<Renderer>(())).ask(&bundle, &InteractiveCtx::Make { uniforms, placement })?;
 
         Ok(())
     }
@@ -831,101 +777,15 @@ impl InteractivePlaytestScenario {
     }
 
     #[answer]
-    fn on_mesh(
+    fn on_bundled(
         &mut self,
-        (answered, ctx): (Answered<Meshed>, InteractiveCtx),
+        (answered, ctx): (Answered<Bundled>, InteractiveCtx),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        if ctx != InteractiveCtx::MakeMesh {
-            return Ok(());
-        }
-        let Answered::Yes(Meshed::Made(mesh)) = answered else {
+        let (Answered::Yes(Bundled::Made(made)), InteractiveCtx::Make { uniforms, placement }) = (answered, ctx) else {
             return Ok(());
         };
-        let Ok(wgsl) = turn.put(TINTED_QUAD_WGSL.as_bytes().to_vec()) else {
-            return Ok(());
-        };
-        let mut program = CreateProgram::new(
-            wgsl,
-            text!("vs"),
-            text!("fs"),
-            FullscreenQuad::layout(),
-            Shape::flat(ColourFormat::Bgra8Srgb),
-        );
-        program.bindings = vec![Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }];
-        self.phase = InteractivePhase::MakingProgram { mesh };
-        turn.to(path::<Renderer>(())).ask(&program, &InteractiveCtx::MakeProgram)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn on_program(
-        &mut self,
-        (answered, ctx): (Answered<Programmed>, InteractiveCtx),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        if ctx != InteractiveCtx::MakeProgram {
-            return Ok(());
-        }
-        let Answered::Yes(Programmed::Made(program)) = answered else {
-            return Ok(());
-        };
-        let InteractivePhase::MakingProgram { mesh } = self.phase else {
-            return Ok(());
-        };
-        let Ok(initial) = turn.put(self.encode_tint()) else {
-            return Ok(());
-        };
-        self.phase = InteractivePhase::MakingUniforms { mesh, program };
-        turn.to(path::<Renderer>(())).ask(&CreateUniforms { bytes: initial }, &InteractiveCtx::MakeUniforms)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn on_uniforms(
-        &mut self,
-        (answered, ctx): (Answered<Uniformed>, InteractiveCtx),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        if ctx != InteractiveCtx::MakeUniforms {
-            return Ok(());
-        }
-        let Answered::Yes(Uniformed::Made(uniforms)) = answered else {
-            return Ok(());
-        };
-        let InteractivePhase::MakingUniforms { mesh, program } = self.phase else {
-            return Ok(());
-        };
-        let place = Place {
-            mesh,
-            instances: Drawn::Count(1),
-            joins: vec![Join::to::<Interface>(
-                Frame::Main(WindowId::PRIMARY),
-                program,
-                vec![Bind { group: 0, binding: 0, to: RenderResource::Uniforms(uniforms) }],
-            )],
-        };
-        self.phase = InteractivePhase::Placing { uniforms };
-        turn.to(path::<Renderer>(())).ask(&place, &InteractiveCtx::PlaceQuad)?;
-
-        Ok(())
-    }
-
-    #[answer]
-    fn on_placed(
-        &mut self,
-        (answered, ctx): (Answered<Placed>, InteractiveCtx),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        if ctx != InteractiveCtx::PlaceQuad {
-            return Ok(());
-        }
-        let Answered::Yes(Placed::Made(placement)) = answered else {
-            return Ok(());
-        };
-        let InteractivePhase::Placing { uniforms } = self.phase else {
+        let (Some(uniforms), Some(placement)) = (made.uniforms(uniforms), made.placement(placement)) else {
             return Ok(());
         };
         self.phase = InteractivePhase::Ready { uniforms };
