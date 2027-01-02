@@ -15,6 +15,7 @@ bundled = [
     "aethereal-bloomery-colony/bundled",
     "aethereal-bloomery-desk/bundled",
     "aethereal-bloomery-history/bundled",
+    "aethereal-bloomery-settings/bundled",
     "aethereal-bloomery-agents/bundled",
     "aethereal-bloomery-ichor/bundled",
     "aethereal-bloomery-kind/bundled",
@@ -34,6 +35,7 @@ aethereal-guest-build = { path = "../aethereal-guest-build" }
 [dependencies]
 aethereal-bloomery-backdrop = { path = "guests/backdrop" }
 aethereal-bloomery-desk = { path = "guests/desk" }
+aethereal-bloomery-settings = { path = "guests/settings" }
 aethereal-bloomery-git = { path = "../aethereal-bloomery-git", default-features = false, features = ["mail"] }
 aethereal-bloomery-stage = { path = "guests/stage" }
 
@@ -110,6 +112,7 @@ rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"
 wasmtime = { version = "=48.0.12", default-features = false, features = ["cranelift", "gc", "gc-drc", "parallel-compilation", "pooling-allocator", "runtime"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-ui = { path = "../aethereal-ui", features = ["harness"] }
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
 # `Boot`'s tests run the journal over a vault in memory, which a second launch is handed what the first kept (ADR-0063).
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["harness", "memory"] }

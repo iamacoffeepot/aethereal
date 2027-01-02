@@ -3,6 +3,7 @@
 use crate::pins::HeldPin;
 use aethereal_bloomery_desk_ui::DiffLineKind;
 use aethereal_bloomery_desk_ui::code::CodeLineItem;
+pub use aethereal_bloomery_desk_ui::settings::RailSide;
 use aethereal_bloomery_desk_ui::tool_group::{ActivityPill, PillTone, ToolGroup, ToolStatus};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::MediaRef;
@@ -25,17 +26,6 @@ pub const REC_CHIP_TAG: u64 = 3 << 48;
 pub const CHIP_PAYLOAD_MASK: u64 = (1 << 48) - 1;
 /// High-bit tag identifying a local uninitialized `Draft` agent tab inside an agent switcher row's `agent_id`.
 pub const DRAFT_TAB_TAG: u64 = 1 << 62;
-
-/// Which horizontal edge anchors the Studio Dock (and Play-mode edge pull-tab).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
-#[kind(name = "bloomery.rail_side")]
-pub enum RailSide {
-    /// Studio Dock anchored along the right edge (default).
-    #[default]
-    Right,
-    /// Studio Dock anchored along the left edge.
-    Left,
-}
 
 /// Reasoning effort level cycled by the inline Model / Effort chip in the composer toolbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]

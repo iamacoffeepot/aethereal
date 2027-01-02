@@ -186,7 +186,7 @@ impl Desk {
         self.dispatch_submission(submission, turn)
     }
 
-    /// Dispatches one finalized [`PendingPromptSubmission`] to `Journal` or `StageBus`.
+    /// Dispatches one finalized `PendingPromptSubmission` to `Journal` or `StageBus`.
     pub fn dispatch_submission(
         &mut self,
         submission: PendingPromptSubmission,

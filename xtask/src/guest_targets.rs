@@ -159,6 +159,7 @@ fn real_workspace_manifests_resolve_downstream_guests_in_vault() {
                 text!("crates/aethereal-chassis-bloomery/guests/colony"),
                 text!("crates/aethereal-chassis-bloomery/guests/desk"),
                 text!("crates/aethereal-chassis-bloomery/guests/history"),
+                text!("crates/aethereal-chassis-bloomery/guests/settings"),
             ],
         }
     );

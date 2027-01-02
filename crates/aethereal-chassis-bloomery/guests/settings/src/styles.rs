@@ -1,39 +1,13 @@
 //! Centered Studio Settings modal (`Appearance | Agents | Git Remotes | File Viewers | Daemons | Storage`) and storage/Git/daemon styles.
 
-use super::theme::{WorkbenchTheme, chrome, desk_modal_surface, rgb};
+use aethereal_bloomery_desk_ui::styles::{WorkbenchTheme, chrome, desk_modal_surface, hover_tint, press_tint, rgb};
 use aethereal_data::Plain;
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Align, Colour, Font};
 use aethereal_ui::prelude::*;
 
-/// Default logical width of the centered Studio Settings modal.
-pub const SETTINGS_MODAL_WIDTH_PIXELS: f32 = 720.0;
-
-/// Default logical height of the centered Studio Settings modal.
-pub const SETTINGS_MODAL_HEIGHT_PIXELS: f32 = 560.0;
-
 /// Fixed logical width of the Settings modal left navigation rail.
 pub const SETTINGS_NAV_RAIL_WIDTH_PIXELS: f32 = 172.0;
-
-#[must_use]
-pub fn hover_tint(theme: WorkbenchTheme) -> Colour {
-    let ink = chrome(theme).ink_primary;
-    if matches!(theme, WorkbenchTheme::Washi) {
-        Colour { alpha: 0.06, ..ink }
-    } else {
-        Colour { alpha: 0.018, ..ink }
-    }
-}
-
-#[must_use]
-pub fn press_tint(theme: WorkbenchTheme) -> Colour {
-    let ink = chrome(theme).ink_primary;
-    if matches!(theme, WorkbenchTheme::Washi) {
-        Colour { alpha: 0.11, ..ink }
-    } else {
-        Colour { alpha: 0.036, ..ink }
-    }
-}
 
 /// Semantic badge tone for daemon lifecycle state and code-freshness indicators in `Settings -> Daemons`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
@@ -90,10 +64,11 @@ fn storage_tone_colour(theme: WorkbenchTheme, tone: StorageBarTone) -> Colour {
 }
 
 aethereal_ui::style! {
-    /// Elevated centered Settings dialog surface sharing `aethereal-lattice` modal radius, border, and shadow.
-    pub settings_modal_card(theme: WorkbenchTheme, width_pixels: f32, height_pixels: f32): desk_modal_surface(theme) {
-        width: Length::Pixels(width_pixels),
-        height: Length::Pixels(height_pixels),
+    /// Elevated centered Settings dialog surface sharing `aethereal-lattice` modal radius, border, and shadow,
+    /// filling the `child` slot assigned by `Desk` (or an isolated panel harness viewport).
+    pub settings_modal_card(theme: WorkbenchTheme): desk_modal_surface(theme) {
+        width: Length::Share(1.0),
+        height: Length::Share(1.0),
         padding: pad(0.0, 0.0, 0.0, 0.0),
         gap: gap(0.0, 0.0),
         align_items: Alignment::Stretch,
@@ -997,6 +972,14 @@ aethereal_ui::style! {
         transition: Transition::fast(),
     }
 
+    /// Horizontal row inside an audio output device `Button` separating the radio dot from labels.
+    pub settings_audio_device_row_inner {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(10.0, 0.0),
+        align_items: Alignment::Center,
+    }
+
     /// Outer circular radio indicator for an output device row.
     pub settings_audio_radio_outer(theme: WorkbenchTheme, selected: bool) {
         let p = chrome(theme);
@@ -1072,5 +1055,69 @@ aethereal_ui::style! {
         font_size: 10.0,
         colour: chrome(theme).ink_muted,
         text_flow: Flow::Unbroken,
+    }
+
+    /// Compact per-`(provider, model)` TTL row inside Settings -> Agents.
+    pub settings_ttl_row(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        padding: pad(10.0, 10.0, 8.0, 8.0),
+        gap: gap(8.0, 6.0),
+        radius: 6.0,
+        background: palette.drawer_card_bg,
+        border: Border { width: 1.0, colour: palette.drawer_card_border },
+        align_items: Alignment::Center,
+        wrap: true,
+        shrink: 0.0,
+    }
+
+    /// Monospace `(provider · model)` identifier label inside `settings_ttl_row`.
+    pub settings_ttl_label(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_primary,
+        shrink: 1.0,
+        min_width: Length::Pixels(120.0),
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Quiet neutral badge row inside `Settings -> File Viewers`.
+    pub settings_viewer_meta_row {
+        gap: gap(8.0, 0.0),
+        align_items: Alignment::Center,
+    }
+    /// Subtle hairline pill badge inside `Settings -> File Viewers`.
+    pub settings_viewer_badge(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        padding: pad(7.0, 7.0, 2.0, 2.0),
+        border: Border { width: 1.0, colour: palette.btn_border },
+        radius: 5.0,
+        background: palette.header_bg,
+        shrink: 0.0,
+    }
+    /// Text inside [`settings_viewer_badge`].
+    pub settings_viewer_badge_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::Unbroken,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settings_modal_card;
+    use aethereal_bloomery_desk_ui::styles::{WorkbenchTheme, chrome, desk_popup_shadow};
+    use aethereal_lattice::styles::RADIUS_MODAL_PIXELS;
+
+    #[test]
+    fn settings_modal_card_shares_lattice_radius_and_theme_shadow() {
+        for theme in [WorkbenchTheme::Sumi, WorkbenchTheme::Obsidian, WorkbenchTheme::Kuro, WorkbenchTheme::Washi] {
+            let p = chrome(theme);
+            let card = settings_modal_card(theme);
+            assert_eq!(card.background, p.popup_bg, "{theme:?}: must use popup_bg");
+            assert_eq!(card.radius, RADIUS_MODAL_PIXELS, "{theme:?}: must use RADIUS_MODAL_PIXELS");
+            assert_eq!(card.shadow, Some(desk_popup_shadow(theme)), "{theme:?}: must carry theme popup shadow");
+        }
     }
 }

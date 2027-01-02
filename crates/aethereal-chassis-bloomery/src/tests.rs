@@ -2,15 +2,16 @@
 //! plus a real Wasmtime test proving `Screens<(VoidBackdrop, Desk)>` auto-pins both bundled default guests.
 
 use crate::host::{WasmExecutor, WasmReactorExecutor, WasmViewExecutor};
-use crate::{Desk, StageBus, VoidBackdrop};
+use crate::{Desk, Settings, StageBus, VoidBackdrop};
 use aethereal_actor::{
-    ActorRef, Beginning, Fault, Prepare, ProtocolRef, Render, Services, Tick, Turn, actor, child, path,
+    ActorRef, Beginning, Birth, BlobId, BlobType, Bytes, CompiledCode, Declared, DeclaredRef, Fault, Guests, Links,
+    Prepare, ProtocolRef, Refused, Render, Runs, Services, Tick, Turn, Unfit, actor, child, path,
 };
 use aethereal_actor::{Requests, Service};
 use aethereal_audio::{Audio, AudioAssetStore, AudioOutputHost, AudioSink};
 use aethereal_bloomery_desk::{ComposerNode, DaemonsControlBinding, DeskNode, GrantDaemonsControl, RightPanelNode};
 use aethereal_data::Plain;
-use aethereal_data::{ActorId, ActorPath, Bound, Kind, PathSegment, text};
+use aethereal_data::{ActorId, ActorPath, Bound, Kind, KindName, PathSegment, text};
 use aethereal_lattice::palette::{Opacity, Palette, Surface, Theme};
 use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::frame::Frame;
@@ -32,8 +33,146 @@ use aethereal_window::{
 use core::any::Any;
 use core::mem;
 use core::time::Duration;
+use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
+
+/// Sentinel module bytes registered into `Library::Defaults` by [`Bench`] so `Desk::open_settings_modal` spawns
+/// native [`Settings`] via `turn.spawn_named` with full `harness.state::<Settings>(...)` access and zero Wasmtime cost.
+pub const NATIVE_SETTINGS_MODULE: &[u8] = b"bloomery-native-settings-v1";
+
+/// In-process guest host for [`Bench`]: runs native [`Settings`] via [`Links`] for [`NATIVE_SETTINGS_MODULE`] while
+/// optionally forwarding real `.wasm` blobs to Wasmtime [`aethereal_chassis_headless::guest::Runtime`].
+struct BenchGuests {
+    links: Links,
+    native_blobs: Mutex<BTreeSet<BlobId>>,
+    wasm: Option<aethereal_chassis_headless::guest::Runtime>,
+}
+
+impl BenchGuests {
+    fn new(with_wasm: bool) -> Self {
+        let wasm = if with_wasm {
+            Some(aethereal_chassis_headless::guest::Runtime::default())
+        } else {
+            None
+        };
+        Self { links: Links::default().with::<Settings>(), native_blobs: Mutex::default(), wasm }
+    }
+
+    fn is_native(&self, id: BlobId) -> bool {
+        self.native_blobs.lock().unwrap_or_else(PoisonError::into_inner).contains(&id)
+    }
+}
+
+impl Guests for BenchGuests {
+    fn min_wasm_stack_bytes(&self) -> usize {
+        self.wasm.as_ref().map_or(0, Guests::min_wasm_stack_bytes)
+    }
+
+    fn compile(&self, bytes: &[u8]) -> Result<CompiledCode, Unfit> {
+        if bytes == NATIVE_SETTINGS_MODULE {
+            return Ok(CompiledCode::deferred());
+        }
+        self.wasm.as_ref().ok_or(Unfit::Undeclared)?.compile(bytes)
+    }
+
+    fn commit(&self, code: BlobId, bytes: &[u8], compiled: CompiledCode) -> Result<(), Unfit> {
+        if bytes == NATIVE_SETTINGS_MODULE {
+            return self.load(code, bytes);
+        }
+        self.wasm.as_ref().ok_or(Unfit::Undeclared)?.commit(code, bytes, compiled)
+    }
+
+    fn load(&self, code: BlobId, bytes: &[u8]) -> Result<(), Unfit> {
+        if bytes == NATIVE_SETTINGS_MODULE {
+            self.native_blobs.lock().unwrap_or_else(PoisonError::into_inner).insert(code);
+            return Ok(());
+        }
+        self.wasm.as_ref().ok_or(Unfit::Undeclared)?.load(code, bytes)
+    }
+
+    fn unload(&self, code: BlobId) {
+        if self.native_blobs.lock().unwrap_or_else(PoisonError::into_inner).remove(&code) {
+            return;
+        }
+        if let Some(wasm) = &self.wasm {
+            wasm.unload(code);
+        }
+    }
+
+    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<Arc<BlobType>> {
+        if self.is_native(code) {
+            return self
+                .links
+                .get(declared.name())
+                .map(|link| Arc::new(BlobType { blob: code, declared: DeclaredRef::from_static(link.declared) }));
+        }
+        self.wasm.as_ref()?.made(code, declared)
+    }
+
+    fn named(&self, code: BlobId, kind: &KindName) -> Option<Arc<BlobType>> {
+        if self.is_native(code) {
+            return self
+                .links
+                .get(kind)
+                .map(|link| Arc::new(BlobType { blob: code, declared: DeclaredRef::from_static(link.declared) }));
+        }
+        self.wasm.as_ref()?.named(code, kind)
+    }
+
+    fn kinds(&self, code: BlobId) -> Vec<KindName> {
+        if self.is_native(code) {
+            return vec![Settings::NAME];
+        }
+        self.wasm.as_ref().map_or_else(Vec::new, |wasm| wasm.kinds(code))
+    }
+
+    fn types(&self, code: BlobId) -> Option<Arc<[DeclaredRef]>> {
+        if self.is_native(code) {
+            let link = self.links.get(&Settings::NAME)?;
+            return Some(Arc::from([DeclaredRef::from_static(link.declared)]));
+        }
+        self.wasm.as_ref()?.types(code)
+    }
+
+    fn begin(
+        &self,
+        code: &Bytes,
+        made: &Arc<BlobType>,
+        config: &[u8],
+        birth: Birth<'_>,
+    ) -> Result<Box<dyn Runs>, Refused> {
+        if self.is_native(code.id()) {
+            let Some(link) = self.links.get(made.declared.name()) else {
+                return Err(Refused::NotMade);
+            };
+            return (link.begin)(config, birth);
+        }
+        self.wasm.as_ref().ok_or(Refused::NotMade)?.begin(code, made, config, birth)
+    }
+
+    fn begin_locked(
+        &self,
+        code: &Bytes,
+        made: &Arc<BlobType>,
+        config: &[u8],
+        birth: Birth<'_>,
+    ) -> Result<Box<dyn Runs>, Refused> {
+        if self.is_native(code.id()) {
+            return self.begin(code, made, config, birth);
+        }
+        self.wasm.as_ref().ok_or(Refused::NotMade)?.begin_locked(code, made, config, birth)
+    }
+
+    fn begin_linked(
+        &self,
+        declared: &'static Declared,
+        config: &[u8],
+        birth: Birth<'_>,
+    ) -> Result<Box<dyn Runs>, Refused> {
+        self.wasm.as_ref().ok_or(Refused::NotMade)?.begin_linked(declared, config, birth)
+    }
+}
 
 /// The window Bloomery opens unless told otherwise.
 const SURFACE: WindowSurface = WindowSurface { width: 1280, height: 720, scale: 1.0 };
@@ -435,9 +574,9 @@ impl TestHost {
     #[tell]
     fn pin_desk(&mut self, PinDesk { name }: PinDesk, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let slot = DESK_SLOT + 1 + self.beside.len() as u64;
-        let Ok(desk) = turn
-            .spawn::<Desk>(&slot, PinConfig { frame: self.frame, viewport: self.viewport, name, mode: PinMode::Live })
-        else {
+        let config = PinConfig { frame: self.frame, viewport: self.viewport, name, mode: PinMode::Live };
+        let spawned = turn.spawn::<Desk>(&slot, config);
+        let Ok(desk) = spawned else {
             return Err(Fault::new(&Unlisted::Unspawned(text!("desk")))?);
         };
         if let DaemonsControlBinding::Control(control) = self.daemons_control {
@@ -530,7 +669,6 @@ fn boot_bench(
     use aethereal_bloomery_journal::{Journal, Vault};
     use aethereal_bloomery_program::Driver;
     use aethereal_bloomery_reactor::Reactors;
-    use aethereal_chassis_headless::guest::Runtime;
     use aethereal_daemons::Daemons;
     use aethereal_library::Library;
     use aethereal_mcp::Mcp;
@@ -538,10 +676,10 @@ fn boot_bench(
     use aethereal_tools::Tools;
 
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
-    let mut builder = Bench::program().with_cycle::<(Tick, Prepare, Render)>().with_engine(settings);
-    if with_guests {
-        builder = builder.with_guests(Arc::new(Runtime::default()));
-    }
+    let builder = Bench::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_engine(settings)
+        .with_guests(Arc::new(BenchGuests::new(with_guests)));
     let builder = builder
         .root_with::<Windows>(BenchWindowsSettings { controls })
         .root_with::<Renderer>(BenchRendererSettings { real_gpu })
@@ -596,6 +734,7 @@ fn boot_bench(
     }
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    register_native_settings_default(&mut harness)?;
     run(&mut harness, 3);
 
     Ok(harness)
@@ -657,11 +796,52 @@ pub fn ticks_of(harness: &mut Harness<Bench>, actor: ActorId, cycles: u32) -> us
     ticks
 }
 
+/// Creates the [`Bench`] guest runtime combining native [`Settings`] (`Links`) with optional Wasmtime guests.
+pub fn bench_guests(with_wasm: bool) -> Arc<dyn Guests> {
+    Arc::new(BenchGuests::new(with_wasm))
+}
+
+/// Publishes [`NATIVE_SETTINGS_MODULE`] into `Library::Defaults` so `Desk::open_settings_modal` spawns native
+/// [`Settings`] in `Bench` programs.
+pub fn register_native_settings_default(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
+    let library = harness.root::<aethereal_library::Library>();
+    let settings_module = harness.put(NATIVE_SETTINGS_MODULE.to_vec())?;
+    let defaulted = harness.ask(library, &aethereal_library::Defaults { modules: vec![settings_module] })?;
+    let reply = harness.answer(defaulted)?;
+    assert!(
+        matches!(reply, aethereal_actor::Answered::Yes(aethereal_library::Defaulted::Taken { .. })),
+        "Bench must register native Settings default module: {reply:?}"
+    );
+    Ok(())
+}
+
 /// The live [`Desk`] hosted by `TestHost`.
 pub fn desk_of(harness: &mut Harness<Bench>) -> Result<ActorRef<Desk>, Unheard> {
     let host = harness.root::<TestHost>();
 
     Ok(harness.state(host)?.desk)
+}
+
+/// The live [`Settings`] child actor currently spawned beneath `desk`, or `None` when Settings is closed.
+pub fn maybe_settings_of(
+    harness: &mut Harness<Bench>,
+    desk: ActorRef<Desk>,
+) -> Result<Option<ActorRef<Settings>>, Unheard> {
+    Ok(harness.state(desk)?.settings_child_actor().map(|actor| ActorRef::found(actor.seated())))
+}
+
+/// The live [`Settings`] child actor currently spawned beneath `desk`, stepped until its first hit list is ready.
+pub fn settings_of(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ActorRef<Settings>, Unheard> {
+    let settings = maybe_settings_of(harness, desk)?
+        .ok_or_else(|| Unheard::Program(String::from("Settings child panel is not open")))?;
+    let close_path = aethereal_bloomery_settings::SettingsNode::SettingsCloseBtn.path();
+    for _ in 0..4 {
+        if harness.state(settings)?.ui.hit_entry(&close_path).is_some() {
+            break;
+        }
+        run(harness, 1);
+    }
+    Ok(settings)
 }
 
 /// The live [`VoidBackdrop`] hosted by `TestHost`.

@@ -1,112 +1,34 @@
-//! Direct [`Audio`](aethereal_audio::Audio) output observation/control, `Files` (`Mount::save()`) preference
-//! persistence (`audio-prefs.json`), and `Settings -> Audio` view-model projection for [`Desk`].
+//! Direct `Audio`(aethereal_audio::Audio) output observation/control, `Files` (`Mount::save()`) preference
+//! persistence (`audio-prefs.json`), and `Settings -> Audio` view-model projection for [`Settings`].
 
-use crate::Desk;
-use crate::desk_state::SettingsTab;
+use crate::Settings;
 use crate::styles::DaemonBadgeTone;
-use aethereal_actor::{Answered, Beginning, Fault, Turn, path};
+use aethereal_actor::{Answered, Fault, Turn};
 use aethereal_audio::{
-    Audio, AudioDeviceSelection, AudioInactiveReason, AudioOutputCommand, AudioOutputNotice, AudioOutputStatus,
+    AudioDeviceSelection, AudioInactiveReason, AudioOutputCommand, AudioOutputNotice, AudioOutputStatus,
     AudioSettingsSnapshot, SubscribeAudioOutput, UnsubscribeAudioOutput, sanitize_master_gain,
 };
-use aethereal_data::{
-    Budget, FilePath, Plain, Schema as _, SchemaNodes, Str, from_bytes, from_json, text, to_bytes, to_json_pretty,
+use aethereal_bloomery_desk_ui::settings::{
+    AUDIO_PREFS_FORMAT_VERSION, AUDIO_PREFS_PATH, AudioPrefsDocument, SettingsTab, encode_audio_prefs,
 };
-use aethereal_files::{FileRead, FileWritten, Files, Mount, ReadFile, WriteFile, Writes};
+use aethereal_data::{FilePath, Plain, Str, text};
+use aethereal_files::{FileWritten, Mount, WriteFile, Writes};
 use core::mem;
-use core::str;
 
-/// Relative path within `Mount::save()` where Studio audio output preferences are persisted.
-pub const AUDIO_PREFS_PATH: &str = "audio-prefs.json";
-
-/// Current on-disk JSON schema version for `audio-prefs.json`.
-pub const AUDIO_PREFS_FORMAT_VERSION: u32 = 1;
-
-/// Maximum JSON decode budget when loading `audio-prefs.json` (1 MiB).
-const PREFS_JSON_BUDGET_BYTES: usize = 1024 * 1024;
-
-/// Serializable Studio audio output preferences persisted at `audio-prefs.json` on `Mount::save()`.
-#[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "bloomery.audio.prefs_document")]
-pub struct AudioPrefsDocument {
-    pub format_version: u32,
-    pub selection: AudioDeviceSelection,
-    pub master_gain: f32,
-    pub muted: bool,
-}
-
-impl Default for AudioPrefsDocument {
-    fn default() -> Self {
-        Self {
-            format_version: AUDIO_PREFS_FORMAT_VERSION,
-            selection: AudioDeviceSelection::SystemDefault,
-            master_gain: 1.0,
-            muted: false,
-        }
-    }
-}
-
-/// Decodes an [`AudioPrefsDocument`] from UTF-8 schema-driven JSON bytes, returning `None` for malformed payloads or
-/// unsupported schema versions.
-#[must_use]
-pub fn decode_audio_prefs(bytes: &[u8]) -> Option<AudioPrefsDocument> {
-    let text = str::from_utf8(bytes).ok()?;
-    let schema = SchemaNodes::of(&AudioPrefsDocument::SHAPE);
-    let mut budget = Budget::new(PREFS_JSON_BUDGET_BYTES);
-    let encoded = from_json(&schema, text, &mut budget).ok()?;
-    let mut decode_budget = Budget::new(PREFS_JSON_BUDGET_BYTES);
-    let mut doc: AudioPrefsDocument = from_bytes(&encoded, &mut decode_budget).ok()?;
-    if doc.format_version != AUDIO_PREFS_FORMAT_VERSION {
-        return None;
-    }
-    doc.master_gain = sanitize_master_gain(doc.master_gain);
-
-    Some(doc)
-}
-
-/// Encodes `doc` as pretty UTF-8 JSON bytes using `aethereal-data`'s schema-driven JSON codec.
-#[must_use]
-pub fn encode_audio_prefs(doc: &AudioPrefsDocument) -> Option<Vec<u8>> {
-    let normalized = AudioPrefsDocument {
-        format_version: AUDIO_PREFS_FORMAT_VERSION,
-        selection: doc.selection.clone(),
-        master_gain: sanitize_master_gain(doc.master_gain),
-        muted: doc.muted,
-    };
-    let bytes = to_bytes(&normalized).ok()?;
-    let schema = SchemaNodes::of(&AudioPrefsDocument::SHAPE);
-    let mut budget = Budget::new(PREFS_JSON_BUDGET_BYTES);
-
-    to_json_pretty(&schema, &bytes, &mut budget).ok().map(|json| json.as_str().as_bytes().to_vec())
-}
-
-/// Lifecycle phase of [`Desk`]'s on-demand subscription to [`Audio`].
+/// Lifecycle phase of `Desk`'s on-demand subscription to `Audio`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.audio_watch_phase")]
+#[kind(name = "bloomery.settings.audio_watch_phase")]
 pub enum AudioWatchPhase {
     /// `Settings -> Audio` is closed: zero subscription and zero idle push traffic.
     #[default]
     Unsubscribed,
-    /// `Settings -> Audio` is active: subscribed to [`Audio`] via [`SubscribeAudioOutput`].
+    /// `Settings -> Audio` is active: subscribed to `Audio` via [`SubscribeAudioOutput`].
     Subscribed,
-}
-
-/// Startup preference restore phase for `audio-prefs.json` on `Files` (`Mount::save()`).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.audio_prefs_load_phase")]
-pub enum AudioPrefsLoadPhase {
-    /// Startup `ReadFile` has not been issued (for example in sandbox mode).
-    #[default]
-    Idle,
-    /// Startup `ReadFile` is currently in flight.
-    Loading,
-    /// Startup `ReadFile` completed.
-    Done,
 }
 
 /// Coalesced persistence state for writing `audio-prefs.json` to `Files` (`Mount::save()`).
 #[derive(Debug, Default, Clone, PartialEq, Plain)]
-#[kind(name = "bloomery.desk.audio_prefs_write_phase")]
+#[kind(name = "bloomery.settings.audio_prefs_write_phase")]
 pub enum AudioPrefsWritePhase {
     /// No `WriteFile` is currently in flight.
     #[default]
@@ -117,22 +39,16 @@ pub enum AudioPrefsWritePhase {
     InFlightWithPending(AudioPrefsDocument),
 }
 
-/// Ask context for reading `audio-prefs.json` from `Files` (`Mount::save()`) on `Desk` startup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.reading_audio_prefs")]
-pub struct ReadingAudioPrefs;
-
 /// Ask context for writing `audio-prefs.json` to `Files` (`Mount::save()`) after persistent audio changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.writing_audio_prefs")]
+#[kind(name = "bloomery.settings.writing_audio_prefs")]
 pub struct WritingAudioPrefs;
 
-/// Direct [`Audio`] output observation and `Files`-backed preference state owned by [`Desk`].
+/// Direct `Audio` output observation and `Files`-backed preference state owned by `Desk`.
 #[derive(Debug, Default, Clone, PartialEq, Plain)]
-#[kind(name = "bloomery.desk.audio_state")]
-pub struct DeskAudioState {
+#[kind(name = "bloomery.settings.audio_state")]
+pub struct SettingsAudioState {
     pub watch: AudioWatchPhase,
-    pub prefs_load: AudioPrefsLoadPhase,
     pub prefs_write: AudioPrefsWritePhase,
     pub snapshot: AudioSettingsSnapshot,
 }
@@ -173,47 +89,7 @@ const fn format_inactive_reason(reason: AudioInactiveReason) -> &'static str {
     }
 }
 
-impl Desk {
-    /// Starts the startup `Files::ReadFile` load for `audio-prefs.json` on `Mount::save()`.
-    pub fn start_audio_prefs_load(&mut self, turn: &mut Beginning<'_, Self>) -> Result<(), Fault> {
-        if self.is_sandbox() {
-            return Ok(());
-        }
-        self.audio.prefs_load = AudioPrefsLoadPhase::Loading;
-        turn.to(path::<Files>(()))
-            .ask(&ReadFile { mount: Mount::save(), path: FilePath::new(AUDIO_PREFS_PATH) }, &ReadingAudioPrefs)?;
-
-        Ok(())
-    }
-
-    /// Applies saved `audio-prefs.json` preferences directly to [`Audio`] when startup loading completes.
-    pub fn on_audio_prefs_read(
-        &mut self,
-        answered: Answered<FileRead>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.audio.prefs_load = AudioPrefsLoadPhase::Done;
-        let Answered::Yes(FileRead::Read { bytes }) = answered else {
-            return Ok(());
-        };
-        let Some(doc) = decode_audio_prefs(turn.read(&bytes)) else {
-            return Ok(());
-        };
-
-        self.audio.snapshot.selection = doc.selection.clone();
-        self.audio.snapshot.master_gain = doc.master_gain;
-        self.audio.snapshot.muted = doc.muted;
-
-        let mut audio = turn.to(path::<Audio>(()));
-        audio.send(&AudioOutputCommand::SetMasterGain(doc.master_gain))?;
-        audio.send(&AudioOutputCommand::SetMuted(doc.muted))?;
-        if doc.selection != AudioDeviceSelection::SystemDefault {
-            audio.send(&AudioOutputCommand::SelectDevice(doc.selection))?;
-        }
-
-        Ok(())
-    }
-
+impl Settings {
     /// Finishes an in-flight `Files::WriteFile` for `audio-prefs.json` and flushes any coalesced follow-up document.
     pub fn on_audio_prefs_written(
         &mut self,
@@ -229,7 +105,7 @@ impl Desk {
         }
     }
 
-    /// Applies a live [`AudioSettingsSnapshot`] received from [`Audio`].
+    /// Applies a live [`AudioSettingsSnapshot`] received from `Audio`.
     pub fn on_audio_settings_snapshot(&mut self, snapshot: AudioSettingsSnapshot) {
         if self.audio.snapshot.revision != 0 && snapshot.revision < self.audio.snapshot.revision {
             return;
@@ -247,20 +123,24 @@ impl Desk {
             return self.send_audio_command(AudioOutputCommand::RefreshDevices, turn);
         }
         self.audio.watch = AudioWatchPhase::Subscribed;
-        let mut audio = turn.to(path::<Audio>(()));
-        audio.send(&SubscribeAudioOutput)?;
-        audio.send(&AudioOutputCommand::RefreshDevices)?;
+        if let Some(target) = self.services.audio.target() {
+            let mut audio = turn.to(target);
+            audio.send(&SubscribeAudioOutput)?;
+            audio.send(&AudioOutputCommand::RefreshDevices)?;
+        }
 
         Ok(())
     }
 
-    /// Unsubscribes from [`Audio`] when the Settings modal closes so idle desks receive zero audio output pushes.
+    /// Unsubscribes from `Audio` when the Settings modal closes so idle desks receive zero audio output pushes.
     pub fn close_audio_subscription(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_sandbox() || self.audio.watch == AudioWatchPhase::Unsubscribed {
             return Ok(());
         }
         self.audio.watch = AudioWatchPhase::Unsubscribed;
-        turn.to(path::<Audio>(())).send(&UnsubscribeAudioOutput)?;
+        if let Some(target) = self.services.audio.target() {
+            turn.to(target).send(&UnsubscribeAudioOutput)?;
+        }
 
         Ok(())
     }
@@ -269,7 +149,9 @@ impl Desk {
         if self.is_sandbox() {
             return Ok(());
         }
-        turn.to(path::<Audio>(())).send(&command)?;
+        if let Some(target) = self.services.audio.target() {
+            turn.to(target).send(&command)?;
+        }
 
         Ok(())
     }
@@ -305,7 +187,11 @@ impl Desk {
             self.audio.prefs_write = AudioPrefsWritePhase::Idle;
             return Ok(());
         };
-        turn.to(path::<Files>(())).ask(
+        let Some(files) = self.services.files.target() else {
+            self.audio.prefs_write = AudioPrefsWritePhase::Idle;
+            return Ok(());
+        };
+        turn.to(files).ask(
             &WriteFile { mount: Mount::save(), path: FilePath::new(AUDIO_PREFS_PATH), bytes, how: Writes::Whole },
             &WritingAudioPrefs,
         )?;
@@ -315,11 +201,11 @@ impl Desk {
 }
 
 #[aethereal_ui::events]
-impl Desk {
+impl Settings {
     /// Whether `Settings -> Audio` is the active Settings tab.
     #[must_use]
     pub const fn is_settings_tab_audio(&self) -> bool {
-        matches!(self.settings_tab, SettingsTab::Audio)
+        matches!(self.tab, SettingsTab::Audio)
     }
 
     /// Whether desktop audio host controls are available to operate on.
@@ -469,9 +355,9 @@ impl Desk {
             .collect()
     }
 
-    /// Switches to `Settings -> Audio`, subscribes directly to [`Audio`], and refreshes enumerated devices.
+    /// Switches to `Settings -> Audio`, subscribes directly to `Audio`, and refreshes enumerated devices.
     pub fn select_settings_tab_audio(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.settings_tab = SettingsTab::Audio;
+        self.tab = SettingsTab::Audio;
         self.open_audio_subscription(turn)
     }
 
@@ -560,8 +446,10 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use super::{AUDIO_PREFS_FORMAT_VERSION, AudioPrefsDocument, decode_audio_prefs, encode_audio_prefs};
     use aethereal_audio::AudioDeviceSelection;
+    use aethereal_bloomery_desk_ui::settings::{
+        AUDIO_PREFS_FORMAT_VERSION, AudioPrefsDocument, decode_audio_prefs, encode_audio_prefs,
+    };
     use aethereal_data::Str;
 
     #[test]

@@ -1,21 +1,22 @@
 //! `Settings -> Audio` subview for inspecting active output status, switching devices, and controlling master gain/mute.
 
-use crate::Desk;
+use crate::Settings;
 use crate::styles::{
-    dropdown_caption, settings_audio_card, settings_audio_default_badge, settings_audio_default_badge_text,
-    settings_audio_device_list, settings_audio_device_row, settings_audio_device_sub, settings_audio_device_text_col,
-    settings_audio_device_title, settings_audio_header_actions, settings_audio_master_row, settings_audio_radio_inner,
-    settings_audio_radio_outer, settings_audio_status_meta, settings_audio_status_name, settings_audio_status_row,
-    settings_audio_volume_readout, settings_audio_volume_slider, settings_daemon_badge, settings_daemon_badge_text,
-    settings_helper_text, settings_outline_btn, settings_outline_btn_text, settings_outline_toggle_btn,
-    settings_outline_toggle_text, settings_section, settings_section_header_row, settings_section_heading,
-    settings_tab_pane, spacer,
+    settings_audio_card, settings_audio_default_badge, settings_audio_default_badge_text, settings_audio_device_list,
+    settings_audio_device_row, settings_audio_device_row_inner, settings_audio_device_sub,
+    settings_audio_device_text_col, settings_audio_device_title, settings_audio_header_actions,
+    settings_audio_master_row, settings_audio_radio_inner, settings_audio_radio_outer, settings_audio_status_meta,
+    settings_audio_status_name, settings_audio_status_row, settings_audio_volume_readout, settings_audio_volume_slider,
+    settings_daemon_badge, settings_daemon_badge_text, settings_helper_text, settings_outline_btn,
+    settings_outline_btn_text, settings_outline_toggle_btn, settings_outline_toggle_text, settings_section,
+    settings_section_header_row, settings_section_heading, settings_tab_pane,
 };
+use aethereal_bloomery_desk_ui::styles::{dropdown_caption, spacer};
 use aethereal_data::Str;
 use aethereal_lattice::controls::{AlertTone, InlineAlert};
 use aethereal_ui::prelude::*;
 
-aethereal_ui::subview! { SettingsAudioPane for Desk, ui,
+aethereal_ui::subview! { SettingsAudioPane for Settings, ui,
     Column {
         name: settings_audio_pane,
         style: settings_tab_pane,
@@ -132,21 +133,23 @@ aethereal_ui::subview! { SettingsAudioPane for Desk, ui,
                         self.audio_can_control(),
                     ),
                     click => self.select_audio_system_default(),
-                    Column { style: settings_audio_radio_outer(self.theme, self.audio_is_system_default_selected()),
-                        Column { style: settings_audio_radio_inner(self.theme, self.audio_is_system_default_selected()) }
-                    }
-                    Column { style: settings_audio_device_text_col,
-                        Text {
-                            style: settings_audio_device_title(
-                                self.theme,
-                                self.audio_is_system_default_selected(),
-                                self.audio_can_control(),
-                            ),
-                            "System Default"
+                    Row { style: settings_audio_device_row_inner,
+                        Column { style: settings_audio_radio_outer(self.theme, self.audio_is_system_default_selected()),
+                            Column { style: settings_audio_radio_inner(self.theme, self.audio_is_system_default_selected()) }
                         }
-                        Text {
-                            style: settings_audio_device_sub(self.theme),
-                            "{self.audio_system_default_detail()}"
+                        Column { style: settings_audio_device_text_col,
+                            Text {
+                                style: settings_audio_device_title(
+                                    self.theme,
+                                    self.audio_is_system_default_selected(),
+                                    self.audio_can_control(),
+                                ),
+                                "System Default"
+                            }
+                            Text {
+                                style: settings_audio_device_sub(self.theme),
+                                "{self.audio_system_default_detail()}"
+                            }
                         }
                     }
                 }
@@ -159,21 +162,23 @@ aethereal_ui::subview! { SettingsAudioPane for Desk, ui,
                         disabled: !dev.enabled,
                         style: settings_audio_device_row(self.theme, dev.selected, dev.enabled),
                         click => self.select_audio_device_row(dev.id),
-                        Column { style: settings_audio_radio_outer(self.theme, dev.selected),
-                            Column { style: settings_audio_radio_inner(self.theme, dev.selected) }
-                        }
-                        Column { style: settings_audio_device_text_col,
-                            Text {
-                                style: settings_audio_device_title(self.theme, dev.selected, dev.enabled),
-                                text: dev.name
+                        Row { style: settings_audio_device_row_inner,
+                            Column { style: settings_audio_radio_outer(self.theme, dev.selected),
+                                Column { style: settings_audio_radio_inner(self.theme, dev.selected) }
                             }
-                        }
-                        Column {
-                            show: dev.is_default,
-                            style: settings_audio_default_badge(self.theme),
-                            Text {
-                                style: settings_audio_default_badge_text(self.theme),
-                                "Default"
+                            Column { style: settings_audio_device_text_col,
+                                Text {
+                                    style: settings_audio_device_title(self.theme, dev.selected, dev.enabled),
+                                    text: dev.name
+                                }
+                            }
+                            Column {
+                                show: dev.is_default,
+                                style: settings_audio_default_badge(self.theme),
+                                Text {
+                                    style: settings_audio_default_badge_text(self.theme),
+                                    "Default"
+                                }
                             }
                         }
                     }

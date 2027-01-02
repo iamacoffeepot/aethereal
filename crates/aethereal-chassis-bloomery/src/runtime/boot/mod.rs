@@ -1328,16 +1328,23 @@ impl<D: DefaultPins> Boot<D> {
 
     /// Grants [`Desk`] its host-owned [`ProtocolRef<DaemonsControl>`] and [`ProtocolRef<ColonyControl>`] tokens
     /// whenever a `Desk` screen pins.
-    /// Registers Bloomery's bundled `child { ... }` UI panels (`ColonyPanel` and `HistoryPanel`) via
+    /// Registers Bloomery's bundled `child { ... }` UI panels (`ColonyPanel`, `HistoryPanel`, and `Settings`) via
     /// `Library::Defaults` so `Desk` can spawn them on demand with `turn.spawn_named` while letting user `Code`
     /// overrides or live `PublishBytes` hot-swaps take precedence.
     fn register_bundled_child_panels(&self, turn: &mut Turn<'_, Self, ActorRef<Screens<D>>>) -> Result<(), Fault> {
         let mut modules = Vec::new();
-        for wasm in
-            [super::release::bundled_colony_wasm(), super::release::bundled_history_wasm()].into_iter().flatten()
+        for wasm in [
+            super::release::bundled_colony_wasm(),
+            super::release::bundled_history_wasm(),
+            super::release::bundled_settings_wasm(),
+        ]
+        .into_iter()
+        .flatten()
         {
-            if let Ok(blob) = turn.put(wasm.to_vec()) {
-                modules.push(blob);
+            if wasm.len() > 8 {
+                if let Ok(blob) = turn.put(wasm.to_vec()) {
+                    modules.push(blob);
+                }
             }
         }
         if !modules.is_empty() {

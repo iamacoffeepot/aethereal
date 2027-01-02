@@ -1,11 +1,12 @@
 //! Centered Studio Settings modal (`Appearance | Agents | Git Remotes | File Viewers | Daemons | Audio | Storage`) subview.
 
-use super::{settings_audio, settings_daemons, settings_storage, settings_viewers};
-use crate::Desk;
+mod audio;
+mod daemons;
+mod storage;
+mod viewers;
+
+use crate::Settings;
 use crate::styles::{
-    WorkbenchTheme, compact_glyph_slot, dropdown_caption, git_action_row, git_field_group, git_field_input,
-    git_field_label, git_policy_badge, git_policy_badge_text, git_policy_segment_wrap, git_remote_status_text,
-    git_remote_summary, git_remote_target_text, horizontal_rim, prefs_option_btn, prefs_option_row, prefs_option_text,
     settings_close_btn, settings_content_body, settings_content_scroll, settings_empty_card, settings_git_card,
     settings_git_card_title, settings_git_card_top_row, settings_git_form_card, settings_git_form_footer,
     settings_git_half_col, settings_git_head_chip, settings_git_head_chip_text, settings_git_head_picker_row,
@@ -15,21 +16,27 @@ use crate::styles::{
     settings_outline_btn_text, settings_outline_toggle_btn, settings_outline_toggle_text, settings_primary_btn,
     settings_primary_btn_text, settings_rail_rim, settings_section, settings_section_header_row,
     settings_section_heading, settings_tab_pane, settings_theme_option_inner, settings_theme_swatch_dot,
-    settings_ttl_label, settings_ttl_row, spacer,
+    settings_ttl_label, settings_ttl_row,
+};
+use aethereal_bloomery_desk_ui::styles::{
+    WorkbenchTheme, compact_glyph_slot, dropdown_caption, git_action_row, git_field_group, git_field_input,
+    git_field_label, git_policy_badge, git_policy_badge_text, git_policy_segment_wrap, git_remote_status_text,
+    git_remote_summary, git_remote_target_text, horizontal_rim, prefs_option_btn, prefs_option_row, prefs_option_text,
+    spacer,
 };
 use aethereal_data::Str;
 use aethereal_lattice::controls::{AlertTone, InlineAlert, SegmentedControl};
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::prelude::*;
+pub use audio::SettingsAudioPaneNode;
+pub use daemons::SettingsDaemonsPaneNode;
+pub use storage::SettingsStoragePaneNode;
+pub use viewers::SettingsViewersPaneNode;
 
-aethereal_ui::subview! { SettingsModal for Desk, ui,
+aethereal_ui::view! { Settings, ui,
     Column {
         name: settings_modal_card,
-        style: settings_modal_card(
-            self.theme,
-            self.settings_modal_width_pixels(),
-            self.settings_modal_height_pixels(),
-        ),
+        style: settings_modal_card(self.theme),
             Row { style: settings_modal_header,
                 Column { style: settings_modal_title_group,
                     Text { style: settings_modal_title(self.theme), "Settings" }
@@ -713,10 +720,10 @@ aethereal_ui::subview! { SettingsModal for Desk, ui,
                             }
                         }
 
-                        subview settings_viewers::SettingsViewersPane { show: self.is_settings_tab_file_viewers() }
-                        subview settings_daemons::SettingsDaemonsPane { show: self.is_settings_tab_daemons() }
-                        subview settings_audio::SettingsAudioPane { show: self.is_settings_tab_audio() }
-                        subview settings_storage::SettingsStoragePane { show: self.is_settings_tab_storage() }
+                        subview viewers::SettingsViewersPane { show: self.is_settings_tab_file_viewers() }
+                        subview daemons::SettingsDaemonsPane { show: self.is_settings_tab_daemons() }
+                        subview audio::SettingsAudioPane { show: self.is_settings_tab_audio() }
+                        subview storage::SettingsStoragePane { show: self.is_settings_tab_storage() }
                     }
                 }
             }

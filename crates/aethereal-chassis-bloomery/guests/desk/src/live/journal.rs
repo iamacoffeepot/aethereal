@@ -1,11 +1,10 @@
-//! [`Desk`]'s appends to the journal, in the order the person asked for them, turn cancellation, and journal-advance
-//! coalescing.
+//! [`Desk`]'s appends to the journal, in the order the person asked for them, turn cancellation.
 
 use super::{CapturePhase, DeskAppend, Outbound, SessionLink};
 use crate::Desk;
 use crate::desk_state::ActiveAgent;
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
-use aethereal_bloomery_journal::{Advanced, Appended, Batch, Cause, Journal, Journaled, Landed};
+use aethereal_bloomery_journal::{Appended, Batch, Cause, Journal, Journaled, Landed};
 use aethereal_bloomery_llm::{SessionCancelled, SessionId};
 use aethereal_bloomery_stage::StageAgentPhase;
 use aethereal_bloomery_views::{DeskLife, DeskRequested};
@@ -168,13 +167,5 @@ impl Desk {
                 self.thread.notice(text!("**The agent was not told to stop:** {why}"), now_seconds);
             }
         }
-    }
-
-    /// Handles `Journal`'s `Advanced` notification by refreshing [`GenesisView`](aethereal_bloomery_views::GenesisView), coalescing bursts while one query
-    /// is already in flight.
-    pub fn on_journal_advanced(&mut self, advanced: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.link.lane.advanced(advanced.head);
-        self.ensure_git_subscriptions(turn)?;
-        self.query_genesis(turn)
     }
 }

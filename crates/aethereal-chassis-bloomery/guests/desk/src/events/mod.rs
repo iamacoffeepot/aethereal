@@ -7,7 +7,7 @@ mod projects;
 use crate::CopiedCodeBlock;
 use crate::Desk;
 use crate::code::unpack_code_block_key;
-use crate::desk_state::{ActiveAgent, OpenAgentStage, PlayModeSavedRails, SettingsTab};
+use crate::desk_state::{ActiveAgent, OpenAgentStage, PlayModeSavedRails};
 use crate::items::{DrawerTab, QueueFilter, RailSide, StageLens};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::canvas::{DragAction, InspectAction, ResizeAction, ToolMode, WindowChromeAction};
@@ -613,62 +613,6 @@ impl Desk {
         if let crate::ProjectRenameState::Editing { draft, .. } = &mut self.drawer_cache.project_rename {
             *draft = Str::from_owned(value);
         }
-    }
-
-    pub fn typed_git_url(&mut self, value: String) {
-        self.drawer_cache.git_editor.url_draft = value;
-    }
-
-    pub fn typed_git_branch(&mut self, value: String) {
-        self.drawer_cache.git_editor.branch_draft = value;
-    }
-
-    pub fn typed_git_secret(&mut self, value: String) {
-        self.drawer_cache.git_editor.secret_name_draft = value;
-    }
-
-    pub fn typed_git_author_name(&mut self, value: String) {
-        self.drawer_cache.git_editor.author_name_draft = value;
-    }
-
-    pub fn typed_git_author_email(&mut self, value: String) {
-        self.drawer_cache.git_editor.author_email_draft = value;
-    }
-
-    pub fn select_settings_tab_appearance(&mut self) {
-        self.settings_tab = SettingsTab::Appearance;
-    }
-
-    pub fn select_settings_tab_agents(&mut self) {
-        self.settings_tab = SettingsTab::Agents;
-    }
-
-    pub fn select_settings_tab_git_remotes(&mut self) {
-        self.settings_tab = SettingsTab::GitRemotes;
-    }
-
-    pub fn edit_git_remote(&mut self, index: u64) {
-        self.edit_git_remote_by_index(index);
-    }
-
-    pub fn select_git_target_head(&mut self, index: u64) {
-        self.select_git_target_head_by_index(index);
-    }
-
-    pub fn dismiss_git_remote_error(&mut self, index: u64) {
-        self.dismiss_git_remote_error_by_index(index);
-    }
-
-    pub fn pull_git_remote(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.pull_git_remote_by_index(index, turn)
-    }
-
-    pub fn push_git_remote(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.push_git_remote_by_index(index, turn)
-    }
-
-    pub fn remove_git_remote(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.remove_git_remote_by_index(index, turn)
     }
 }
 

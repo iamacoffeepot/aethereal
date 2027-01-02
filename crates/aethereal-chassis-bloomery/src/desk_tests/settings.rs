@@ -2,15 +2,16 @@
 //! (`Appearance | Agents | Git Remotes`) and multi-remote Git manager across projects and heads.
 
 use super::driving::{
-    THEMES, assert_clean_audit, click_desk_node, click_path, inspect, pick_theme, press_escape, send_sandbox,
-    type_into_node,
+    THEMES, assert_clean_audit, click_desk_node, click_settings_node, click_settings_path, close_settings, inspect,
+    inspect_settings, pick_theme, press_escape, send_sandbox, send_sandbox_settings, type_into_settings_node,
 };
 use super::git::{commit_bench_batch, deploy_git_view};
 use super::{program, report_demo_stages, run};
 use crate::Desk;
 use crate::runtime::GitBridge;
 use crate::tests::{
-    Bench, desk_of, pin_desk, program_with_audio_host, program_with_guests, program_with_guests_read_only_daemons,
+    Bench, desk_of, maybe_settings_of, pin_desk, program_with_audio_host, program_with_guests,
+    program_with_guests_read_only_daemons, settings_of,
 };
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_audio::{
@@ -18,15 +19,17 @@ use aethereal_audio::{
     AudioOutputNotice, AudioOutputStatus, AudioSettingsSnapshot, sanitize_master_gain,
 };
 use aethereal_bloomery_desk::{
-    AUDIO_PREFS_FORMAT_VERSION, AUDIO_PREFS_PATH, AudioPrefsDocument, AudioWatchPhase, DaemonsAvailability,
-    DaemonsControlBinding, DaemonsWatchPhase, DeskNode, FilesPaneNode, RightPanelNode, SettingsAudioPaneNode,
-    SettingsDaemonsPaneNode, SettingsModalNode, SettingsStoragePaneNode, SettingsTab, StorageLocationKind,
-    StorageLocationStatus, TitlebarNode, decode_audio_prefs,
+    AUDIO_PREFS_FORMAT_VERSION, AUDIO_PREFS_PATH, AudioPrefsDocument, DaemonsControlBinding, DeskNode, FilesPaneNode,
+    RightPanelNode, SettingsTab, TitlebarNode, decode_audio_prefs,
 };
 use aethereal_bloomery_git::{
     GitAction, GitLinkPolicy, GitRemoteConfig, GitRemoteConfigured, GitSyncDirection, GitSynced, SyncedNames,
 };
 use aethereal_bloomery_journal::{Batch, Cause, Symbol};
+use aethereal_bloomery_settings::{
+    AudioWatchPhase, DaemonsAvailability, DaemonsWatchPhase, SettingsAudioPaneNode, SettingsDaemonsPaneNode,
+    SettingsNode, SettingsStoragePaneNode, StorageLocationKind, StorageLocationStatus,
+};
 use aethereal_bloomery_stage::StageHibernationPolicy;
 use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::{Commit, Tree};
@@ -58,21 +61,25 @@ fn settings_modal_tabs_dismissal_and_agent_runtime_controls() -> Result<(), Unhe
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
+    assert!(maybe_settings_of(&mut harness, desk)?.is_none(), "Settings child must not exist while closed");
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
     assert!(harness.state(desk)?.settings_modal_open());
-    assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::Appearance);
+    let settings = settings_of(&mut harness, desk)?;
+    assert_eq!(harness.state(settings)?.settings_tab(), SettingsTab::Appearance);
 
-    // Close button hit target stays >= 24x24px and modal card sits centered inside viewport.
+    // Close button hit target stays >= 24x24px and modal child slot sits centered inside viewport.
+    let slot_rect =
+        harness.state(desk)?.ui.laid(&DeskNode::SettingsChildSlot.path()).expect("settings_child_slot laid out").rect;
     let card_rect = harness
-        .state(desk)?
+        .state(settings)?
         .ui
-        .laid(&DeskNode::settings(SettingsModalNode::SettingsModalCard).path())
+        .laid(&SettingsNode::SettingsModalCard.path())
         .expect("settings_modal_card laid out")
         .rect;
     let close_rect = harness
-        .state(desk)?
+        .state(settings)?
         .ui
-        .laid(&DeskNode::settings(SettingsModalNode::SettingsCloseBtn).path())
+        .laid(&SettingsNode::SettingsCloseBtn.path())
         .expect("settings_close_btn laid out")
         .rect;
     assert!(
@@ -80,43 +87,51 @@ fn settings_modal_tabs_dismissal_and_agent_runtime_controls() -> Result<(), Unhe
         "close button must be >= 24x24px: {close_rect:?}"
     );
     assert!(
-        card_rect.min.x > 0.0 && card_rect.min.y > 0.0,
-        "Settings modal must be centered with margins: {card_rect:?}"
+        slot_rect.min.x > 0.0 && slot_rect.min.y > 0.0,
+        "Settings modal slot must be centered with margins: {slot_rect:?}"
     );
 
     // Clicking empty surface inside the modal card must NOT dismiss it.
     let inside_header = Vec2::new(card_rect.min.x + 120.0, card_rect.min.y + 16.0);
-    send_sandbox(&mut harness, desk, SandboxAction::ClickAt { at: inside_header })?;
+    send_sandbox_settings(&mut harness, desk, SandboxAction::ClickAt { at: inside_header })?;
     assert!(harness.state(desk)?.settings_modal_open(), "clicking inside Settings card must keep modal open");
 
     // Switch Appearance -> Agents -> Git Remotes -> Agents cleanly.
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabAgentsBtn))?;
-    assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::Agents);
+    click_settings_node(&mut harness, desk, SettingsNode::SettingsTabAgentsBtn)?;
+    assert_eq!(harness.state(settings)?.settings_tab(), SettingsTab::Agents);
 
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::Hibernate15mBtn))?;
+    click_settings_node(&mut harness, desk, SettingsNode::Hibernate15mBtn)?;
+    run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.runtime_settings().idle_hibernation, StageHibernationPolicy::AfterSeconds(900));
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::Hibernate30mBtn))?;
+    click_settings_node(&mut harness, desk, SettingsNode::Hibernate30mBtn)?;
+    run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.runtime_settings().idle_hibernation, StageHibernationPolicy::AfterSeconds(1800));
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::Hibernate1hBtn))?;
+    click_settings_node(&mut harness, desk, SettingsNode::Hibernate1hBtn)?;
+    run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.runtime_settings().idle_hibernation, StageHibernationPolicy::AfterSeconds(3600));
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::HibernateOffBtn))?;
+    click_settings_node(&mut harness, desk, SettingsNode::HibernateOffBtn)?;
+    run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.runtime_settings().idle_hibernation, StageHibernationPolicy::Off);
 
     let before_compact = harness.state(desk)?.is_auto_compact_enabled();
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::AutoCompactBtn))?;
+    click_settings_node(&mut harness, desk, SettingsNode::AutoCompactBtn)?;
+    run(&mut harness, 2);
     assert_ne!(harness.state(desk)?.is_auto_compact_enabled(), before_compact);
 
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::LruCap4Btn))?;
+    click_settings_node(&mut harness, desk, SettingsNode::LruCap4Btn)?;
+    run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.runtime_settings().active_lru_cap, 4);
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::LruCap12Btn))?;
+    click_settings_node(&mut harness, desk, SettingsNode::LruCap12Btn)?;
+    run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.runtime_settings().active_lru_cap, 12);
 
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabGitBtn))?;
-    assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::GitRemotes);
+    click_settings_node(&mut harness, desk, SettingsNode::SettingsTabGitBtn)?;
+    assert_eq!(harness.state(settings)?.settings_tab(), SettingsTab::GitRemotes);
 
-    // Dismiss via Close button, reopen and dismiss via Escape, reopen and dismiss via backdrop scrim click.
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+    // Dismiss via Close button (terminates Settings child), reopen and dismiss via Escape, reopen and dismiss via scrim.
+    close_settings(&mut harness, desk)?;
     assert!(!harness.state(desk)?.settings_modal_open());
+    assert!(maybe_settings_of(&mut harness, desk)?.is_none(), "closing Settings must terminate child actor");
 
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
     assert!(harness.state(desk)?.settings_modal_open());
@@ -143,15 +158,14 @@ fn settings_modal_tabs_dismissal_and_agent_runtime_controls() -> Result<(), Unhe
 }
 
 fn select_head_pill(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, contains: &str) -> Result<(), Unheard> {
-    let options = harness.state(desk)?.settings_git_head_options();
+    let settings = settings_of(harness, desk)?;
+    let options = harness.state(settings)?.settings_git_head_options();
     let opt = options
         .iter()
         .find(|item| item.label.as_str().contains(contains))
         .unwrap_or_else(|| panic!("expected target head pill containing `{contains}`"));
-    let path = DeskNode::settings(SettingsModalNode::SettingsGitHeadPicker)
-        .path()
-        .child(Segment::Item(ItemKey::new(opt.index)));
-    click_path(harness, desk, &path)
+    let path = SettingsNode::SettingsGitHeadPicker.path().child(Segment::Item(ItemKey::new(opt.index)));
+    click_settings_path(harness, desk, &path)
 }
 
 fn fill_and_save_git_remote(
@@ -162,13 +176,13 @@ fn fill_and_save_git_remote(
     author: &str,
     email: &str,
 ) -> Result<(), Unheard> {
-    type_into_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitUrlInput), url)?;
+    type_into_settings_node(harness, desk, SettingsNode::SettingsGitUrlInput, url)?;
     if let Some(key_name) = secret {
-        type_into_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitSecretInput), key_name)?;
+        type_into_settings_node(harness, desk, SettingsNode::SettingsGitSecretInput, key_name)?;
     }
-    type_into_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitAuthorNameInput), author)?;
-    type_into_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitAuthorEmailInput), email)?;
-    click_desk_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitSaveBtn))?;
+    type_into_settings_node(harness, desk, SettingsNode::SettingsGitAuthorNameInput, author)?;
+    type_into_settings_node(harness, desk, SettingsNode::SettingsGitAuthorEmailInput, email)?;
+    click_settings_node(harness, desk, SettingsNode::SettingsGitSaveBtn)?;
     run(harness, 3);
     Ok(())
 }
@@ -186,8 +200,9 @@ fn settings_multi_remote_git_manager_manages_remotes_across_projects_and_files_j
     click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
     click_desk_node(&mut harness, desk, DeskNode::files(FilesPaneNode::GitConfigureBtn))?;
     assert!(harness.state(desk)?.settings_modal_open());
-    assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::GitRemotes);
-    assert!(harness.state(desk)?.settings_git_editor_is_adding());
+    let settings = settings_of(&mut harness, desk)?;
+    assert_eq!(harness.state(settings)?.settings_tab(), SettingsTab::GitRemotes);
+    assert!(harness.state(settings)?.settings_git_editor_is_adding());
 
     // Select Pong (`project/1`) and save a remote.
     select_head_pill(&mut harness, desk, "project/1")?;
@@ -199,14 +214,14 @@ fn settings_multi_remote_git_manager_manages_remotes_across_projects_and_files_j
         "Ada Lovelace",
         "ada@example.com",
     )?;
-    assert!(!harness.state(desk)?.settings_git_editor_open(), "saving valid remote returns to list");
-    let remotes_after_first = harness.state(desk)?.settings_git_remote_items();
+    assert!(!harness.state(settings)?.settings_git_editor_open(), "saving valid remote returns to list");
+    let remotes_after_first = harness.state(settings)?.settings_git_remote_items();
     assert_eq!(remotes_after_first.len(), 1);
     assert_eq!(remotes_after_first[0].head_badge.as_str(), "project/1");
     assert_eq!(remotes_after_first[0].title.as_str(), "Pong");
 
     // 2. Add a second remote for `Void (Studio) · engine/main` via `+ Add Remote`.
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitAddBtn))?;
+    click_settings_node(&mut harness, desk, SettingsNode::SettingsGitAddBtn)?;
     select_head_pill(&mut harness, desk, "engine/main")?;
     fill_and_save_git_remote(
         &mut harness,
@@ -217,7 +232,7 @@ fn settings_multi_remote_git_manager_manages_remotes_across_projects_and_files_j
         "grace@example.com",
     )?;
 
-    let remotes = harness.state(desk)?.settings_git_remote_items();
+    let remotes = harness.state(settings)?.settings_git_remote_items();
     assert_eq!(remotes.len(), 2, "multi-remote manager must list remotes across multiple projects/heads");
     assert!(remotes.iter().any(|item| item.head_badge.as_str() == "project/1" && item.title.as_str() == "Pong"));
     assert!(
@@ -228,23 +243,23 @@ fn settings_multi_remote_git_manager_manages_remotes_across_projects_and_files_j
     let studio_idx = remotes.iter().find(|item| item.head_badge.as_str() == "engine/main").expect("studio card").index;
 
     // 3. Edit the Pong remote (`project/1`) directly from its card (`Place(3)` = action row, `Place(2)` = Edit).
-    let list_root = DeskNode::settings(SettingsModalNode::SettingsGitRemoteList).path();
+    let list_root = SettingsNode::SettingsGitRemoteList.path();
     let card_btn = |card: u64, action: u32| {
         list_root.child(Segment::Item(ItemKey::new(card))).child(Segment::Place(3)).child(Segment::Place(action))
     };
-    click_path(&mut harness, desk, &card_btn(pong_idx, 2))?;
-    assert!(harness.state(desk)?.settings_git_editor_is_editing());
-    assert!(harness.state(desk)?.settings_git_editing_target_label().as_str().contains("project/1"));
-    assert_eq!(harness.state(desk)?.git_url_draft(), "https://github.com/org/pong.git");
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitCancelBtn))?;
+    click_settings_path(&mut harness, desk, &card_btn(pong_idx, 2))?;
+    assert!(harness.state(settings)?.settings_git_editor_is_editing());
+    assert!(harness.state(settings)?.settings_git_editing_target_label().as_str().contains("project/1"));
+    assert_eq!(harness.state(settings)?.git_url_draft(), "https://github.com/org/pong.git");
+    click_settings_node(&mut harness, desk, SettingsNode::SettingsGitCancelBtn)?;
 
     // 4. Trigger Pull, Push, and Remove on the Studio remote (`engine/main`) while leaving `project/1` intact.
-    click_path(&mut harness, desk, &card_btn(studio_idx, 0))?;
-    click_path(&mut harness, desk, &card_btn(studio_idx, 1))?;
-    click_path(&mut harness, desk, &card_btn(studio_idx, 3))?;
+    click_settings_path(&mut harness, desk, &card_btn(studio_idx, 0))?;
+    click_settings_path(&mut harness, desk, &card_btn(studio_idx, 1))?;
+    click_settings_path(&mut harness, desk, &card_btn(studio_idx, 3))?;
     run(&mut harness, 3);
 
-    let remaining = harness.state(desk)?.settings_git_remote_items();
+    let remaining = harness.state(settings)?.settings_git_remote_items();
     assert_eq!(remaining.len(), 1, "removing one remote must keep other projects' remotes untouched");
     assert_eq!(remaining[0].head_badge.as_str(), "project/1");
 
@@ -290,23 +305,28 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
             if !harness.state(desk)?.settings_modal_open() {
                 click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
             }
-            click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabAppearanceBtn))?;
+            let settings = settings_of(&mut harness, desk)?;
+            click_settings_node(&mut harness, desk, SettingsNode::SettingsTabAppearanceBtn)?;
             pick_theme(&mut harness, desk, theme)?;
+            assert_clean_audit(&inspect(&mut harness, desk)?, &format!("{viewport_label} {theme:?} Desk"));
             assert_clean_audit(
-                &inspect(&mut harness, desk)?,
+                &inspect_settings(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Appearance"),
             );
 
-            click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabAgentsBtn))?;
-            assert_clean_audit(&inspect(&mut harness, desk)?, &format!("{viewport_label} {theme:?} Settings Agents"));
+            click_settings_node(&mut harness, desk, SettingsNode::SettingsTabAgentsBtn)?;
+            assert_clean_audit(
+                &inspect_settings(&mut harness, desk)?,
+                &format!("{viewport_label} {theme:?} Settings Agents"),
+            );
 
             // Empty Git Remotes state (ensure both remotes are removed through `GitBridge` -> `GitView`).
             harness.tell(bridge, &GitAction::Remove { head: main_head })?;
             harness.tell(bridge, &GitAction::Remove { head: pong_head })?;
             run(&mut harness, 4);
-            click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabGitBtn))?;
+            click_settings_node(&mut harness, desk, SettingsNode::SettingsTabGitBtn)?;
             assert_clean_audit(
-                &inspect(&mut harness, desk)?,
+                &inspect_settings(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Git Remotes (empty)"),
             );
 
@@ -335,46 +355,46 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
             harness.tell(bridge, &GitAction::Push { head: pong_head, force: false })?;
             run(&mut harness, 4);
             assert_clean_audit(
-                &inspect(&mut harness, desk)?,
+                &inspect_settings(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Git Remotes (multi-remote)"),
             );
 
             // Add Remote form with Custom head input + validation error.
-            click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitAddBtn))?;
+            click_settings_node(&mut harness, desk, SettingsNode::SettingsGitAddBtn)?;
             assert_clean_audit(
-                &inspect(&mut harness, desk)?,
+                &inspect_settings(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Git Remotes (add form)"),
             );
-            click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitCancelBtn))?;
+            click_settings_node(&mut harness, desk, SettingsNode::SettingsGitCancelBtn)?;
 
             // Storage tab: direct live query with uncreated cache prefixes.
-            click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabStorageBtn))?;
+            click_settings_node(&mut harness, desk, SettingsNode::SettingsTabStorageBtn)?;
             assert_clean_audit(
-                &inspect(&mut harness, desk)?,
+                &inspect_settings(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Storage (empty caches)"),
             );
 
             // Daemons tab: live connected empty state via direct DaemonsQuery subscription.
-            click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn))?;
-            harness.tell(desk, &DaemonEvent::Snapshot { daemons: Vec::new() })?;
+            click_settings_node(&mut harness, desk, SettingsNode::SettingsTabDaemonsBtn)?;
+            harness.tell(settings, &DaemonEvent::Snapshot { daemons: Vec::new() })?;
             run(&mut harness, 2);
             assert_clean_audit(
-                &inspect(&mut harness, desk)?,
+                &inspect_settings(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Daemons (empty)"),
             );
 
             // Daemons tab: populated multi-state list with stale code, holders, and long unbroken fault text.
-            harness.tell(desk, &DaemonEvent::Snapshot { daemons: sample_daemon_entries() })?;
+            harness.tell(settings, &DaemonEvent::Snapshot { daemons: sample_daemon_entries() })?;
             run(&mut harness, 2);
             assert_clean_audit(
-                &inspect(&mut harness, desk)?,
+                &inspect_settings(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Daemons (populated)"),
             );
 
             // Audio tab: inactive (no hardware output device) state.
-            click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabAudioBtn))?;
+            click_settings_node(&mut harness, desk, SettingsNode::SettingsTabAudioBtn)?;
             harness.tell(
-                desk,
+                settings,
                 &AudioSettingsSnapshot {
                     revision: 1,
                     status: AudioOutputStatus::Inactive { reason: AudioInactiveReason::NoOutputDevice },
@@ -387,15 +407,15 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
             )?;
             run(&mut harness, 2);
             assert_clean_audit(
-                &inspect(&mut harness, desk)?,
+                &inspect_settings(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Audio (inactive)"),
             );
 
             // Audio tab: active stream with multiple devices, fallback notice, and partial master gain.
-            harness.tell(desk, &sample_audio_snapshot(2))?;
+            harness.tell(settings, &sample_audio_snapshot(2))?;
             run(&mut harness, 2);
             assert_clean_audit(
-                &inspect(&mut harness, desk)?,
+                &inspect_settings(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Audio (active)"),
             );
 
@@ -404,9 +424,9 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
             write_bench_file(&mut harness, Mount::cache(), "wasi/compiler.cwasm", &vec![2_u8; 12_288])?;
             write_bench_file(&mut harness, Mount::cache(), "reactors/views.cwasm", &vec![3_u8; 6_144])?;
             write_bench_file(&mut harness, Mount::cache(), "sabi/sysroot.bundle.gz", &vec![4_u8; 8_192])?;
-            click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabStorageBtn))?;
+            click_settings_node(&mut harness, desk, SettingsNode::SettingsTabStorageBtn)?;
             assert_clean_audit(
-                &inspect(&mut harness, desk)?,
+                &inspect_settings(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Storage (populated)"),
             );
         }
@@ -438,9 +458,8 @@ fn settings_storage_tab_queries_files_and_journal_directly() -> Result<(), Unhea
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    // Zero storage work occurs while Settings -> Storage is closed.
-    assert!(!harness.state(desk)?.has_storage_stats());
-    assert!(!harness.state(desk)?.is_storage_refreshing());
+    // Zero Settings child or storage work exists while Settings is closed.
+    assert!(maybe_settings_of(&mut harness, desk)?.is_none());
 
     // Populate WASI cache + Journal save prefix + real Journal tree/commit blobs; leave Reactors and Sabi missing.
     write_bench_file(&mut harness, Mount::save(), "journal/journal.sqlite", &vec![1_u8; 4_096])?;
@@ -460,11 +479,12 @@ fn settings_storage_tab_queries_files_and_journal_directly() -> Result<(), Unhea
         .expect("stage head move");
     commit_bench_batch(&mut harness, &batch)?;
 
-    // Open Settings -> Storage: Desk directly asks Journal::ReadStats + Files::StatUsage and settles immediately.
+    // Open Settings -> Storage: Settings child directly asks Journal::ReadStats + Files::StatUsage and settles.
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabStorageBtn))?;
+    let settings = settings_of(&mut harness, desk)?;
+    click_settings_node(&mut harness, desk, SettingsNode::SettingsTabStorageBtn)?;
     {
-        let state = harness.state(desk)?;
+        let state = harness.state(settings)?;
         assert_eq!(state.settings_tab(), SettingsTab::Storage);
         assert!(state.has_storage_stats());
         assert!(!state.is_storage_refreshing());
@@ -501,18 +521,18 @@ fn settings_storage_tab_queries_files_and_journal_directly() -> Result<(), Unhea
         assert_eq!(folders[2].stats_line.as_str(), "0 files · 0 B (not yet created)");
         assert_eq!(state.storage_bar_segments().len(), 2);
     }
-    let _ = assert_screen_clean(&harness.state(desk)?.ui);
+    let _ = assert_screen_clean(&harness.state(settings)?.ui);
 
     // Populate Reactors and Sabi cache prefixes and click Refresh -> revision increments and new totals land.
     write_bench_file(&mut harness, Mount::cache(), "reactors/views.cwasm", &vec![4_u8; 6_144])?;
     write_bench_file(&mut harness, Mount::cache(), "sabi/sysroot.bundle.gz", &vec![5_u8; 16_384])?;
-    click_desk_node(
+    click_settings_node(
         &mut harness,
         desk,
-        DeskNode::settings_storage(SettingsStoragePaneNode::SettingsStorageRefreshBtn),
+        SettingsNode::SettingsStoragePane(SettingsStoragePaneNode::SettingsStorageRefreshBtn),
     )?;
     {
-        let state = harness.state(desk)?;
+        let state = harness.state(settings)?;
         assert!(!state.is_storage_refreshing());
         let snap = state.storage_snapshot().expect("refreshed storage snapshot");
         assert_eq!(snap.revision, 2);
@@ -523,7 +543,7 @@ fn settings_storage_tab_queries_files_and_journal_directly() -> Result<(), Unhea
         assert_eq!(snap.locations[3].bytes, 16_384);
         assert_eq!(state.storage_bar_segments().len(), 4);
     }
-    let _ = assert_screen_clean(&harness.state(desk)?.ui);
+    let _ = assert_screen_clean(&harness.state(settings)?.ui);
 
     Ok(())
 }
@@ -620,30 +640,34 @@ fn settings_daemons_tab_subscribes_on_open_unsubscribes_on_close_and_renders_sta
     let desk = desk_of(&mut harness)?;
     let daemons = harness.root::<Daemons>();
 
-    // While Settings is closed: zero subscription, zero ListDaemons traffic.
+    // While Settings is closed: zero child actor, zero subscription, zero ListDaemons traffic.
     assert_eq!(harness.state(daemons)?.subscriber_count(), 0, "Desk must not subscribe to Daemons while closed");
-    assert_eq!(harness.state(desk)?.daemons_watch_phase(), DaemonsWatchPhase::Unsubscribed);
-    assert!(harness.state(desk)?.can_control_daemons(), "TestHost grants ProtocolRef<DaemonsControl>");
+    assert!(maybe_settings_of(&mut harness, desk)?.is_none());
+    assert!(
+        matches!(harness.state(desk)?.daemons_control_binding(), DaemonsControlBinding::Control(_)),
+        "TestHost grants ProtocolRef<DaemonsControl>"
+    );
 
-    // Opening Settings subscribes directly to Daemons and resolves the initial connected empty snapshot.
+    // Opening Settings spawns Settings child which subscribes directly to Daemons and resolves the empty snapshot.
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    let settings = settings_of(&mut harness, desk)?;
     assert_eq!(harness.state(daemons)?.subscriber_count(), 1, "opening Settings subscribes directly to Daemons");
-    assert_eq!(harness.state(desk)?.daemons_watch_phase(), DaemonsWatchPhase::Subscribed);
-    assert_eq!(harness.state(desk)?.daemons_availability(), DaemonsAvailability::Connected);
+    assert_eq!(harness.state(settings)?.daemons_watch_phase(), DaemonsWatchPhase::Subscribed);
+    assert_eq!(harness.state(settings)?.daemons_availability(), DaemonsAvailability::Connected);
 
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn))?;
-    assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::Daemons);
-    assert!(!harness.state(desk)?.has_any_daemons());
-    let empty_report = assert_screen_clean(&harness.state(desk)?.ui);
+    click_settings_node(&mut harness, desk, SettingsNode::SettingsTabDaemonsBtn)?;
+    assert_eq!(harness.state(settings)?.settings_tab(), SettingsTab::Daemons);
+    assert!(!harness.state(settings)?.has_any_daemons());
+    let empty_report = assert_screen_clean(&harness.state(settings)?.ui);
     assert_clean_audit(&empty_report, "Settings -> Daemons (connected empty)");
 
-    // Feed a multi-state DaemonEvent::Snapshot directly into Desk to audit all 5 lifecycle badges & long error wrap.
-    harness.tell(desk, &DaemonEvent::Snapshot { daemons: sample_daemon_entries() })?;
+    // Feed a multi-state DaemonEvent::Snapshot directly into Settings to audit all 5 lifecycle badges & long error wrap.
+    harness.tell(settings, &DaemonEvent::Snapshot { daemons: sample_daemon_entries() })?;
     run(&mut harness, 3);
-    assert!(harness.state(desk)?.has_any_daemons());
-    assert_eq!(harness.state(desk)?.settings_daemon_count_label().as_str(), "1/5");
+    assert!(harness.state(settings)?.has_any_daemons());
+    assert_eq!(harness.state(settings)?.settings_daemon_count_label().as_str(), "1/5");
 
-    let rows = harness.state(desk)?.daemon_rows();
+    let rows = harness.state(settings)?.daemon_rows();
     assert_eq!(rows.len(), 5);
     assert_eq!(rows[0].kind_label.as_str(), "bloomery.indexer.worker");
     assert_eq!(rows[0].key_label.as_str(), ":shard-7");
@@ -677,17 +701,18 @@ fn settings_daemons_tab_subscribes_on_open_unsubscribes_on_close_and_renders_sta
     assert!(rows[4].stop_enabled);
     assert!(rows[4].has_detail_line);
 
-    let report = assert_screen_clean(&harness.state(desk)?.ui);
+    let report = assert_screen_clean(&harness.state(settings)?.ui);
     assert_clean_audit(&report, "Settings -> Daemons (multi-state + long errors)");
 
-    let modal_path = DeskNode::settings(SettingsModalNode::SettingsModalCard).path().format_str();
+    let modal_path = SettingsNode::SettingsModalCard.path().format_str();
     let modal_rect = report
         .nodes
         .iter()
         .find(|node| node.path.as_str() == modal_path.as_str())
         .expect("settings modal node in inspected screen")
         .rect;
-    let list_prefix = DeskNode::settings_daemons(SettingsDaemonsPaneNode::SettingsDaemonsList).path().format_str();
+    let list_prefix =
+        SettingsNode::SettingsDaemonsPane(SettingsDaemonsPaneNode::SettingsDaemonsList).path().format_str();
     for node in report.nodes.iter().filter(|node| node.path.as_str().starts_with(list_prefix.as_str())) {
         assert!(
             node.rect.min.x >= modal_rect.min.x - 0.5 && node.rect.max.x <= modal_rect.max.x + 0.5,
@@ -708,45 +733,45 @@ fn settings_daemons_tab_subscribes_on_open_unsubscribes_on_close_and_renders_sta
         })
         .map(|node| node.path.clone())
         .expect("Force Restart button on bloomery.physics.solver row");
-    let clicked = send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: solver_restart_path })?;
+    let clicked = send_sandbox_settings(&mut harness, desk, SandboxAction::ClickPath { path: solver_restart_path })?;
     assert!(clicked.applied);
     run(&mut harness, 3);
     assert!(
-        harness.state(desk)?.settings_daemons_has_global_notice(),
+        harness.state(settings)?.settings_daemons_has_global_notice(),
         "NotRunning refusal from live Daemons must surface on global_notice"
     );
     assert!(
-        harness.state(desk)?.settings_daemons_global_notice().as_str().contains("bloomery.physics.solver"),
+        harness.state(settings)?.settings_daemons_global_notice().as_str().contains("bloomery.physics.solver"),
         "refusal notice must name the missing daemon: {}",
-        harness.state(desk)?.settings_daemons_global_notice()
+        harness.state(settings)?.settings_daemons_global_notice()
     );
 
     // Dismissing the global refusal alert clears it locally immediately and stays layout-clean.
-    let alert_report = assert_screen_clean(&harness.state(desk)?.ui);
+    let alert_report = assert_screen_clean(&harness.state(settings)?.ui);
     let alert_prefix =
-        DeskNode::settings_daemons(SettingsDaemonsPaneNode::SettingsDaemonsGlobalAlert).path().format_str();
+        SettingsNode::SettingsDaemonsPane(SettingsDaemonsPaneNode::SettingsDaemonsGlobalAlert).path().format_str();
     let dismiss_path = alert_report
         .nodes
         .iter()
         .find(|node| node.path.as_str().starts_with(alert_prefix.as_str()) && node.text.as_str() == "Dismiss")
         .map(|node| node.path.clone())
         .expect("Dismiss button on global daemon alert");
-    let dismissed = send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: dismiss_path })?;
+    let dismissed = send_sandbox_settings(&mut harness, desk, SandboxAction::ClickPath { path: dismiss_path })?;
     assert!(dismissed.applied);
-    assert!(!harness.state(desk)?.settings_daemons_has_global_notice());
+    assert!(!harness.state(settings)?.settings_daemons_has_global_notice());
 
     // Refresh button triggers direct ListDaemons cleanly.
-    click_desk_node(
+    click_settings_node(
         &mut harness,
         desk,
-        DeskNode::settings_daemons(SettingsDaemonsPaneNode::SettingsDaemonsRefreshBtn),
+        SettingsNode::SettingsDaemonsPane(SettingsDaemonsPaneNode::SettingsDaemonsRefreshBtn),
     )?;
-    let _ = assert_screen_clean(&harness.state(desk)?.ui);
+    let _ = assert_screen_clean(&harness.state(settings)?.ui);
 
-    // Closing Settings sends UnsubscribeDaemons directly to Daemons and drops subscriber_count back to zero.
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+    // Closing Settings terminates the Settings child and drops Daemons subscriber_count back to zero.
+    close_settings(&mut harness, desk)?;
     assert!(!harness.state(desk)?.settings_modal_open());
-    assert_eq!(harness.state(desk)?.daemons_watch_phase(), DaemonsWatchPhase::Unsubscribed);
+    assert!(maybe_settings_of(&mut harness, desk)?.is_none());
     assert_eq!(harness.state(daemons)?.subscriber_count(), 0, "closing Settings must unsubscribe from Daemons");
 
     Ok(())
@@ -774,18 +799,18 @@ fn settings_daemons_direct_control_restarts_stops_live_daemon_and_respects_read_
     assert!(matches!(published, Answered::Yes(BytesPublished::Published { .. })), "{published:?}");
     run(&mut harness, 3);
 
-    // Even after BakerDaemon auto-starts, Desk has zero subscription and zero daemon state while Settings is closed.
+    // Even after BakerDaemon auto-starts, Desk has zero subscription and zero Settings child while closed.
     assert_eq!(harness.state(daemons)?.subscriber_count(), 0);
-    assert_eq!(harness.state(desk)?.daemons_watch_phase(), DaemonsWatchPhase::Unsubscribed);
-    assert!(!harness.state(desk)?.has_any_daemons());
+    assert!(maybe_settings_of(&mut harness, desk)?.is_none());
 
-    // Open Settings -> Desk subscribes immediately and populates the left-rail Daemons count badge ("1").
+    // Open Settings -> Settings child subscribes immediately and populates the left-rail Daemons count badge ("1").
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    let settings = settings_of(&mut harness, desk)?;
     assert_eq!(harness.state(daemons)?.subscriber_count(), 1);
-    assert_eq!(harness.state(desk)?.settings_daemon_count_label().as_str(), "1");
+    assert_eq!(harness.state(settings)?.settings_daemon_count_label().as_str(), "1");
 
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn))?;
-    let initial_rows = harness.state(desk)?.daemon_rows();
+    click_settings_node(&mut harness, desk, SettingsNode::SettingsTabDaemonsBtn)?;
+    let initial_rows = harness.state(settings)?.daemon_rows();
     assert_eq!(initial_rows.len(), 1);
     assert_eq!(initial_rows[0].kind_label.as_str(), BakerDaemon::NAME.as_str());
     assert_eq!(initial_rows[0].state_label.as_str(), "Running");
@@ -794,18 +819,19 @@ fn settings_daemons_direct_control_restarts_stops_live_daemon_and_respects_read_
     assert!(initial_rows[0].stop_enabled);
 
     // Click Restart directly in Settings -> Daemons: BakerDaemon restarts live from Gen 0 to Gen 1.
-    let report = assert_screen_clean(&harness.state(desk)?.ui);
-    let list_prefix = DeskNode::settings_daemons(SettingsDaemonsPaneNode::SettingsDaemonsList).path().format_str();
+    let report = assert_screen_clean(&harness.state(settings)?.ui);
+    let list_prefix =
+        SettingsNode::SettingsDaemonsPane(SettingsDaemonsPaneNode::SettingsDaemonsList).path().format_str();
     let restart_path = report
         .nodes
         .iter()
         .find(|node| node.path.as_str().starts_with(&format!("{list_prefix}/#0/")) && node.text.as_str() == "Restart")
         .map(|node| node.path.clone())
         .expect("Restart button on live BakerDaemon row");
-    assert!(send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: restart_path })?.applied);
+    assert!(send_sandbox_settings(&mut harness, desk, SandboxAction::ClickPath { path: restart_path })?.applied);
     run(&mut harness, 6);
 
-    let after_restart = harness.state(desk)?.daemon_rows();
+    let after_restart = harness.state(settings)?.daemon_rows();
     assert_eq!(after_restart.len(), 1);
     assert_eq!(after_restart[0].state_label.as_str(), "Running");
     assert!(
@@ -815,16 +841,16 @@ fn settings_daemons_direct_control_restarts_stops_live_daemon_and_respects_read_
     );
 
     // Click Stop directly in Settings -> Daemons: BakerDaemon stops live and disappears from the list.
-    let report = assert_screen_clean(&harness.state(desk)?.ui);
+    let report = assert_screen_clean(&harness.state(settings)?.ui);
     let stop_path = report
         .nodes
         .iter()
         .find(|node| node.path.as_str().starts_with(&format!("{list_prefix}/#0/")) && node.text.as_str() == "Stop")
         .map(|node| node.path.clone())
         .expect("Stop button on live BakerDaemon row");
-    assert!(send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: stop_path })?.applied);
+    assert!(send_sandbox_settings(&mut harness, desk, SandboxAction::ClickPath { path: stop_path })?.applied);
     run(&mut harness, 6);
-    assert!(!harness.state(desk)?.has_any_daemons(), "live StopDaemon must remove BakerDaemon");
+    assert!(!harness.state(settings)?.has_any_daemons(), "live StopDaemon must remove BakerDaemon");
 
     let list_ask = harness.ask(daemons, &ListDaemons)?;
     let Answered::Yes(live_list) = harness.answer(list_ask)? else {
@@ -832,11 +858,11 @@ fn settings_daemons_direct_control_restarts_stops_live_daemon_and_respects_read_
     };
     assert!(live_list.daemons.is_empty(), "live Daemons must have zero daemons after Stop");
 
-    // Closing Settings via Escape sends UnsubscribeDaemons and drops subscriber_count to 0.
+    // Closing Settings via Escape terminates the child and drops subscriber_count to 0.
     press_escape(&mut harness)?;
     assert!(!harness.state(desk)?.settings_modal_open());
+    assert!(maybe_settings_of(&mut harness, desk)?.is_none());
     assert_eq!(harness.state(daemons)?.subscriber_count(), 0);
-    assert_eq!(harness.state(desk)?.daemons_watch_phase(), DaemonsWatchPhase::Unsubscribed);
 
     // Part B: Graceful ReadOnly mode when GrantDaemonsControl is NOT granted.
     let mut ro_harness = program_with_guests_read_only_daemons()?;
@@ -844,7 +870,6 @@ fn settings_daemons_direct_control_restarts_stops_live_daemon_and_respects_read_
     let ro_daemons = ro_harness.root::<Daemons>();
     let ro_library = ro_harness.root::<Library>();
     assert_eq!(ro_harness.state(ro_desk)?.daemons_control_binding(), DaemonsControlBinding::ReadOnly);
-    assert!(!ro_harness.state(ro_desk)?.can_control_daemons());
 
     let ichor_blob = ro_harness.put(aethereal_bloomery_ichor::wasm().to_vec())?;
     let publish_ask = ro_harness.ask(ro_library, &PublishBytes { modules: vec![ichor_blob] })?;
@@ -852,18 +877,20 @@ fn settings_daemons_direct_control_restarts_stops_live_daemon_and_respects_read_
     run(&mut ro_harness, 3);
 
     click_desk_node(&mut ro_harness, ro_desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-    click_desk_node(&mut ro_harness, ro_desk, DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn))?;
-    assert_eq!(ro_harness.state(ro_daemons)?.subscriber_count(), 1, "ReadOnly Desk still reads live DaemonsQuery");
-    assert!(ro_harness.state(ro_desk)?.settings_daemons_helper_copy().contains("read-only"));
+    let ro_settings = settings_of(&mut ro_harness, ro_desk)?;
+    assert!(!ro_harness.state(ro_settings)?.can_control_daemons());
+    click_settings_node(&mut ro_harness, ro_desk, SettingsNode::SettingsTabDaemonsBtn)?;
+    assert_eq!(ro_harness.state(ro_daemons)?.subscriber_count(), 1, "ReadOnly Settings still reads live DaemonsQuery");
+    assert!(ro_harness.state(ro_settings)?.settings_daemons_helper_copy().contains("read-only"));
 
-    let ro_rows = ro_harness.state(ro_desk)?.daemon_rows();
+    let ro_rows = ro_harness.state(ro_settings)?.daemon_rows();
     assert_eq!(ro_rows.len(), 1);
     assert_eq!(ro_rows[0].kind_label.as_str(), BakerDaemon::NAME.as_str());
     assert!(!ro_rows[0].restart_enabled, "ReadOnly mode must disable Restart");
     assert!(!ro_rows[0].stop_enabled, "ReadOnly mode must disable Stop");
 
     // Clicking disabled Stop button in ReadOnly mode leaves BakerDaemon running and layout clean.
-    let ro_report = assert_screen_clean(&ro_harness.state(ro_desk)?.ui);
+    let ro_report = assert_screen_clean(&ro_harness.state(ro_settings)?.ui);
     assert_clean_audit(&ro_report, "Settings -> Daemons (ReadOnly populated)");
     let ro_stop_path = ro_report
         .nodes
@@ -871,11 +898,12 @@ fn settings_daemons_direct_control_restarts_stops_live_daemon_and_respects_read_
         .find(|node| node.path.as_str().starts_with(&format!("{list_prefix}/#0/")) && node.text.as_str() == "Stop")
         .map(|node| node.path.clone())
         .expect("disabled Stop button in ReadOnly mode");
-    let _ = send_sandbox(&mut ro_harness, ro_desk, SandboxAction::ClickPath { path: ro_stop_path })?;
+    let _ = send_sandbox_settings(&mut ro_harness, ro_desk, SandboxAction::ClickPath { path: ro_stop_path })?;
     run(&mut ro_harness, 4);
-    assert_eq!(ro_harness.state(ro_desk)?.daemon_rows().len(), 1, "ReadOnly click must not stop live daemon");
+    assert_eq!(ro_harness.state(ro_settings)?.daemon_rows().len(), 1, "ReadOnly click must not stop live daemon");
 
-    click_desk_node(&mut ro_harness, ro_desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+    close_settings(&mut ro_harness, ro_desk)?;
+    assert!(maybe_settings_of(&mut ro_harness, ro_desk)?.is_none());
     assert_eq!(ro_harness.state(ro_daemons)?.subscriber_count(), 0);
 
     Ok(())
@@ -1037,22 +1065,24 @@ fn settings_audio_tab_controls_audio_directly_and_persists_prefs_via_files() -> 
 
         assert_eq!(no_host.state(audio)?.output_subscriber_count(), 0, "zero audio subscription while Settings closed");
         click_desk_node(&mut no_host, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(&mut no_host, desk, DeskNode::settings(SettingsModalNode::SettingsTabAudioBtn))?;
+        let no_host_settings = settings_of(&mut no_host, desk)?;
+        click_settings_node(&mut no_host, desk, SettingsNode::SettingsTabAudioBtn)?;
         Steps::engine(no_host.host()).bring();
         run(&mut no_host, 2);
 
         assert_eq!(no_host.state(audio)?.output_subscriber_count(), 1);
-        assert_eq!(no_host.state(desk)?.settings_tab(), SettingsTab::Audio);
-        assert!(!no_host.state(desk)?.audio_can_control(), "unconfigured audio disables controls cleanly");
-        assert_eq!(no_host.state(desk)?.audio_status_badge_label(), "Inactive");
-        let _ = assert_screen_clean(&no_host.state(desk)?.ui);
+        assert_eq!(no_host.state(no_host_settings)?.settings_tab(), SettingsTab::Audio);
+        assert!(!no_host.state(no_host_settings)?.audio_can_control(), "unconfigured audio disables controls cleanly");
+        assert_eq!(no_host.state(no_host_settings)?.audio_status_badge_label(), "Inactive");
+        let _ = assert_screen_clean(&no_host.state(no_host_settings)?.ui);
 
-        click_desk_node(&mut no_host, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+        close_settings(&mut no_host, desk)?;
         run(&mut no_host, 2);
+        assert!(maybe_settings_of(&mut no_host, desk)?.is_none());
         assert_eq!(no_host.state(audio)?.output_subscriber_count(), 0, "closing Settings unsubscribes from Audio");
     }
 
-    // 2. End-to-end live Desk <-> Audio <-> Service<dyn AudioOutputHost> + Files (Mount::save()) prefs persistence.
+    // 2. End-to-end live Settings <-> Audio <-> Service<dyn AudioOutputHost> + Files (Mount::save()) prefs persistence.
     let fake_host = Arc::new(FakeBenchAudioHost::new());
     let mut harness = program_with_audio_host(Arc::clone(&fake_host) as Arc<dyn AudioOutputHost>)?;
     report_demo_stages(&mut harness)?;
@@ -1060,69 +1090,80 @@ fn settings_audio_tab_controls_audio_directly_and_persists_prefs_via_files() -> 
     let audio = harness.root::<Audio>();
     resize_window(&mut harness, desk, 1280, 820)?;
 
-    // Zero audio output subscription while Settings is closed.
+    // Zero audio output subscription and zero Settings child while Settings is closed.
     assert_eq!(harness.state(audio)?.output_subscriber_count(), 0);
-    assert_eq!(harness.state(desk)?.audio.watch, AudioWatchPhase::Unsubscribed);
+    assert!(maybe_settings_of(&mut harness, desk)?.is_none());
 
     // Opening Settings -> Audio subscribes directly to Audio and populates active snapshot.
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    let settings = settings_of(&mut harness, desk)?;
     assert_eq!(harness.state(audio)?.output_subscriber_count(), 0, "Appearance tab does not subscribe to Audio");
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabAudioBtn))?;
+    click_settings_node(&mut harness, desk, SettingsNode::SettingsTabAudioBtn)?;
     Steps::engine(harness.host()).bring();
     run(&mut harness, 3);
 
     assert_eq!(harness.state(audio)?.output_subscriber_count(), 1);
-    assert_eq!(harness.state(desk)?.audio.watch, AudioWatchPhase::Subscribed);
-    assert!(harness.state(desk)?.audio_can_control());
-    assert_eq!(harness.state(desk)?.audio_status_badge_label(), "Active");
-    assert_eq!(harness.state(desk)?.audio_status_device_label().as_str(), "MacBook Pro Speakers");
-    assert_eq!(harness.state(desk)?.audio_status_meta_label().as_str(), "48 kHz · 2 ch");
-    assert_eq!(harness.state(desk)?.audio_master_volume_label().as_str(), "75%");
-    assert!(harness.state(desk)?.audio_is_system_default_selected());
-    assert_eq!(harness.state(desk)?.audio_device_rows().len(), 3);
-    assert!(harness.state(desk)?.audio_has_notice());
+    assert_eq!(harness.state(settings)?.audio.watch, AudioWatchPhase::Subscribed);
+    assert!(harness.state(settings)?.audio_can_control());
+    assert_eq!(harness.state(settings)?.audio_status_badge_label(), "Active");
+    assert_eq!(harness.state(settings)?.audio_status_device_label().as_str(), "MacBook Pro Speakers");
+    assert_eq!(harness.state(settings)?.audio_status_meta_label().as_str(), "48 kHz · 2 ch");
+    assert_eq!(harness.state(settings)?.audio_master_volume_label().as_str(), "75%");
+    assert!(harness.state(settings)?.audio_is_system_default_selected());
+    assert_eq!(harness.state(settings)?.audio_device_rows().len(), 3);
+    assert!(harness.state(settings)?.audio_has_notice());
 
-    let report = assert_screen_clean(&harness.state(desk)?.ui);
+    let report = assert_screen_clean(&harness.state(settings)?.ui);
     assert_clean_audit(&report, "Settings -> Audio (direct live active populated)");
 
     // Dismissing the fallback notice clears it cleanly via AudioOutputCommand::DismissNotice.
-    let alert_prefix = DeskNode::settings_audio(SettingsAudioPaneNode::SettingsAudioNoticeAlert).path().format_str();
+    let alert_prefix =
+        SettingsNode::SettingsAudioPane(SettingsAudioPaneNode::SettingsAudioNoticeAlert).path().format_str();
     let dismiss_path = report
         .nodes
         .iter()
         .find(|node| node.path.as_str().starts_with(alert_prefix.as_str()) && node.text.as_str() == "Dismiss")
         .map(|node| node.path.clone())
         .expect("dismiss button on audio notice alert");
-    let dismissed = send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: dismiss_path })?;
+    let dismissed = send_sandbox_settings(&mut harness, desk, SandboxAction::ClickPath { path: dismiss_path })?;
     assert!(dismissed.applied);
     Steps::engine(harness.host()).bring();
     run(&mut harness, 2);
-    assert!(!harness.state(desk)?.audio_has_notice());
+    assert!(!harness.state(settings)?.audio_has_notice());
 
     // Selecting the second enumerated device routes directly to Audio and persists audio-prefs.json to Files.
-    let list_prefix = DeskNode::settings_audio(SettingsAudioPaneNode::SettingsAudioDeviceList).path().format_str();
+    let list_prefix =
+        SettingsNode::SettingsAudioPane(SettingsAudioPaneNode::SettingsAudioDeviceList).path().format_str();
     let device_row_path = Str::copy_str(&format!("{list_prefix}/#1"));
-    let selected_row = send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: device_row_path })?;
+    let selected_row = send_sandbox_settings(&mut harness, desk, SandboxAction::ClickPath { path: device_row_path })?;
     assert!(selected_row.applied);
     Steps::engine(harness.host()).bring();
     run(&mut harness, 2);
-    assert!(!harness.state(desk)?.audio_is_system_default_selected());
-    assert!(harness.state(desk)?.audio_device_rows()[1].selected);
-    assert_eq!(harness.state(desk)?.audio_status_device_label().as_str(), "Studio Headphones (USB-C DAC)");
+    assert!(!harness.state(settings)?.audio_is_system_default_selected());
+    assert!(harness.state(settings)?.audio_device_rows()[1].selected);
+    assert_eq!(harness.state(settings)?.audio_status_device_label().as_str(), "Studio Headphones (USB-C DAC)");
 
     // Clicking Mute toggles muted state and persists it.
-    assert_eq!(harness.state(desk)?.audio_mute_button_label(), "Mute");
-    click_desk_node(&mut harness, desk, DeskNode::settings_audio(SettingsAudioPaneNode::SettingsAudioMuteBtn))?;
+    assert_eq!(harness.state(settings)?.audio_mute_button_label(), "Mute");
+    click_settings_node(
+        &mut harness,
+        desk,
+        SettingsNode::SettingsAudioPane(SettingsAudioPaneNode::SettingsAudioMuteBtn),
+    )?;
     Steps::engine(harness.host()).bring();
     run(&mut harness, 2);
-    assert!(harness.state(desk)?.audio_is_muted());
-    assert_eq!(harness.state(desk)?.audio_mute_button_label(), "Unmute");
+    assert!(harness.state(settings)?.audio_is_muted());
+    assert_eq!(harness.state(settings)?.audio_mute_button_label(), "Unmute");
 
     // Clicking the center of the master volume slider sets master volume to 50% and persists it.
-    click_desk_node(&mut harness, desk, DeskNode::settings_audio(SettingsAudioPaneNode::SettingsAudioVolumeSlider))?;
+    click_settings_node(
+        &mut harness,
+        desk,
+        SettingsNode::SettingsAudioPane(SettingsAudioPaneNode::SettingsAudioVolumeSlider),
+    )?;
     Steps::engine(harness.host()).bring();
     run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.audio_master_volume_label().as_str(), "50%");
+    assert_eq!(harness.state(settings)?.audio_master_volume_label().as_str(), "50%");
 
     // Verify audio-prefs.json landed in Files (Mount::save()) with exact persisted preferences.
     let persisted = read_bench_audio_prefs(&mut harness)?.expect("audio-prefs.json persisted on Mount::save()");
@@ -1132,33 +1173,37 @@ fn settings_audio_tab_controls_audio_directly_and_persists_prefs_via_files() -> 
     assert!(persisted.muted);
 
     // Refresh and Reconnect buttons dispatch directly and keep layout clean.
-    click_desk_node(&mut harness, desk, DeskNode::settings_audio(SettingsAudioPaneNode::SettingsAudioRefreshBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::settings_audio(SettingsAudioPaneNode::SettingsAudioReconnectBtn))?;
+    click_settings_node(
+        &mut harness,
+        desk,
+        SettingsNode::SettingsAudioPane(SettingsAudioPaneNode::SettingsAudioRefreshBtn),
+    )?;
+    click_settings_node(
+        &mut harness,
+        desk,
+        SettingsNode::SettingsAudioPane(SettingsAudioPaneNode::SettingsAudioReconnectBtn),
+    )?;
     Steps::engine(harness.host()).bring();
     run(&mut harness, 2);
-    let _ = assert_screen_clean(&harness.state(desk)?.ui);
+    let _ = assert_screen_clean(&harness.state(settings)?.ui);
 
-    // Reactive OS device-switch event pushes from AudioOutputHost -> Feed -> Audio -> Desk with zero polling.
+    // Reactive OS device-switch event pushes from AudioOutputHost -> Feed -> Audio -> Settings with zero polling.
     fake_host.simulate_os_device_switch("External USB DAC", 44_100);
     Steps::engine(harness.host()).bring();
     run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.audio_status_device_label().as_str(), "External USB DAC");
-    assert_eq!(harness.state(desk)?.audio_status_meta_label().as_str(), "44.1 kHz · 2 ch");
+    assert_eq!(harness.state(settings)?.audio_status_device_label().as_str(), "External USB DAC");
+    assert_eq!(harness.state(settings)?.audio_status_meta_label().as_str(), "44.1 kHz · 2 ch");
 
-    // Closing Settings unsubscribes so subsequent OS route changes send zero push mail to Desk.
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+    // Closing Settings terminates the child so subsequent OS route changes send zero push mail.
+    close_settings(&mut harness, desk)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(audio)?.output_subscriber_count(), 0);
-    assert_eq!(harness.state(desk)?.audio.watch, AudioWatchPhase::Unsubscribed);
+    assert!(maybe_settings_of(&mut harness, desk)?.is_none(), "closing Settings terminates child actor");
 
     fake_host.simulate_os_device_switch("Quiet HDMI Output", 96_000);
     Steps::engine(harness.host()).bring();
     run(&mut harness, 2);
-    assert_eq!(
-        harness.state(desk)?.audio_status_device_label().as_str(),
-        "External USB DAC",
-        "closed Settings receives zero live audio output pushes"
-    );
+    assert_eq!(harness.state(audio)?.output_subscriber_count(), 0);
 
     // 3. Startup prefs restore: reset AudioOutputHost to defaults and launch a fresh Desk; Desk::begin reads
     //    audio-prefs.json from Files (Mount::save()) and sends SetMasterGain, SetMuted, and SelectDevice directly

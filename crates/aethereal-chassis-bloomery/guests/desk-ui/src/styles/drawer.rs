@@ -1,9 +1,9 @@
 //! Slide-out drawer, worker and patch queue cards, X-ray readout, and file browser.
 
 use super::chat::pill_indicator_colour;
-use super::settings::{hover_tint, press_tint};
 use super::stage::diff_background;
 use super::theme::{STAGE_LENS_STRIP_HEIGHT_PIXELS, WorkbenchTheme, chrome, desk_popover_surface};
+use super::theme::{hover_tint, press_tint};
 use crate::review::DiffLineKind;
 use crate::tool_group::PillTone;
 use aethereal_lattice::styles::{gap, pad};
@@ -545,27 +545,6 @@ aethereal_ui::style! {
         grow: 1.0,
         shrink: 1.0,
         min_width: Length::Pixels(0.0),
-    }
-    /// Quiet neutral badge row inside `Settings -> File Viewers`.
-    pub settings_viewer_meta_row {
-        gap: gap(8.0, 0.0),
-        align_items: Alignment::Center,
-    }
-    /// Subtle hairline pill badge inside `Settings -> File Viewers`.
-    pub settings_viewer_badge(theme: WorkbenchTheme) {
-        let palette = chrome(theme);
-        padding: pad(7.0, 7.0, 2.0, 2.0),
-        border: Border { width: 1.0, colour: palette.btn_border },
-        radius: 5.0,
-        background: palette.header_bg,
-        shrink: 0.0,
-    }
-    /// Text inside [`settings_viewer_badge`].
-    pub settings_viewer_badge_text(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 10.5,
-        colour: chrome(theme).ink_secondary,
-        text_flow: Flow::Unbroken,
     }
     /// Monospace file path heading inside `file_stage_header` with a safe non-collapsing minimum width.
     pub file_stage_title(theme: WorkbenchTheme) {

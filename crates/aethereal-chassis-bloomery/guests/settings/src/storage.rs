@@ -1,18 +1,18 @@
 //! `Settings -> Storage` direct `Files::StatUsage` + `Journal::ReadStats` telemetry, view-model projection, and
 //! human-readable byte/count formatting.
 
-use crate::Desk;
-use crate::desk_state::SettingsTab;
+use crate::Settings;
 use crate::styles::StorageBarTone;
-use aethereal_actor::{Answered, Fault, Turn, path};
-use aethereal_bloomery_journal::{ArtifactKindStats, Journal, ReadStats, StatsRead, VaultStats};
+use aethereal_actor::{Answered, Beginning, Fault, Turn};
+use aethereal_bloomery_desk_ui::settings::SettingsTab;
+use aethereal_bloomery_journal::{ArtifactKindStats, ReadStats, StatsRead, VaultStats};
 use aethereal_data::{FilePath, Plain, Str, text};
-use aethereal_files::{Files, Mount, StatUsage, UsageStat};
+use aethereal_files::{Mount, StatUsage, UsageStat};
 use core::mem;
 
 /// Which Bloomery folder or asset prefix one [`StorageLocationStat`] describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Plain)]
-#[kind(name = "bloomery.desk.storage_location_kind")]
+#[kind(name = "bloomery.settings.storage_location_kind")]
 pub enum StorageLocationKind {
     JournalRoot,
     WasiCache,
@@ -43,7 +43,7 @@ impl StorageLocationKind {
         }
     }
 
-    /// The [`StatUsage`] query sent directly to [`Files`] for this location.
+    /// The [`StatUsage`] query sent directly to `Files` for this location.
     #[must_use]
     fn stat_usage_request(self) -> StatUsage {
         match self {
@@ -57,7 +57,7 @@ impl StorageLocationKind {
 
 /// Configuration and disk presence status of one Bloomery folder.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.storage_location_status")]
+#[kind(name = "bloomery.settings.storage_location_status")]
 pub enum StorageLocationStatus {
     /// Location exists and reported file/byte totals.
     #[default]
@@ -70,7 +70,7 @@ pub enum StorageLocationStatus {
 
 /// One Bloomery folder entry reported in [`StorageSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.storage_location_stat")]
+#[kind(name = "bloomery.settings.storage_location_stat")]
 pub struct StorageLocationStat {
     pub kind: StorageLocationKind,
     pub status: StorageLocationStatus,
@@ -88,7 +88,7 @@ pub struct StorageLocationStat {
 
 /// High-level functional category for journal artifacts/blobs shown in `Settings -> Storage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Plain)]
-#[kind(name = "bloomery.desk.blob_category")]
+#[kind(name = "bloomery.settings.blob_category")]
 pub enum BlobCategory {
     SourceTreesAndFiles,
     CompiledWasmBuilds,
@@ -113,7 +113,7 @@ impl BlobCategory {
 
 /// One category aggregate in the journal blob breakdown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.blob_category_stat")]
+#[kind(name = "bloomery.settings.blob_category_stat")]
 pub struct BlobCategoryStat {
     pub category: BlobCategory,
     pub count: u64,
@@ -122,7 +122,7 @@ pub struct BlobCategoryStat {
 
 /// Journal log, head, schema, and blob breakdown statistics.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.journal_storage_stats")]
+#[kind(name = "bloomery.settings.journal_storage_stats")]
 pub struct JournalStorageStats {
     pub entry_count: u64,
     pub head_seq: u64,
@@ -134,10 +134,10 @@ pub struct JournalStorageStats {
     pub blob_categories: Vec<BlobCategoryStat>,
 }
 
-/// Read-only storage and journal usage snapshot assembled directly by [`Desk`] from [`Files::StatUsage`] and
-/// [`Journal::ReadStats`].
+/// Read-only storage and journal usage snapshot assembled directly by `Desk` from `Files::StatUsage` and
+/// `Journal::ReadStats`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.storage_snapshot")]
+#[kind(name = "bloomery.settings.storage_snapshot")]
 pub struct StorageSnapshot {
     /// Monotonic refresh counter incremented on each completed measurement.
     pub revision: u64,
@@ -149,9 +149,9 @@ pub struct StorageSnapshot {
     pub journal: JournalStorageStats,
 }
 
-/// Whether [`Desk`] has completed at least one live storage stats measurement.
+/// Whether `Desk` has completed at least one live storage stats measurement.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.storage_telemetry")]
+#[kind(name = "bloomery.settings.storage_telemetry")]
 pub enum StorageTelemetry {
     #[default]
     Unloaded,
@@ -169,33 +169,33 @@ impl StorageTelemetry {
     }
 }
 
-/// Ask context for [`ReadStats`] sent directly from [`Desk`] to [`Journal`].
+/// Ask context for [`ReadStats`] sent directly from `Desk` to `Journal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.reading_storage_journal_stats")]
+#[kind(name = "bloomery.settings.reading_storage_journal_stats")]
 pub struct ReadingStorageJournalStats {
     pub generation: u64,
 }
 
-/// Ask context for [`StatUsage`] sent directly from [`Desk`] to [`Files`].
+/// Ask context for [`StatUsage`] sent directly from `Desk` to `Files`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.stating_storage_usage")]
+#[kind(name = "bloomery.settings.stating_storage_usage")]
 pub struct StatingStorageUsage {
     pub generation: u64,
     pub kind: StorageLocationKind,
 }
 
-/// Completion slot for one in-flight [`Journal::ReadStats`] ask.
+/// Completion slot for one in-flight `Journal::ReadStats` ask.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.journal_stats_slot")]
+#[kind(name = "bloomery.settings.journal_stats_slot")]
 pub enum JournalStatsSlot {
     #[default]
     Pending,
     Ready(Box<VaultStats>),
 }
 
-/// Completion slot for one in-flight [`Files::StatUsage`] ask.
+/// Completion slot for one in-flight `Files::StatUsage` ask.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.usage_stat_slot")]
+#[kind(name = "bloomery.settings.usage_stat_slot")]
 pub enum UsageStatSlot {
     #[default]
     Pending,
@@ -204,16 +204,16 @@ pub enum UsageStatSlot {
 
 /// Whether another refresh was requested while one batch was already in flight.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.storage_refresh_follow_up")]
+#[kind(name = "bloomery.settings.storage_refresh_follow_up")]
 pub enum StorageRefreshFollowUp {
     #[default]
     None,
     RefreshAgain,
 }
 
-/// Accumulated replies for one direct [`Journal::ReadStats`] + [`Files::StatUsage`] refresh batch.
+/// Accumulated replies for one direct `Journal::ReadStats` + `Files::StatUsage` refresh batch.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.storage_refresh_batch")]
+#[kind(name = "bloomery.settings.storage_refresh_batch")]
 pub struct StorageRefreshBatch {
     pub generation: u64,
     pub journal_stats: JournalStatsSlot,
@@ -278,7 +278,7 @@ impl StorageRefreshBatch {
 
 /// Asynchronous refresh lifecycle for `Settings -> Storage`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.storage_refresh_phase")]
+#[kind(name = "bloomery.settings.storage_refresh_phase")]
 pub enum StorageRefreshPhase {
     #[default]
     Idle,
@@ -293,9 +293,9 @@ impl StorageRefreshPhase {
     }
 }
 
-/// Owned `Settings -> Storage` telemetry and direct refresh state kept on [`Desk`].
+/// Owned `Settings -> Storage` telemetry and direct refresh state kept on `Desk`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.storage_state")]
+#[kind(name = "bloomery.settings.storage_state")]
 pub struct StorageState {
     pub telemetry: StorageTelemetry,
     pub refresh: StorageRefreshPhase,
@@ -467,7 +467,7 @@ fn journal_location_stat(vault: &VaultStats, stat: UsageStat) -> StorageLocation
     }
 }
 
-/// Combines direct [`Journal::ReadStats`] and [`Files::StatUsage`] replies into one [`StorageSnapshot`].
+/// Combines direct `Journal::ReadStats` and `Files::StatUsage` replies into one [`StorageSnapshot`].
 #[must_use]
 pub fn build_storage_snapshot(
     revision: u64,
@@ -635,14 +635,14 @@ fn format_folder_stats(loc: &StorageLocationStat) -> (Str, Str, bool) {
 }
 
 #[aethereal_ui::events]
-impl Desk {
+impl Settings {
     /// Whether `Settings -> Storage` is the active Settings modal tab.
     #[must_use]
     pub const fn is_settings_tab_storage(&self) -> bool {
-        matches!(self.settings_tab, SettingsTab::Storage)
+        matches!(self.tab, SettingsTab::Storage)
     }
 
-    /// Whether [`Desk`] has completed at least one live storage stats measurement.
+    /// Whether `Desk` has completed at least one live storage stats measurement.
     #[must_use]
     pub const fn has_storage_stats(&self) -> bool {
         matches!(self.storage.telemetry, StorageTelemetry::Loaded(_))
@@ -848,11 +848,11 @@ impl Desk {
 
     /// Switches to `Settings -> Storage` and asks `Journal::ReadStats` and `Files::StatUsage` directly.
     pub fn select_settings_tab_storage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.settings_tab = SettingsTab::Storage;
+        self.tab = SettingsTab::Storage;
         self.refresh_storage_stats(turn)
     }
 
-    /// Queries [`Journal::ReadStats`] and [`Files::StatUsage`] directly, coalescing overlapping refreshes.
+    /// Queries `Journal::ReadStats` and `Files::StatUsage` directly, coalescing overlapping refreshes.
     pub fn refresh_storage_stats(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let StorageRefreshPhase::Collecting(batch) = &mut self.storage.refresh {
             batch.follow_up = StorageRefreshFollowUp::RefreshAgain;
@@ -863,19 +863,95 @@ impl Desk {
         let generation = self.storage.generation;
         self.storage.refresh = StorageRefreshPhase::Collecting(Box::new(StorageRefreshBatch::new(generation)));
 
-        turn.to(path::<Journal>(())).ask(&ReadStats, &ReadingStorageJournalStats { generation })?;
-        for kind in [
-            StorageLocationKind::JournalRoot,
-            StorageLocationKind::WasiCache,
-            StorageLocationKind::ReactorsCache,
-            StorageLocationKind::SabiAssets,
-        ] {
-            turn.to(path::<Files>(())).ask(&kind.stat_usage_request(), &StatingStorageUsage { generation, kind })?;
+        if let Some(journal) = self.services.journal.target() {
+            turn.to(journal).ask(&ReadStats, &ReadingStorageJournalStats { generation })?;
+        } else if let StorageRefreshPhase::Collecting(batch) = &mut self.storage.refresh {
+            batch.journal_stats = JournalStatsSlot::Ready(Box::default());
         }
+        if let Some(files) = self.services.files.target() {
+            for kind in [
+                StorageLocationKind::JournalRoot,
+                StorageLocationKind::WasiCache,
+                StorageLocationKind::ReactorsCache,
+                StorageLocationKind::SabiAssets,
+            ] {
+                turn.to(files).ask(&kind.stat_usage_request(), &StatingStorageUsage { generation, kind })?;
+            }
+        } else if let StorageRefreshPhase::Collecting(batch) = &mut self.storage.refresh {
+            for kind in [
+                StorageLocationKind::JournalRoot,
+                StorageLocationKind::WasiCache,
+                StorageLocationKind::ReactorsCache,
+                StorageLocationKind::SabiAssets,
+            ] {
+                batch.record_usage(kind, UsageStat::NotListed);
+            }
+        }
+        self.try_finish_storage_refresh(turn)
+    }
+
+    /// Starts the initial `Journal::ReadStats` + `Files::StatUsage` load from `Settings::begin` when opening
+    /// directly onto the Storage tab.
+    pub fn start_storage_stats_load(&mut self, turn: &mut Beginning<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return Ok(());
+        }
+        self.storage.generation = self.storage.generation.saturating_add(1);
+        let generation = self.storage.generation;
+        self.storage.refresh = StorageRefreshPhase::Collecting(Box::new(StorageRefreshBatch::new(generation)));
+        if let Some(journal) = self.services.journal.target() {
+            turn.to(journal).ask(&ReadStats, &ReadingStorageJournalStats { generation })?;
+        } else if let StorageRefreshPhase::Collecting(batch) = &mut self.storage.refresh {
+            batch.journal_stats = JournalStatsSlot::Ready(Box::default());
+        }
+        if let Some(files) = self.services.files.target() {
+            for kind in [
+                StorageLocationKind::JournalRoot,
+                StorageLocationKind::WasiCache,
+                StorageLocationKind::ReactorsCache,
+                StorageLocationKind::SabiAssets,
+            ] {
+                turn.to(files).ask(&kind.stat_usage_request(), &StatingStorageUsage { generation, kind })?;
+            }
+        } else if let StorageRefreshPhase::Collecting(batch) = &mut self.storage.refresh {
+            for kind in [
+                StorageLocationKind::JournalRoot,
+                StorageLocationKind::WasiCache,
+                StorageLocationKind::ReactorsCache,
+                StorageLocationKind::SabiAssets,
+            ] {
+                batch.record_usage(kind, UsageStat::NotListed);
+            }
+        }
+        if matches!(&self.storage.refresh, StorageRefreshPhase::Collecting(batch) if batch.is_complete()) {
+            if let StorageRefreshPhase::Collecting(batch) =
+                mem::replace(&mut self.storage.refresh, StorageRefreshPhase::Idle)
+            {
+                let next_revision = self.storage.telemetry.snapshot().map_or(1, |snap| snap.revision.saturating_add(1));
+                let vault = match &batch.journal_stats {
+                    JournalStatsSlot::Ready(stats) => stats.as_ref(),
+                    JournalStatsSlot::Pending => &VaultStats::default(),
+                };
+                let usage_of = |slot: UsageStatSlot| match slot {
+                    UsageStatSlot::Ready(stat) => stat,
+                    UsageStatSlot::Pending => UsageStat::NotListed,
+                };
+                let snapshot = build_storage_snapshot(
+                    next_revision,
+                    vault,
+                    usage_of(batch.journal_usage),
+                    usage_of(batch.wasi_usage),
+                    usage_of(batch.reactors_usage),
+                    usage_of(batch.sabi_usage),
+                );
+                self.storage.telemetry = StorageTelemetry::Loaded(Box::new(snapshot));
+            }
+        }
+
         Ok(())
     }
 
-    /// Records a direct [`Journal::ReadStats`] answer into the active storage refresh batch.
+    /// Records a direct `Journal::ReadStats` answer into the active storage refresh batch.
     pub fn handle_storage_journal_stats(
         &mut self,
         answered: Answered<StatsRead>,
@@ -895,7 +971,7 @@ impl Desk {
         self.try_finish_storage_refresh(turn)
     }
 
-    /// Records a direct [`Files::StatUsage`] answer into the active storage refresh batch.
+    /// Records a direct `Files::StatUsage` answer into the active storage refresh batch.
     pub fn handle_storage_usage_stat(
         &mut self,
         answered: Answered<UsageStat>,
@@ -932,10 +1008,7 @@ impl Desk {
         self.storage.revision = next_revision;
         self.storage.telemetry = StorageTelemetry::Loaded(Box::new(snapshot));
 
-        if follow_up == StorageRefreshFollowUp::RefreshAgain
-            && self.settings_open
-            && matches!(self.settings_tab, SettingsTab::Storage)
-        {
+        if follow_up == StorageRefreshFollowUp::RefreshAgain && matches!(self.tab, SettingsTab::Storage) {
             self.refresh_storage_stats(turn)?;
         }
         Ok(())

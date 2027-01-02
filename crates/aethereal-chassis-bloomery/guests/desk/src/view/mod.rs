@@ -3,11 +3,6 @@
 pub mod lens_strip;
 pub mod projects_sidebar;
 pub mod right_panel;
-mod settings_audio;
-mod settings_daemons;
-pub mod settings_modal;
-mod settings_storage;
-mod settings_viewers;
 pub mod stage;
 pub mod titlebar;
 
@@ -18,11 +13,6 @@ pub use right_panel::chat::{ChatPaneNode, ChatThreadNode};
 pub use right_panel::composer::ComposerNode;
 pub use right_panel::files::FilesPaneNode;
 pub use right_panel::inbox::InboxPaneNode;
-pub use settings_audio::SettingsAudioPaneNode;
-pub use settings_daemons::SettingsDaemonsPaneNode;
-pub use settings_modal::SettingsModalNode;
-pub use settings_storage::SettingsStoragePaneNode;
-pub use settings_viewers::SettingsViewersPaneNode;
 pub use stage::{AppStageNode, FileStageNode, InboxStageNode};
 pub use titlebar::TitlebarNode;
 
@@ -45,6 +35,13 @@ use aethereal_ui::prelude::*;
 use aethereal_window::ResizeDirection;
 
 aethereal_ui::style! {
+    /// Fixed slot sizing the standalone `Settings` child actor inside `Desk`'s `Modal` layer.
+    settings_modal_slot(width_pixels: f32, height_pixels: f32) {
+        width: Length::Pixels(width_pixels),
+        height: Length::Pixels(height_pixels),
+        shrink: 0.0,
+    }
+
     /// Left-edge reopen pull-tab dock, shifted up when the collapsed Left-docked Right Panel also sits on the left.
     projects_edge_dock(stacked: bool): edge_handle_dock(true) {
         padding: Edges {
@@ -184,7 +181,16 @@ aethereal_ui::view! { Desk, ui,
             palette: self.lattice_palette(),
             open: self.settings_modal_open(),
             dismiss => self.close_settings_modal(),
-            subview settings_modal::SettingsModal { show: self.settings_modal_open() }
+            child {
+                name: settings_child_slot,
+                show: self.settings_child() as called,
+                actor: called,
+                area: CallArea::Inherit,
+                style: settings_modal_slot(
+                    self.settings_modal_width_pixels(),
+                    self.settings_modal_height_pixels(),
+                ),
+            }
         }
         Modal {
             name: delete_project_modal_layer,
@@ -305,31 +311,5 @@ impl DeskNode {
     #[must_use]
     pub const fn files(node: FilesPaneNode) -> Self {
         Self::RightPanel(RightPanelNode::FilesPane(node))
-    }
-
-    /// Constructs a [`DeskNode`] inside the centered Settings modal.
-    #[must_use]
-    pub const fn settings(node: SettingsModalNode) -> Self {
-        Self::SettingsModal(node)
-    }
-
-    #[must_use]
-    pub const fn settings_storage(node: SettingsStoragePaneNode) -> Self {
-        Self::SettingsModal(SettingsModalNode::SettingsStoragePane(node))
-    }
-
-    #[must_use]
-    pub const fn settings_viewers(node: SettingsViewersPaneNode) -> Self {
-        Self::SettingsModal(SettingsModalNode::SettingsViewersPane(node))
-    }
-
-    #[must_use]
-    pub const fn settings_daemons(node: SettingsDaemonsPaneNode) -> Self {
-        Self::SettingsModal(SettingsModalNode::SettingsDaemonsPane(node))
-    }
-
-    #[must_use]
-    pub const fn settings_audio(node: SettingsAudioPaneNode) -> Self {
-        Self::SettingsModal(SettingsModalNode::SettingsAudioPane(node))
     }
 }

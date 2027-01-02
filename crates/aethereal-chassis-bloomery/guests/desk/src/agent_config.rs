@@ -918,25 +918,7 @@ fn normalize_profile_key(profile: &str) -> Str {
 /// Maps raw ACP profile slugs (`"agy"`, `"claude"`, `"codex"`, `"gemini"`) to friendly display names.
 #[must_use]
 pub fn provider_display_name(profile: &str) -> Str {
-    let trimmed = profile.trim();
-    match trimmed.to_ascii_lowercase().as_str() {
-        "" | "agy" | "antigravity" => Str::from_static("Antigravity"),
-        "claude" => Str::from_static("Claude"),
-        "codex" => Str::from_static("Codex"),
-        "gemini" => Str::from_static("Gemini"),
-        _ => {
-            let mut chars = trimmed.chars();
-            let Some(first) = chars.next() else {
-                return Str::from_static("Antigravity");
-            };
-            let mut titled = String::with_capacity(trimmed.len());
-            for upper in first.to_uppercase() {
-                titled.push(upper);
-            }
-            titled.push_str(chars.as_str());
-            Str::from_owned(titled)
-        }
-    }
+    aethereal_bloomery_desk_ui::settings::provider_display_name(profile)
 }
 
 /// Optional muted vendor subtitle shown beside known providers in the composer provider picker.

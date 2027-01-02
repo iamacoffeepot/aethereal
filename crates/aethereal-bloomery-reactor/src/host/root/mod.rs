@@ -229,7 +229,7 @@ impl Reactors {
         })
     }
 
-    /// Forwards a watch cancellation to the view's runner carrying the sender's [`ActorId`] for ownership checks.
+    /// Forwards a watch cancellation to the view's runner carrying the sender's [`ActorId`](aethereal_data::ActorId) for ownership checks.
     pub fn handle_unwatch_view(&mut self, unwatch: UnwatchView, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.phase == Phase::Stopping {
             return Ok(());

@@ -4,12 +4,22 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Pure, actor-free UI widgets, styles, themes, syntax, diff review, and thread models for Bloomery Desk"
+description = "Shared UI widgets, styles, themes, syntax, diff review, thread models, and child-panel contracts for Bloomery Desk"
 
 [dependencies]
+aethereal-acp = { path = "../../../aethereal-acp", default-features = false, features = ["mail"] }
+aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-audio = { path = "../../../aethereal-audio", default-features = false }
+aethereal-bloomery-agent = { path = "../../../aethereal-bloomery-agent", default-features = false, features = ["mail"] }
+aethereal-bloomery-git = { path = "../../../aethereal-bloomery-git", default-features = false, features = ["mail"] }
+aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal" }
 aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
+aethereal-bloomery-reactor = { path = "../../../aethereal-bloomery-reactor", default-features = false, features = ["mail"] }
+aethereal-bloomery-stage = { path = "../stage", default-features = false }
 aethereal-bloomery-views = { path = "../views", default-features = false }
+aethereal-daemons = { path = "../../../aethereal-daemons", default-features = false }
 aethereal-data = { path = "../../../aethereal-data" }
+aethereal-files = { path = "../../../aethereal-files" }
 aethereal-lattice = { path = "../../../aethereal-lattice" }
 aethereal-math = { path = "../../../aethereal-math" }
 aethereal-render = { path = "../../../aethereal-render", default-features = false }

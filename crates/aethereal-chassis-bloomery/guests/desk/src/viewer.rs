@@ -2,14 +2,13 @@
 //! `Settings -> File Viewers` projection (Bloomery ADR-0004).
 
 use crate::Desk;
-use crate::desk_state::SettingsTab;
 use crate::items::{DeployedStageMenuItem, OpenStageTabItem};
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_journal::{HeadRef, StageId};
 use aethereal_bloomery_stage::{
     BinaryKindBadge, BuiltinViewer, OpenStageTab, PROBE_PIN_DEADLINE_MILLIS, PaneId, ProbeActiveViewerPin,
     ProbePinReply, ResolvedFileViewer, StageInputKind, StageManifest, StageTabId, ViewerAction, ViewerCandidate,
-    ViewerDefaultScope, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec, Viewers,
+    ViewerDefaultScope, ViewerKind, ViewerMatcher, ViewerSpec, Viewers,
 };
 use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{KindKey, KindName, Plain, Str, text};
@@ -434,30 +433,6 @@ impl Desk {
         }
     }
 
-    /// Whether `Settings -> File Viewers` is the active Settings modal tab.
-    #[must_use]
-    pub const fn is_settings_tab_file_viewers(&self) -> bool {
-        matches!(self.settings_tab, SettingsTab::FileViewers)
-    }
-
-    /// Whether at least one per-project or Studio default viewer association is configured.
-    #[must_use]
-    pub fn has_viewer_defaults(&self) -> bool {
-        !self.viewer.defaults.is_empty()
-    }
-
-    /// Whether at least one custom actor viewer is registered.
-    #[must_use]
-    pub fn has_registered_viewers(&self) -> bool {
-        !self.viewer.registered.is_empty()
-    }
-
-    /// Count badge shown beside `File Viewers` in the Settings nav rail when custom viewers are registered.
-    #[must_use]
-    pub fn settings_viewer_count_label(&self) -> Str {
-        text!("{}", self.viewer.registered.len())
-    }
-
     /// Binary kind badge resolved for the active open file tab (from its decoded blob header or cached tree probe).
     #[must_use]
     pub fn active_file_binary_kind(&self) -> BinaryKindBadge {
@@ -498,63 +473,6 @@ impl Desk {
     #[must_use]
     pub fn active_file_binary_kind_label(&self) -> Str {
         self.active_file_binary_kind().label().map_or_else(Str::empty, Str::copy_str)
-    }
-
-    /// Projected configured defaults table rows for `Settings -> File Viewers`.
-    #[must_use]
-    pub fn viewer_default_rows(&self) -> Vec<ViewerDefaultRowItem> {
-        let specs = &self.viewer.registered;
-        let stages = &self.viewer.stages;
-        let known_kinds = &self.viewer.known_kinds;
-        self.viewer
-            .defaults
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| ViewerDefaultRowItem {
-                id: u64::try_from(index).unwrap_or(u64::MAX),
-                scope_label: format_viewer_scope(entry.scope),
-                matcher_label: format_viewer_matcher_with_kinds(&entry.matcher, stages, known_kinds),
-                viewer_label: format_viewer_kind(&entry.viewer, specs),
-            })
-            .collect()
-    }
-
-    /// Projected registered actor viewers for `Settings -> File Viewers`.
-    #[must_use]
-    pub fn registered_viewer_rows(&self) -> Vec<RegisteredViewerRowItem> {
-        let stages = &self.viewer.stages;
-        let known_kinds = &self.viewer.known_kinds;
-        self.viewer
-            .registered
-            .iter()
-            .enumerate()
-            .map(|(index, spec)| {
-                let origin_label = match spec.origin {
-                    ViewerOrigin::Studio => Str::from_static("Studio"),
-                    ViewerOrigin::Project(project) => text!("Project #{}", project.number()),
-                };
-                let matchers_joined: Vec<String> = spec
-                    .matchers
-                    .iter()
-                    .map(|matcher| {
-                        String::from(format_viewer_matcher_with_kinds(matcher, stages, known_kinds).as_str())
-                    })
-                    .collect();
-                let probe_pin_label = if spec.supports_probe_pin {
-                    Str::from_static("Semantic :pin_N:")
-                } else {
-                    Str::from_static("2D :pin_N:")
-                };
-                RegisteredViewerRowItem {
-                    id: u64::try_from(index).unwrap_or(u64::MAX),
-                    label: spec.label.clone(),
-                    actor_kind: Str::copy_str(spec.actor_kind.as_str()),
-                    origin_label,
-                    matchers_label: Str::copy_str(&matchers_joined.join(" · ")),
-                    probe_pin_label,
-                }
-            })
-            .collect()
     }
 }
 
@@ -607,22 +525,6 @@ impl Desk {
         };
         let viewer = self.active_file_viewer_kind();
         self.send_viewer_action(&ViewerAction::SetDefault { scope: ViewerDefaultScope::Studio, matcher, viewer }, turn)
-    }
-
-    /// Switches the Settings modal to the `File Viewers` tab.
-    pub fn select_settings_tab_file_viewers(&mut self) {
-        self.settings_tab = SettingsTab::FileViewers;
-    }
-
-    /// Clears the default viewer association at `index` inside `Settings -> File Viewers`.
-    pub fn clear_viewer_default_at(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        let Ok(idx) = usize::try_from(index) else {
-            return Ok(());
-        };
-        let Some(entry) = self.viewer.defaults.get(idx).cloned() else {
-            return Ok(());
-        };
-        self.send_viewer_action(&ViewerAction::ClearDefault { scope: entry.scope, matcher: entry.matcher }, turn)
     }
 
     /// Dismisses the active file viewer's fallback notice banner locally.

@@ -676,6 +676,12 @@ impl Screen {
         self.unkept.memos.node(path, look, build, same)
     }
 
+    /// The frame and pass it draws into.
+    #[must_use]
+    pub const fn target(&self) -> Target {
+        self.target
+    }
+
     /// Its viewport, as last set.
     #[must_use]
     pub const fn viewport(&self) -> Viewport {

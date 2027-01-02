@@ -7,10 +7,11 @@
 //! - `Settings -> File Viewers` tab rendering registered viewers, configured defaults, and `Reset` (`ClearDefault`)
 
 use super::driving::{
-    THEMES, assert_clean_audit, click, click_at, click_button_containing, click_desk_node, inspect, pick_theme, wear,
+    THEMES, assert_clean_audit, click, click_at, click_button_containing, click_desk_node,
+    click_settings_button_containing, click_settings_node, close_settings, inspect, inspect_settings, pick_theme, wear,
 };
 use super::{report_demo_stages, run};
-use crate::tests::{desk_of, program};
+use crate::tests::{desk_of, program, settings_of};
 use aethereal_actor::Answered;
 use aethereal_bloomery_desk::pins::{Anchor, HeldPin};
 use aethereal_bloomery_desk::styles::{
@@ -21,8 +22,9 @@ use aethereal_bloomery_desk::viewer::{
 };
 use aethereal_bloomery_desk::{
     ComposerNode, DeskNode, FileStageNode, FilesPaneNode, LensStripNode, ProjectsSidebarNode, RightPanelNode,
-    SettingsModalNode, SettingsTab, SettingsViewersPaneNode, StageLens, TitlebarNode,
+    SettingsTab, StageLens, TitlebarNode,
 };
+use aethereal_bloomery_settings::{SettingsNode, SettingsViewersPaneNode};
 use aethereal_bloomery_stage::{
     BuiltinViewer, FileExtension, HeadRef, PaneId, PinContext, ProbePinReply, ProjectId, ResolvedFileViewer,
     SeedViewerSnapshot, StageId, StageTabKind, ViewerAction, ViewerCandidate, ViewerDefaultEntry, ViewerDefaultScope,
@@ -171,25 +173,26 @@ fn settings_file_viewers_tab_renders_registered_viewers_clears_defaults_and_audi
 
     // Open Settings -> File Viewers while empty.
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabViewersBtn))?;
-    assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::FileViewers);
-    assert!(!harness.state(desk)?.has_registered_viewers());
-    assert!(!harness.state(desk)?.has_viewer_defaults());
+    let settings = settings_of(&mut harness, desk)?;
+    click_settings_node(&mut harness, desk, SettingsNode::SettingsTabViewersBtn)?;
+    assert_eq!(harness.state(settings)?.settings_tab(), SettingsTab::FileViewers);
+    assert!(!harness.state(settings)?.has_registered_viewers());
+    assert!(!harness.state(settings)?.has_viewer_defaults());
 
-    // Publish registered viewers & configured defaults over StageBus.
+    // Publish registered viewers & configured defaults via Viewers.
     harness.tell(viewers, &SeedViewerSnapshot::new(sample_viewer_snapshot(1, None)))?;
     run(&mut harness, 3);
-    assert!(harness.state(desk)?.has_registered_viewers());
-    assert!(harness.state(desk)?.has_viewer_defaults());
-    assert_eq!(harness.state(desk)?.settings_viewer_count_label().as_str(), "2");
+    assert!(harness.state(settings)?.has_registered_viewers());
+    assert!(harness.state(settings)?.has_viewer_defaults());
+    assert_eq!(harness.state(settings)?.settings_viewer_count_label().as_str(), "2");
 
-    let defaults = harness.state(desk)?.viewer_default_rows();
+    let defaults = harness.state(settings)?.viewer_default_rows();
     assert_eq!(defaults.len(), 2);
     assert_eq!(defaults[0].scope_label.as_str(), "Project #1");
     assert_eq!(defaults[0].matcher_label.as_str(), "*.sculpt");
     assert_eq!(defaults[0].viewer_label.as_str(), "Ichor Sculpt");
 
-    let registered = harness.state(desk)?.registered_viewer_rows();
+    let registered = harness.state(settings)?.registered_viewer_rows();
     assert_eq!(registered.len(), 2);
     assert_eq!(registered[0].label.as_str(), "Ichor Sculpt");
     assert_eq!(registered[0].actor_kind.as_str(), "ichor.viewer.sculpt");
@@ -199,17 +202,17 @@ fn settings_file_viewers_tab_renders_registered_viewers_clears_defaults_and_audi
 
     // Audit Settings -> File Viewers across all 4 themes with strict zero-error & zero-PopupSurfaceBlend gates.
     for theme in THEMES {
-        click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabAppearanceBtn))?;
+        click_settings_node(&mut harness, desk, SettingsNode::SettingsTabAppearanceBtn)?;
         pick_theme(&mut harness, desk, theme)?;
-        click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabViewersBtn))?;
-        let report = inspect(&mut harness, desk)?;
+        click_settings_node(&mut harness, desk, SettingsNode::SettingsTabViewersBtn)?;
+        let report = inspect_settings(&mut harness, desk)?;
         assert_clean_audit(&report, &format!("Settings -> File Viewers ({theme:?})"));
     }
 
     // Verify Reset button inside Settings -> File Viewers fires ClearDefault directly to Viewers.
     let defaults_list_prefix =
-        DeskNode::settings_viewers(SettingsViewersPaneNode::SettingsViewersDefaultsList).path().format_str();
-    click_button_containing(&mut harness, desk, defaults_list_prefix.as_str(), "Reset")?;
+        SettingsNode::SettingsViewersPane(SettingsViewersPaneNode::SettingsViewersDefaultsList).path().format_str();
+    click_settings_button_containing(&mut harness, desk, defaults_list_prefix.as_str(), "Reset")?;
     run(&mut harness, 4);
     assert!(
         harness.state(viewers)?.recorded_actions().contains(&ViewerAction::ClearDefault {
@@ -664,7 +667,7 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
         run(&mut harness, 3);
         for theme in THEMES {
             wear(&mut harness, desk, theme)?;
-            click_desk_node(&mut harness, desk, DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn))?;
+            close_settings(&mut harness, desk)?;
             run(&mut harness, 2);
             let report = inspect(&mut harness, desk)?;
             assert_clean_audit(

@@ -9,19 +9,22 @@
 
 use super::colony::colony_agent;
 use super::driving::{
-    THEMES, assert_clean_audit, click_button_containing, click_desk_node, click_path, inspect, press_escape,
-    send_sandbox, type_into_node, wear,
+    THEMES, assert_clean_audit, click_button_containing, click_desk_node, click_path, close_settings, inspect,
+    press_escape, send_sandbox, type_into_node, wear,
 };
 use super::{report_demo_stages, run};
 use crate::Desk;
 use crate::runtime::SourceTools;
-use crate::tests::{Bench, BenchRendererSettings, BenchWindowsSettings, TestHost, desk_of};
+use crate::tests::{
+    Bench, BenchRendererSettings, BenchWindowsSettings, TestHost, bench_guests, desk_of,
+    register_native_settings_default,
+};
 use aethereal_acp::Acp;
 use aethereal_actor::{ActorRef, Answered, Prepare, Render, Services, Tick};
 use aethereal_bloomery_acp::AcpSessions;
 use aethereal_bloomery_desk::{
     DeskNode, DiffLineKind, DrawerTab, FileStageNode, FilesPaneNode, FilesPanelMode, LensStripNode,
-    ProjectsSidebarNode, RightPanelNode, SettingsModalNode, StageLens,
+    ProjectsSidebarNode, RightPanelNode, StageLens,
 };
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
@@ -37,7 +40,6 @@ use aethereal_bloomery_stage::{
 use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput};
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
 use aethereal_bloomery_views::{BranchQuery, BranchSnapshot, BranchView};
-use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{Budget, Kind, KindName, Str, from_bytes, text, to_bytes};
 use aethereal_library::Library;
 use aethereal_mcp::Mcp;
@@ -63,10 +65,10 @@ fn audit_all_four_themes(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, lab
 
 fn program_with_source_tools(with_guests: bool) -> Result<Harness<Bench>, Unheard> {
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
-    let mut builder = Bench::program().with_cycle::<(Tick, Prepare, Render)>().with_engine(settings);
-    if with_guests {
-        builder = builder.with_guests(Arc::new(Runtime::default()));
-    }
+    let builder = Bench::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_engine(settings)
+        .with_guests(bench_guests(with_guests));
     let built = builder
         .root_with::<Windows>(BenchWindowsSettings { controls: ControlsPlacement::Right })
         .root_with::<Renderer>(BenchRendererSettings { real_gpu: false })
@@ -100,6 +102,7 @@ fn program_with_source_tools(with_guests: bool) -> Result<Harness<Bench>, Unhear
     let services = Services::none().with::<dyn Vault>(Arc::new(Memory::default()));
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    register_native_settings_default(&mut harness)?;
     run(&mut harness, 4);
 
     Ok(harness)
@@ -853,7 +856,7 @@ layer = "board"
     // 1. Strict 4-theme audit of the `Files` tree with binary kind badges rendered on the right.
     for theme in THEMES {
         wear(&mut harness, desk, theme)?;
-        click_desk_node(&mut harness, desk, DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn))?;
+        close_settings(&mut harness, desk)?;
         run(&mut harness, 2);
         let report = inspect(&mut harness, desk)?;
         assert_clean_audit(&report, &format!("Files tree with binary kind badges ({theme:?})"));

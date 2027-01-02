@@ -947,20 +947,6 @@ impl ProjectClickTracker {
     }
 }
 
-/// Active navigation tab inside the centered Studio Settings modal.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.settings_tab")]
-pub enum SettingsTab {
-    #[default]
-    Appearance,
-    Agents,
-    GitRemotes,
-    FileViewers,
-    Daemons,
-    Audio,
-    Storage,
-}
-
 #[cfg(test)]
 mod scoping_and_undo_tests {
     use super::{FilesPanelMode, OpenFileDiffMode, ProjectClickTracker, ProjectOpenFiles, ProjectRenameState};

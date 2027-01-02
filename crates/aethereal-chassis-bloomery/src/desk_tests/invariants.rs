@@ -5,13 +5,15 @@
 //! broken outside-click / `Escape` popup dismissal across both dark (`Sumi`) and light (`Washi`) themes.
 
 use super::driving::{
-    THEMES, assert_clean_audit, click_desk_node, enter, inspect, key, press_escape, send_sandbox, type_text, wear,
+    THEMES, assert_clean_audit, click_desk_node, click_settings_node, enter, inspect, inspect_settings, key,
+    press_escape, send_sandbox, type_text, wear,
 };
 use super::{program, run};
 use crate::Desk;
 use crate::tests::{Bench, desk_of, program_with_controls};
 use aethereal_actor::ActorRef;
-use aethereal_bloomery_desk::{ChatPaneNode, ComposerNode, DeskNode, RightPanelNode, SettingsModalNode, TitlebarNode};
+use aethereal_bloomery_desk::{ChatPaneNode, ComposerNode, DeskNode, RightPanelNode, TitlebarNode};
+use aethereal_bloomery_settings::SettingsNode;
 use aethereal_bloomery_stage::{ProjectId, StageHubSnapshot, StageId, StageState, void_stage_state};
 use aethereal_data::Str;
 use aethereal_math::Vec2;
@@ -59,6 +61,7 @@ fn verify_popovers_and_tabs_for_theme(
         "{theme_label}: Settings modal must expose native Modal backdrop",
     );
     assert_clean_audit(&inspect(harness, desk)?, &format!("{theme_label} Settings modal open"));
+    assert_clean_audit(&inspect_settings(harness, desk)?, &format!("{theme_label} Settings child open"));
 
     // Clicking outside the centered card on the dimmed backdrop scrim dismisses the Settings modal.
     send_sandbox(harness, desk, SandboxAction::ClickAt { at: Vec2::new(24.0, 24.0) })?;
@@ -103,7 +106,7 @@ fn desk_passes_universal_audit_and_popup_dismissal_invariants_across_dark_and_li
 
     // Switch live to Washi light theme via Preferences popover and re-verify every invariant.
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::ThemeWashiBtn))?;
+    click_settings_node(&mut harness, desk, SettingsNode::ThemeWashiBtn)?;
     send_sandbox(
         &mut harness,
         desk,

@@ -1,19 +1,20 @@
 //! `Settings -> Daemons` subview for observing live supervised daemons and triggering restart/stop actions.
 
-use crate::Desk;
+use crate::Settings;
 use crate::styles::{
     settings_daemon_actions_row, settings_daemon_badge, settings_daemon_badge_text, settings_daemon_badges_row,
     settings_daemon_card, settings_daemon_detail_text, settings_daemon_identity_col, settings_daemon_key,
     settings_daemon_meta_text, settings_daemon_summary_text, settings_daemon_title, settings_daemon_title_row,
     settings_daemon_top_row, settings_empty_card, settings_git_list, settings_helper_text, settings_outline_btn,
     settings_outline_btn_text, settings_section, settings_section_header_row, settings_section_heading,
-    settings_tab_pane, spacer,
+    settings_tab_pane,
 };
+use aethereal_bloomery_desk_ui::styles::spacer;
 use aethereal_data::Str;
 use aethereal_lattice::controls::{AlertTone, InlineAlert};
 use aethereal_ui::prelude::*;
 
-aethereal_ui::subview! { SettingsDaemonsPane for Desk, ui,
+aethereal_ui::subview! { SettingsDaemonsPane for Settings, ui,
     Column {
         name: settings_daemons_pane,
         style: settings_tab_pane,
