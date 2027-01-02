@@ -21,8 +21,8 @@ use aethereal_process::{
     Ends, ExitStatus, Exited, Exiting, Invocation, Launcher, PipeRead, PipeWrite, Processes, ProcessesSettings,
     ReadEnd, Signal, StartError, Starting, Unready, Unwaited, WriteEnd,
 };
-use aethereal_substrate::harness::{Budget as HarnessBudget, Harness, Steps, Unheard};
-use aethereal_substrate::{Clock, Engine, Finish, Jobs, Taken};
+use aethereal_substrate::harness::{Budget as HarnessBudget, Harness, Steps, Stopped, Unheard};
+use aethereal_substrate::{Engine, Finish, Jobs, Taken};
 use aethereal_tcp::{Interest, Readying};
 use core::future::Future;
 use core::num::NonZeroUsize;
@@ -81,15 +81,6 @@ impl Jobs for PumpedJobs {
     }
 }
 
-/// Zero-cost monotonic test clock for `TestHost`.
-struct FixedClock;
-
-impl Clock for FixedClock {
-    fn nanos(&self) -> u64 {
-        0
-    }
-}
-
 /// Minimal in-process host stepping `Engine` and driving queued `Processes` futures on the test thread.
 struct TestHost {
     engine: Engine,
@@ -136,7 +127,7 @@ impl Steps for TestHost {
     fn run_step(&mut self) {
         self.pump_jobs();
         self.engine.bring();
-        self.engine.step(Time::ZERO, WallTime::ZERO, &FixedClock);
+        self.engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
         self.pump_jobs();
     }
 }

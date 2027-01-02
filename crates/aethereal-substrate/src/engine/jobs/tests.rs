@@ -3,8 +3,7 @@
 
 use super::super::*;
 use super::*;
-use crate::Clock;
-use crate::harness::Jobbed;
+use crate::harness::{Jobbed, Stopped};
 use aethereal_actor::Beginning;
 use aethereal_actor::{
     Answered, Bytes, Given, Held, Job, JobType, Later, NotHeld, Resource, Runner, Running, Services, Time, Turn,
@@ -747,15 +746,6 @@ impl Poker {
         turn.to(path::<Worker>(())).send(&go)?;
 
         Ok(Self)
-    }
-}
-
-/// A clock that never moves.
-struct Stopped;
-
-impl Clock for Stopped {
-    fn nanos(&self) -> u64 {
-        0
     }
 }
 

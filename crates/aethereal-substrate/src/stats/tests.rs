@@ -1,15 +1,7 @@
-use crate::{Clock, Engine};
+use crate::Engine;
+use crate::harness::Stopped;
 use aethereal_actor::{Against, Time, WallTime};
 use std::num::NonZeroUsize;
-
-/// A clock that never moves.
-struct Stopped;
-
-impl Clock for Stopped {
-    fn nanos(&self) -> u64 {
-        0
-    }
-}
 
 #[test]
 fn the_blob_figure_tracks_puts_and_frees_against_the_budget() {

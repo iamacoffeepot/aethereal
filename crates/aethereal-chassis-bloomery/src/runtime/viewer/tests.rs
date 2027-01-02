@@ -390,21 +390,6 @@ struct MockViewer {
     held_probes: Vec<Held<ProbePinReply>>,
 }
 
-fn keyed_root<T: aethereal_actor::Actor<Key = u64>>(
-    harness: &mut Harness<Bench>,
-    key: u64,
-) -> aethereal_actor::ActorRef<T> {
-    use aethereal_actor::Table as _;
-    let path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
-    let seated = harness
-        .host()
-        .engine()
-        .table()
-        .found(&path, aethereal_actor::Declared::of::<T>().key())
-        .expect("keyed root actor must exist");
-    aethereal_actor::ActorRef::found(seated)
-}
-
 #[actor(key = u64, depends(StageBus as ViewerGuest))]
 impl MockViewer {
     fn begin(config: MockViewerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
@@ -653,9 +638,9 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     harness.add_root::<MockViewer>(&1, MockViewerConfig { pin_name: wren_pin_1.clone() })?;
     harness.add_root::<MockViewer>(&2, MockViewerConfig { pin_name: sparrow_pin.clone() })?;
     harness.add_root::<MockViewer>(&3, MockViewerConfig { pin_name: wren_pin_2.clone() })?;
-    let wren_viewer_1 = keyed_root::<MockViewer>(&mut harness, 1);
-    let sparrow_viewer = keyed_root::<MockViewer>(&mut harness, 2);
-    let wren_viewer_2 = keyed_root::<MockViewer>(&mut harness, 3);
+    let wren_viewer_1 = harness.keyed::<MockViewer>(&1);
+    let sparrow_viewer = harness.keyed::<MockViewer>(&2);
+    let wren_viewer_2 = harness.keyed::<MockViewer>(&3);
     harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![sculpt_spec] }))?;
     harness.tell(
         bus,
@@ -942,7 +927,7 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
     // and then close the file tab to confirm active_slot and active_target clear cleanly.
     let tab_pin = StageTabId(2).pin_name();
     harness.add_root::<MockViewer>(&2, MockViewerConfig { pin_name: tab_pin })?;
-    let mock_viewer = keyed_root::<MockViewer>(&mut harness, 2);
+    let mock_viewer = harness.keyed::<MockViewer>(&2);
     run(&mut harness, 6);
 
     harness.tell(
@@ -1026,7 +1011,7 @@ fn viewer_bridge_probes_active_viewer_sanitizes_context_and_falls_back_on_deadli
     let bundle_path = TreePath::parse("wren").expect("path");
     let tab_pin = StageTabId::FIRST.pin_name();
     harness.add_root::<MockViewer>(&1, MockViewerConfig { pin_name: tab_pin })?;
-    let mock_viewer = keyed_root::<MockViewer>(&mut harness, 1);
+    let mock_viewer = harness.keyed::<MockViewer>(&1);
     run(&mut harness, 6);
 
     harness.tell(bus, &StageBusCommand::SelectStage(stage1))?;
@@ -1202,7 +1187,7 @@ fn viewer_bridge_loads_active_stages_from_journal_exposing_standalone_stages_and
 
     let mock_pin = StageTabId::FIRST.pin_name();
     harness.add_root::<MockViewer>(&1, MockViewerConfig { pin_name: mock_pin.clone() })?;
-    let mock_actor = keyed_root::<MockViewer>(&mut harness, 1);
+    let mock_actor = harness.keyed::<MockViewer>(&1);
     harness.tell(
         bus,
         &StageBusCommand::SetStageRect(Some(StageRect { x: 240.0, y: 40.0, width: 760.0, height: 640.0 })),
@@ -2589,7 +2574,7 @@ fn viewer_bridge_reloads_bundle_on_sibling_edit_ignores_unrelated_commits_and_ke
     let bundle_spec = character_viewer_spec(ViewerOrigin::Studio);
     let pin1 = StageTabId(1).pin_name();
     harness.add_root::<MockViewer>(&1, MockViewerConfig { pin_name: pin1.clone() })?;
-    let viewer_actor = keyed_root::<MockViewer>(&mut harness, 1);
+    let viewer_actor = harness.keyed::<MockViewer>(&1);
     harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![bundle_spec] }))?;
     run(&mut harness, 8);
 
@@ -2756,7 +2741,7 @@ fn viewer_bridge_reloads_sculpt_on_file_edit_ignores_unrelated_commits_and_coale
     let sculpt_spec = sculpt_viewer_spec(ViewerOrigin::Studio);
     let pin1 = StageTabId(1).pin_name();
     harness.add_root::<MockViewer>(&1, MockViewerConfig { pin_name: pin1 })?;
-    let viewer_actor = keyed_root::<MockViewer>(&mut harness, 1);
+    let viewer_actor = harness.keyed::<MockViewer>(&1);
     harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![sculpt_spec] }))?;
     run(&mut harness, 8);
 
@@ -2957,8 +2942,8 @@ fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_an
         &2,
         PinConfig { frame: Frame::Main(window), viewport: UiViewport::window(960, 640, 1.0), name: sculpt_pin },
     )?;
-    let char_viewer = keyed_root::<CharacterViewer>(&mut harness, 1);
-    let sculpt_viewer = keyed_root::<SculptViewer>(&mut harness, 2);
+    let char_viewer = harness.keyed::<CharacterViewer>(&1);
+    let sculpt_viewer = harness.keyed::<SculptViewer>(&2);
     run(&mut harness, 8);
 
     let project = StageId::Project(ProjectId::new(1));

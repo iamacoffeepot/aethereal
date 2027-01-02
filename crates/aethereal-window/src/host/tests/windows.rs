@@ -11,24 +11,15 @@ use crate::window::{Window, WindowId};
 use crate::windows::*;
 use aethereal_actor::{ActorRef, Actors, Answered, Beginning, Fault, Table, Time, WallTime, actor, path};
 use aethereal_data::{ActorPath, Bound, DecodeError, Encode, Kind, KindId, PathSegment, Str, text};
-use aethereal_substrate::harness::{Arrival, Askable, Bench, Harness, Steps, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Clock, Engine, Host, Setup, Unbuilt};
+use aethereal_substrate::harness::{Arrival, Askable, Bench, Harness, Steps, Stopped, Unheard, desk};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Engine, Host, Setup, Unbuilt};
 use std::num::NonZeroUsize;
-
-/// A clock that reads the same time always: the tests' steps take no time.
-struct Still;
-
-impl Clock for Still {
-    fn nanos(&self) -> u64 {
-        0
-    }
-}
 
 /// Brings in what was pushed, and steps until no actor has anything to run.
 fn run(engine: &mut Engine) {
     engine.bring();
     while !engine.is_idle() {
-        engine.step(Time::from_nanos(0), WallTime::ZERO, &Still);
+        engine.step(Time::from_nanos(0), WallTime::ZERO, &Stopped);
         engine.bring();
     }
 }

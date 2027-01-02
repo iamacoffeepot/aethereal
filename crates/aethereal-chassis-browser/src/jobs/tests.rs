@@ -5,8 +5,8 @@ use aethereal_actor::{
     Answered, Beginning, Entry, Job, Running, Seated, Services, Sleep, Slept, Time, Turn, Unanswered, WallTime, actor,
 };
 use aethereal_data::{Bound, KindId, Plain};
-use aethereal_substrate::harness::Turned;
-use aethereal_substrate::{Clock, Engine, Waits};
+use aethereal_substrate::harness::{Stopped, Turned};
+use aethereal_substrate::{Engine, Waits};
 use std::cell::RefCell;
 use std::mem;
 use std::num::NonZeroUsize;
@@ -111,15 +111,6 @@ impl Timer for Hands {
 
     fn wake_at(&self, at: Time, waker: Waker) {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner).push((at, waker));
-    }
-}
-
-/// A clock the engine's steps read that never moves.
-struct Still;
-
-impl Clock for Still {
-    fn nanos(&self) -> u64 {
-        0
     }
 }
 
@@ -247,7 +238,7 @@ fn seen(engine: &mut Engine) -> Vec<Seen> {
 fn frame(engine: &mut Engine) {
     engine.bring();
     while !engine.is_idle() {
-        engine.step(Time::ZERO, WallTime::ZERO, &Still);
+        engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
         engine.bring();
     }
 }

@@ -1,7 +1,7 @@
 //! Resources as a step's turns keep, give, and take them, and as the engine drops them (ADR-0010).
 
 use super::super::*;
-use crate::Clock;
+use crate::harness::Stopped;
 use aethereal_actor::{Beginning, Given, Resource};
 use aethereal_actor::{Ending, Fault, Handle, Recursive, Spawn, Turn, child};
 use aethereal_actor::{Entry, actor};
@@ -295,15 +295,6 @@ impl Keeper {
         }
 
         Ok(())
-    }
-}
-
-/// A clock that never moves.
-struct Stopped;
-
-impl Clock for Stopped {
-    fn nanos(&self) -> u64 {
-        0
     }
 }
 

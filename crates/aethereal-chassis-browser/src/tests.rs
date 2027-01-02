@@ -8,7 +8,7 @@ use aethereal_actor::{
 };
 use aethereal_audio::{Audio, AudioBridge, AudioConfig, CreateTrack, MixerConfig, NoteOn, TrackCreated};
 use aethereal_data::{Bound, Encode, Kind, KindId, Plain, text};
-use aethereal_substrate::harness::{Turned, Unheard};
+use aethereal_substrate::harness::{Stopped, Turned, Unheard};
 use aethereal_substrate::{Inline, Jobs};
 use aethereal_window::{
     CloseWindow, Closed, Heard, Logical, Mode, ModeSet, OpenWindow, Opened, Opening, SetMode, Surface, Unclosed,
@@ -17,16 +17,7 @@ use aethereal_window::{
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-/// A clock that reads the same time always: the tests' frames take no time.
-struct Still;
-
-impl Clock for Still {
-    fn nanos(&self) -> u64 {
-        0
-    }
-}
-
-impl WallClock for Still {
+impl WallClock for Stopped {
     fn wall_time(&self) -> WallTime {
         WallTime::ZERO
     }
@@ -113,7 +104,7 @@ fn a_frame_runs_its_cycle_through_to_its_end_and_is_answered_for_the_jobs_it_ran
         panic!("the painter begins");
     };
     engine.record_turns();
-    let mut browser = Browser::new(engine, Still, Serving::Nothing, Hosted::Nothing);
+    let mut browser = Browser::new(engine, Stopped, Serving::Nothing, Hosted::Nothing);
 
     assert_eq!(browser.frame(16.0), Ok(()));
     let first = painted(&mut browser);
@@ -171,7 +162,7 @@ fn a_frame_brings_in_what_the_page_pushed_before_it_though_its_cycle_runs_no_sta
         panic!("the pointer begins");
     };
     engine.record_turns();
-    let mut browser = Browser::new(engine, Still, Serving::Nothing, Hosted::Nothing);
+    let mut browser = Browser::new(engine, Stopped, Serving::Nothing, Hosted::Nothing);
     assert_eq!(browser.frame(48.0), Ok(()));
 
     let Ok(()) = feed.push(Moved { x: 7 }) else {
@@ -193,7 +184,7 @@ fn an_animation_frame_s_timestamp_is_its_time_in_nanoseconds() {
 }
 
 /// Asks `mail` of `windows` from the outside `by`, to be answered with an `A`.
-fn ask<K: Kind + Encode<Actors>, A: Kind>(browser: &mut Browser<Still>, by: Seated, windows: Seated, mail: &K) {
+fn ask<K: Kind + Encode<Actors>, A: Kind>(browser: &mut Browser<Stopped>, by: Seated, windows: Seated, mail: &K) {
     let Ok(_) = browser.engine.ask_outside(by, windows, mail, KindId::of::<A>()) else {
         panic!("what the test asks encodes");
     };
@@ -217,7 +208,7 @@ fn a_window_asked_to_open_close_or_show_in_a_mode_is_answered_no_host_within_the
     };
     let windows = Seated { id, seat };
     let (outside, _arrivals) = engine.seat_outside()?;
-    let mut browser = Browser::new(engine, Still, Serving::Nothing, Hosted::Windows(hosting, Cursors::none()));
+    let mut browser = Browser::new(engine, Stopped, Serving::Nothing, Hosted::Windows(hosting, Cursors::none()));
 
     let open = OpenWindow { title: text!("another"), size: Logical { width: 640.0, height: 480.0 } };
     ask::<_, Opened>(&mut browser, outside, windows, &open);
@@ -255,7 +246,7 @@ fn an_audio_root_on_browser_feeds_worklet_chunks_after_frame() -> Result<(), Unh
     };
     let audio_root = Seated { id, seat };
     let (outside, _arrivals) = engine.seat_outside()?;
-    let mut browser = Browser::new(engine, Still, Serving::Nothing, Hosted::Nothing);
+    let mut browser = Browser::new(engine, Stopped, Serving::Nothing, Hosted::Nothing);
     let mut feeder = WorkletFeeder::new(sink);
 
     ask::<_, TrackCreated>(&mut browser, outside, audio_root, &CreateTrack { name: text!("piano"), instrument: None });
