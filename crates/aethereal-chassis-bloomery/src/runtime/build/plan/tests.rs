@@ -154,6 +154,7 @@ fn the_desk_plans_with_its_guest_dependencies_and_none_of_its_native_chassis_s()
         "aethereal_bloomery_views",
         "aethereal_daemons",
         "aethereal_data",
+        "aethereal_files",
         "aethereal_lattice",
         "aethereal_math",
         "aethereal_render",

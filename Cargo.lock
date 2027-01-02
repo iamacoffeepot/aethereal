@@ -185,6 +185,7 @@ dependencies = [
  "aethereal-bloomery-views",
  "aethereal-daemons",
  "aethereal-data",
+ "aethereal-files",
  "aethereal-guest-build",
  "aethereal-lattice",
  "aethereal-math",

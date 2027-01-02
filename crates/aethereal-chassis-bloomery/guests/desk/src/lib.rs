@@ -54,7 +54,7 @@ pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, ComposerDraft, ComposerDraftKey, DraftAgentTab, FilesPanelMode, HistoryFilter,
     LastUsedAgentConfig, MarkupBufferKey, MarkupHistoryEntry, MarkupSurfaceKey, MarkupUndoEntry, OpenAgentStage,
     OpenFileDiffMode, OpenFileTab, OpenFileTabId, PendingAgentConfig, PlayModeSavedRails, ProjectOpenFiles,
-    ProjectRenameState, SessionCapabilities, SessionModelChoice, SettingsTab, StageMarkup, StorageRefreshState,
+    ProjectRenameState, SessionCapabilities, SessionModelChoice, SettingsTab, StageMarkup,
 };
 use desk_state::{
     DeskWindow, DockDrag, FileIndexRoot, FollowedAgentSession, InlineAgentRename, OpenFile, PenPreview,
@@ -72,6 +72,11 @@ pub use items::{
 pub use live::{DeskAppend, DeskArtifactRead, DeskLink, DeskModelQuery, DeskQuery, DeskStageMedia, DeskToolCall};
 pub use pins::HeldPin;
 pub use state::{Activity, DeskState, Placement, Visibility};
+pub use storage::{
+    BlobCategory, BlobCategoryStat, JournalStorageStats, ReadingStorageJournalStats, StatingStorageUsage,
+    StorageLocationKind, StorageLocationStat, StorageLocationStatus, StorageRefreshPhase, StorageSnapshot,
+    StorageState, StorageTelemetry, build_storage_snapshot, classify_blob_category, summarize_blob_categories,
+};
 pub use styles::WorkbenchTheme;
 pub use thread::{ChatMessage, ChatPatchRef, ChatRole, MessageSource, Moment, Thread};
 pub use tool_group::{ActivityPill, ActivitySummary, PillTone, Reported, ToolGroup, ToolStatus};
@@ -94,7 +99,7 @@ use aethereal_actor::{
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, ProfileModels};
 use aethereal_bloomery_agent::{Colony, ColonySnapshot, ColonyToolResult};
 use aethereal_bloomery_git::{GitActivitySnapshot, GitBridge};
-use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, Journal, Ref, Staged};
+use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, Journal, Ref, Staged, StatsRead};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried, ViewUpdated, ViewWatched};
 use aethereal_bloomery_stage::{
     ProbePinReply, ProjectId, StageBus, StageBusCommand, StageHubSnapshot, StageId, StageRuntimeFault,
@@ -103,6 +108,7 @@ use aethereal_bloomery_stage::{
 use aethereal_bloomery_tree::Tree;
 use aethereal_daemons::{DaemonEvent, DaemonList, Daemons, DaemonsQuery, RestartResult, StopResult};
 use aethereal_data::{Bound, Ephemeral};
+use aethereal_files::{Files, UsageStat};
 use aethereal_math::Vec2;
 use aethereal_render::frame::Frame;
 use aethereal_render::inspect::{EntryDescribed, Inspected};
@@ -347,7 +353,7 @@ pub struct Desk {
     #[upgrade(reset = SettingsTab::Appearance)]
     pub settings_tab: SettingsTab,
     #[upgrade(reset)]
-    pub storage_refresh: StorageRefreshState,
+    pub storage: StorageState,
     #[upgrade(default = DaemonsControlBinding::ReadOnly)]
     daemons_control: DaemonsControlBinding,
     #[upgrade(reset)]
@@ -823,7 +829,7 @@ impl Desk {
 #[actor(
     parent = Anywhere,
     key = u64,
-    depends(Journal, Reactors, AcpSessions, Tools, StageBus, GitBridge, Colony, Daemons as DaemonsQuery),
+    depends(Files, Journal, Reactors, AcpSessions, Tools, StageBus, GitBridge, Colony, Daemons as DaemonsQuery),
     with(aethereal_ui::screen)
 )]
 impl Desk {
@@ -931,7 +937,7 @@ impl Desk {
             pending_draft_bind: PendingDraftBind::None,
             settings_open: false,
             settings_tab: SettingsTab::Appearance,
-            storage_refresh: StorageRefreshState::Idle,
+            storage: StorageState::default(),
             daemons_control: DaemonsControlBinding::ReadOnly,
             daemons: DaemonsState::default(),
         };
@@ -1023,7 +1029,6 @@ impl Desk {
 
     #[tell]
     fn stage_hub_snapshot(&mut self, snapshot: StageHubSnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let prev_storage_loaded = self.stage_hub.storage.loaded;
         let prev_stage = self.stage_hub.active_stage;
         let next_stage = snapshot.active_stage;
         let prev_active_phase = self.active_agent_summary().map(|a| a.phase);
@@ -1063,7 +1068,6 @@ impl Desk {
             self.sync_active_agent_for_stage(prev_stage, next_stage, turn)?;
         }
         self.sync_active_agent_running_state(prev_active_phase, turn)?;
-        self.reconcile_storage_refresh(prev_storage_loaded);
 
         if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
             self.query_agent_detail(agent_id, true, turn)?;
@@ -1239,6 +1243,24 @@ impl Desk {
         if let Answered::Yes(placement) = answered {
             self.window_controls = placement;
         }
+    }
+
+    #[answer]
+    fn storage_journal_stats_read(
+        &mut self,
+        (answered, context): (Answered<StatsRead>, ReadingStorageJournalStats),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_storage_journal_stats(answered, context, turn)
+    }
+
+    #[answer]
+    fn storage_usage_stated(
+        &mut self,
+        (answered, context): (Answered<UsageStat>, StatingStorageUsage),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_storage_usage_stat(answered, context, turn)
     }
 
     #[answer]

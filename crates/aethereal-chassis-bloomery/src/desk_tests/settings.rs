@@ -16,15 +16,14 @@ use aethereal_bloomery_desk::{
     SettingsAudioPaneNode, SettingsDaemonsPaneNode, SettingsModalNode, SettingsStoragePaneNode, SettingsTab,
     TitlebarNode,
 };
+use aethereal_bloomery_desk::{StorageLocationKind, StorageLocationStatus};
 use aethereal_bloomery_git::{
     GitAction, GitLinkPolicy, GitRemoteConfig, GitRemoteConfigured, GitSyncDirection, GitSynced, SyncedNames,
 };
 use aethereal_bloomery_journal::{Batch, Cause, Symbol};
 use aethereal_bloomery_stage::{
     AudioDeviceSelection, AudioInactiveReason, AudioOutputDevice, AudioOutputNotice, AudioOutputStatus,
-    AudioSettingsSnapshot, BlobCategory, BlobCategoryStat, JournalStorageStats, StageAudioAction, StageAudioSync,
-    StageBus, StageHibernationPolicy, StageStorageAction, StageStorageSnapshot, StageStorageSync, StorageLocationKind,
-    StorageLocationStat, StorageLocationStatus, SubscribeAudioBridge, SubscribeStorageBridge,
+    AudioSettingsSnapshot, StageAudioAction, StageAudioSync, StageBus, StageHibernationPolicy, SubscribeAudioBridge,
 };
 use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::{Commit, Tree};
@@ -32,8 +31,10 @@ use aethereal_daemons::{
     CodeStatus, DaemonEntry, DaemonEvent, DaemonState, Daemons, DependencyRestart, HolderSummary, ListDaemons,
     RestartPolicy,
 };
+use aethereal_data::FilePath;
 use aethereal_data::Str;
 use aethereal_data::{ActorId, ActorPath, Digest, KeyName, Kind, KindName};
+use aethereal_files::{FileWritten, Files, Mount, WriteFile, Writes};
 use aethereal_math::Vec2;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{ItemKey, Resize, SandboxAction, Segment, Viewport, assert_screen_clean};
@@ -343,13 +344,11 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
             );
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitCancelBtn))?;
 
-            // Storage tab: initial loading state.
-            harness.tell(bus, &StageStorageSync { snapshot: StageStorageSnapshot::default() })?;
-            run(&mut harness, 2);
+            // Storage tab: direct live query with uncreated cache prefixes.
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabStorageBtn))?;
             assert_clean_audit(
                 &inspect(&mut harness, desk)?,
-                &format!("{viewport_label} {theme:?} Settings Storage (loading)"),
+                &format!("{viewport_label} {theme:?} Settings Storage (empty caches)"),
             );
 
             // Daemons tab: live connected empty state via direct DaemonsQuery subscription.
@@ -399,9 +398,11 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
                 &format!("{viewport_label} {theme:?} Settings Audio (active)"),
             );
 
-            // Storage tab: populated stats + proportional breakdown bar + blob categories + folders.
-            harness.tell(bus, &StageStorageSync { snapshot: sample_storage_snapshot(1) })?;
-            run(&mut harness, 2);
+            // Storage tab: populated live Files::StatUsage + Journal::ReadStats across all locations.
+            write_bench_file(&mut harness, Mount::save(), "journal/journal.sqlite", &vec![1_u8; 4_096])?;
+            write_bench_file(&mut harness, Mount::cache(), "wasi/compiler.cwasm", &vec![2_u8; 12_288])?;
+            write_bench_file(&mut harness, Mount::cache(), "reactors/views.cwasm", &vec![3_u8; 6_144])?;
+            write_bench_file(&mut harness, Mount::cache(), "sabi/sysroot.bundle.gz", &vec![4_u8; 8_192])?;
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabStorageBtn))?;
             assert_clean_audit(
                 &inspect(&mut harness, desk)?,
@@ -413,179 +414,115 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
     Ok(())
 }
 
-fn sample_storage_snapshot(revision: u64) -> StageStorageSnapshot {
-    StageStorageSnapshot {
-        loaded: true,
-        revision,
-        total_bytes: 432_450_000,
-        locations: vec![
-            StorageLocationStat {
-                kind: StorageLocationKind::JournalRoot,
-                status: StorageLocationStatus::Present,
-                path: Str::from_static("/var/lib/bloomery/studio/journal"),
-                file_count: 324,
-                bytes: 214_600_000,
-                database_bytes: 19_200_000,
-                blob_dir_bytes: 195_400_000,
-            },
-            StorageLocationStat {
-                kind: StorageLocationKind::WasiCache,
-                status: StorageLocationStatus::Present,
-                path: Str::from_static("/var/cache/bloomery/wasi-cwasm"),
-                file_count: 14,
-                bytes: 98_400_000,
-                database_bytes: 0,
-                blob_dir_bytes: 0,
-            },
-            StorageLocationStat {
-                kind: StorageLocationKind::ReactorsCache,
-                status: StorageLocationStatus::Present,
-                path: Str::from_static("/var/cache/bloomery/reactors"),
-                file_count: 9,
-                bytes: 34_250_000,
-                database_bytes: 0,
-                blob_dir_bytes: 0,
-            },
-            StorageLocationStat {
-                kind: StorageLocationKind::SabiAssets,
-                status: StorageLocationStatus::Present,
-                path: Str::from_static("/opt/bloomery/sabi/toolchain-bundles/sysroot.bundle.gz"),
-                file_count: 5,
-                bytes: 85_200_000,
-                database_bytes: 0,
-                blob_dir_bytes: 0,
-            },
-        ],
-        journal: JournalStorageStats {
-            entry_count: 1_482,
-            head_seq: 1_482,
-            head_count: 14,
-            schema_count: 42,
-            blob_count: 318,
-            blob_bytes: 196_800_000,
-            inline_blob_bytes: 1_400_000,
-            blob_categories: vec![
-                BlobCategoryStat { category: BlobCategory::CompiledWasmBuilds, count: 24, bytes: 142_800_000 },
-                BlobCategoryStat { category: BlobCategory::VisualArtifacts, count: 48, bytes: 32_500_000 },
-                BlobCategoryStat { category: BlobCategory::SourceTreesAndFiles, count: 220, bytes: 14_900_000 },
-                BlobCategoryStat { category: BlobCategory::Audio, count: 6, bytes: 5_200_000 },
-                BlobCategoryStat { category: BlobCategory::Other, count: 20, bytes: 1_400_000 },
-            ],
-        },
-    }
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
-#[kind(name = "bloomery.desk_tests.storage_probe_config")]
-struct StorageProbeConfig;
-
-#[derive(Debug, Default, aethereal_data::Plain)]
-#[kind(name = "bloomery.desk_tests.storage_probe")]
-struct StorageProbe {
-    refresh_count: u32,
-}
-
-#[aethereal_actor::actor(depends(StageBus))]
-impl StorageProbe {
-    fn begin(
-        _: StorageProbeConfig,
-        turn: &mut aethereal_actor::Beginning<'_, Self>,
-    ) -> Result<Self, aethereal_actor::Fault> {
-        turn.to(aethereal_actor::path::<StageBus>(())).send(&SubscribeStorageBridge)?;
-        Ok(Self { refresh_count: 0 })
-    }
-
-    #[tell]
-    fn on_action(
-        &mut self,
-        action: StageStorageAction,
-        turn: &mut aethereal_actor::Turn<'_, Self>,
-    ) -> Result<(), aethereal_actor::Fault> {
-        if matches!(action, StageStorageAction::Refresh) {
-            self.refresh_count = self.refresh_count.saturating_add(1);
-            let snapshot = sample_storage_snapshot(u64::from(self.refresh_count));
-            turn.to(aethereal_actor::path::<StageBus>(())).send(&StageStorageSync { snapshot })?;
-        }
-        Ok(())
-    }
+fn write_bench_file(
+    harness: &mut Harness<Bench>,
+    mount: Mount,
+    path: &'static str,
+    bytes: &[u8],
+) -> Result<(), Unheard> {
+    let files = harness.root::<Files>();
+    let blob = harness.put(bytes.to_vec())?;
+    let asked = harness.ask(files, &WriteFile { mount, path: FilePath::new(path), bytes: blob, how: Writes::Whole })?;
+    harness.settle();
+    assert_eq!(harness.answer(asked)?, Answered::Yes(FileWritten::Written));
+    Ok(())
 }
 
 #[test]
-fn settings_storage_tab_dispatches_refresh_and_renders_live_stats() -> Result<(), Unheard> {
-    use aethereal_bloomery_stage::{ReadStageSnapshot, StageBusCommand, StageBusConfig};
-    use aethereal_substrate::Engine;
-    use aethereal_substrate::harness::Bench as BareBench;
-    use core::num::NonZeroUsize;
-
-    // Catches broken Settings -> Storage tab switching, missing RefreshStorageStats dispatch on tab open or Refresh
-    // click, stuck Refreshing state, or missing proportional bar / folder / journal readouts.
+fn settings_storage_tab_queries_files_and_journal_directly() -> Result<(), Unheard> {
+    // Catches Desk failing to query Files::StatUsage and Journal::ReadStats directly on Settings -> Storage open or
+    // Refresh, doing storage work while closed, mishandling missing vs populated prefixes, or failing to render clean
+    // storage cards across revisions.
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
 
-    // Open Settings -> Storage without a bridge first: enters loading + Refreshing state cleanly.
+    // Zero storage work occurs while Settings -> Storage is closed.
+    assert!(!harness.state(desk)?.has_storage_stats());
+    assert!(!harness.state(desk)?.is_storage_refreshing());
+
+    // Populate WASI cache + Journal save prefix + real Journal tree/commit blobs; leave Reactors and Sabi missing.
+    write_bench_file(&mut harness, Mount::save(), "journal/journal.sqlite", &vec![1_u8; 4_096])?;
+    write_bench_file(&mut harness, Mount::cache(), "wasi/analyse.cwasm", &vec![2_u8; 8_192])?;
+    write_bench_file(&mut harness, Mount::cache(), "wasi/emit.cwasm", &vec![3_u8; 2_048])?;
+
+    let mut batch = Batch::new();
+    let tree = batch.stage(&Tree::new(BTreeMap::new())).expect("stage tree");
+    let commit = batch
+        .stage(&Commit { tree, parents: Vec::new(), message: Str::from_static("storage test\n"), author: None })
+        .expect("stage commit");
+    batch
+        .event(
+            &aethereal_bloomery_journal::HeadMoved { symbol: Symbol::new("source/main"), to: commit.erase() },
+            Cause::Seed,
+        )
+        .expect("stage head move");
+    commit_bench_batch(&mut harness, &batch)?;
+
+    // Open Settings -> Storage: Desk directly asks Journal::ReadStats + Files::StatUsage and settles immediately.
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
     click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabStorageBtn))?;
-    assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::Storage);
-    assert!(!harness.state(desk)?.has_storage_stats());
-    assert!(harness.state(desk)?.is_storage_refreshing());
-    assert_eq!(harness.state(desk)?.storage_refresh_button_label(), "Refreshing…");
+    {
+        let state = harness.state(desk)?;
+        assert_eq!(state.settings_tab(), SettingsTab::Storage);
+        assert!(state.has_storage_stats());
+        assert!(!state.is_storage_refreshing());
+        assert_eq!(state.storage_refresh_button_label(), "Refresh");
 
-    // Host publishes populated storage stats -> Refreshing settles and visuals render.
-    harness.tell(bus, &StageStorageSync { snapshot: sample_storage_snapshot(1) })?;
-    run(&mut harness, 3);
-    assert!(harness.state(desk)?.has_storage_stats());
-    assert!(!harness.state(desk)?.is_storage_refreshing());
-    assert_eq!(harness.state(desk)?.storage_refresh_button_label(), "Refresh");
-    assert_eq!(harness.state(desk)?.storage_entries_value().as_str(), "1,482");
-    assert_eq!(harness.state(desk)?.storage_heads_value().as_str(), "14");
-    assert_eq!(harness.state(desk)?.storage_schemas_value().as_str(), "42");
-    assert_eq!(harness.state(desk)?.storage_blobs_count_value().as_str(), "318");
-    assert_eq!(harness.state(desk)?.storage_bar_segments().len(), 5);
-    assert_eq!(harness.state(desk)?.storage_blob_category_items().len(), 5);
-    assert_eq!(harness.state(desk)?.storage_folder_items().len(), 4);
+        let snap = state.storage_snapshot().expect("loaded storage snapshot");
+        assert_eq!(snap.revision, 1);
+        assert_eq!(snap.total_bytes, 4_096 + 8_192 + 2_048);
+        assert!(snap.journal.entry_count >= 1);
+        assert!(snap.journal.blob_count >= 2);
+        assert!(!snap.journal.blob_categories.is_empty());
 
-    // Clicking Refresh dispatches StageBusCommand::RefreshStorageStats and transitions back to Refreshing… until
-    // the next revision arrives.
+        assert_eq!(snap.locations.len(), 4);
+        assert_eq!(snap.locations[0].kind, StorageLocationKind::JournalRoot);
+        assert_eq!(snap.locations[0].status, StorageLocationStatus::Present);
+        assert_eq!(snap.locations[0].path.as_str(), "save/journal");
+        assert_eq!(snap.locations[0].bytes, 4_096);
+
+        assert_eq!(snap.locations[1].kind, StorageLocationKind::WasiCache);
+        assert_eq!(snap.locations[1].status, StorageLocationStatus::Present);
+        assert_eq!(snap.locations[1].path.as_str(), "cache/wasi");
+        assert_eq!(snap.locations[1].file_count, 2);
+        assert_eq!(snap.locations[1].bytes, 10_240);
+
+        assert_eq!(snap.locations[2].kind, StorageLocationKind::ReactorsCache);
+        assert_eq!(snap.locations[2].status, StorageLocationStatus::NotYetCreated);
+        assert_eq!(snap.locations[2].path.as_str(), "cache/reactors");
+
+        assert_eq!(snap.locations[3].kind, StorageLocationKind::SabiAssets);
+        assert_eq!(snap.locations[3].status, StorageLocationStatus::NotYetCreated);
+        assert_eq!(snap.locations[3].path.as_str(), "cache/sabi");
+
+        let folders = state.storage_folder_items();
+        assert_eq!(folders[2].stats_line.as_str(), "0 files · 0 B (not yet created)");
+        assert_eq!(state.storage_bar_segments().len(), 2);
+    }
+    let _ = assert_screen_clean(&harness.state(desk)?.ui);
+
+    // Populate Reactors and Sabi cache prefixes and click Refresh -> revision increments and new totals land.
+    write_bench_file(&mut harness, Mount::cache(), "reactors/views.cwasm", &vec![4_u8; 6_144])?;
+    write_bench_file(&mut harness, Mount::cache(), "sabi/sysroot.bundle.gz", &vec![5_u8; 16_384])?;
     click_desk_node(
         &mut harness,
         desk,
         DeskNode::settings_storage(SettingsStoragePaneNode::SettingsStorageRefreshBtn),
     )?;
-    assert!(harness.state(desk)?.is_storage_refreshing());
-
-    // Push revision 2 with a disabled Reactors Cache and verify Refresh settles and disabled label displays.
-    let mut rev2 = sample_storage_snapshot(2);
-    rev2.locations[2].status = StorageLocationStatus::Disabled;
-    rev2.locations[2].path = Str::empty();
-    rev2.locations[2].bytes = 0;
-    harness.tell(bus, &StageStorageSync { snapshot: rev2 })?;
-    run(&mut harness, 3);
-    assert!(!harness.state(desk)?.is_storage_refreshing());
-    let folders = harness.state(desk)?.storage_folder_items();
-    assert_eq!(folders[2].stats_line.as_str(), "Disabled / in-memory");
-
-    // Verify end-to-end StageBusCommand::RefreshStorageStats delivery to a subscribed host StorageProbe.
-    let probe_engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
-        .with_cycle::<()>()
-        .add_root::<StageBus>(&(), StageBusConfig)?
-        .add_root::<StorageProbe>(&(), StorageProbeConfig)?
-        .ready();
-    let mut probe_harness = Harness::<BareBench>::bare(probe_engine)?;
-    let probe_bus = probe_harness.root::<StageBus>();
-    let probe = probe_harness.root::<StorageProbe>();
-    probe_harness.settle();
-    probe_harness.tell(probe_bus, &StageBusCommand::RefreshStorageStats)?;
-    probe_harness.settle();
-    assert_eq!(probe_harness.state(probe)?.refresh_count, 1);
-    let asked = probe_harness.ask(probe_bus, &ReadStageSnapshot)?;
-    probe_harness.settle();
-    let Answered::Yes(snap) = probe_harness.answer(asked)? else {
-        panic!("expected StageHubSnapshot answer");
-    };
-    assert!(snap.storage.loaded);
-    assert_eq!(snap.storage.revision, 1);
+    {
+        let state = harness.state(desk)?;
+        assert!(!state.is_storage_refreshing());
+        let snap = state.storage_snapshot().expect("refreshed storage snapshot");
+        assert_eq!(snap.revision, 2);
+        assert_eq!(snap.total_bytes, 4_096 + 10_240 + 6_144 + 16_384);
+        assert_eq!(snap.locations[2].status, StorageLocationStatus::Present);
+        assert_eq!(snap.locations[2].bytes, 6_144);
+        assert_eq!(snap.locations[3].status, StorageLocationStatus::Present);
+        assert_eq!(snap.locations[3].bytes, 16_384);
+        assert_eq!(state.storage_bar_segments().len(), 4);
+    }
+    let _ = assert_screen_clean(&harness.state(desk)?.ui);
 
     Ok(())
 }
