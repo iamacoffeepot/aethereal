@@ -123,33 +123,6 @@ pub(super) fn from_number(text: &str) -> Result<i128, JsonFault> {
     Ok(parsed)
 }
 
-/// Parses decimal integer `text` and verifies it fits within `kind`'s signed/unsigned width (ADR-0007).
-pub fn parse_text(kind: Integer, text: &str) -> Result<i128, JsonFault> {
-    let trimmed = text.trim();
-    let parsed = from_number(trimmed)?;
-    let mut scratch = Vec::with_capacity(8);
-    append(kind, parsed, &mut scratch)?;
-
-    Ok(parsed)
-}
-
-/// Validates decimal integer `text` for `kind` and appends its canonical ADR-0007 JSON form (quoted for 64-bit kinds,
-/// unquoted decimal otherwise).
-pub fn write_text(kind: Integer, text: &str, out: &mut alloc::string::String) -> Result<(), JsonFault> {
-    use core::fmt::Write as _;
-
-    let parsed = parse_text(kind, text)?;
-    if is_wide(kind) {
-        out.push('"');
-        let _ = write!(out, "{parsed}");
-        out.push('"');
-    } else {
-        let _ = write!(out, "{parsed}");
-    }
-
-    Ok(())
-}
-
 /// The value of a JSON number's text for a 64-bit integer; `InexactNumber` past [`MOST_EXACT`] either way, and otherwise
 /// as [`from_number`].
 pub fn from_wide_number(text: &str) -> Result<i128, JsonFault> {

@@ -467,12 +467,6 @@ impl SessionState {
         }
     }
 
-    /// The turns the prompt has taken.
-    #[must_use]
-    pub const fn turns_in_prompt(&self) -> u32 {
-        self.turns_in_prompt
-    }
-
     /// The turns the provider has answered over the session: the index of the next turn asked for.
     #[must_use]
     pub const fn turns_completed(&self) -> u32 {

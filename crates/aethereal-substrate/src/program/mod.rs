@@ -441,7 +441,6 @@ impl<H: Host, R, D, B> Program<H, R, D, B> {
     /// running it still sets any field (ADR-0028). It builds only when `H` bootstraps `A`.
     ///
     /// `.root_with::<Counter>(Counters { children, ..Default::default() })` gives the fields it has opinions on.
-    #[allow(clippy::needless_pass_by_value, reason = "builder takes owned settings for ergonomic literals")]
     pub fn root_with<A: Bootstrap<H>>(self, settings: A::Settings) -> Program<H, (A, R), D, (A, B)> {
         self.root_by::<A>(settings)
     }

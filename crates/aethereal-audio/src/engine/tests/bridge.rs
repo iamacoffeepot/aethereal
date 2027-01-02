@@ -84,7 +84,7 @@ fn render_checked_blocks(sink: &mut AudioSink, block: &mut [f32], count: usize, 
     }
 }
 
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+#[allow(clippy::cast_precision_loss)]
 fn run_concurrent_stress_producer(
     bridge: &mut AudioBridge,
     track: TrackId,

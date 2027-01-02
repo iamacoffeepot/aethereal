@@ -30,9 +30,8 @@ pub use machine::{AcpMachine, Answer, MachineEvent, PROTOCOL_VERSION, ProtocolEr
 pub use ndjson::{DEFAULT_MAX_LINE_BYTES, FrameError, NdjsonFramer};
 #[cfg(feature = "stdio")]
 pub use remote::{
-    ConnectingRemote, LoopbackBound, LoopbackRemoteAcp, LoopbackRemoteAcpStack, LoopbackRemoteConfig,
-    LoopbackRemoteSnapshot, NamedRemoteProfile, OpenRemoteConnection, QueryLoopbackRemote, RemoteAgentProfile,
-    RemoteChannel, RemoteEndpoint, RemoteEndpointError, RemoteScheme,
+    ConnectingRemote, NamedRemoteProfile, OpenRemoteConnection, RemoteAgentProfile, RemoteChannel, RemoteEndpoint,
+    RemoteEndpointError, RemoteScheme,
 };
 #[cfg(feature = "stdio")]
 pub use stdio::{

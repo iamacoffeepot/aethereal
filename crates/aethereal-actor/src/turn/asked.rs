@@ -684,12 +684,6 @@ impl Stood {
         self.actor.declared()
     }
 
-    /// The child itself, for the engine to run.
-    #[must_use]
-    pub fn into_actor(self) -> Box<dyn Runs> {
-        self.actor
-    }
-
     /// The child taken apart, for the engine to seat it: who it is and where it sits, its path, what stands above
     /// it, the child itself, and what it keeps.
     #[must_use]

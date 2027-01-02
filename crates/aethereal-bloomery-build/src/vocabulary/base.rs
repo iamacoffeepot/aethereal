@@ -57,11 +57,6 @@ pub struct BaseLayer {
 }
 
 impl BaseLayer {
-    /// Whether this base layer carries Bloomery's drop-in `wasm32` test harness.
-    #[must_use]
-    pub const fn has_test_harness(&self) -> bool {
-        matches!(self.test_harness, TestHarness::Present(_))
-    }
     /// The name of each crate of the standard library it holds, as packed.
     #[must_use]
     pub fn sysroot_crate_names(&self) -> Vec<Str> {

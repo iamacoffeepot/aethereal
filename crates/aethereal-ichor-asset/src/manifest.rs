@@ -57,20 +57,6 @@ pub enum AssetKind {
 }
 
 impl AssetKind {
-    /// Top-level binary `Envelope` manifest [`KindName`] corresponding to this asset kind.
-    #[must_use]
-    pub const fn manifest_kind_name(self) -> KindName {
-        match self {
-            Self::Character => CharacterManifest::NAME,
-            Self::Prop => PropManifest::NAME,
-            Self::Rig => RigManifest::NAME,
-            Self::Motion => MotionManifest::NAME,
-            Self::Material => MaterialManifest::NAME,
-            Self::Scene => SceneManifest::NAME,
-            Self::Terrain => TerrainManifest::NAME,
-        }
-    }
-
     /// Top-level binary `Envelope` manifest [`KindKey`] corresponding to this asset kind.
     #[must_use]
     pub const fn manifest_kind_key(self) -> KindKey {

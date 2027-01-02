@@ -718,7 +718,6 @@ impl Listener {
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
     fn advanced(&mut self, Advanced { head }: Advanced) -> Result<(), Fault> {
         self.heads.push(head);
 

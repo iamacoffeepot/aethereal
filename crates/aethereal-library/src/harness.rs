@@ -218,8 +218,6 @@ impl FirstLamp {
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "a handler answers with a result")]
-    #[allow(clippy::unused_self, reason = "a handler takes the actor")]
     fn flick(&mut self, _: Flick) -> Result<(), Fault> {
         Ok(())
     }

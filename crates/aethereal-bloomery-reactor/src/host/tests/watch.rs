@@ -97,7 +97,6 @@ impl Watcher {
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
     fn close(&mut self, CloseWatcher: CloseWatcher, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.close();
 
@@ -105,7 +104,6 @@ impl Watcher {
     }
 
     #[answer]
-    #[allow(clippy::unnecessary_wraps, reason = "actor answer handler returns Result")]
     fn watched(&mut self, (answered, WatcherTag): (Answered<ViewWatched>, WatcherTag)) -> Result<(), Fault> {
         if let Answered::Yes(reply) = answered {
             self.watched.push(reply);
@@ -115,7 +113,6 @@ impl Watcher {
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
     fn view_updated(&mut self, updated: ViewUpdated) -> Result<(), Fault> {
         self.updates.push(updated);
 
@@ -635,7 +632,6 @@ impl WatchedClient {
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
     fn updated(&mut self, updated: ViewUpdated, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.slot.watched.on_updated(&updated, turn) {
             self.change_count += 1;

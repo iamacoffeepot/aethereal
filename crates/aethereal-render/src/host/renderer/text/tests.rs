@@ -2,9 +2,6 @@
 //! and as it is written, who may write and release it, the order its placements draw in among meshes', and the joins
 //! refused; and, where the machine has a GPU adapter, the pixels a glyph covers.
 
-// The GPU test says which adapter drew, or that there was none and the run was skipped.
-#![allow(clippy::print_stderr)]
-
 use super::*;
 use crate::frame::{Attachment, CreateFrame, Does, Ends, FrameId, Framed, PassSpec, Target, TargetKind, TargetSpec};
 use crate::harness::gpu;

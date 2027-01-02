@@ -2,9 +2,6 @@
 //! validate, their Rust mirror of the three passes answers what a plain running sum and a filter answer, and, where the
 //! machine has a GPU adapter, the shader answers it too.
 
-// The GPU test says which adapter ran the scan, or that there was none and the run was skipped.
-#![allow(clippy::print_stderr)]
-
 use super::{program, validate};
 use crate::harness::gpu;
 use crate::shaders::WORKGROUP_SIZE;

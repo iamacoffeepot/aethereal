@@ -251,7 +251,6 @@ impl AcpConnection {
     }
 
     /// Answers `Authenticate` for Claude (authentication happens via `claude auth login` in a terminal).
-    #[allow(clippy::unused_self, reason = "keeps sibling Claude handler signatures uniform")]
     pub fn claude_authenticate(&mut self) -> Reply<Authenticated> {
         let error = RpcError {
             code: -32601,

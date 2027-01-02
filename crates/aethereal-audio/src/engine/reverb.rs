@@ -127,12 +127,6 @@ impl ConvolverIr {
         self.sample_rate_hertz
     }
 
-    /// Partition size in frames.
-    #[must_use]
-    pub const fn partition_frames(&self) -> usize {
-        self.partition_frames
-    }
-
     /// Number of frequency-domain partitions in this impulse response.
     #[must_use]
     pub const fn partition_count(&self) -> usize {

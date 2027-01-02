@@ -58,30 +58,24 @@ impl StubScreen {
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
     fn resize(&mut self, resize: Resize) -> Result<(), Fault> {
         self.viewports.push(resize.viewport);
         Ok(())
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
-    #[allow(clippy::unused_self, reason = "handler takes &mut self")]
     fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.close();
         Ok(())
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
-    #[allow(clippy::unused_self, reason = "handler takes &mut self")]
     fn self_close(&mut self, _: SelfClose, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.close();
         Ok(())
     }
 
     #[tell]
-    #[allow(clippy::unused_self, reason = "handler takes &mut self")]
     fn trap(&mut self, _: Trap) -> Result<(), Fault> {
         Err(Fault::new(&Trap)?)
     }
@@ -150,8 +144,6 @@ impl InteractiveScreen {
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
-    #[allow(clippy::unused_self, reason = "handler takes &mut self")]
     fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.close();
 
@@ -270,15 +262,12 @@ macro_rules! listener {
             }
 
             #[tell]
-            #[allow(clippy::unused_self, reason = "handler takes &mut self")]
             fn resubscribe(&mut self, _: Resubscribe, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
                 turn.to(path::<Screens<D>>(())).send(&BoardSubscribe)?;
                 Ok(())
             }
 
             #[tell]
-            #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
-            #[allow(clippy::unused_self, reason = "handler takes &mut self")]
             fn leave(&mut self, _: Leave, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
                 turn.close();
                 Ok(())
@@ -319,15 +308,11 @@ impl BadConfigScreen {
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
-    #[allow(clippy::unused_self, reason = "handler takes &mut self")]
     fn resize(&mut self, _: Resize) -> Result<(), Fault> {
         Ok(())
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
-    #[allow(clippy::unused_self, reason = "handler takes &mut self")]
     fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.close();
         Ok(())
@@ -350,15 +335,11 @@ macro_rules! stub_default_actor {
             }
 
             #[tell]
-            #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
-            #[allow(clippy::unused_self, reason = "handler takes &mut self")]
             fn resize(&mut self, _: Resize) -> Result<(), Fault> {
                 Ok(())
             }
 
             #[tell]
-            #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
-            #[allow(clippy::unused_self, reason = "handler takes &mut self")]
             fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
                 turn.close();
                 Ok(())

@@ -2,9 +2,6 @@
 //! its clip as the pointer is tested against it; and, where the machine has a GPU adapter, the pixels a child draws
 //! once its caller moves and cuts it, and where the pointer reaches it.
 
-// The GPU tests say which adapter drew, or that there was none and the run was skipped.
-#![allow(clippy::print_stderr)]
-
 use super::lists::{CHILD, FRAME_SIDE, called, drawn, frame_pixels, placed, tinted};
 use super::picked::{hit, probed, reach, reaches, read_back_at, window_frame, written};
 use super::*;

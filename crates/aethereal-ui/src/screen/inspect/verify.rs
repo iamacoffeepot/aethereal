@@ -366,7 +366,6 @@ pub fn check_lands<D: ScreenDriver + ?Sized>(
 ///
 /// Panics if [`check_lands`] fails for `action`.
 #[track_caller]
-#[allow(clippy::must_use_candidate, reason = "callers may drive a screen without needing the outcome")]
 pub fn assert_lands<D: ScreenDriver + ?Sized>(driver: &mut D, action: SandboxAction) -> SandboxInputApplied {
     match check_lands(driver, action) {
         Ok(outcome) => outcome,
@@ -464,7 +463,6 @@ pub fn check_focus_shown<D: ScreenDriver + ?Sized>(
 ///
 /// Panics if [`check_focus_shown`] fails.
 #[track_caller]
-#[allow(clippy::must_use_candidate, reason = "callers may assert the focus shows without needing the stops")]
 pub fn assert_focus_shown<D: ScreenDriver + ?Sized>(driver: &mut D, start: SandboxAction) -> Vec<Str> {
     match check_focus_shown(driver, start) {
         Ok(stops) => stops,

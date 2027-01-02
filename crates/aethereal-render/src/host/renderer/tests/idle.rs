@@ -110,7 +110,6 @@ impl IdleWatcher {
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
     fn frame_stats(&mut self, stats: FrameStats, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.stats.push(stats);
 
@@ -225,7 +224,6 @@ impl IdleWatcher {
     }
 
     #[answer]
-    #[allow(clippy::unnecessary_wraps, reason = "actor answer handler returns Result")]
     fn framed(&mut self, (answered, _): (Answered<Framed>, MakeStage), _: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Answered::Yes(Framed::Texture { frame, .. }) = answered {
             self.frame = EffectFrame::Made(frame);

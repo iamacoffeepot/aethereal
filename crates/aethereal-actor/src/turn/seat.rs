@@ -1554,10 +1554,6 @@ impl Seat<'_> {
 
     /// Stands up the child `me`, at `path`, beneath `above`, of the type `declared`, run by `actor` and keeping
     /// `keeping`, once its `begin` succeeded.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the child, its path, parent, declaration, actor, keeping, and replacement slot"
-    )]
     pub(crate) fn stand(
         &mut self,
         me: Seated,

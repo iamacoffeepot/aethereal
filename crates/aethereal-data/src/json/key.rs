@@ -204,13 +204,6 @@ pub(super) fn from_name(shape: KeyShape, name: &str) -> Result<MapKey, JsonFault
     }
 }
 
-/// Validates map key text `name` against `shape` (ADR-0007).
-pub fn validate_name(key_shape: KeyShape, name: &str) -> Result<(), JsonFault> {
-    let _ = from_name(key_shape, name)?;
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

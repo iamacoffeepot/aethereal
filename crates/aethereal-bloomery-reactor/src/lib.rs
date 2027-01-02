@@ -69,7 +69,7 @@ pub use contract::{
     AnyRequest, Artifact, At, ConfigForm, ConfigSpec, Deliverable, DispatchFold, DispatchReaction, Emission,
     EmissionItem, EmissionSet, Event, ListsEmission, ListsView, MovesHead, OnFold, OnReaction, Request, SchemaLookup,
     Subscription, SubscriptionItem, SubscriptionSet, ViewSet, dispatch_fold, dispatch_reaction, matches_subscriptions,
-    produced_artifact, produced_ref,
+    produced_artifact,
 };
 pub use event::{
     ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorRef, ReactorSet, ViewFault, ViewFaultReason, ViewRef,

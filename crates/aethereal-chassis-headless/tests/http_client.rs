@@ -1,7 +1,6 @@
 //! The HTTP capability's client on the native host (ADR-0035): asking a stack over loopback TCP, and peers on Unix
 //! sockets that write canned bytes.
 #![cfg(unix)]
-#![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{ActorRef, Answered, Fault, Held, Later, Turn, Unanswered, actor};
 use aethereal_chassis_headless::Headless;

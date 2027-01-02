@@ -2138,7 +2138,6 @@ impl<D: DefaultPins> ViewerBridge<D> {
 
     /// Routes typed [`PatchAction`] emissions from a live deployed `PatchStage` to host merge/dismiss/chat/Sabi handlers.
     #[tell]
-    #[allow(clippy::unused_self, reason = "actor tell handler takes &mut self")]
     fn on_patch_action(&mut self, action: PatchAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match action {
             PatchAction::Apply(apply) => {

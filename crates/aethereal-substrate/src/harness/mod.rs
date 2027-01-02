@@ -520,7 +520,6 @@ impl<H: Steps> Harness<H> {
     /// # Errors
     ///
     /// [`Unheard::Spent`] naming the first that has not come, and why what came does not read.
-    #[allow(clippy::needless_pass_by_value, reason = "an answer is read once, so its ticket is taken")]
     pub fn answers<T: Tickets>(&mut self, asked: T) -> Result<T::Answers, Unheard> {
         let mut spent = Waited::begun();
         let mut wanted = Vec::new();

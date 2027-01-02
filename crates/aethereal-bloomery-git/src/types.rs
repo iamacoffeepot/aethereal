@@ -487,15 +487,6 @@ impl GitRemoteSummary {
         }
     }
 
-    /// Whether the last completed sync updated the target ref or head.
-    #[must_use]
-    pub const fn last_updated(&self) -> bool {
-        match self.sync {
-            GitSyncState::NeverSynced => false,
-            GitSyncState::Synced { updated, .. } => updated,
-        }
-    }
-
     /// Transient sync error text, or empty string when healthy.
     #[must_use]
     pub fn last_error(&self) -> &str {

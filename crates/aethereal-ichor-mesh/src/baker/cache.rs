@@ -145,12 +145,6 @@ impl BakeCache {
         self.used_bytes
     }
 
-    /// Configured byte budget.
-    #[must_use]
-    pub const fn max_bytes(&self) -> u64 {
-        self.max_bytes
-    }
-
     /// Current GDSF aging clock `L`.
     #[must_use]
     pub const fn clock(&self) -> f64 {

@@ -446,7 +446,6 @@ impl AcpSession {
 
     /// Updates this worker's bound stage and live stage tool snapshot.
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
     fn apply_session_remote(&mut self, apply: ApplySessionRemote) -> Result<(), Fault> {
         self.remote = apply.remote;
         Ok(())

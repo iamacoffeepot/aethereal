@@ -160,7 +160,6 @@ fn switch(colour: &mut Colour, seed: &mut u64, banned: Colour) {
     }
     if *colour == Colour::BLACK || *colour == Colour::WHITE {
         let starts = [Colour::CYAN, Colour::MAGENTA, Colour::YELLOW];
-        #[allow(clippy::cast_possible_truncation, reason = "a remainder of three fits any width")]
         let pick = (*seed % 3) as usize;
         *colour = starts[pick];
         *seed /= 3;

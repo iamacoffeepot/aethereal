@@ -73,14 +73,6 @@ pub fn find_custom_section<'a>(wasm: &'a [u8], section_name: &str) -> Option<&'a
     None
 }
 
-/// Parses the [`GUEST_ABI_HASH`] embedded in `wasm`'s `aethereal.abi` custom section, if present and valid.
-#[must_use]
-pub fn read_wasm_abi_hash(wasm: &[u8]) -> Option<u64> {
-    let payload = find_custom_section(wasm, ABI_SECTION)?;
-
-    guest_abi_hash(Some(payload))
-}
-
 /// Verifies that `wasm`, if it declares an `aethereal.abi` custom section, matches `expected_abi`.
 ///
 /// Non-actor WebAssembly modules without an `aethereal.abi` section are accepted unchanged.
@@ -203,7 +195,6 @@ mod tests {
         let malformed_wasm = wasm_with_custom_section(ABI_SECTION, &[1, 2, 3]);
         let non_actor_wasm = wasm_with_custom_section("other.section", b"hello");
 
-        assert_eq!(read_wasm_abi_hash(&stale_wasm), Some(stale_hash));
         assert_eq!(
             verify_wasm_abi(&stale_wasm, GUEST_ABI_HASH),
             Err(AbiMismatch { found: Some(stale_hash), expected: GUEST_ABI_HASH }),

@@ -100,7 +100,6 @@ impl<'t> Sender<'t> {
     /// The sender `source` names, which sent the mail as `sent_as`, of mail handed to the actor `me` names, whose
     /// type declares `declared`, which stands beneath `above`, and has made the children `made` holds; a proof of it
     /// reads and adds to what the receiver holds of its proofs, `held`, and asks for what it relies on in `effects`.
-    #[allow(clippy::too_many_arguments, reason = "what a sender is read with, each fixed by the receiving turn")]
     pub(crate) const fn new(
         source: Seated,
         sent_as: SenderType<'t>,

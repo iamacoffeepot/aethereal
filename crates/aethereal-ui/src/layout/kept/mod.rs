@@ -314,7 +314,6 @@ impl Layouts {
     /// popup's content whose root is not among `tops` is laid out nowhere.
     ///
     /// The last layout's boxes when the tree lays out as it did, at the same size, scale, and tops.
-    #[allow(clippy::too_many_arguments)]
     pub fn lay_out<'flat>(
         &mut self,
         flattened: &'flat Flattened<'flat>,

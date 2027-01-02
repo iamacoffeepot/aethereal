@@ -50,7 +50,7 @@ pub use files::{DirectoriesConfig, DirectoriesMount, FileRoots, bootstrap_files}
 pub use jobs::{BlockingTask, MOST_BESIDE_THREADS, Poller, Runners};
 pub use link::{NoRandomness, SystemRandomness};
 #[cfg(not(target_arch = "wasm32"))]
-pub use wasi::{MOST_CACHED_MODULES, WasmWasiExecutor, bootstrap_wasi, default_wasi_cache_dir};
+pub use wasi::{MOST_CACHED_MODULES, WasmWasiExecutor, bootstrap_wasi};
 #[cfg(not(target_arch = "wasm32"))]
 pub use wasm::{Unstarted, default_wasm_cache_dir};
 

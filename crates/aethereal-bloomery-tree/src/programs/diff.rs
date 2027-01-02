@@ -490,7 +490,7 @@ impl Pending {
 }
 
 #[cfg(feature = "vault")]
-pub use vault_diff::{diff_trees_in_vault, find_enclosing_crate_dir_in_vault};
+pub use vault_diff::diff_trees_in_vault;
 
 #[cfg(feature = "vault")]
 mod vault_diff {
@@ -589,30 +589,6 @@ mod vault_diff {
 
         fn read_tree(&self, reference: Ref<Tree>) -> Result<Tree, Self::Error> {
             self.trees.get(&reference).cloned().ok_or(MemoryError::Missing { digest: reference.digest() })
-        }
-    }
-
-    /// Walks up from `file_path` inside `root` in `vault` to find the nearest enclosing directory holding `Cargo.toml`.
-    pub async fn find_enclosing_crate_dir_in_vault(
-        vault: &dyn Vault,
-        root: Ref<Tree>,
-        file_path: &TreePath,
-    ) -> Result<Option<Str>, FaultError> {
-        let mut fetched = VaultFetched::new();
-        let mut dir = file_path.parent();
-        loop {
-            fetched.fetch_path(vault, root, dir.as_ref()).await?;
-            let manifest_path = match &dir {
-                Some(prefix) => TreePath::parse(&alloc::format!("{prefix}/Cargo.toml")).map_err(fault)?,
-                None => TreePath::parse("Cargo.toml").map_err(fault)?,
-            };
-            if let Some(Node::File(_) | Node::Executable(_)) = lookup(&fetched, root, &manifest_path).map_err(fault)? {
-                return Ok(Some(dir.map_or_else(Str::empty, |p| Str::copy_str(p.as_str()))));
-            }
-            match dir {
-                Some(current) => dir = current.parent(),
-                None => return Ok(None),
-            }
         }
     }
 

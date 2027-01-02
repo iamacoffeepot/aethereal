@@ -911,7 +911,6 @@ impl Desk {
         marks::fullscreen()
     }
 
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
     pub fn tree_chevron_icon(&self, expanded: bool) -> SvgSource {
         if expanded {

@@ -21,11 +21,6 @@ impl Reading<'_> {
     /// Runs the turn of `hop`, a piece of mail handed straight to its receiver in `room`, measured into `tally`, what
     /// it asks for added to `asked` and routed into `lists` (ADR-0013). Nothing when the receiver is gone or has
     /// ended: the hop is dropped, as mail to it would be.
-    #[allow(clippy::too_many_arguments, reason = "a worker's own lists, lent one by one so the parcel can be split")]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one hop's turn, from its receiver's batch to its routing, sharing locals"
-    )]
     pub(super) fn hop(
         &self,
         room: &mut Room<'_>,

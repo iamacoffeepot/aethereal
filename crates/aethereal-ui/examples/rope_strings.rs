@@ -9,7 +9,6 @@
 //! Run with `cargo run --release -p aethereal-ui --example rope_strings`. Each row reports the best of 5 runs.
 
 #![allow(clippy::print_stdout, reason = "benchmark prints its measurement table")]
-#![allow(clippy::cast_precision_loss, reason = "printable microsecond summary")]
 #![allow(clippy::disallowed_methods, reason = "native benchmark binary times host workloads")]
 
 use aethereal_data::{Rope, Str};

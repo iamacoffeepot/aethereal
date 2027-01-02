@@ -181,7 +181,6 @@ impl Acp {
 
     /// Lists the names of all trusted agent profiles configured on this host.
     #[request]
-    #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
     fn list_profiles(&mut self, _: ListProfiles) -> Result<ProfileList, Fault> {
         let mut profiles: Vec<AgentProfileName> =
             self.settings.profiles.iter().map(|named| named.name.clone()).collect();
@@ -221,7 +220,6 @@ impl Acp {
 
     /// Opens a remote Streamable HTTP/WebSocket ACP connection directly using the shared sans-I/O `AcpMachine`.
     #[request]
-    #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
     fn open_remote_connection(
         &mut self,
         open: OpenRemoteConnection,

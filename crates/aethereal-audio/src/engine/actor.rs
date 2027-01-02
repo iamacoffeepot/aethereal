@@ -770,7 +770,6 @@ impl Audio {
     }
 
     /// Adds the sender to [`AudioTelemetry`] subscribers and watches its lifecycle.
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
     pub fn handle_subscribe_telemetry(
         &mut self,
         _: SubscribeTelemetry,
@@ -783,7 +782,6 @@ impl Audio {
     }
 
     /// Removes the sender from [`AudioTelemetry`] subscribers.
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
     pub fn handle_unsubscribe_telemetry(
         &mut self,
         _: UnsubscribeTelemetry,
@@ -796,7 +794,6 @@ impl Audio {
     }
 
     /// Drops ended subscribers from the telemetry broadcast list.
-    #[allow(clippy::unnecessary_wraps, reason = "actor ended handler returns Result")]
     pub fn handle_ended(&mut self, ended: &Ended, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.subscribers.ended(ended);
 

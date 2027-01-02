@@ -3,9 +3,6 @@
 //! the step writes at a probe under overlapping placements, in the order they are drawn and at the depths they are
 //! drawn at.
 
-// The GPU test says which adapter drew, or that there was none and the run was skipped.
-#![allow(clippy::print_stderr)]
-
 use super::lists::{drawn, placed, quads, tinted};
 use super::*;
 use crate::draw_list::Clip;

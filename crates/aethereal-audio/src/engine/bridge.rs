@@ -320,17 +320,6 @@ impl AudioSink {
         self.master_output.gain()
     }
 
-    /// Mutes (`true`) or unmutes (`false`) master audio output.
-    pub fn set_master_muted(&self, muted: bool) {
-        self.master_output.set_muted(muted);
-    }
-
-    /// Whether master audio output is currently muted.
-    #[must_use]
-    pub fn is_master_muted(&self) -> bool {
-        self.master_output.is_muted()
-    }
-
     /// Updates the mixer and output-smoother sample rate in hertz off the real-time audio thread (for example when
     /// reopening a hardware output stream on a device with a different sample rate).
     pub fn set_sample_rate_hertz(&mut self, sample_rate_hertz: u32) {

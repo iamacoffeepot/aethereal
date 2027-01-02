@@ -1,8 +1,6 @@
 //! Emits `cfg(aethereal_guest)` check-cfg and, when `features = ["bundled"]` is active on a native target, compiles
 //! the sample `#[agent]` guest crate to `wasm32-unknown-unknown` for real `.wasm` custom-section verification.
 
-#![allow(clippy::print_stdout, reason = "build scripts emit cargo:: directives to stdout")]
-
 use std::env;
 
 fn main() {

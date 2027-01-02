@@ -2,9 +2,6 @@
 //! placements a pass draws and in what order, walked from the root list; and, where the machine has a GPU adapter, the
 //! pixels two overlapping blended placements draw in the order listed.
 
-// The GPU test says which adapter drew, or that there was none and the run was skipped.
-#![allow(clippy::print_stderr)]
-
 use super::*;
 use crate::frame::CreateFrame;
 use crate::frame::Framed;

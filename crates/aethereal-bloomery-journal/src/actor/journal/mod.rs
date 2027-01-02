@@ -478,7 +478,6 @@ impl Journal {
     /// Holds the sender among those told of each append, watching it, whether the vault is open yet or not: an append
     /// commits only once it is, and is told then.
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
     fn listen(&mut self, Listen: Listen, turn: &mut Turn<'_, Self, Speaks<(Advanced,)>>) -> Result<(), Fault> {
         let listener = *turn.from();
         self.listeners.subscribe(turn, listener);
@@ -488,7 +487,6 @@ impl Journal {
 
     /// A listener has ended: it is told nothing more.
     #[ended]
-    #[allow(clippy::unnecessary_wraps, reason = "actor ended handler returns Result")]
     fn ended(&mut self, ended: Ended) -> Result<(), Fault> {
         self.listeners.ended(&ended);
 
