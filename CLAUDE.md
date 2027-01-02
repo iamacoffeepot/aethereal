@@ -30,15 +30,18 @@ Every commit is public. No personal names, no absolute home paths, no host, moun
 
 ## Commands
 
-- Fast pre-push loop: `cargo fmt --all` and targeted `cargo nextest run -p <changed>` (one incremental pass; PR CI runs affected-only safety/correctness `clippy`, affected-only `test`, and `browser-host` only when browser, echo, or guest-named crates are affected)
+- Fast inner compile check (no bundled `wasm32` rebuilds): `AETHEREAL_STUB_BUNDLED_WASM=1 cargo check -p <changed>... -p aethereal-chassis-bloomery --tests --bins --all-features` (or `AETHEREAL_ONLY_BUNDLED_WASM=<guest1>,<guest2>` when a targeted integration test only executes specific bundled guests, and `AETHEREAL_GUEST_WASM_CACHE=<dir>` to share compiled guests across worktrees)
+- Single-pass pre-push preflight: `cargo fmt --all && cargo xtask check preflight` (runs `rustfmt --check`, `--base` changed-file AST style gates, stubbed `clippy -D warnings`, stubbed `rustdoc -D warnings`, and `browser` when affected; accepts `-p <package>...` and `--base <ref>`)
+- Fast pre-push loop: `cargo fmt --all`, targeted `cargo nextest run -p <changed>`, and `cargo xtask check preflight` (PR CI runs affected-only safety/correctness `clippy`, affected-only `test`, and `browser-host` only when browser, echo, or guest-named crates are affected)
 - Daily hygiene sweep: `cargo xtask check hygiene` (and `.github/workflows/hygiene.yml`) owns `fmt` (`rustfmt`, attribute width, and AST style gates), `deny`, `pedantic` (full-workspace `clippy::pedantic`, `clippy::nursery`, style lints, and `rustdoc -D warnings`), `browser`, and full-workspace `test`
-- Individual CI jobs: `cargo xtask check [fmt | deny | clippy | pedantic | browser | test | hygiene]... [-p <package>]...` (`-p` narrows `clippy` and `test`; a bare `cargo xtask check` runs `fmt`, `deny`, `clippy`, `browser`, and `test`)
+- Individual CI jobs: `cargo xtask check [fmt | deny | clippy | pedantic | browser | test | hygiene | preflight]... [-p <package>]... [--base <ref>]` (`-p` narrows `clippy`, `test`, and `preflight`; `--base` scopes changed-file style checks for `fmt` and `preflight`; a bare `cargo xtask check` runs `fmt`, `deny`, `clippy`, `browser`, and `test`)
 - Affected selection: `cargo xtask affected` (diffed against `--base <ref>`, the merge base with `origin/main` by default); `--run` runs the selected tests. Pull requests narrow `clippy` and `test` and skip `browser-host` when unaffected; pushes to `main` run everything
 - Browser example: `cargo xtask example <example>` builds its page into its `pkg/`; `--serve` also serves it on localhost (`--port <port>`, 0 for any)
 - Build: `cargo build`
 - Test: `cargo nextest run -p <crate>` (or `--workspace --all-features`), plus `cargo test --workspace --all-features --doc` for doctests
 - Lint: `cargo xtask check clippy [-p <crate>...]` for fast PR lints; `cargo xtask check pedantic` for full pedantic/nursery + rustdoc; `cargo xtask check browser` for wasm32 browser-chassis lint
-- Format & AST style gates: `cargo xtask check fmt` (`rustfmt`, attribute width, and AST style gates against `xtask/style-baseline.toml`); `cargo xtask style-breath [<path>]` reports missing subject-lifecycle paragraph breaths
+- Format & AST style gates: `cargo xtask check fmt [--base <ref>]` (`rustfmt`, attribute width, and AST style gates against `xtask/style-baseline.toml`; pass `--base origin/main` to scope AST style gates to changed files); `cargo xtask style-breath [<path>]` reports missing subject-lifecycle paragraph breaths
+- Pre-compile & seam checklist: before the first compile on any rename/deletion, grep across `crates/` (including `tests/`, `guests/`, and `///` doc links) so stale imports, `match` arms, and `rustdoc` links are fixed in one batch; inspect exact method/struct definitions instead of guessing; order `#[program]` roots before any root that `depends(...)` on them or receives their `ProtocolRef<P>`; in `no_std` crates import `alloc::collections::BTreeMap` and use `text!(...)` instead of `format!()`.
 
 ## Code rules
 

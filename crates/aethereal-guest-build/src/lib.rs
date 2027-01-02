@@ -383,20 +383,52 @@ fn should_build_bundled() -> bool {
     env::var_os("CARGO_FEATURE_BUNDLED").is_some() && is_native_target()
 }
 
-/// Whether `AETHEREAL_STUB_BUNDLED_WASM` value `setting` requests stubbing `package`: `"1"` stubs every package, and a
-/// comma-separated list stubs only the named packages.
-fn should_stub_package(setting: &str, package: &str) -> bool {
-    setting == "1" || setting.split(',').any(|entry| entry.trim() == package)
+/// Whether `entry` matches a guest's Cargo `package` name or nested `label` (treating `-` and `_` equivalently so
+/// callers can pass either `aethereal-bloomery-views` or `aethereal_bloomery_views`).
+fn matches_guest_selector(entry: &str, package: &str, label: &str) -> bool {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    let normalized = trimmed.replace('-', "_");
+    let package_normalized = package.replace('-', "_");
+    trimmed == package || trimmed == label || normalized == label || normalized == package_normalized
 }
 
-/// Writes and returns a valid minimal stub `.wasm` when `AETHEREAL_STUB_BUNDLED_WASM` matches this package (`"1"` for
-/// lint-only passes, or a comma-separated list of crate names whose test-only guests are not exercised).
+/// Whether `AETHEREAL_STUB_BUNDLED_WASM` value `setting` requests stubbing `package` or `label`: `"1"` stubs every
+/// guest, and a comma-separated list stubs only the named packages or labels.
+fn should_stub_package(setting: &str, package: &str, label: &str) -> bool {
+    setting == "1" || setting.split(',').any(|entry| matches_guest_selector(entry, package, label))
+}
+
+/// Whether `AETHEREAL_ONLY_BUNDLED_WASM` value `setting` requests stubbing `package` and `label` because neither is
+/// named in the non-empty comma-separated allowlist of guests to build for real.
+fn should_stub_unless_only(setting: &str, package: &str, label: &str) -> bool {
+    let has_entries = setting.split(',').any(|entry| !entry.trim().is_empty());
+    if !has_entries {
+        return false;
+    }
+
+    !setting.split(',').any(|entry| matches_guest_selector(entry, package, label))
+}
+
+/// Writes and returns a valid minimal stub `.wasm` when `AETHEREAL_STUB_BUNDLED_WASM` stubs this guest (`"1"` for
+/// lint-only passes, or a comma-separated list of crate names or labels) or when `AETHEREAL_ONLY_BUNDLED_WASM` lists
+/// specific guests to build for real and omits this one.
 #[allow(clippy::disallowed_methods, reason = "a build script writes its stub artifact into OUT_DIR")]
 fn stub_wasm_if_requested(label: &str) -> Option<PathBuf> {
     println!("cargo::rerun-if-env-changed=AETHEREAL_STUB_BUNDLED_WASM");
-    let setting = env::var("AETHEREAL_STUB_BUNDLED_WASM").ok()?;
+    println!("cargo::rerun-if-env-changed=AETHEREAL_ONLY_BUNDLED_WASM");
     let package = env::var("CARGO_PKG_NAME").unwrap_or_default();
-    if !should_stub_package(&setting, &package) {
+    let stubbed_by_list = env::var("AETHEREAL_STUB_BUNDLED_WASM")
+        .ok()
+        .is_some_and(|setting| should_stub_package(&setting, &package, label));
+    let stubbed_by_only = env::var("AETHEREAL_ONLY_BUNDLED_WASM")
+        .ok()
+        .is_some_and(|setting| should_stub_unless_only(&setting, &package, label));
+    let should_stub = stubbed_by_list || stubbed_by_only;
+    if !should_stub {
         return None;
     }
 
@@ -497,15 +529,45 @@ fn guest_target_dir(manifest_dir: &Path, subdir: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::should_stub_package;
+    use super::{should_stub_package, should_stub_unless_only};
 
     #[test]
     fn stub_setting_matches_wildcard_or_named_packages_only() {
-        // Catches a broken list parser that either stubs every crate or misses named test-only guest crates.
-        assert!(should_stub_package("1", "aethereal-chassis-headless"));
-        assert!(should_stub_package("aethereal-chassis-headless,aethereal-ichor-mesh", "aethereal-chassis-headless"));
-        assert!(should_stub_package("aethereal-chassis-headless, aethereal-ichor-mesh", "aethereal-ichor-mesh"));
-        assert!(!should_stub_package("aethereal-chassis-headless", "aethereal-chassis-bloomery"));
-        assert!(!should_stub_package("", "aethereal-chassis-headless"));
+        // Catches a broken list parser that either stubs every crate or misses named test-only guest crates or labels.
+        assert!(should_stub_package("1", "aethereal-chassis-headless", "aethereal_guest_echo"));
+        assert!(should_stub_package(
+            "aethereal-chassis-headless,aethereal-ichor-mesh",
+            "aethereal-chassis-headless",
+            "aethereal_guest_echo",
+        ));
+        assert!(should_stub_package(
+            "aethereal-chassis-headless, aethereal-ichor-mesh",
+            "aethereal-ichor-mesh",
+            "aethereal_ichor_mesh",
+        ));
+        assert!(should_stub_package(
+            "aethereal-bloomery-views",
+            "aethereal-chassis-bloomery",
+            "aethereal_bloomery_views",
+        ));
+        assert!(!should_stub_package(
+            "aethereal-chassis-headless",
+            "aethereal-chassis-bloomery",
+            "aethereal_bloomery_views",
+        ));
+        assert!(!should_stub_package("", "aethereal-chassis-headless", "aethereal_guest_echo"));
+    }
+
+    #[test]
+    fn only_setting_keeps_listed_guests_and_stubs_everything_else() {
+        // Catches an inverted or overly loose allowlist that either stubs the requested guest or fails to stub
+        // unrelated guests during targeted integration test runs.
+        let keep = "aethereal-bloomery-views, aethereal-bloomery-desk";
+        assert!(!should_stub_unless_only(keep, "aethereal-chassis-bloomery", "aethereal_bloomery_views"));
+        assert!(!should_stub_unless_only(keep, "aethereal-bloomery-desk", "aethereal-bloomery-desk"));
+        assert!(should_stub_unless_only(keep, "aethereal-chassis-bloomery", "aethereal_bloomery_programs"));
+        assert!(should_stub_unless_only(keep, "aethereal-bloomery-pong", "aethereal-bloomery-pong"));
+        assert!(!should_stub_unless_only("", "aethereal-bloomery-pong", "aethereal-bloomery-pong"));
+        assert!(!should_stub_unless_only(" , ", "aethereal-bloomery-pong", "aethereal-bloomery-pong"));
     }
 }

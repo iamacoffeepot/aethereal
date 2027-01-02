@@ -1,7 +1,7 @@
 //! The command line, read into the command it asks for.
 
 use crate::affected;
-use crate::check::{Job, Scope};
+use crate::check::{BaseScope, Job, Scope};
 use crate::failure::Failure;
 use crate::release;
 use crate::sabi_base;
@@ -12,7 +12,7 @@ use std::path::PathBuf;
 const DEFAULT_PORT: u16 = 8000;
 
 const USAGE: &str = "usage: cargo xtask example <example> [--serve [--port <port>]]
-       cargo xtask check [fmt | deny | clippy | pedantic | browser | test | hygiene]... [-p <package>]...
+       cargo xtask check [fmt | deny | clippy | pedantic | browser | test | hygiene | preflight]... [-p <package>]... [--base <ref>]
        cargo xtask affected [--base <ref>] [--github-output] [--run]
        cargo xtask secrets <command> [<argument>...]
        cargo xtask pack-release [--output <path>] [--check]
@@ -27,8 +27,9 @@ const USAGE: &str = "usage: cargo xtask example <example> [--serve [--port <port
 pub enum Command {
     /// One browser example's page built, and served when asked.
     Example { name: String, serving: Serving },
-    /// The checks named, in CI's order, every core check when none is named; and which packages clippy/test run for.
-    Check { jobs: Vec<Job>, scope: Scope },
+    /// The checks named, in CI's order, every core check when none is named; which packages clippy/test/preflight run
+    /// for; and the optional git base scoping `fmt` or `preflight` style checks.
+    Check { jobs: Vec<Job>, scope: Scope, base: BaseScope },
     /// The packages a change selects the tests of, printed, and written or run when asked.
     Affected(affected::Request),
     /// The host's secrets tool, run with these arguments as given (ADR-0067).
@@ -94,9 +95,13 @@ fn example(mut args: impl Iterator<Item = String>) -> Result<Command, Failure> {
 fn check(mut args: impl Iterator<Item = String>) -> Result<Command, Failure> {
     let mut named = Vec::new();
     let mut packages = BTreeSet::new();
+    let mut base = BaseScope::All;
     while let Some(arg) = args.next() {
         if arg == "-p" {
             packages.insert(args.next().ok_or_else(|| Failure::usage(USAGE))?);
+        } else if arg == "--base" {
+            let reference = args.next().ok_or_else(|| Failure::usage(USAGE))?;
+            base = BaseScope::Since(affected::Base::Named(reference));
         } else {
             named.push(Job::named(&arg).ok_or_else(|| Failure::usage(USAGE))?);
         }
@@ -112,17 +117,29 @@ fn check(mut args: impl Iterator<Item = String>) -> Result<Command, Failure> {
     } else {
         Scope::Packages(packages)
     };
-    // `-p` narrows `clippy` and `test`; combining it with `hygiene` or jobs that ignore it is an error, not a no-op.
+    // `-p` narrows `clippy`, `test`, and `preflight`; combining it with `hygiene` or jobs that ignore it is an error.
     let narrowed = matches!(scope, Scope::Packages(_));
-    let has_narrowable = jobs.contains(&Job::Test) || jobs.contains(&Job::Clippy);
+    let has_narrowable = jobs.contains(&Job::Test) || jobs.contains(&Job::Clippy) || jobs.contains(&Job::Preflight);
     let has_hygiene = jobs.contains(&Job::Hygiene);
     let bad_scope = narrowed && (!has_narrowable || has_hygiene);
     if bad_scope {
         return Err(Failure::usage(format_args!(
-            "refused -p: it narrows clippy and test checks, and cannot be combined with hygiene\n{USAGE}"
+            "refused -p: it narrows clippy, test, and preflight checks, and cannot be combined with hygiene\n{USAGE}"
         )));
     }
-    Ok(Command::Check { jobs, scope })
+
+    // `--base` scopes changed-file checks for `fmt` and `preflight`; combining it with `hygiene` or unrelated jobs is
+    // refused so it is never silently ignored.
+    let has_base = matches!(base, BaseScope::Since(_));
+    let has_base_job = jobs.contains(&Job::Fmt) || jobs.contains(&Job::Preflight);
+    let bad_base = has_base && (!has_base_job || has_hygiene);
+    if bad_base {
+        return Err(Failure::usage(format_args!(
+            "refused --base: it scopes fmt and preflight checks, and cannot be combined with hygiene\n{USAGE}"
+        )));
+    }
+
+    Ok(Command::Check { jobs, scope, base })
 }
 
 fn affected(mut args: impl Iterator<Item = String>) -> Result<Command, Failure> {
@@ -313,27 +330,48 @@ mod tests {
     }
 
     #[test]
-    fn check_parses_scoped_clippy_pedantic_and_hygiene_and_refuses_invalid_package_flags() {
-        // Catches `-p` rejected on `check clippy` (breaking fast-lane PR clippy) or silently accepted on `fmt`/`hygiene`.
-        let Command::Check { jobs, scope } = parsed(&["check", "clippy", "-p", "xtask", "-p", "aethereal-ui"]) else {
+    fn check_parses_scoped_clippy_pedantic_hygiene_and_preflight_and_refuses_invalid_flags() {
+        // Catches `-p` or `--base` rejected on jobs that support them or silently accepted on jobs that ignore them.
+        let clippy_cmd = parsed(&["check", "clippy", "-p", "xtask", "-p", "aethereal-ui"]);
+        let Command::Check { jobs, scope, base } = clippy_cmd else {
             panic!("check clippy -p parses");
         };
         assert_eq!(jobs, [Job::Clippy]);
         assert_eq!(scope, Scope::Packages(BTreeSet::from([String::from("aethereal-ui"), String::from("xtask")])));
+        assert_eq!(base, BaseScope::All);
 
-        let Command::Check { jobs, scope } = parsed(&["check", "pedantic"]) else {
+        let Command::Check { jobs, scope, base } = parsed(&["check", "pedantic"]) else {
             panic!("check pedantic parses");
         };
         assert_eq!(jobs, [Job::Pedantic]);
         assert_eq!(scope, Scope::Workspace);
+        assert_eq!(base, BaseScope::All);
 
-        let Command::Check { jobs, scope } = parsed(&["check", "hygiene"]) else {
+        let Command::Check { jobs, scope, base } = parsed(&["check", "hygiene"]) else {
             panic!("check hygiene parses");
         };
         assert_eq!(jobs, [Job::Hygiene]);
         assert_eq!(scope, Scope::Workspace);
+        assert_eq!(base, BaseScope::All);
+
+        let Command::Check { jobs, scope, base } = parsed(&["check", "fmt", "--base", "origin/main"]) else {
+            panic!("check fmt --base parses");
+        };
+        assert_eq!(jobs, [Job::Fmt]);
+        assert_eq!(scope, Scope::Workspace);
+        assert_eq!(base, BaseScope::Since(affected::Base::Named(String::from("origin/main"))));
+
+        let preflight_cmd = parsed(&["check", "preflight", "-p", "xtask", "--base", "origin/main"]);
+        let Command::Check { jobs, scope, base } = preflight_cmd else {
+            panic!("check preflight -p --base parses");
+        };
+        assert_eq!(jobs, [Job::Preflight]);
+        assert_eq!(scope, Scope::Packages(BTreeSet::from([String::from("xtask")])));
+        assert_eq!(base, BaseScope::Since(affected::Base::Named(String::from("origin/main"))));
 
         assert!(parse(["check", "fmt", "-p", "xtask"].into_iter().map(str::to_owned)).is_err());
         assert!(parse(["check", "hygiene", "-p", "xtask"].into_iter().map(str::to_owned)).is_err());
+        assert!(parse(["check", "clippy", "--base", "origin/main"].into_iter().map(str::to_owned)).is_err());
+        assert!(parse(["check", "hygiene", "--base", "origin/main"].into_iter().map(str::to_owned)).is_err());
     }
 }

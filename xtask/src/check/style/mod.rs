@@ -4,6 +4,7 @@
 mod breath;
 mod rules;
 
+use crate::check::PathFilter;
 use crate::failure::Failure;
 use crate::source::walk;
 use rules::{Rule, Violation};
@@ -56,13 +57,18 @@ impl Counts {
     }
 }
 
-/// Checks every `.rs` file under `crates/` and `xtask/` against the AST style gates and shrinking baseline ratchet.
-pub fn check(root: &Path) -> Result<(), Failure> {
+/// Checks every `.rs` file under `crates/` and `xtask/` matching `filter` against the AST style gates and shrinking
+/// baseline ratchet.
+pub fn check(root: &Path, filter: &PathFilter) -> Result<(), Failure> {
     let baseline = load_baseline(&root.join(BASELINE_PATH))?;
     let mut failures = Vec::new();
 
     for path in scanned_rust_files(root) {
         let relative = relative_posix(root, &path);
+        if !filter.includes(&relative) {
+            continue;
+        }
+
         let text = fs::read_to_string(&path)?;
         let Ok(parsed) = syn::parse_file(&text) else {
             continue;

@@ -12,7 +12,9 @@
 mod attribute_width;
 pub mod style;
 
+use crate::affected;
 use crate::affected::graph::Workspace;
+use crate::affected::select::Selection;
 use crate::cargo;
 use crate::failure::Failure;
 use std::collections::BTreeSet;
@@ -35,15 +37,46 @@ pub enum Job {
     Test,
     /// Hygiene: the full daily sweep (`fmt`, `deny`, `pedantic`, `browser`, and full-workspace `test`).
     Hygiene,
+    /// Preflight: single fast pre-push pass (`fmt` scoped to changed files, stubbed `clippy`, stubbed `rustdoc`, and
+    /// `browser` when affected).
+    Preflight,
 }
 
-/// Which packages `clippy` or `test` runs against.
-#[derive(Debug, PartialEq, Eq)]
+/// Which packages `clippy`, `test`, or `preflight` runs against.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
     /// Every package in the workspace: a bare `check`, `hygiene`, and every push to `main`.
     Workspace,
     /// These packages alone, never none: what `cargo xtask affected` selects for a pull request.
     Packages(BTreeSet<String>),
+}
+
+/// Which git base scopes changed-file style checks (`fmt --base <ref>` and `preflight`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BaseScope {
+    /// Scan every workspace file (default for `check fmt`, `check`, and `check hygiene`).
+    All,
+    /// Scan only files changed relative to this base ref (including uncommitted working-tree edits).
+    Since(affected::Base),
+}
+
+/// Which relative workspace paths style and attribute-width scanners inspect.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PathFilter {
+    /// Inspect every scanned `.rs` file in the workspace.
+    All,
+    /// Inspect only files whose workspace-relative POSIX path is in this set.
+    Only(BTreeSet<String>),
+}
+
+impl PathFilter {
+    /// Whether `relative` (a workspace-relative POSIX path) is inspected under this filter.
+    pub fn includes(&self, relative: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(paths) => paths.contains(relative),
+        }
+    }
 }
 
 /// One cargo invocation belonging to a [`Job`]: its arguments and any extra environment variables it sets.
@@ -213,8 +246,16 @@ impl Job {
     pub const ALL: [Self; 5] = [Self::Fmt, Self::Deny, Self::Clippy, Self::Browser, Self::Test];
 
     /// Every job accepted by `cargo xtask check <job>`, in canonical execution order.
-    pub const ALL_NAMED: [Self; 7] =
-        [Self::Fmt, Self::Deny, Self::Clippy, Self::Pedantic, Self::Browser, Self::Test, Self::Hygiene];
+    pub const ALL_NAMED: [Self; 8] = [
+        Self::Fmt,
+        Self::Deny,
+        Self::Clippy,
+        Self::Pedantic,
+        Self::Browser,
+        Self::Test,
+        Self::Hygiene,
+        Self::Preflight,
+    ];
 
     /// Jobs run by the daily hygiene sweep (`cargo xtask check hygiene`).
     pub const HYGIENE_JOBS: [Self; 5] = [Self::Fmt, Self::Deny, Self::Pedantic, Self::Browser, Self::Test];
@@ -233,6 +274,7 @@ impl Job {
             Self::Browser => "browser",
             Self::Test => "test",
             Self::Hygiene => "hygiene",
+            Self::Preflight => "preflight",
         }
     }
 
@@ -314,7 +356,7 @@ impl Job {
                     env: NO_ENV,
                 },
             ],
-            Self::Clippy | Self::Pedantic | Self::Test | Self::Hygiene => &[],
+            Self::Clippy | Self::Pedantic | Self::Test | Self::Hygiene | Self::Preflight => &[],
         }
     }
 
@@ -326,7 +368,7 @@ impl Job {
             (Self::Test, Scope::Workspace) => test_steps(scope, &BTreeSet::new()),
             (Self::Test, Scope::Packages(_)) => test_steps(scope, &Workspace::load()?.libraries()),
             (Self::Fmt | Self::Deny | Self::Browser, _) => self.lints().iter().map(static_step).collect(),
-            (Self::Hygiene, _) => Vec::new(),
+            (Self::Hygiene | Self::Preflight, _) => Vec::new(),
         };
         Ok(steps)
     }
@@ -444,39 +486,121 @@ fn command(head: &[&str], packages: Vec<String>, tail: &[&str]) -> Vec<String> {
     head.iter().map(|arg| (*arg).to_owned()).chain(packages).chain(tail.iter().map(|arg| (*arg).to_owned())).collect()
 }
 
+/// The fast PR rustdoc step for `scope`, stubbing bundled wasm `cdylib`s and denying broken or private links.
+fn preflight_doc_step(scope: &Scope) -> Step {
+    let target = match scope {
+        Scope::Workspace => vec![String::from("--workspace")],
+        Scope::Packages(packages) => package_args(packages.iter()),
+    };
+    Step {
+        args: command(&["doc"], target, &["--no-deps", "--all-features"]),
+        env: HYGIENE_DOC_ENV.iter().map(|(key, value)| (*key, (*value).to_owned())).collect(),
+    }
+}
+
+/// The cargo steps [`Job::Preflight`] runs after scoped format checks: stubbed clippy, stubbed rustdoc, and browser
+/// wasm32 lints when `scope` reaches browser or guest-named crates.
+fn preflight_steps(scope: &Scope) -> Vec<Step> {
+    let mut steps = vec![clippy_step(scope), preflight_doc_step(scope)];
+    let needs_browser = match scope {
+        Scope::Workspace => true,
+        Scope::Packages(packages) => browser_affected(packages),
+    };
+    if needs_browser {
+        steps.extend(Job::Browser.lints().iter().map(static_step));
+    }
+
+    steps
+}
+
 /// Runs one concrete job's commands and post-steps.
-fn run_job(job: Job, scope: &Scope) -> Result<(), Failure> {
+fn run_job(job: Job, scope: &Scope, filter: &PathFilter) -> Result<(), Failure> {
     let name = job.name();
     eprintln!("running check={name}");
     for step in job.steps(scope)? {
-        let mut invocation = cargo::command();
-        invocation.args(step.args);
-        if job == Job::Test && env::var_os("LP_NUM_THREADS").is_none() {
-            // Cap Mesa lavapipe rasterizer threads so parallel nextest workers do not oversubscribe cores.
-            invocation.env("LP_NUM_THREADS", "2");
-        }
-        for (key, value) in &step.env {
-            invocation.env(key, value);
-        }
-        cargo::run(&mut invocation, &format!("check={name}"))?;
+        run_step(name, job == Job::Test, &step)?;
     }
     if job == Job::Fmt {
-        attribute_width::check(cargo::root())?;
-        style::check(cargo::root())?;
+        attribute_width::check(cargo::root(), filter)?;
+        style::check(cargo::root(), filter)?;
     }
     eprintln!("passed check={name}");
     Ok(())
 }
 
-/// Runs each job's commands, in order, stopping at the first that fails.
-pub fn run(jobs: &[Job], scope: &Scope) -> Result<(), Failure> {
-    for job in jobs {
-        if *job == Job::Hygiene {
-            for hygiene_job in Job::HYGIENE_JOBS {
-                run_job(hygiene_job, &Scope::Workspace)?;
+/// Executes one cargo [`Step`] for `job_name`.
+fn run_step(job_name: &str, cap_lavapipe: bool, step: &Step) -> Result<(), Failure> {
+    let mut invocation = cargo::command();
+    invocation.args(&step.args);
+    let set_lavapipe = cap_lavapipe && env::var_os("LP_NUM_THREADS").is_none();
+    if set_lavapipe {
+        // Cap Mesa lavapipe rasterizer threads so parallel nextest workers do not oversubscribe cores.
+        invocation.env("LP_NUM_THREADS", "2");
+    }
+    for (key, value) in &step.env {
+        invocation.env(key, value);
+    }
+
+    cargo::run(&mut invocation, &format!("check={job_name}"))
+}
+
+/// Resolves the workspace [`PathFilter`] implied by `base`.
+fn resolve_path_filter(base: &BaseScope) -> Result<PathFilter, Failure> {
+    let BaseScope::Since(base_ref) = base else {
+        return Ok(PathFilter::All);
+    };
+    let root = cargo::root();
+    let resolved = affected::resolve_working_base(root, base_ref)?;
+    let changed = affected::working_changed_paths(root, &resolved)?;
+    Ok(PathFilter::Only(changed.into_iter().collect()))
+}
+
+/// Runs the single fast pre-push preflight: scoped format/style checks on changed files, then stubbed clippy, stubbed
+/// rustdoc, and browser wasm32 lints when affected.
+fn run_preflight(scope: &Scope, base: &BaseScope) -> Result<(), Failure> {
+    let effective_base = match base {
+        BaseScope::All => affected::Base::MergeBase,
+        BaseScope::Since(base_ref) => base_ref.clone(),
+    };
+    let (changed, selection) = affected::select_working(cargo::root(), &effective_base)?;
+    let filter = PathFilter::Only(changed.into_iter().collect());
+    run_job(Job::Fmt, &Scope::Workspace, &filter)?;
+
+    let target_scope = match scope {
+        Scope::Packages(_) => scope.clone(),
+        Scope::Workspace => match selection {
+            Selection::Nothing => {
+                eprintln!("passed check=preflight packages=none");
+                return Ok(());
             }
-        } else {
-            run_job(*job, scope)?;
+            Selection::Packages(packages) => Scope::Packages(packages),
+            Selection::Every(_) => Scope::Workspace,
+        },
+    };
+
+    eprintln!("running check=preflight");
+    for step in preflight_steps(&target_scope) {
+        run_step("preflight", false, &step)?;
+    }
+    eprintln!("passed check=preflight");
+    Ok(())
+}
+
+/// Runs each job's commands, in order, stopping at the first that fails.
+pub fn run(jobs: &[Job], scope: &Scope, base: &BaseScope) -> Result<(), Failure> {
+    for job in jobs {
+        match *job {
+            Job::Hygiene => {
+                for hygiene_job in Job::HYGIENE_JOBS {
+                    run_job(hygiene_job, &Scope::Workspace, &PathFilter::All)?;
+                }
+            }
+            Job::Preflight => run_preflight(scope, base)?,
+            Job::Fmt => {
+                let filter = resolve_path_filter(base)?;
+                run_job(Job::Fmt, scope, &filter)?;
+            }
+            other => run_job(other, scope, &PathFilter::All)?,
         }
     }
     Ok(())
@@ -484,7 +608,7 @@ pub fn run(jobs: &[Job], scope: &Scope) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ECHO_MANIFEST, Job, Scope, browser_affected, test_steps};
+    use super::{ECHO_MANIFEST, Job, PathFilter, Scope, browser_affected, preflight_steps, test_steps};
     use std::collections::BTreeSet;
 
     fn names(names: &[&str]) -> BTreeSet<String> {
@@ -666,5 +790,37 @@ mod tests {
             }),
             "browser job must lint the excluded echo guest for wasm32",
         );
+    }
+
+    #[test]
+    fn preflight_steps_stub_bundled_wasm_and_add_browser_only_when_affected() {
+        // Catches preflight rebuilding bundled wasm cdylibs during clippy/rustdoc, dropping rustdoc link checks, or
+        // running full wasm32 browser checks for native-only Bloomery changes.
+        let native_only = preflight_steps(&Scope::Packages(names(&["aethereal-chassis-bloomery", "xtask"])));
+        assert_eq!(native_only.len(), 2, "clippy and rustdoc only when browser crates are unaffected");
+        assert_eq!(native_only[0].env, [("AETHEREAL_STUB_BUNDLED_WASM", String::from("1"))]);
+        assert!(native_only[1].args.starts_with(&[String::from("doc"), String::from("-p")]));
+        assert!(
+            native_only[1].env.iter().any(|(key, value)| *key == "AETHEREAL_STUB_BUNDLED_WASM" && value == "1"),
+            "preflight rustdoc stubs bundled wasm",
+        );
+        assert!(
+            native_only[1].env.iter().any(|(key, value)| *key == "RUSTDOCFLAGS" && value.contains("-D warnings")),
+            "preflight rustdoc denies broken or private intra-doc links",
+        );
+
+        let browser_hit = preflight_steps(&Scope::Packages(names(&["aethereal-bloomery-reactor", "xtask"])));
+        assert!(browser_hit.len() > 2, "browser wasm32 lint steps run when guest-named crates are affected");
+    }
+
+    #[test]
+    fn path_filter_scopes_changed_paths_and_allows_all_in_workspace_mode() {
+        // Catches a changed-file filter either letting unrelated workspace files fail local fmt checks or excluding
+        // touched files from AST style gates.
+        assert!(PathFilter::All.includes("crates/aethereal-ui/src/lib.rs"));
+
+        let scoped = PathFilter::Only(names(&["xtask/src/args.rs"]));
+        assert!(scoped.includes("xtask/src/args.rs"));
+        assert!(!scoped.includes("crates/aethereal-ui/src/lib.rs"));
     }
 }
