@@ -40,7 +40,6 @@ mod native {
     use aethereal_bloomery_effects::library::LibraryEffects;
     use aethereal_bloomery_effects::tools::ToolsEffects;
     use aethereal_bloomery_journal::JournalSettings;
-    use aethereal_bloomery_reactor::ReactorSettings;
     use aethereal_bloomery_stage::{StageFrameUpdate, StageId, SubscribeFrameBridge};
     use aethereal_bloomery_test::TestTools;
     use aethereal_bloomery_tree::git::remote::GitRemote;
@@ -51,14 +50,14 @@ mod native {
         AudioBridgeSettings, AudioOutputBridge, BloomeryEnvironments, BloomeryEnvironmentsSettings, Boot, BuildTools,
         Colony, ColonyRuntime, EnvironmentScreenTools, EnvironmentTools, GitBridge, HostWriteTool, JournalMount,
         JournalMountSettings, MOST_BLOB_BYTES, ProofTools, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed,
-        SabiSeedSettings, SourceTools, StorageBridge, StorageBridgeSettings, ViewerBridge, ViewerBridgeSettings,
+        SabiSeedSettings, SourceTools, ViewerBridge, ViewerBridgeSettings,
     };
     use aethereal_chassis_bloomery::{AgentBus, BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
-    use aethereal_chassis_headless::Exit;
     use aethereal_chassis_headless::native::{Invocation, Invoked, Launched, NativeLayers};
+    use aethereal_chassis_headless::{Exit, FileRoots};
     use aethereal_daemons::{Daemons, DaemonsTools};
-    use aethereal_data::config::{Overlay, RootSettings};
+    use aethereal_data::config::{ConfigError, Overlay, Parts, RootSettings};
     use aethereal_data::{Plain, Str};
     use aethereal_files::{Files, ListMountsTool, ReadTool};
     use aethereal_http::Http;
@@ -75,11 +74,12 @@ mod native {
     use aethereal_tls::Tls;
     use aethereal_tools::{EngineStatsTool, LogsTool, RecentStallsTool, Toolbox, Tools};
     use aethereal_ui::{BoardPinFilter, Screens, ScreensTools, SetActiveBoardPin, SetBoardViewport};
-    use aethereal_wasi::{Wasi, WasiSettings};
+    use aethereal_wasi::Wasi;
     use aethereal_window::{InputTool, Mode, PickFile, ReadClipboard, SaveFile, WindowTool, Windows, WriteClipboard};
     use core::error::Error;
     use core::num::{NonZeroU32, NonZeroUsize};
     use std::env;
+    use std::path::Path;
     use std::process::ExitCode;
     use std::sync::Arc;
     use std::thread;
@@ -213,7 +213,7 @@ mod native {
             .root::<BootSplash>()
             .root::<Pacer>()
             .root::<Audio>()
-            .root::<Files>()
+            .root_with::<Files>(runtime.files)
             .root::<Library>()
             .root::<Tools>()
             .root::<Daemons>()
@@ -269,21 +269,22 @@ mod native {
             .read("bloomery", Invocation::new(env::args(), env::vars_os()))?;
         let launched = match program {
             Invoked::Run(ready) => {
+                let parts = ready.parts()?;
+                let mut config = ready.configuration()?;
+                let files = FileRoots::take(&mut config, "files")?;
+                let sabi = SabiSeedSettings::take(&mut config, "sabi")?;
+                let under_files = files_defaults_overlay(&parts, &files, &sabi)?;
+                let ready = ready.layer(under_files);
                 let mut config = ready.configuration()?;
                 let journal = JournalSettings::take(&mut config, "journal")?;
-                let wasi = WasiSettings::take(&mut config, "wasi")?;
-                let reactors = ReactorSettings::take(&mut config, "reactors")?;
-                let sabi = SabiSeedSettings::take(&mut config, "sabi")?;
-                let storage = StorageBridgeSettings::from_resolved(&journal, &wasi, &reactors, &sabi);
                 let viewer = ViewerBridgeSettings::from_journal(&journal);
                 let audio_bridge = AudioBridgeSettings::from_journal(&journal);
                 let mut beside_journal = Overlay::new("beside the journal");
-                beside_journal.set(&ready.parts()?, &format!("viewer.prefs_path={}", viewer.prefs_path))?;
+                beside_journal.set(&parts, &format!("viewer.prefs_path={}", viewer.prefs_path))?;
                 let mount = JournalMountSettings::from_journal(&journal);
                 let program = ready
                     .layer(beside_journal)
                     .root_with::<JournalMount>(mount)
-                    .root_with::<StorageBridge>(storage)
                     .root_with::<AudioOutputBridge>(audio_bridge);
                 Launched::Ran(program.run()?)
             }
@@ -294,6 +295,42 @@ mod native {
         };
 
         Ok(launched)
+    }
+
+    /// Builds a low-priority configuration [`Overlay`] aligning default storage paths beneath the resolved
+    /// [`FileRoots`] (`journal.root` under `files.save/journal`; `wasi.cache_dir`, `reactors.cache_dir`, and any
+    /// installed `sabi` toolchain under `files.cache/{wasi,reactors,sabi}`).
+    ///
+    /// Placed via `Program::layer` after command-line, environment, and file layers so explicit overrides such as
+    /// `--journal.root`, `--wasi.cache-dir`, `--reactors.cache-dir`, or `--sabi.*` always win.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "startup overlay probes whether an optional Sabi toolchain exists under files.cache/sabi"
+    )]
+    fn files_defaults_overlay(
+        parts: &Parts,
+        files: &FileRoots,
+        sabi: &SabiSeedSettings,
+    ) -> Result<Overlay, ConfigError> {
+        let mut overlay = Overlay::new("under files");
+        if !files.save.is_empty() {
+            let journal_dir = Path::new(&files.save).join("journal");
+            overlay.set(parts, &format!("journal.root={}", journal_dir.display()))?;
+        }
+        if !files.cache.is_empty() {
+            let cache_root = Path::new(&files.cache);
+            overlay.set(parts, &format!("wasi.cache_dir={}", cache_root.join("wasi").display()))?;
+            overlay.set(parts, &format!("reactors.cache_dir={}", cache_root.join("reactors").display()))?;
+            let sabi_unconfigured = sabi.toolchain_dir.is_empty()
+                && sabi.programs_dir.is_empty()
+                && sabi.sysroot_bundle.is_empty()
+                && sabi.libraries_bundle.is_empty();
+            let sabi_dir = cache_root.join("sabi");
+            if sabi_unconfigured && sabi_dir.join("programs").is_file() {
+                overlay.set(parts, &format!("sabi.toolchain_dir={}", sabi_dir.display()))?;
+            }
+        }
+        Ok(overlay)
     }
 
     #[cfg(test)]
@@ -346,6 +383,80 @@ mod native {
 
             assert_eq!(engine.workers.get(), 6);
             assert_eq!(running.blocking_workers.map(NonZeroU32::get), Some(14));
+        }
+
+        #[test]
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test creates a temporary files.cache/sabi/programs marker to exercise overlay discovery"
+        )]
+        fn files_defaults_overlay_aligns_storage_under_file_roots_while_preserving_cli_overrides() {
+            // Catches --files.save / --files.cache failing to steer journal/wasi/reactors/sabi defaults, or the
+            // low-priority overlay clobbering explicit --journal.root / --wasi.cache-dir / --reactors.cache-dir flags.
+            use aethereal_bloomery_reactor::ReactorSettings;
+            use aethereal_chassis_headless::scratch::Scratch;
+            use aethereal_wasi::WasiSettings;
+
+            let scratch = Scratch::new("bloomery-files-overlay");
+            let save_root = scratch.root().join("save");
+            let cache_root = scratch.root().join("cache");
+            let sabi_dir = cache_root.join("sabi");
+            std::fs::create_dir_all(&sabi_dir).expect("create sabi dir");
+            std::fs::write(sabi_dir.join("programs"), b"").expect("write sabi programs marker");
+
+            let runtime = RuntimeSettings::kept_in(scratch.root());
+            let build_program = |args: &[&str]| {
+                let invoked = Desktop::program()
+                    .root_with::<Files>(runtime.files.clone())
+                    .root_by::<NativeJournal>(runtime.journal.clone())
+                    .root_with::<Wasi>(runtime.wasi.clone())
+                    .root_with::<SabiSeed>(runtime.sabi.clone())
+                    .root_by::<NativeReactors>(runtime.reactors.clone())
+                    .read("bloomery", Invocation::new(args.iter().copied(), std::iter::empty::<(OsString, OsString)>()))
+                    .expect("flags parse");
+                let Invoked::Run(ready) = invoked else {
+                    panic!("expected Invoked::Run");
+                };
+                let parts = ready.parts().expect("parts");
+                let mut config = ready.configuration().expect("initial config");
+                let files = FileRoots::take(&mut config, "files").expect("files");
+                let sabi = SabiSeedSettings::take(&mut config, "sabi").expect("sabi");
+                let overlay = files_defaults_overlay(&parts, &files, &sabi).expect("overlay");
+                let ready = ready.layer(overlay);
+                let mut final_cfg = ready.configuration().expect("final config");
+                (
+                    JournalSettings::take(&mut final_cfg, "journal").expect("journal"),
+                    WasiSettings::take(&mut final_cfg, "wasi").expect("wasi"),
+                    ReactorSettings::take(&mut final_cfg, "reactors").expect("reactors"),
+                    SabiSeedSettings::take(&mut final_cfg, "sabi").expect("sabi"),
+                )
+            };
+
+            let save_arg = save_root.to_string_lossy().into_owned();
+            let cache_arg = cache_root.to_string_lossy().into_owned();
+            let (journal, wasi, reactors, sabi) =
+                build_program(&["bloomery", "--files.save", &save_arg, "--files.cache", &cache_arg]);
+            assert_eq!(Path::new(&journal.root), save_root.join("journal"));
+            assert_eq!(Path::new(&wasi.cache_dir), cache_root.join("wasi"));
+            assert_eq!(Path::new(&reactors.cache_dir), cache_root.join("reactors"));
+            assert_eq!(Path::new(&sabi.toolchain_dir), sabi_dir);
+
+            let (journal_over, wasi_over, reactors_over, _) = build_program(&[
+                "bloomery",
+                "--files.save",
+                &save_arg,
+                "--files.cache",
+                &cache_arg,
+                "--journal.root",
+                "/override/journal",
+                "--wasi.cache-dir",
+                "",
+                "--reactors.cache-dir",
+                "/override/reactors",
+            ]);
+            assert_eq!(journal_over.root, "/override/journal");
+            assert_eq!(wasi_over.cache_dir, "");
+            assert_eq!(reactors_over.cache_dir, "/override/reactors");
         }
     }
 }

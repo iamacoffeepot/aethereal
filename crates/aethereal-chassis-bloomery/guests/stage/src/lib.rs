@@ -14,7 +14,6 @@ mod review;
 mod roster;
 mod sabi;
 pub mod stage;
-mod storage;
 mod tools;
 mod upgrade;
 mod viewer;
@@ -61,11 +60,6 @@ pub use sabi::{
     CostEntrySummary, CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
 };
 pub use stage::{PlaybackStage, Stage, StageActor};
-pub use storage::{
-    BlobCategory, BlobCategoryStat, JournalStorageStats, StageStorageAction, StageStorageSnapshot, StageStorageSync,
-    StorageLocationKind, StorageLocationStat, StorageLocationStatus, SubscribeStorageBridge, classify_blob_category,
-    summarize_blob_categories,
-};
 pub use tools::{
     MAX_STAGE_TOOLS_PER_STAGE, OfferStageTools, RESERVED_STAGE_TOOL_NAMES, StageToolWorker, StageToolsChanged,
     StageToolsHearing, StageToolsOffered, SubscribeAllStageTools, SubscribeStageTools, UnsubscribeAllStageTools,
@@ -452,7 +446,6 @@ pub struct StageHubSnapshot {
     pub steering_cadence: SteeringCadence,
     pub available_profiles: Vec<Str>,
     pub runtime_settings: StageAgentRuntimeSettings,
-    pub storage: StageStorageSnapshot,
     pub audio: AudioSettingsSnapshot,
     /// Each project moved between active, archived, and deleted, as it stands now.
     pub project_roster: Vec<ProjectRosterChanged>,
@@ -470,7 +463,6 @@ impl Default for StageHubSnapshot {
             steering_cadence: SteeringCadence::default(),
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
-            storage: StageStorageSnapshot::default(),
             audio: AudioSettingsSnapshot::default(),
             project_roster: Vec::new(),
             viewer: StageViewerSnapshot::default(),
@@ -592,8 +584,6 @@ pub enum StageBusCommand {
     SetBackdropVisible(bool),
     Agent(StageAgentAction),
     Viewer(StageViewerAction),
-    /// Requests a fresh asynchronous storage and journal statistics scan from host `StorageBridge`.
-    RefreshStorageStats,
     Audio(StageAudioAction),
     /// Dismisses a failed stage-upgrade notice for `stage` so it stays hidden across Desk reloads.
     DismissStageUpgrade(ProjectId),
@@ -834,7 +824,6 @@ type ObserverHearing = (StageHubSnapshot, StageRuntimeFault, StageUpgradeNotice)
 type ColonyDirectiveHearing = (ColonyDeskDirective,);
 type FrameBridgeHearing = (StageFrameUpdate,);
 type QueueBridgeHearing = (StageQueueAction,);
-type StorageBridgeHearing = (StageStorageAction,);
 type AudioBridgeHearing = (StageAudioAction,);
 type RosterHearing = (ProjectRosterChanged,);
 type ViewerBridgeHearing = (StageViewerEvent,);
@@ -969,7 +958,6 @@ pub struct StageBus {
     observers: Subscribers<ObserverHearing>,
     frame_bridges: Subscribers<FrameBridgeHearing>,
     queue_bridges: Subscribers<QueueBridgeHearing>,
-    storage_bridges: Subscribers<StorageBridgeHearing>,
     audio_bridges: Subscribers<AudioBridgeHearing>,
     roster_listeners: Subscribers<RosterHearing>,
     viewer_bridges: Subscribers<ViewerBridgeHearing>,
@@ -985,7 +973,6 @@ pub struct StageBus {
     steering_cadence: SteeringCadence,
     available_profiles: Vec<Str>,
     runtime_settings: StageAgentRuntimeSettings,
-    storage: StageStorageSnapshot,
     audio: AudioSettingsSnapshot,
     viewer: StageViewerSnapshot,
     title_overrides: Vec<(ProjectId, Str)>,
@@ -1032,7 +1019,6 @@ impl StageBus {
             steering_cadence: self.steering_cadence,
             available_profiles: self.available_profiles.clone(),
             runtime_settings: self.runtime_settings,
-            storage: self.storage.clone(),
             audio: self.audio.clone(),
             project_roster: self
                 .project_roster
@@ -1515,7 +1501,6 @@ impl StageBus {
             observers: Subscribers::new(),
             frame_bridges: Subscribers::new(),
             queue_bridges: Subscribers::new(),
-            storage_bridges: Subscribers::new(),
             audio_bridges: Subscribers::new(),
             roster_listeners: Subscribers::new(),
             viewer_bridges: Subscribers::new(),
@@ -1531,7 +1516,6 @@ impl StageBus {
             steering_cadence: SteeringCadence::default(),
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
-            storage: StageStorageSnapshot::default(),
             audio: AudioSettingsSnapshot::default(),
             viewer: StageViewerSnapshot::default(),
             title_overrides: Vec::new(),
@@ -1690,7 +1674,6 @@ impl StageBus {
         self.steering_cadence = snapshot.steering_cadence;
         self.available_profiles = snapshot.available_profiles;
         self.runtime_settings = snapshot.runtime_settings;
-        self.storage = snapshot.storage;
         self.viewer = snapshot.viewer;
         self.project_roster.clear();
         for changed in snapshot.project_roster {
@@ -1832,23 +1815,6 @@ impl StageBus {
         let who = *turn.from();
         let _ = self.colony_directive_listeners.subscribe(turn, who);
         Ok(())
-    }
-
-    #[tell]
-    fn subscribe_storage_bridge(
-        &mut self,
-        _: SubscribeStorageBridge,
-        turn: &mut Turn<'_, Self, Speaks<StorageBridgeHearing>>,
-    ) -> Result<(), Fault> {
-        let who = *turn.from();
-        let _ = self.storage_bridges.subscribe(turn, who);
-        Ok(())
-    }
-
-    #[tell]
-    fn sync_storage(&mut self, sync: StageStorageSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.storage = sync.snapshot;
-        self.broadcast_snapshot(turn)
     }
 
     #[tell]
@@ -2187,11 +2153,6 @@ impl StageBus {
                     turn.to(&self.colony_directive_listeners).send(&directive)?;
                 }
             }
-            StageBusCommand::RefreshStorageStats => {
-                if !self.storage_bridges.references().is_empty() {
-                    turn.to(&self.storage_bridges).send(&StageStorageAction::Refresh)?;
-                }
-            }
             StageBusCommand::Audio(action) => {
                 if !self.audio_bridges.references().is_empty() {
                     turn.to(&self.audio_bridges).send(&action)?;
@@ -2350,7 +2311,6 @@ impl StageBus {
                 turn.answer(item.held, &result)?;
             }
         }
-        self.storage_bridges.ended(&ended);
         self.audio_bridges.ended(&ended);
         self.roster_listeners.ended(&ended);
         self.colony_directive_listeners.ended(&ended);

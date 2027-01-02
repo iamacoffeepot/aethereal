@@ -81,7 +81,6 @@ pub mod release;
 #[cfg(test)]
 mod sabi_base;
 pub mod source;
-pub mod storage;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -123,7 +122,6 @@ pub use release::{
     PreparedGenesis, RELEASE_HEAD, Release, ReleaseVersion, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
 pub use source::{SourceTools, SourceToolsConfig};
-pub use storage::{StorageBridge, StorageBridgeSettings};
 pub use vfs::{
     BranchMount, HostWriteTool, HostWriteToolConfig, JournalMount, JournalMountConfig, JournalMountSettings,
 };
@@ -137,8 +135,8 @@ use aethereal_bloomery_journal::JournalSettings;
 use aethereal_bloomery_program::DriverSettings;
 use aethereal_bloomery_reactor::ReactorSettings;
 use aethereal_bloomery_test::TestRunnerSettings;
-use aethereal_chassis_headless::default_wasm_cache_dir;
 use aethereal_chassis_headless::guest::Runtime;
+use aethereal_chassis_headless::{FileRoots, default_wasm_cache_dir};
 use aethereal_data::{Str, text};
 use aethereal_http::stack::StackSettings;
 use aethereal_wasi::WasiSettings;
@@ -179,7 +177,10 @@ pub const CLAUDE_ACP_PROFILE: &str = "claude";
 /// root, driver, and seed, and the one directory every executor of WebAssembly keeps what it compiled in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSettings {
-    /// The journal's settings: its directory beneath Bloomery's data directory, and [`MOST_ARTIFACT_BYTES`].
+    /// The file capability's roots: `save` at Bloomery's data directory (holding `journal/`) and `cache` at
+    /// [`cache_dir`](Self::cache_dir) (holding `wasi/`, `reactors/`, and `sabi/`).
+    pub files: FileRoots,
+    /// The journal's settings: its directory beneath `files.save` (`journal/`), and [`MOST_ARTIFACT_BYTES`].
     pub journal: JournalSettings,
     /// The reactors' settings: their snapshot directory beneath Bloomery's data directory,
     /// [`MOST_LOOP_ITERATIONS`], and their executors keeping the view and reactor modules they compiled in
@@ -231,13 +232,14 @@ impl RuntimeSettings {
     /// when `data` is not UTF-8.
     #[must_use]
     pub fn kept_in(data: &Path) -> Self {
+        let save = data::setting(data);
         let journal = data::setting(&data.join("journal"));
         let snapshots = data::setting(&data.join("snapshots"));
         let working_dir = absolute_working_dir(data);
 
-        journal
-            .zip(snapshots)
-            .map_or_else(Self::relative, |(journal, snapshots)| Self::kept_at(journal, snapshots, working_dir))
+        save.zip(journal).zip(snapshots).map_or_else(Self::relative, |((save, journal), snapshots)| {
+            Self::kept_at(save, journal, snapshots, working_dir)
+        })
     }
 
     /// The settings that keep everything beneath the directory Bloomery runs in.
@@ -248,7 +250,7 @@ impl RuntimeSettings {
             .and_then(|dir| data::setting(&dir))
             .map_or_else(|| text!("/"), |dir| Str::copy_str(&dir));
 
-        Self::kept_at(String::from("journal"), String::from("snapshots"), working_dir)
+        Self::kept_at(String::from("."), String::from("journal"), String::from("snapshots"), working_dir)
     }
 
     /// The runtime the guests run on: keeping their compiled code in [`cache_dir`](Self::cache_dir) when there is
@@ -266,16 +268,24 @@ impl RuntimeSettings {
         Runtime::with_cache_dir(PathBuf::from(&self.cache_dir))
     }
 
-    /// The settings that keep the journal at `journal`, the view snapshots at `snapshots`, and ACP sessions in
-    /// `working_dir`.
-    fn kept_at(journal: String, snapshots: String, working_dir: Str) -> Self {
+    /// The settings that keep `Files`'s `Save` mount at `save`, the journal at `journal`, the view snapshots at
+    /// `snapshots`, and ACP sessions in `working_dir`.
+    fn kept_at(save: String, journal: String, snapshots: String, working_dir: Str) -> Self {
         let agy_profile =
             AgentProfileName::parse(Str::from_static(DEFAULT_ACP_PROFILE)).expect("default ACP profile name is valid");
         let claude_profile =
             AgentProfileName::parse(Str::from_static(CLAUDE_ACP_PROFILE)).expect("Claude ACP profile name is valid");
         let cache_dir = wasm_cache_dir();
+        let files_cache = if cache_dir.is_empty() {
+            FileRoots::default().cache
+        } else {
+            cache_dir.clone()
+        };
+        let wasi_cache_dir = cache_sub_dir(&cache_dir, "wasi");
+        let reactors_cache_dir = cache_sub_dir(&cache_dir, "reactors");
 
         Self {
+            files: FileRoots { save, cache: files_cache, ..FileRoots::default() },
             journal: JournalSettings {
                 root: journal,
                 most_artifact_bytes: MOST_ARTIFACT_BYTES,
@@ -284,7 +294,7 @@ impl RuntimeSettings {
             reactors: ReactorSettings {
                 most_loop_iterations: MOST_LOOP_ITERATIONS,
                 view_snapshot_dir: snapshots,
-                cache_dir: cache_dir.clone(),
+                cache_dir: reactors_cache_dir,
                 ..ReactorSettings::default()
             },
             driver: DriverSettings { cache_dir: cache_dir.clone(), ..DriverSettings::default() },
@@ -298,7 +308,7 @@ impl RuntimeSettings {
             },
             acp_stack: acp_stack_defaults(),
             boot: BootSettings { seed_empty_genesis: cfg!(feature = "bundled"), ..BootSettings::default() },
-            wasi: WasiSettings { most_fuel: WASI_FUEL, cache_dir: cache_dir.clone(), ..WasiSettings::default() },
+            wasi: WasiSettings { most_fuel: WASI_FUEL, cache_dir: wasi_cache_dir, ..WasiSettings::default() },
             build: BuildDriverSettings::default(),
             test_runner: TestRunnerSettings { cache_dir: cache_dir.clone(), ..TestRunnerSettings::default() },
             sabi: SabiSeedSettings::default(),
@@ -433,6 +443,13 @@ impl RuntimeSettings {
 
 fn wasm_cache_dir() -> String {
     default_wasm_cache_dir().and_then(|dir| data::setting(&dir)).unwrap_or_default()
+}
+
+fn cache_sub_dir(base: &str, name: &str) -> String {
+    if base.is_empty() {
+        return String::new();
+    }
+    data::setting(&Path::new(base).join(name)).unwrap_or_default()
 }
 
 /// An absolute UTF-8 working directory for ACP `session/new`, preferring `data` when absolute, then the process's

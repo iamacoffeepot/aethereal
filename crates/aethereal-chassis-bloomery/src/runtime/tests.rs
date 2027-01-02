@@ -95,11 +95,19 @@ fn the_journal_and_the_view_snapshots_are_kept_apart_beneath_the_data_directory(
     // modules apart from the one directory the others share, or in none.
     let settings = RuntimeSettings::kept_in(Path::new("/data/bloomery"));
 
+    assert_eq!(Path::new(&settings.files.save), Path::new("/data/bloomery"));
     assert_eq!(Path::new(&settings.journal.root), Path::new("/data/bloomery/journal"));
     assert_eq!(Path::new(&settings.reactors.view_snapshot_dir), Path::new("/data/bloomery/snapshots"));
     assert_eq!(settings.reactors.most_loop_iterations, MOST_LOOP_ITERATIONS);
-    let caches = [&settings.wasi.cache_dir, &settings.driver.cache_dir, &settings.reactors.cache_dir];
-    assert_eq!(caches, [&settings.cache_dir; 3], "every executor keeps its modules in the one directory");
+    assert_eq!(settings.driver.cache_dir, settings.cache_dir);
+    if settings.cache_dir.is_empty() {
+        assert!(settings.wasi.cache_dir.is_empty());
+        assert!(settings.reactors.cache_dir.is_empty());
+    } else {
+        assert_eq!(Path::new(&settings.files.cache), Path::new(&settings.cache_dir));
+        assert_eq!(Path::new(&settings.wasi.cache_dir), Path::new(&settings.cache_dir).join("wasi"));
+        assert_eq!(Path::new(&settings.reactors.cache_dir), Path::new(&settings.cache_dir).join("reactors"));
+    }
     let agy = AgentProfileName::parse(Str::from_static(DEFAULT_ACP_PROFILE)).expect("default ACP profile name");
     let claude = AgentProfileName::parse(Str::from_static(CLAUDE_ACP_PROFILE)).expect("Claude ACP profile name");
     assert_eq!(settings.acp.profile(&agy), Some(&bloomery_agy_profile()));
