@@ -52,10 +52,11 @@ mod simulation;
 mod test_targets;
 
 use crate::cargo;
-use crate::check::{self, Job, Scope};
+use crate::check::{self, BaseScope, Job, Scope};
 use crate::failure::Failure;
 use base::BaseTree;
 use select::{Every, Selection};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -74,6 +75,7 @@ pub struct Request {
 }
 
 /// What the checkout is diffed against.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Base {
     /// Where `HEAD` left `origin/main`: their merge base. A local run's default.
     MergeBase,
@@ -81,13 +83,50 @@ pub enum Base {
     Named(String),
 }
 
+/// Resolves `base` to a concrete git revision string in `root`.
+pub fn resolve_base(root: &Path, base: &Base) -> Result<String, Failure> {
+    match base {
+        Base::MergeBase => Ok(git(root, &["merge-base", "origin/main", "HEAD"])?.trim().to_owned()),
+        Base::Named(name) => Ok(name.clone()),
+    }
+}
+
+/// Resolves `base` to its merge base with `HEAD` so commits landing on `base` after the branch diverged are never
+/// misattributed to the current branch's changed files.
+pub fn resolve_working_base(root: &Path, base: &Base) -> Result<String, Failure> {
+    let target = match base {
+        Base::MergeBase => "origin/main",
+        Base::Named(name) => name.as_str(),
+    };
+    Ok(git(root, &["merge-base", target, "HEAD"])?.trim().to_owned())
+}
+
+/// Paths changed relative to `base`, including uncommitted working-tree edits and untracked non-ignored files.
+pub fn working_changed_paths(root: &Path, base: &str) -> Result<Vec<String>, Failure> {
+    let diff = git(root, &["diff", "--name-only", "--no-renames", "-z", base])?;
+    let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let mut paths = BTreeSet::new();
+    for path in diff.split('\0').chain(untracked.split('\0')) {
+        if !path.is_empty() {
+            paths.insert(path.to_owned());
+        }
+    }
+
+    Ok(paths.into_iter().collect())
+}
+
+/// Computes the changed working-tree paths and affected package selection relative to `base`.
+pub fn select_working(root: &Path, base: &Base) -> Result<(Vec<String>, Selection), Failure> {
+    let resolved = resolve_working_base(root, base)?;
+    let changed = working_changed_paths(root, &resolved)?;
+    let selection = graph::Workspace::load()?.select(&changed, &BaseTree::new(root, &resolved))?;
+    Ok((changed, selection))
+}
+
 /// Diffs the checkout against its base, prints the selection, writes it for CI when asked, and runs it when asked.
 pub fn run(request: &Request) -> Result<(), Failure> {
     let root = cargo::root();
-    let base = match &request.base {
-        Base::MergeBase => git(root, &["merge-base", "origin/main", "HEAD"])?.trim().to_owned(),
-        Base::Named(base) => base.clone(),
-    };
+    let base = resolve_base(root, &request.base)?;
 
     let changed = changed_paths(root, &base, "HEAD")?;
     let selection = graph::Workspace::load()?.select(&changed, &BaseTree::new(root, &base))?;
@@ -100,8 +139,8 @@ pub fn run(request: &Request) -> Result<(), Failure> {
         return Ok(());
     }
     match selection {
-        Selection::Every(_) => check::run(&[Job::Test], &Scope::Workspace),
-        Selection::Packages(packages) => check::run(&[Job::Test], &Scope::Packages(packages)),
+        Selection::Every(_) => check::run(&[Job::Test], &Scope::Workspace, &BaseScope::All),
+        Selection::Packages(packages) => check::run(&[Job::Test], &Scope::Packages(packages), &BaseScope::All),
         Selection::Nothing => Ok(()),
     }
 }

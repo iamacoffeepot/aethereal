@@ -2,9 +2,10 @@
 //!
 //! ```text
 //! cargo xtask example <example> [--serve [--port <port>]]   one browser example's page, built and served
-//! cargo xtask check [fmt | deny | clippy | pedantic | browser | test | hygiene]... [-p <package>]...
+//! cargo xtask check [fmt | deny | clippy | pedantic | browser | test | hygiene | preflight]... [-p <package>]... [--base <ref>]
 //!                                                           what CI runs; core checks when none is named, `-p` narrows
-//!                                                           `clippy` and `test`, and `hygiene` runs the daily sweep
+//!                                                           `clippy`, `test`, and `preflight`, `--base` scopes changed
+//!                                                           files for `fmt` and `preflight`, and `hygiene` runs daily
 //! cargo xtask affected [--base <ref>] [--github-output] [--run]
 //!                                                           the packages whose tests a change can fail
 //! cargo xtask secrets <command> [<argument>...]             the host's secrets tool, `aethereal-secrets` (ADR-0067),
@@ -63,7 +64,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let ran = args::parse(env::args().skip(1)).and_then(|command| match command {
         args::Command::Example { name, serving } => example::run(&name, serving),
-        args::Command::Check { jobs, scope } => check::run(&jobs, &scope),
+        args::Command::Check { jobs, scope, base } => check::run(&jobs, &scope, &base),
         args::Command::Affected(request) => affected::run(&request),
         args::Command::Secrets(args) => secrets::run(&args),
         args::Command::PackRelease(request) => release::run(&request),

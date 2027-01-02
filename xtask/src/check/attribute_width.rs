@@ -6,6 +6,7 @@
 //! `max_width` of `rustfmt.toml`. A long string in an attribute (`reason = "…"`, `#[ignore = "…"]`) is wrapped with a
 //! `\` line continuation, which leaves its text as it was.
 
+use crate::check::PathFilter;
 use crate::failure::Failure;
 use crate::source::literals::skipped_end;
 use crate::source::walk;
@@ -27,13 +28,17 @@ struct Overlong {
 }
 
 /// Fails naming each attribute line under `root`'s scanned directories wider than `rustfmt.toml`'s `max_width`, one
-/// `path:line:width` each.
-pub fn check(root: &Path) -> Result<(), Failure> {
+/// `path:line:width` each, filtered by `filter`.
+pub fn check(root: &Path, filter: &PathFilter) -> Result<(), Failure> {
     let max_width = max_width(root)?;
     let mut found = Vec::new();
     for path in SCANNED.iter().flat_map(|directory| walk::rust_files(&root.join(directory))) {
+        let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        if !filter.includes(&relative) {
+            continue;
+        }
+
         let text = fs::read_to_string(&path)?;
-        let relative = path.strip_prefix(root).unwrap_or(&path).display().to_string();
         found.extend(overlong(&text, max_width).into_iter().map(|Overlong { line, width }| {
             format!("{relative}:{line}:{width}: attribute line wider than max_width={max_width}")
         }));
