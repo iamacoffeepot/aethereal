@@ -1,6 +1,6 @@
 //! Bloomery host-supplied offscreen GPU & UI verification capability provider (`Screens`) for ADR-0077 Phase B.
 
-use super::{BloomeryJournalOverlay, BloomeryTreeOverlay};
+use super::{BloomeryJournalModuleResolver, BloomeryJournalOverlay, BloomeryTreeOverlay};
 use aethereal_actor::{Guests, Table};
 use aethereal_bloomery_journal::{JournalSettings, Vault};
 use aethereal_data::{ActorId, ActorPath, Kind, KindName, PathSegment, text};
@@ -67,6 +67,7 @@ pub fn bloomery_gpu_environment_host(
         .with_guests(guests)
         .with_clock(clock)
         .with_shared_gpu(device, queue)
+        .with_module_resolver(Arc::new(BloomeryJournalModuleResolver::new(Arc::clone(&parent_vault))))
         .register_host_mount(Arc::new(BloomeryTreeOverlay::new(Arc::clone(&parent_vault))))
         .register_capability(Arc::new(BloomeryJournalOverlay::new(parent_vault, journal_settings)))
         .register_capability(Arc::new(BloomeryScreensProvider))

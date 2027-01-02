@@ -41,7 +41,10 @@ use aethereal_window::Probed;
 use {
     crate::host::mark::generate::{MarkGenerated, MarkGenerator, Marking},
     crate::host::text::generate::{Generating, GlyphGenerator, GlyphsGenerated},
-    crate::host::{Gpu, RendererConfig, mapping::Mapping, renderer::Kept, surface::Front, surface::Present},
+    crate::host::{
+        AdoptSharedTexture, Gpu, MarkSharedTextureDirty, RebindSharedTexture, RendererConfig, SharedTextureAdopted,
+        SharedTextureRebound, mapping::Mapping, renderer::Kept, surface::Front, surface::Present,
+    },
     aethereal_actor::{Answered, Beginning, Controller, Ended, Fault, Render, Source, Turn},
     aethereal_window::Window,
 };
@@ -425,5 +428,35 @@ impl Renderer {
     #[tell]
     fn probed(&mut self, probed: Probed, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_probed(probed, turn)
+    }
+
+    #[cfg(feature = "host")]
+    #[request]
+    fn adopt_shared_texture(
+        &mut self,
+        request: AdoptSharedTexture,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<SharedTextureAdopted, Fault> {
+        self.handle_adopt_shared_texture(request, turn)
+    }
+
+    #[cfg(feature = "host")]
+    #[request]
+    fn rebind_shared_texture(
+        &mut self,
+        request: RebindSharedTexture,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<SharedTextureRebound, Fault> {
+        self.handle_rebind_shared_texture(request, turn)
+    }
+
+    #[cfg(feature = "host")]
+    #[tell]
+    fn mark_shared_texture_dirty(
+        &mut self,
+        mail: MarkSharedTextureDirty,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_mark_shared_texture_dirty(mail, turn)
     }
 }

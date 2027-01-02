@@ -162,6 +162,27 @@ impl Vault for JournalDirectory {
     }
 }
 
+/// Cloneable bootstrap provision exposing the host's single durable [`Vault`] to sibling host roots (such as
+/// `BloomeryEnvironments` for read-only tree seeding and snapshot-isolated `OverlayVault`s, ADR-0077 Phase C).
+#[derive(Clone)]
+pub struct ParentVault {
+    vault: Arc<dyn Vault>,
+}
+
+impl ParentVault {
+    /// Wraps the host's durable [`Vault`].
+    #[must_use]
+    pub fn new(vault: Arc<dyn Vault>) -> Self {
+        Self { vault }
+    }
+
+    /// Cloned handle to the host's durable [`Vault`].
+    #[must_use]
+    pub fn vault(&self) -> Arc<dyn Vault> {
+        Arc::clone(&self.vault)
+    }
+}
+
 /// Native bootstrapper for [`Journal`] on any host serving [`Vault`] (ADR-0029, ADR-0063).
 pub struct NativeJournal;
 
@@ -173,14 +194,14 @@ where
     const SECTION: &'static str = "journal";
     type Settings = JournalSettings;
     type Needs = ();
-    type Provides = ();
+    type Provides = (ParentVault,);
 
     async fn bootstrap(
         settings: JournalSettings,
         (): (),
         cx: &mut Bootstrapping<'_, H, Journal>,
-    ) -> Result<(), Unbuilt> {
-        bootstrap_journal(&settings, cx)
+    ) -> Result<(ParentVault,), Unbuilt> {
+        Ok((bootstrap_journal(&settings, cx)?,))
     }
 }
 
@@ -191,12 +212,16 @@ where
 /// # Errors
 ///
 /// [`Unbuilt::Refused`] when the root was refused as it began.
-pub fn bootstrap_journal<H>(settings: &JournalSettings, cx: &mut Bootstrapping<'_, H, Journal>) -> Result<(), Unbuilt>
+pub fn bootstrap_journal<H>(
+    settings: &JournalSettings,
+    cx: &mut Bootstrapping<'_, H, Journal>,
+) -> Result<ParentVault, Unbuilt>
 where
     H: Serves<Service<dyn Vault>>,
 {
-    cx.serve(Service::<dyn Vault>::of(Arc::new(JournalDirectory::new(settings))));
+    let vault: Arc<dyn Vault> = Arc::new(JournalDirectory::new(settings));
+    cx.serve(Service::<dyn Vault>::of(Arc::clone(&vault)));
     cx.begin(&(), settings.config())?;
 
-    Ok(())
+    Ok(ParentVault::new(vault))
 }

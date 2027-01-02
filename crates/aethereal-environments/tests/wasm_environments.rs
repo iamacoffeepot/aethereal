@@ -4,17 +4,21 @@
 
 use aethereal_actor::{ActorRef, Answered, Fault, Guests, Table, Turn, actor, path};
 use aethereal_chassis_headless::guest::Runtime;
-use aethereal_data::{ActorPath, Bound, Digest, FilePath, Kind, KindName, Plain, Str, text};
+use aethereal_data::{ActorPath, Bound, Digest, FilePath, Kind, KindName, PathSegment, Plain, Str, text};
 use aethereal_environments::{
-    CapabilityList, CapabilitySpec, ClockMode, EnvironmentHost, EnvironmentOutcome, EnvironmentResult, EnvironmentSpec,
-    Environments, EnvironmentsConfig, FilesAccess, ListCapabilities, MAX_ENV_DIMENSION_PIXELS, MissingCapabilityPolicy,
-    ModuleResolver, ModuleSource, OverlayPersistence, ProviderError, RawCapabilitySpec, RawEnvironmentOutcome,
-    RawEnvironmentSpec, RawEvidenceItem, RawFilesCapability, RawModuleSource, RawOverlayDiff, RawSeededFile,
-    RenderMode, RunEnvironment, StepBudget,
+    CapabilityList, CapabilitySpec, CaptureSessionFrame, ClockMode, CloseSession, DriveSessionInput, EnvironmentHost,
+    EnvironmentId, EnvironmentOutcome, EnvironmentResult, EnvironmentSpec, Environments, EnvironmentsConfig,
+    FilesAccess, FilesCapability, ListCapabilities, ListSessions, MAX_ENV_DIMENSION_PIXELS, MissingCapabilityPolicy,
+    ModuleResolver, ModuleSource, OpenSession, OverlayPersistence, ParentRenderer, ProviderError, RawCapabilitySpec,
+    RawEnvironmentOutcome, RawEnvironmentSpec, RawEvidenceItem, RawFilesCapability, RawModuleSource, RawOverlayDiff,
+    RawSeededFile, RenderMode, ResetSession, ResizeSession, RunEnvironment, SessionClosed, SessionFrameCaptured,
+    SessionInfo, SessionInput, SessionInputApplied, SessionList, SessionOpened, SessionPlayback, SessionPlaybackSet,
+    SessionReset, SessionResized, SessionStepped, SessionTexture, SetSessionPlayback, StepBudget, StepSession,
 };
 use aethereal_guest_environments_sample::{
-    DaemonsScenario, FailScenario, FilesOverlayScenario, OffscreenRenderScenario, PassScenario, PingPongScenario,
-    ReadFrameWithoutRenderScenario, ReadOnlyFilesScenario, SleepScenario, StallScenario, TrapScenario,
+    DaemonsScenario, FailScenario, FilesOverlayScenario, InteractivePlaytestScenario, OffscreenRenderScenario,
+    PassScenario, PingPongScenario, ReadFrameWithoutRenderScenario, ReadOnlyFilesScenario, SleepScenario,
+    StallScenario, TrapScenario,
 };
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{
@@ -292,7 +296,16 @@ impl Bootstrap<EnvDesk> for Environments {
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, EnvDesk, Self>) -> Result<(), Unbuilt> {
         let host = default_host();
         let given = cx.hand(host);
-        cx.begin(&(), EnvironmentsConfig { host: given, max_concurrent_cpu: 1, max_concurrent_gpu: 1 })?;
+        cx.begin(
+            &(),
+            EnvironmentsConfig {
+                host: given,
+                max_concurrent_cpu: 1,
+                max_concurrent_gpu: 1,
+                max_sessions: 4,
+                parent_renderer: ParentRenderer::None,
+            },
+        )?;
 
         Ok(())
     }
@@ -516,7 +529,16 @@ impl Bootstrap<GpuFairDesk> for Environments {
         let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
         let host = EnvironmentHost::builder().with_guests(shared_guests()).with_shared_gpu(device, queue).build();
         let given = cx.hand(host);
-        cx.begin(&(), EnvironmentsConfig { host: given, max_concurrent_cpu: 2, max_concurrent_gpu: 1 })?;
+        cx.begin(
+            &(),
+            EnvironmentsConfig {
+                host: given,
+                max_concurrent_cpu: 2,
+                max_concurrent_gpu: 1,
+                max_sessions: 4,
+                parent_renderer: ParentRenderer::None,
+            },
+        )?;
 
         Ok(())
     }
@@ -629,4 +651,429 @@ fn environments_root_enforces_one_slot_gpu_fairness_while_cpu_runs_concurrently(
     assert_eq!(manual.queued(), 0);
 
     Ok(())
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.test.session_driver_config")]
+struct SessionDriverConfig;
+
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.env.test.session_cmd")]
+enum SessionDriverCmd {
+    Open { width_pixels: u32, height_pixels: u32, playback: SessionPlayback },
+    Step { id: EnvironmentId, frames: u32 },
+    SetPlayback { id: EnvironmentId, playback: SessionPlayback },
+    Drive { id: EnvironmentId, events: Vec<SessionInput> },
+    Capture { id: EnvironmentId },
+    Resize { id: EnvironmentId, width_pixels: u32, height_pixels: u32 },
+    Reset { id: EnvironmentId },
+    Close { id: EnvironmentId, persistence: OverlayPersistence },
+    List,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.test.session_ctx")]
+enum SessionDriverCtx {
+    Open,
+    Step,
+    SetPlayback,
+    Drive,
+    Capture,
+    Resize,
+    Reset,
+    Close,
+    List,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.test.closed_session_record")]
+struct ClosedSessionRecord {
+    id: EnvironmentId,
+    written: Vec<(FilePath, Vec<u8>)>,
+    removed: Vec<FilePath>,
+}
+
+#[derive(Debug, Default, Bound)]
+#[kind(name = "aether.env.test.session_driver")]
+struct SessionDriver {
+    opened: Vec<SessionOpened>,
+    stepped: Vec<SessionStepped>,
+    playback_set: Vec<SessionPlaybackSet>,
+    driven: Vec<SessionInputApplied>,
+    captured: Vec<(u32, u32, Digest, Vec<u8>)>,
+    resized: Vec<SessionResized>,
+    reset: Vec<SessionReset>,
+    closed: Vec<ClosedSessionRecord>,
+    listed: Vec<Vec<SessionInfo>>,
+}
+
+#[actor(depends(Environments))]
+impl SessionDriver {
+    fn begin(_: SessionDriverConfig) -> Result<Self, Fault> {
+        Ok(Self::default())
+    }
+
+    #[tell]
+    fn command(&mut self, cmd: SessionDriverCmd, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match cmd {
+            SessionDriverCmd::Open { width_pixels, height_pixels, playback } => {
+                let Ok(module_blob) = turn.put(SAMPLE_WASM.to_vec()) else {
+                    return Ok(());
+                };
+                let spec = EnvironmentSpec::new(InteractivePlaytestScenario::NAME)
+                    .with_module(ModuleSource::Inline(module_blob))
+                    .with_capability(CapabilitySpec::Files(FilesCapability::EmptyMemory))
+                    .with_capability(CapabilitySpec::Render(RenderMode::Offscreen { width_pixels, height_pixels }))
+                    .with_clock(ClockMode::Realtime { target_fps: 60 });
+                turn.to(path::<Environments>(())).ask(&OpenSession { spec, playback }, &SessionDriverCtx::Open)?;
+            }
+            SessionDriverCmd::Step { id, frames } => {
+                turn.to(path::<Environments>(())).ask(&StepSession { id, frames }, &SessionDriverCtx::Step)?;
+            }
+            SessionDriverCmd::SetPlayback { id, playback } => {
+                turn.to(path::<Environments>(()))
+                    .ask(&SetSessionPlayback { id, playback }, &SessionDriverCtx::SetPlayback)?;
+            }
+            SessionDriverCmd::Drive { id, events } => {
+                turn.to(path::<Environments>(())).ask(&DriveSessionInput { id, events }, &SessionDriverCtx::Drive)?;
+            }
+            SessionDriverCmd::Capture { id } => {
+                turn.to(path::<Environments>(())).ask(&CaptureSessionFrame { id }, &SessionDriverCtx::Capture)?;
+            }
+            SessionDriverCmd::Resize { id, width_pixels, height_pixels } => {
+                turn.to(path::<Environments>(()))
+                    .ask(&ResizeSession { id, width_pixels, height_pixels }, &SessionDriverCtx::Resize)?;
+            }
+            SessionDriverCmd::Reset { id } => {
+                turn.to(path::<Environments>(())).ask(&ResetSession { id }, &SessionDriverCtx::Reset)?;
+            }
+            SessionDriverCmd::Close { id, persistence } => {
+                turn.to(path::<Environments>(())).ask(&CloseSession { id, persistence }, &SessionDriverCtx::Close)?;
+            }
+            SessionDriverCmd::List => {
+                turn.to(path::<Environments>(())).ask(&ListSessions, &SessionDriverCtx::List)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_opened(&mut self, (answered, _): (Answered<SessionOpened>, SessionDriverCtx)) -> Result<(), Fault> {
+        if let Answered::Yes(value) = answered {
+            self.opened.push(value);
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_stepped(&mut self, (answered, _): (Answered<SessionStepped>, SessionDriverCtx)) -> Result<(), Fault> {
+        if let Answered::Yes(value) = answered {
+            self.stepped.push(value);
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_playback_set(
+        &mut self,
+        (answered, _): (Answered<SessionPlaybackSet>, SessionDriverCtx),
+    ) -> Result<(), Fault> {
+        if let Answered::Yes(value) = answered {
+            self.playback_set.push(value);
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_driven(&mut self, (answered, _): (Answered<SessionInputApplied>, SessionDriverCtx)) -> Result<(), Fault> {
+        if let Answered::Yes(value) = answered {
+            self.driven.push(value);
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_captured(
+        &mut self,
+        (answered, _): (Answered<SessionFrameCaptured>, SessionDriverCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Answered::Yes(SessionFrameCaptured::Captured { frame, .. }) = answered {
+            self.captured.push((
+                frame.width_pixels,
+                frame.height_pixels,
+                frame.rgba_digest,
+                turn.read(&frame.png).to_vec(),
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_resized(&mut self, (answered, _): (Answered<SessionResized>, SessionDriverCtx)) -> Result<(), Fault> {
+        if let Answered::Yes(value) = answered {
+            self.resized.push(value);
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_reset(&mut self, (answered, _): (Answered<SessionReset>, SessionDriverCtx)) -> Result<(), Fault> {
+        if let Answered::Yes(value) = answered {
+            self.reset.push(value);
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_closed(
+        &mut self,
+        (answered, _): (Answered<SessionClosed>, SessionDriverCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Answered::Yes(SessionClosed::Closed { id, diff }) = answered {
+            let written = diff.written.into_iter().map(|f| (f.path, turn.read(&f.bytes).to_vec())).collect();
+            self.closed.push(ClosedSessionRecord { id, written, removed: diff.removed });
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_listed(&mut self, (answered, _): (Answered<SessionList>, SessionDriverCtx)) -> Result<(), Fault> {
+        if let Answered::Yes(SessionList { sessions }) = answered {
+            self.listed.push(sessions);
+        }
+
+        Ok(())
+    }
+}
+
+impl<H: Host> Bootstrap<H> for SessionDriver {
+    const SECTION: &'static str = "session_driver";
+    type Settings = ();
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), SessionDriverConfig)?;
+
+        Ok(())
+    }
+}
+
+#[test]
+fn interactive_session_step_pause_input_focus_lost_resize_reset_and_close_diff() {
+    // Catches broken interactive session open/step/pause/input delivery, stuck keys on FocusLost,
+    // broken resize texture reallocation, leaked state across ResetSession, or missing overlay diff on CloseSession.
+    let Some((device, queue)) = open_test_gpu("interactive session lifecycle test") else {
+        return;
+    };
+    let host = EnvironmentHost::builder().with_guests(shared_guests()).with_shared_gpu(device, queue).build();
+
+    // Stand up a clean Engine with Environments (max_sessions = 1) and SessionDriver.
+    let mut engine = aethereal_substrate::Engine::new(core::num::NonZeroUsize::MIN, 1 << 20, 4 << 20, 16 << 20, 16)
+        .with_guests(shared_guests())
+        .ready();
+    engine.set_blocking(Arc::new(InlineBlocking));
+    let given_host = engine.hand(host);
+    engine
+        .add_root::<Environments>(
+            &(),
+            EnvironmentsConfig {
+                host: given_host,
+                max_concurrent_cpu: 2,
+                max_concurrent_gpu: 1,
+                max_sessions: 1,
+                parent_renderer: ParentRenderer::None,
+            },
+        )
+        .expect("add Environments");
+    engine.add_root::<SessionDriver>(&(), SessionDriverConfig).expect("add SessionDriver");
+    let (cmd_source, cmd_feed) = engine.source::<SessionDriverCmd>();
+
+    #[derive(Bound)]
+    #[kind(name = "aether.env.test.session_relay_cfg")]
+    struct RelayCfg {
+        source: aethereal_actor::Given<aethereal_actor::Source<SessionDriverCmd>>,
+    }
+    #[derive(Bound)]
+    #[kind(name = "aether.env.test.session_relay")]
+    struct Relay {
+        _source: aethereal_actor::Handle<aethereal_actor::Source<SessionDriverCmd>>,
+    }
+    #[actor(depends(SessionDriver))]
+    impl Relay {
+        fn begin(cfg: RelayCfg, turn: &mut aethereal_actor::Beginning<'_, Self>) -> Result<Self, Fault> {
+            Ok(Self { _source: turn.take(cfg.source)? })
+        }
+        #[tell]
+        fn forward(&mut self, cmd: SessionDriverCmd, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            turn.to(path::<SessionDriver>(())).send(&cmd)?;
+            Ok(())
+        }
+    }
+    engine.add_root::<Relay>(&(), RelayCfg { source: cmd_source }).expect("add Relay");
+    engine.start();
+
+    let driver_seated =
+        Table::resolve(engine.table(), &ActorPath::from_root(&PathSegment::new(SessionDriver::NAME, &())))
+            .expect("resolve SessionDriver");
+
+    let run_until = |engine: &mut aethereal_substrate::Engine, pred: &dyn Fn(&SessionDriver) -> bool| {
+        for _ in 0..256 {
+            engine.bring();
+            let _ = engine.pump_blocking();
+            engine.bring();
+            if !engine.is_idle() {
+                engine.step(
+                    aethereal_actor::Time::ZERO,
+                    aethereal_actor::WallTime::ZERO,
+                    &aethereal_environments::StoppedClock,
+                );
+            }
+            if engine.state::<SessionDriver>(driver_seated).is_some_and(pred) {
+                return;
+            }
+        }
+        panic!("timed out waiting for interactive session driver state");
+    };
+
+    // 1. Open interactive GPU session in Paused mode.
+    cmd_feed
+        .push(SessionDriverCmd::Open { width_pixels: 64, height_pixels: 48, playback: SessionPlayback::Paused })
+        .expect("push open");
+    run_until(&mut engine, &|d| d.opened.len() == 1);
+    let session_id = match &engine.state::<SessionDriver>(driver_seated).expect("state").opened[0] {
+        SessionOpened::Opened { info } => {
+            assert_eq!(info.playback, SessionPlayback::Paused);
+            assert_eq!((info.width_pixels, info.height_pixels), (64, 48));
+            assert_eq!(
+                info.shared_texture,
+                SessionTexture::Unbound,
+                "headless parent without Renderer falls back cleanly to Unbound"
+            );
+            info.id
+        }
+        other @ SessionOpened::Refused { .. } => panic!("expected SessionOpened::Opened, got {other:?}"),
+    };
+
+    // 2. Enforce max_sessions = 1 cap.
+    cmd_feed
+        .push(SessionDriverCmd::Open { width_pixels: 64, height_pixels: 48, playback: SessionPlayback::Paused })
+        .expect("push second open");
+    run_until(&mut engine, &|d| d.opened.len() == 2);
+    assert!(
+        matches!(engine.state::<SessionDriver>(driver_seated).expect("state").opened[1], SessionOpened::Refused { .. }),
+        "second session must be refused when max_sessions = 1"
+    );
+
+    // 3. StepSession while Paused + CaptureSessionFrame baseline (idle teal).
+    cmd_feed.push(SessionDriverCmd::Step { id: session_id, frames: 2 }).expect("push step");
+    run_until(&mut engine, &|d| d.stepped.len() == 1);
+    assert!(matches!(
+        engine.state::<SessionDriver>(driver_seated).expect("state").stepped[0],
+        SessionStepped::Stepped { frames_run: 2, total_frames: 3, .. }
+    ));
+
+    cmd_feed.push(SessionDriverCmd::Capture { id: session_id }).expect("push baseline capture");
+    run_until(&mut engine, &|d| d.captured.len() == 1);
+    let (w0, h0, baseline_digest, png0) =
+        engine.state::<SessionDriver>(driver_seated).expect("state").captured[0].clone();
+    assert_eq!((w0, h0), (64, 48));
+    assert!(png0.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    // 4. DriveSessionInput(KeyDown) -> color changes to orange (digest delta!).
+    cmd_feed
+        .push(SessionDriverCmd::Drive {
+            id: session_id,
+            events: vec![SessionInput::key_down(text!("KeyA"), text!("a"), false)],
+        })
+        .expect("push key down");
+    run_until(&mut engine, &|d| d.driven.len() == 1);
+    cmd_feed.push(SessionDriverCmd::Capture { id: session_id }).expect("push held capture");
+    run_until(&mut engine, &|d| d.captured.len() == 2);
+    let held_digest = engine.state::<SessionDriver>(driver_seated).expect("state").captured[1].2;
+    assert_ne!(held_digest, baseline_digest, "KeyDown must change rendered pixels");
+
+    // 5. DriveSessionInput(FocusLost) -> synthesizes KeyUp for held KeyA, restoring exact baseline teal!
+    cmd_feed
+        .push(SessionDriverCmd::Drive { id: session_id, events: vec![SessionInput::FocusLost] })
+        .expect("push focus lost");
+    run_until(&mut engine, &|d| d.driven.len() == 2);
+    cmd_feed.push(SessionDriverCmd::Capture { id: session_id }).expect("push focus lost capture");
+    run_until(&mut engine, &|d| d.captured.len() == 3);
+    let after_blur_digest = engine.state::<SessionDriver>(driver_seated).expect("state").captured[2].2;
+    assert_eq!(after_blur_digest, baseline_digest, "FocusLost must release held KeyA cleanly");
+
+    // 6. Toggle playback Running -> Paused and check ListSessions.
+    cmd_feed
+        .push(SessionDriverCmd::SetPlayback { id: session_id, playback: SessionPlayback::Running })
+        .expect("push running");
+    cmd_feed
+        .push(SessionDriverCmd::SetPlayback { id: session_id, playback: SessionPlayback::Paused })
+        .expect("push paused");
+    cmd_feed.push(SessionDriverCmd::List).expect("push list");
+    run_until(&mut engine, &|d| d.listed.len() == 1);
+    assert_eq!(engine.state::<SessionDriver>(driver_seated).expect("state").listed[0].len(), 1);
+
+    // 7. PointerDown changes color to emerald AND writes `playtest/click.txt` to RAM overlay.
+    cmd_feed
+        .push(SessionDriverCmd::Drive {
+            id: session_id,
+            events: vec![
+                SessionInput::pointer_down(16.0, 16.0, aethereal_window::Button::Main),
+                SessionInput::pointer_up(16.0, 16.0, aethereal_window::Button::Main),
+            ],
+        })
+        .expect("push click");
+    run_until(&mut engine, &|d| d.driven.len() == 3);
+    cmd_feed.push(SessionDriverCmd::Capture { id: session_id }).expect("push click capture");
+    run_until(&mut engine, &|d| d.captured.len() == 4);
+    let clicked_digest = engine.state::<SessionDriver>(driver_seated).expect("state").captured[3].2;
+    assert_ne!(clicked_digest, baseline_digest, "Pointer click must change rendered pixels");
+
+    // 8. ResizeSession to 96x64 -> CaptureSessionFrame verifies resized PNG dimensions.
+    cmd_feed
+        .push(SessionDriverCmd::Resize { id: session_id, width_pixels: 96, height_pixels: 64 })
+        .expect("push resize");
+    run_until(&mut engine, &|d| d.resized.len() == 1);
+    cmd_feed.push(SessionDriverCmd::Capture { id: session_id }).expect("push resize capture");
+    run_until(&mut engine, &|d| d.captured.len() == 5);
+    let (rw, rh, _, _) = engine.state::<SessionDriver>(driver_seated).expect("state").captured[4];
+    assert_eq!((rw, rh), (96, 64));
+
+    // 9. ResetSession drops old child Engine and boots fresh from original 64x48 spec -> restores exact baseline_digest!
+    cmd_feed.push(SessionDriverCmd::Reset { id: session_id }).expect("push reset");
+    run_until(&mut engine, &|d| d.reset.len() == 1);
+    cmd_feed.push(SessionDriverCmd::Capture { id: session_id }).expect("push reset capture");
+    run_until(&mut engine, &|d| d.captured.len() == 6);
+    let (reset_w, reset_h, reset_digest, _) = engine.state::<SessionDriver>(driver_seated).expect("state").captured[5];
+    assert_eq!((reset_w, reset_h), (64, 48));
+    assert_eq!(reset_digest, baseline_digest, "ResetSession must restore exact initial baseline pixels");
+
+    // 10. Write overlay after reset, then CloseSession(ReturnDiff) -> returns `playtest/click.txt` & unregisters GPU texture!
+    cmd_feed
+        .push(SessionDriverCmd::Drive {
+            id: session_id,
+            events: vec![SessionInput::pointer_down(8.0, 8.0, aethereal_window::Button::Main)],
+        })
+        .expect("push post-reset click");
+    run_until(&mut engine, &|d| d.driven.len() == 4);
+    cmd_feed
+        .push(SessionDriverCmd::Close { id: session_id, persistence: OverlayPersistence::ReturnDiff })
+        .expect("push close");
+    run_until(&mut engine, &|d| d.closed.len() == 1);
+    let closed = &engine.state::<SessionDriver>(driver_seated).expect("state").closed[0];
+    assert_eq!(closed.id, session_id);
+    assert_eq!(closed.written, vec![(FilePath::parse("playtest/click.txt").expect("path"), b"clicked".to_vec())]);
+    assert!(closed.removed.is_empty());
 }

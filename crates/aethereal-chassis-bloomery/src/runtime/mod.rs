@@ -99,9 +99,12 @@ pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
 pub use daemons::{DaemonsBridge, DaemonsBridgeConfig};
 pub use data::Platform;
 pub use environments::{
-    BLOOMERY_JOURNAL_OVERLAY_KIND, BLOOMERY_SCREENS_KIND, BLOOMERY_TREE_OVERLAY_KIND, BloomeryJournalOverlay,
-    BloomeryScreensProvider, BloomeryTreeOverlay, JournalOverlayMode, TreeOverlayParams,
-    bloomery_child_journal_settings, bloomery_cpu_environment_host, bloomery_gpu_environment_host,
+    BLOOMERY_JOURNAL_OVERLAY_KIND, BLOOMERY_SCREENS_KIND, BLOOMERY_TREE_OVERLAY_KIND, BloomeryEnvironments,
+    BloomeryEnvironmentsSettings, BloomeryJournalModuleResolver, BloomeryJournalOverlay, BloomeryScreensProvider,
+    BloomeryTreeOverlay, CapturedEnvironmentOutput, ClosedEnvironmentOutput, EnvironmentTools, EnvironmentToolsConfig,
+    JournalOverlayMode, OpenEnvironmentInput, ToolJournalOverlay, ToolModuleSource, ToolOverlayFile, ToolTreeOverlay,
+    TreeOverlayParams, bloomery_child_journal_settings, bloomery_cpu_environment_host, bloomery_gpu_environment_host,
+    bloomery_studio_environment_host,
 };
 pub use git::{GitBridge, GitBridgeConfig};
 pub use proof::{

@@ -91,7 +91,7 @@ fn walked(kept: &Kept) -> (GpuMemory, Alive) {
     let storage: u64 = kept.storage.values().map(|made| made.buffer.size()).sum();
     let memory = GpuMemory {
         meshes_bytes: kept.meshes.values().map(|mesh| mesh.vertices.size() + mesh.indices.size()).sum(),
-        textures_bytes: of(|origin| matches!(origin, Origin::Pixels)),
+        textures_bytes: of(|origin| matches!(origin, Origin::Pixels | Origin::Shared)),
         targets_bytes: frames
             + windows
             + kept.scratch.resident_bytes_counted()

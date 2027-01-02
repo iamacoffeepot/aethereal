@@ -17,6 +17,7 @@ mod picked;
 mod runs;
 mod scratch;
 mod shadow_depth;
+mod shared_texture;
 mod textures_3d;
 mod told;
 pub(super) mod unshown;

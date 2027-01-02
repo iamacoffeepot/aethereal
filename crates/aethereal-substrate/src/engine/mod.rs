@@ -529,6 +529,12 @@ impl Engine {
         self.guests.min_wasm_stack_bytes()
     }
 
+    /// Shared [`Guests`] runtime backing this engine (ADR-0015, ADR-0077).
+    #[must_use]
+    pub fn guests(&self) -> Arc<dyn Guests> {
+        Arc::clone(&self.guests)
+    }
+
     /// The engine, running the guests' code `guests` holds (ADR-0015): set as the engine is made, before any actor.
     fn with_guests(mut self, guests: Arc<dyn Guests>) -> Self {
         self.guests = guests;

@@ -2,6 +2,8 @@
 
 use aethereal_actor::Bytes;
 use aethereal_data::{Bound, Digest, FilePath, KindName, Plain, Str, text};
+use aethereal_render::texture::TextureId;
+use aethereal_window::{Button, Input};
 use alloc::vec::Vec;
 
 /// Default maximum step count when [`StepBudget::Default`] is selected under [`ClockMode::Stepped`].
@@ -20,6 +22,14 @@ pub const DEFAULT_MAX_CONCURRENT_GPU: u32 = 1;
 
 /// Maximum offscreen render width or height in pixels accepted by [`RenderMode::Offscreen`].
 pub const MAX_ENV_DIMENSION_PIXELS: u32 = 4096;
+
+/// Default maximum number of live interactive environment sessions active at once under one
+/// [`Environments`](crate::Environments) root (ADR-0077 Phase C).
+pub const DEFAULT_MAX_SESSIONS: u32 = 4;
+
+/// Default interactive playtest frame cadence in frames per second when `ClockMode::Realtime` specifies `0` or when a
+/// session uses a stepped clock.
+pub const DEFAULT_SESSION_FPS: u32 = 60;
 
 /// Unique identifier assigned to a single environment execution by the host [`Environments`](crate::Environments) root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
@@ -450,4 +460,114 @@ pub enum EnvironmentOutcome {
         /// Canonical name of the duplicated capability.
         kind: Str,
     },
+}
+
+/// Playback mode of a live interactive environment session (ADR-0077 Phase C).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.session_playback")]
+pub enum SessionPlayback {
+    /// Steps automatically on its configured frame cadence without blocking host worker threads between frames.
+    #[default]
+    Running,
+    /// Halted between frames; explicit [`StepSession`](crate::StepSession) and
+    /// [`DriveSessionInput`](crate::DriveSessionInput) still advance deterministically.
+    Paused,
+}
+
+/// Typed input or focus event delivered to a live interactive environment session (ADR-0077 §6).
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.env.session_input")]
+pub enum SessionInput {
+    /// Pointer, wheel, keyboard, or typed-text input routed into the child `Engine`'s virtual window.
+    Window(Input),
+    /// The playtest viewport gained input focus.
+    FocusGained,
+    /// The playtest viewport lost input focus (for example on `Escape` or window blur); the host releases all held
+    /// keys and pointer buttons cleanly before delivering `FocusLost` to the child window.
+    FocusLost,
+}
+
+impl SessionInput {
+    /// Creates a pointer-moved input event in surface pixels.
+    #[must_use]
+    pub const fn pointer_moved(x: f32, y: f32) -> Self {
+        Self::Window(Input::PointerMoved { x, y })
+    }
+
+    /// Creates a pointer-down input event in surface pixels.
+    #[must_use]
+    pub const fn pointer_down(x: f32, y: f32, button: Button) -> Self {
+        Self::Window(Input::PointerDown { x, y, button })
+    }
+
+    /// Creates a pointer-up input event in surface pixels.
+    #[must_use]
+    pub const fn pointer_up(x: f32, y: f32, button: Button) -> Self {
+        Self::Window(Input::PointerUp { x, y, button })
+    }
+
+    /// Creates a scroll-wheel input event in surface pixels.
+    #[must_use]
+    pub const fn wheel(x: f32, y: f32, delta_x: f32, delta_y: f32) -> Self {
+        Self::Window(Input::Wheel { x, y, delta_x, delta_y })
+    }
+
+    /// Creates a key-down input event using W3C UI Events `code` and `key` names.
+    #[must_use]
+    pub const fn key_down(code: Str, key: Str, repeat: bool) -> Self {
+        Self::Window(Input::KeyDown { code, key, repeat })
+    }
+
+    /// Creates a key-up input event using W3C UI Events `code` and `key` names.
+    #[must_use]
+    pub const fn key_up(code: Str, key: Str) -> Self {
+        Self::Window(Input::KeyUp { code, key })
+    }
+
+    /// Creates a typed-text input event.
+    #[must_use]
+    pub const fn text(text: Str) -> Self {
+        Self::Window(Input::Text { text })
+    }
+}
+
+/// Zero-copy shared GPU texture attachment for a live interactive session (ADR-0077 Phase C, Rule 7: no `Option`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.session_texture")]
+pub enum SessionTexture {
+    /// Session is CPU-only or no parent `Renderer` adopted its offscreen texture.
+    #[default]
+    Unbound,
+    /// Offscreen `wgpu::Texture` is adopted zero-copy into the parent `Renderer` as `TextureId`, ready to pass directly
+    /// to `ViewportTexture`.
+    Bound(TextureId),
+}
+
+impl SessionTexture {
+    /// Returns the adopted parent `TextureId` when bound, or `None`.
+    #[must_use]
+    pub const fn texture_id(self) -> Option<TextureId> {
+        match self {
+            Self::Bound(texture) => Some(texture),
+            Self::Unbound => None,
+        }
+    }
+}
+
+/// Snapshot metadata describing one live interactive environment session (ADR-0077 Phase C).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.session_info")]
+pub struct SessionInfo {
+    /// Monotonic identifier assigned to this session by [`Environments`](crate::Environments).
+    pub id: EnvironmentId,
+    /// Current playback state (`Running` or `Paused`).
+    pub playback: SessionPlayback,
+    /// Current offscreen framebuffer width in pixels (`0` for CPU-only sessions).
+    pub width_pixels: u32,
+    /// Current offscreen framebuffer height in pixels (`0` for CPU-only sessions).
+    pub height_pixels: u32,
+    /// Total frames stepped since session open or last reset.
+    pub frames_run: u64,
+    /// Zero-copy shared GPU texture attachment for presenting this session inside a parent UI viewport.
+    pub shared_texture: SessionTexture,
 }
