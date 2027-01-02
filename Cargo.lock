@@ -310,7 +310,6 @@ dependencies = [
  "aethereal-substrate",
  "aethereal-ui",
  "aethereal-window",
- "wgpu",
 ]
 
 [[package]]
@@ -1104,7 +1103,6 @@ dependencies = [
  "aethereal-tools",
  "aethereal-ui",
  "aethereal-window",
- "wgpu",
 ]
 
 [[package]]

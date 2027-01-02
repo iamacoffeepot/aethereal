@@ -14,15 +14,16 @@ use aethereal_files::{
 };
 use aethereal_lattice::palette::{Opacity, Theme};
 use aethereal_library::{Library, LibraryTool, Publish, PublishRecord, ReadUpgrades, Upgrading};
+use aethereal_render::Renderer;
+use aethereal_render::harness::{begin_on, gpu};
 use aethereal_render::shape::ColourFormat;
-use aethereal_render::stats::FrameBudget;
-use aethereal_render::surface::{Front, WindowFormat};
-use aethereal_render::{Gpu, Renderer, RendererConfig};
+use aethereal_render::surface::WindowFormat;
 use aethereal_substrate::harness::{Asked, Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Jobs, Unbuilt};
 use aethereal_tools::{CallTool, Called, Caller, Done, ListTools, Toolbox, Tools};
 use aethereal_ui::{DefaultPin, ListScreens, PinLayer, PinName, PinnedScreen, ScreenList, Screens, ScreensTools};
-use aethereal_window::{Event, InitialWindows, Mode, Opening, Surface, WindowFeed, Windows};
+use aethereal_window::harness::open_one;
+use aethereal_window::{Event, InitialWindows, Surface, WindowFeed, Windows};
 use core::any::Any;
 use core::time::Duration;
 use std::sync::Arc;
@@ -66,12 +67,7 @@ impl Bootstrap<Desk> for Windows {
     type Provides = (InitialWindows,);
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(InitialWindows,), Unbuilt> {
-        let mut opening = Opening::new(cx.source(), cx.controller());
-        let window = opening.open(text!("screens"), SURFACE, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-
-        let windows = InitialWindows::found(cx, window.window(), &[])?;
+        let (windows, window, hosting) = open_one(cx, SURFACE)?;
         cx.host().windows.push(window);
         cx.host().ends.push(Box::new(hosting));
 
@@ -90,27 +86,9 @@ impl Bootstrap<Desk> for Renderer {
         (windows,): (InitialWindows,),
         cx: &mut Bootstrapping<'_, Desk, Self>,
     ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device, queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
         let drawn = vec![WindowFormat { window: windows.first().id(), format: ColourFormat::Bgra8 }];
-        let renderer =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
-        cx.begin(&(), renderer)?;
-
-        let ends: [Box<dyn Any>; 5] = [
-            Box::new(fronting),
-            Box::new(presents),
-            Box::new(mapping_requests),
-            Box::new(mapped_feed),
-            Box::new(surfaced_feed),
-        ];
-        cx.host().ends.extend(ends);
+        let ends = begin_on(cx, gpu::noop(), drawn)?;
+        cx.host().ends.push(Box::new(ends));
 
         Ok(())
     }

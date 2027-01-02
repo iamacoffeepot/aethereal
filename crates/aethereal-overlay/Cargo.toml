@@ -42,13 +42,12 @@ aethereal-files = { path = "../aethereal-files" }
 aethereal-library = { path = "../aethereal-library", features = ["tools"] }
 aethereal-link = { path = "../aethereal-link" }
 aethereal-pace = { path = "../aethereal-pace", features = ["tools"] }
-aethereal-render = { path = "../aethereal-render", features = ["tools"] }
+aethereal-render = { path = "../aethereal-render", features = ["harness", "tools"] }
 aethereal-tcp = { path = "../aethereal-tcp" }
-aethereal-ui = { path = "../aethereal-ui", features = ["board"] }
-aethereal-window = { path = "../aethereal-window", features = ["tools"] }
+aethereal-ui = { path = "../aethereal-ui", features = ["board", "harness"] }
+aethereal-window = { path = "../aethereal-window", features = ["harness", "tools"] }
 # The overlay's test runs it on a desk the test steps, beside the renderer on a device that draws nothing (ADR-0036).
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "noop"] }
 
 [[example]]
 name = "screens"
