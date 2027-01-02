@@ -593,7 +593,7 @@ impl Desk {
                 return stage.title.clone();
             }
         }
-        for agent in &self.stage_hub.agents {
+        for agent in &self.drawer_cache.review.agents {
             if HeadRef::DeskAgent(agent.id).to_ref_name().as_str() == raw {
                 return agent.title.clone();
             }

@@ -108,7 +108,7 @@ pub use proof::{
     ProofCommitted, ProofQueryOutput, ProofRequirementCheck, ProofTarget, ProofTools, ProofToolsConfig, QueryProofs,
     RecordProof,
 };
-pub use queue::{PatchRecord, QueueBridge, QueueBridgeConfig};
+pub use queue::{ReviewQueue, ReviewQueueConfig};
 pub use reactors::{DeployReactors, InspectReactorsTool, ReactorTools, ReactorToolsConfig, ReactorsDeployed};
 pub use release::{
     ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, GenesisError, GenesisPrepared, GenesisPreparer,

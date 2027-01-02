@@ -17,7 +17,7 @@ mod styles;
 pub use action::{
     ApplyPatch, DismissPatch, InboxAction, InboxActionHearing, InboxStageActor, LoadInbox, LoadPatch, OpenAgentChat,
     OpenHumanCode, OpenInboxEntry, PatchAction, PatchActionHearing, PatchStageActor, RecordPatchAttentionVerdict,
-    ResolveInboxEntry, SetStageTheme, SetStageUiScale, SubscribeInboxActions, SubscribePatchActions,
+    ResolveInboxEntry, SetStageTheme, SetStageUiScale, SubscribeInboxActions, SubscribePatchActions, WatchPatch,
 };
 pub use diff::{DiffChunk, DiffSection, DiffStats, ParsedDiff, parse_unified_diff};
 pub use inbox::{InboxFilter, InboxStage};

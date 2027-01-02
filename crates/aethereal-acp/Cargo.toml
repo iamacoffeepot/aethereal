@@ -8,11 +8,14 @@ description = "The Agent Client Protocol client: a sans-I/O JSON-RPC 2.0 machine
 
 [features]
 default = ["stdio"]
+# Guest-addressable `Acp` root marker and narrow `AcpProfiles` (`ListProfiles` -> `ProfileList`) mail contract,
+# without host I/O, process, HTTP, secrets, or substrate dependencies (ADR-0006, ADR-0059, ADR-0070).
+mail = ["dep:aethereal-actor"]
 # The capability that starts an agent as a program and speaks to it over its stdin and stdout, over any connection
 # that reads and writes as one does, or over a remote Streamable HTTP/SSE ACP endpoint (ADR-0070, ADR-0040, ADR-0033).
 # Without it the crate is the machine and its vocabulary alone, over `aethereal-data`.
 stdio = [
-    "dep:aethereal-actor",
+    "mail",
     "dep:aethereal-http",
     "dep:aethereal-process",
     "dep:aethereal-secrets",

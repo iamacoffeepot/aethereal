@@ -39,7 +39,7 @@ pub use vocab::{
     ACTIVE_AGENTS, AGENT_SECTION_NAME, AgentBundleManifest, AgentKeyed, AgentManifest, AgentManifestError,
     AgentPauseChanged, AgentSet, AgentStateSaved, CodeSource, DEFAULT_AGENT_KIND_NAME, HUMAN_ACTOR_KIND_NAME,
     MAX_AGENT_CRATE_NAME_BYTES, MAX_AGENT_LABEL_BYTES, MAX_AGENT_PROMPT_BYTES, MAX_AGENT_SOURCE_FILE_BYTES,
-    RelativePathError, STARTER_AGENT_NAMESPACE, colony_agent_path, colony_human_path, colony_supervisor,
+    MergeStatus, RelativePathError, STARTER_AGENT_NAMESPACE, colony_agent_path, colony_human_path, colony_supervisor,
     format_relative_path, is_human_actor_path, logical_actor_path, parse_relative_path, read_agent_bundle_manifest,
     strip_generation_segment,
 };
@@ -82,8 +82,8 @@ pub use manifest::{
 };
 #[cfg(feature = "mail")]
 pub use proposal::{
-    AttentionDischarge, MergeStatus, PatchProposal, PatchTestSummary, PatchVerificationOutcome, PatchVerified,
-    ProposalBase, ProposalBuildRef, ProposalCrateTarget, ProposalTree,
+    AttentionDischarge, PatchProposal, PatchTestSummary, PatchVerificationOutcome, PatchVerified, ProposalBase,
+    ProposalBuildRef, ProposalCrateTarget, ProposalTree,
 };
 
 /// Items named by [`agents!`], `#[agent]`, `agent::handles!`, and `agent::depends!` so agent crates need not import

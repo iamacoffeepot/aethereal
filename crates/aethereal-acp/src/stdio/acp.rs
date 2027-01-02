@@ -2,17 +2,16 @@
 //! stream it is handed, and probes an agent for what it can do and whether it wants a login (ADR-0070).
 
 use super::connection::{AcpConnection, ClaudeLaunchMode, ConnectionConfig, Launch, Plan};
-use super::{AcpEvent, AcpEvents, AcpSettings, AgentProfile, AgentProtocol, Close, Initialize};
+use super::{AcpEvent, AcpEvents, AgentProfile, AgentProtocol, Close, Initialize};
+use crate::acp::{Acp, ProfileList};
 use crate::protocol::{
     AgentCapabilities, AgentProfileName, AuthMethod, ClientCapabilities, InitializeParams, Initialized,
 };
 use crate::remote::{OpenRemoteConnection, RemoteEndpoint};
-use aethereal_actor::{ActorRef, Answered, Ended, Fault, Held, Level, ProtocolRef, Reply, Spawn, Turn, actor};
+use aethereal_actor::{ActorRef, Answered, Ended, Fault, Held, Level, ProtocolRef, Reply, Spawn, Turn};
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_process::{Environment, StartError, Variable};
-use aethereal_substrate::Bootstrap;
 use aethereal_tcp::Transport;
-use std::collections::BTreeMap;
 
 /// What an actor asks the root to open: a connection to the agent the profile `profile` names, run in `working_dir`
 /// or else the profile's own, telling `listener` what the agent says and asks as it runs. The connection, and the
@@ -42,18 +41,6 @@ pub struct AttachTransport {
 pub struct ProbeAgent {
     pub profile: AgentProfileName,
     pub working_dir: Option<Str>,
-}
-
-/// Asks [`Acp`] for the names of every configured agent profile in `AcpSettings`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "aether.acp.list_profiles")]
-pub struct ListProfiles;
-
-/// The configured agent profile names held by [`Acp`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "aether.acp.profile_list")]
-pub struct ProfileList {
-    pub profiles: Vec<AgentProfileName>,
 }
 
 /// Why an agent was not started.
@@ -137,7 +124,7 @@ pub struct Probing {
 
 /// A request the root holds until its connection has started its program, or has initialized.
 #[derive(Bound)]
-enum Waiting {
+pub enum Waiting {
     /// An open, answered once its connection's program has started.
     Opening { held: Held<Opened>, connection: ActorRef<AcpConnection> },
     /// A probe, whose connection is asked to initialize, offering `capabilities`, once its program has started.
@@ -157,34 +144,12 @@ impl Waiting {
     }
 }
 
-/// The ACP capability: starts agents the host's settings trust, and speaks to each through an [`AcpConnection`]
-/// beneath it, keyed by its count (ADR-0070). An actor asks it to [`OpenConnection`], to [`AttachTransport`], or to
-/// [`ProbeAgent`], at its typed path, `path::<Acp>(())`.
-///
-/// It starts only the programs its settings' profiles name: a caller names a profile, and a name of a profile not
-/// listed is refused before anything runs. It needs nothing of its host, so it is bootstrapped for every host; its
-/// settings, the section `acp`, are its config. Each connection starts its program beneath `Processes`, which a
-/// program lists before it.
-#[derive(Bound, Bootstrap)]
-#[kind(name = "aether.acp")]
-pub struct Acp {
-    settings: AcpSettings,
-    waiting: BTreeMap<u64, Waiting>,
-    next: u64,
-}
-
-#[actor(spawns(AcpConnection))]
 impl Acp {
-    fn begin(settings: AcpSettings) -> Result<Self, Fault> {
-        Ok(Self { settings, waiting: BTreeMap::new(), next: 0 })
-    }
-
     /// Lists the names of all trusted agent profiles configured on this host.
-    #[request]
-    fn list_profiles(&mut self, _: ListProfiles) -> Result<ProfileList, Fault> {
+    pub fn handle_list_profiles(&self) -> Result<ProfileList, Fault> {
         let mut profiles: Vec<AgentProfileName> =
-            self.settings.profiles.iter().map(|named| named.name.clone()).collect();
-        for named in &self.settings.remote_profiles {
+            self.host.settings.profiles.iter().map(|named| named.name.clone()).collect();
+        for named in &self.host.settings.remote_profiles {
             if !profiles.contains(&named.name) {
                 profiles.push(named.name.clone());
             }
@@ -193,9 +158,12 @@ impl Acp {
     }
 
     /// Starts the profile's agent beneath a new connection, and answers once its program runs.
-    #[request]
-    fn open_connection(&mut self, open: OpenConnection, turn: &mut Turn<'_, Self>) -> Result<Reply<Opened>, Fault> {
-        if let Some(profile) = self.settings.profile(&open.profile) {
+    pub fn handle_open_connection(
+        &mut self,
+        open: OpenConnection,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Opened>, Fault> {
+        if let Some(profile) = self.host.settings.profile(&open.profile) {
             let protocol = profile.protocol;
             let launch = launch(profile, open.working_dir);
             let (key, connection) = match self.spawn(turn, protocol, launch, ClaudeLaunchMode::Session, open.listener) {
@@ -203,11 +171,11 @@ impl Acp {
                 Err(refused) => return Ok(Reply::Now(Opened::Refused(refused))),
             };
             let (held, later) = turn.hold();
-            self.waiting.insert(key, Waiting::Opening { held, connection });
+            self.host.waiting.insert(key, Waiting::Opening { held, connection });
 
             return Ok(Reply::Later(later));
         }
-        if let Some(remote) = self.settings.remote_profile(&open.profile).cloned() {
+        if let Some(remote) = self.host.settings.remote_profile(&open.profile).cloned() {
             return Ok(self.spawn_remote_opening(
                 turn,
                 remote.endpoint.as_str(),
@@ -219,8 +187,7 @@ impl Acp {
     }
 
     /// Opens a remote Streamable HTTP/WebSocket ACP connection directly using the shared sans-I/O `AcpMachine`.
-    #[request]
-    fn open_remote_connection(
+    pub fn handle_open_remote_connection(
         &mut self,
         open: OpenRemoteConnection,
         turn: &mut Turn<'_, Self>,
@@ -229,15 +196,18 @@ impl Acp {
     }
 
     /// Stands a connection up over `transport`, at once.
-    #[request]
-    fn attach_transport(&mut self, attach: AttachTransport, turn: &mut Turn<'_, Self>) -> Result<Opened, Fault> {
-        let key = self.next;
-        self.next += 1;
+    pub fn handle_attach_transport(
+        &mut self,
+        attach: AttachTransport,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Opened, Fault> {
+        let key = self.host.next;
+        self.host.next += 1;
         let config = ConnectionConfig {
             key,
             plan: Plan::Attach(attach.transport),
             listener: attach.listener,
-            max_line_bytes: self.settings.max_line_bytes,
+            max_line_bytes: self.host.settings.max_line_bytes,
         };
         let opened = match turn.spawn::<AcpConnection>(&key, config) {
             Ok(connection) => Opened::Connected(connection),
@@ -249,9 +219,12 @@ impl Acp {
 
     /// Starts the profile's agent beneath a new connection that tells the root what it hears, to initialize it once
     /// its program runs.
-    #[request]
-    fn probe_agent(&mut self, probe: ProbeAgent, turn: &mut Turn<'_, Self>) -> Result<Reply<ProbeResult>, Fault> {
-        let Some(profile) = self.settings.profile(&probe.profile) else {
+    pub fn handle_probe_agent(
+        &mut self,
+        probe: ProbeAgent,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<ProbeResult>, Fault> {
+        let Some(profile) = self.host.settings.profile(&probe.profile) else {
             return Ok(Reply::Now(ProbeResult::Unavailable(AcpStartError::UnknownProfile)));
         };
         let protocol = profile.protocol;
@@ -263,16 +236,19 @@ impl Acp {
             Err(refused) => return Ok(Reply::Now(ProbeResult::Unavailable(refused))),
         };
         let (held, later) = turn.hold();
-        self.waiting.insert(key, Waiting::Starting { held, connection, capabilities });
+        self.host.waiting.insert(key, Waiting::Starting { held, connection, capabilities });
 
         Ok(Reply::Later(later))
     }
 
     /// A connection's program started, or did not: an open is answered, and a probe's connection asked to
     /// initialize.
-    #[tell]
-    fn launched(&mut self, Launched { key, outcome }: Launched, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(waiting) = self.waiting.remove(&key) else {
+    pub fn handle_launched(
+        &mut self,
+        Launched { key, outcome }: Launched,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(waiting) = self.host.waiting.remove(&key) else {
             return Ok(());
         };
         match (waiting, outcome) {
@@ -285,13 +261,13 @@ impl Acp {
             (Waiting::Starting { held, connection, capabilities }, LaunchOutcome::Running) => {
                 let initialize = Initialize(InitializeParams::new(capabilities));
                 turn.to(connection).ask(&initialize, &Probing { key })?;
-                self.waiting.insert(key, Waiting::Initializing { held, connection });
+                self.host.waiting.insert(key, Waiting::Initializing { held, connection });
             }
             (Waiting::Starting { held, .. } | Waiting::Initializing { held, .. }, LaunchOutcome::Refused(refused)) => {
                 turn.answer(held, &ProbeResult::Unavailable(refused))?;
             }
             (waiting @ Waiting::Initializing { .. }, LaunchOutcome::Running) => {
-                self.waiting.insert(key, waiting);
+                self.host.waiting.insert(key, waiting);
             }
         }
 
@@ -300,13 +276,12 @@ impl Acp {
 
     /// A probe's agent initialized, or did not: its connection is closed, ending its program, and the probe answered
     /// with what the agent said.
-    #[answer]
-    fn initialized(
+    pub fn handle_initialized(
         &mut self,
         (answered, Probing { key }): (Answered<Initialized>, Probing),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(Waiting::Initializing { held, connection }) = self.waiting.remove(&key) else {
+        let Some(Waiting::Initializing { held, connection }) = self.host.waiting.remove(&key) else {
             return Ok(());
         };
         turn.to(connection).send(&Close)?;
@@ -329,8 +304,7 @@ impl Acp {
     }
 
     /// What a probe's agent says as it runs: only its stderr is of use, and is logged.
-    #[tell]
-    fn event(&mut self, event: AcpEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn handle_event(&mut self, event: AcpEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let AcpEvent::StderrLine(line) = event {
             turn.log(Level::Debug, format_args!("a probed agent's stderr: {line}"));
         }
@@ -339,13 +313,12 @@ impl Acp {
     }
 
     /// A connection the root waits on has ended before it answered: its request is answered so.
-    #[ended]
-    fn ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let found = self.waiting.iter().find(|(_, waiting)| waiting.connection().id() == ended.actor().id());
+    pub fn handle_ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let found = self.host.waiting.iter().find(|(_, waiting)| waiting.connection().id() == ended.actor().id());
         let Some((&key, _)) = found else {
             return Ok(());
         };
-        let Some(waiting) = self.waiting.remove(&key) else {
+        let Some(waiting) = self.host.waiting.remove(&key) else {
             return Ok(());
         };
         let detail = text!("the connection ended before its agent was ready");
@@ -371,13 +344,13 @@ impl Acp {
         mode: ClaudeLaunchMode,
         listener: ProtocolRef<AcpEvents>,
     ) -> Result<(u64, ActorRef<AcpConnection>), AcpStartError> {
-        let key = self.next;
-        self.next += 1;
+        let key = self.host.next;
+        self.host.next += 1;
         let plan = match protocol {
             AgentProtocol::Acp => Plan::Launch { launch, root: turn.me() },
             AgentProtocol::ClaudeStreamJson => Plan::Claude { launch, root: turn.me(), mode },
         };
-        let config = ConnectionConfig { key, plan, listener, max_line_bytes: self.settings.max_line_bytes };
+        let config = ConnectionConfig { key, plan, listener, max_line_bytes: self.host.settings.max_line_bytes };
         let connection = turn
             .spawn::<AcpConnection>(&key, config)
             .map_err(|refused| AcpStartError::Failed { detail: text!("{refused:?}") })?;
@@ -399,13 +372,13 @@ impl Acp {
                 return Reply::Now(Opened::Refused(AcpStartError::Failed { detail: text!("{error}") }));
             }
         };
-        let key = self.next;
-        self.next += 1;
+        let key = self.host.next;
+        self.host.next += 1;
         let config = ConnectionConfig {
             key,
             plan: Plan::Remote { endpoint, root: turn.me() },
             listener,
-            max_line_bytes: self.settings.max_line_bytes,
+            max_line_bytes: self.host.settings.max_line_bytes,
         };
         let connection = match turn.spawn::<AcpConnection>(&key, config) {
             Ok(connection) => connection,
@@ -415,7 +388,7 @@ impl Acp {
         };
         turn.watch(connection);
         let (held, later) = turn.hold();
-        self.waiting.insert(key, Waiting::Opening { held, connection });
+        self.host.waiting.insert(key, Waiting::Opening { held, connection });
 
         Reply::Later(later)
     }

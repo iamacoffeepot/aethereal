@@ -3,9 +3,10 @@
 
 use super::{
     Acp, AcpConnection, AcpEvent, AcpEvents, AcpSettings, AcpStartError, AgentProfile, AnswerPermission, Cancel, Close,
-    DisconnectReason, Initialize, ListProfiles, LoadSession, NewSession, OpenConnection, Opened, ProbeAgent,
-    ProbeResult, Prompt, SetSessionConfigOption,
+    DisconnectReason, Initialize, LoadSession, NewSession, OpenConnection, Opened, ProbeAgent, ProbeResult, Prompt,
+    SetSessionConfigOption,
 };
+use crate::ListProfiles;
 use crate::claude::{PERMISSION_ALLOW_ONCE, claude_capabilities};
 use crate::machine::PROTOCOL_VERSION;
 use crate::protocol::{

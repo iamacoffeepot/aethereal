@@ -20,7 +20,7 @@ use aethereal_bloomery_desk_ui::thread::ChatPatchRef;
 use aethereal_bloomery_stage::{
     AgentControl, AgentId, AgentLifetime, AgentStatus, ColonyDeskDirective, HeadRef, PaneId, ProjectId,
     ProjectRosterState, StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageAgentSummary,
-    StageBusCommand, StageId, StageTabId, StageThoughtLevel, ViewerAction,
+    StageId, StageTabId, StageThoughtLevel, ViewerAction,
 };
 use aethereal_data::{Plain, Str, text};
 use aethereal_render::text::Colour;
@@ -963,7 +963,8 @@ impl Desk {
     /// Direct active child agents supervised by `parent_id`.
     #[must_use]
     pub fn direct_child_agents(&self, parent_id: AgentId) -> Vec<&StageAgentSummary> {
-        self.stage_hub
+        self.drawer_cache
+            .review
             .agents
             .iter()
             .filter(|agent| {
@@ -999,7 +1000,7 @@ impl Desk {
         }
         let mut highest: Option<AttentionLevel> = None;
         for descendant_id in self.agent_subtree_ids(agent_id).into_iter().skip(1) {
-            if let Some(summary) = self.stage_hub.agents.iter().find(|a| a.id == descendant_id) {
+            if let Some(summary) = self.drawer_cache.review.agents.iter().find(|a| a.id == descendant_id) {
                 if let Some(level) = self.agent_lifecycle_state(summary).attention_level() {
                     highest = Some(highest.map_or(level, |prev| prev.max(level)));
                 }
@@ -1015,7 +1016,7 @@ impl Desk {
             return None;
         }
         let mut highest: Option<AttentionLevel> = None;
-        for agent in &self.stage_hub.agents {
+        for agent in &self.drawer_cache.review.agents {
             if matches!(agent.roster, StageAgentRoster::Archived | StageAgentRoster::Deleted) {
                 continue;
             }
@@ -1036,7 +1037,7 @@ impl Desk {
             return None;
         }
         let mut highest: Option<AttentionLevel> = None;
-        for agent in &self.stage_hub.agents {
+        for agent in &self.drawer_cache.review.agents {
             if matches!(agent.roster, StageAgentRoster::Archived | StageAgentRoster::Deleted) {
                 continue;
             }
@@ -1103,7 +1104,7 @@ impl Desk {
                         Str::from_static("Child agents stay nested under their parent supervisor");
                     return Ok(MoveOutcome::RejectedChildAgent);
                 }
-                let current_scope = match self.stage_hub.agents.iter().find(|a| a.id == agent_id) {
+                let current_scope = match self.drawer_cache.review.agents.iter().find(|a| a.id == agent_id) {
                     Some(agent) => agent.scope,
                     None => return Ok(MoveOutcome::NotFound),
                 };
@@ -1113,12 +1114,15 @@ impl Desk {
                 let subtree = self.agent_subtree_ids(agent_id);
                 let mut moved_agents = 0_u32;
                 for member_id in subtree {
-                    if let Some(summary) = self.stage_hub.agents.iter_mut().find(|a| a.id == member_id) {
+                    if let Some(summary) = self.drawer_cache.review.agents.iter_mut().find(|a| a.id == member_id) {
                         summary.scope = target_scope;
                         moved_agents += 1;
                     }
-                    self.send_stage_command(
-                        &StageBusCommand::Agent(StageAgentAction::Rescope { agent_id: member_id, scope: target_scope }),
+                    self.send_review_action(
+                        &aethereal_bloomery_stage::ReviewAction::Agent(StageAgentAction::Rescope {
+                            agent_id: member_id,
+                            scope: target_scope,
+                        }),
                         turn,
                     )?;
                 }
@@ -1136,7 +1140,7 @@ impl Desk {
         let stage = StageId::Project(project);
         let has_open_stage_tab = self.viewer.open_stages.iter().any(|tab| tab.project == stage);
         let has_legacy_stage = self.stage_hub.stages.iter().any(|entry| entry.id == stage && !entry.is_blank);
-        let has_live_agent = self.stage_hub.agents.iter().any(|agent| {
+        let has_live_agent = self.drawer_cache.review.agents.iter().any(|agent| {
             agent.scope == StageAgentScope::Project(project)
                 && !matches!(agent.roster, StageAgentRoster::Archived | StageAgentRoster::Deleted)
         });
@@ -1163,7 +1167,8 @@ impl Desk {
             return Ok(false);
         };
         let root_agents: Vec<AgentId> = self
-            .stage_hub
+            .drawer_cache
+            .review
             .agents
             .iter()
             .filter(|agent| {
@@ -1338,7 +1343,8 @@ impl Desk {
         }
 
         let root_agents: Vec<&StageAgentSummary> = self
-            .stage_hub
+            .drawer_cache
+            .review
             .agents
             .iter()
             .filter(|agent| {
@@ -1436,7 +1442,8 @@ impl Desk {
     #[must_use]
     pub fn archived_agent_items(&self) -> Vec<ArchivedAgentItem> {
         let query = self.drawer_cache.colony.archive_search.as_str().trim().to_ascii_lowercase();
-        self.stage_hub
+        self.drawer_cache
+            .review
             .agents
             .iter()
             .filter(|agent| agent.roster == StageAgentRoster::Archived)
@@ -1453,7 +1460,7 @@ impl Desk {
     /// Total count of archived agents + archived projects shown in the `Archive (N)` footer button.
     #[must_use]
     pub fn total_archived_count(&self) -> usize {
-        let agents = self.stage_hub.agents.iter().filter(|a| a.roster == StageAgentRoster::Archived).count();
+        let agents = self.drawer_cache.review.agents.iter().filter(|a| a.roster == StageAgentRoster::Archived).count();
         agents + self.archived_project_count()
     }
 
@@ -1573,7 +1580,7 @@ impl Desk {
         if !self.projects_sidebar_visible() {
             return false;
         }
-        let Some(agent) = self.stage_hub.agents.iter().find(|entry| entry.id == agent_id) else {
+        let Some(agent) = self.drawer_cache.review.agents.iter().find(|entry| entry.id == agent_id) else {
             return false;
         };
         if matches!(agent.roster, StageAgentRoster::Archived | StageAgentRoster::Deleted) {
@@ -1633,7 +1640,8 @@ impl Desk {
                 continue;
             }
             let roots: Vec<&StageAgentSummary> = self
-                .stage_hub
+                .drawer_cache
+                .review
                 .agents
                 .iter()
                 .filter(|agent| {
@@ -1849,7 +1857,7 @@ impl Desk {
     }
 
     fn hierarchy_option_for(&self, id: AgentId) -> HierarchyAgentOption {
-        let summary = self.stage_hub.agents.iter().find(|a| a.id == id);
+        let summary = self.drawer_cache.review.agents.iter().find(|a| a.id == id);
         let lifecycle = summary.map_or(AgentLifecycleState::Resting, |s| self.agent_lifecycle_state(s));
         let persistence = self.agent_lifetime(id);
         HierarchyAgentOption {
@@ -1864,7 +1872,8 @@ impl Desk {
 
     #[must_use]
     pub fn agent_title_by_id(&self, id: AgentId) -> Str {
-        self.stage_hub
+        self.drawer_cache
+            .review
             .agents
             .iter()
             .find(|a| a.id == id)
@@ -2093,10 +2102,10 @@ impl Desk {
 
     #[must_use]
     pub fn project_create_provider_chips(&self) -> Vec<CreateProviderChipItem> {
-        let profiles: Vec<Str> = if self.stage_hub.available_profiles.is_empty() {
+        let profiles: Vec<Str> = if self.drawer_cache.review.available_profiles.is_empty() {
             vec![Str::from_static("agy"), Str::from_static("claude")]
         } else {
-            self.stage_hub.available_profiles.clone()
+            self.drawer_cache.review.available_profiles.clone()
         };
         let active_provider = if self.drawer_cache.colony.create_popover.provider.is_empty() {
             profiles.first().cloned().unwrap_or_else(|| Str::from_static("agy"))
@@ -2200,7 +2209,8 @@ impl Desk {
     pub fn new_agent_continue_items(&self) -> Vec<NewAgentContinueItem> {
         let active_stage = self.active_stage_id();
         let active_project = active_stage.project();
-        self.stage_hub
+        self.drawer_cache
+            .review
             .agents
             .iter()
             .rev()
@@ -2288,7 +2298,8 @@ impl Desk {
             return Ok(());
         };
         let found = self
-            .stage_hub
+            .drawer_cache
+            .review
             .agents
             .iter()
             .filter(|a| {
@@ -2296,7 +2307,7 @@ impl Desk {
             })
             .find(|a| a.title == pending.title)
             .or_else(|| {
-                self.stage_hub.agents.iter().find(|a| {
+                self.drawer_cache.review.agents.iter().find(|a| {
                     a.id.raw() > pending.prev_max_id && a.scope == pending.scope && a.roster == StageAgentRoster::Active
                 })
             })
@@ -2493,7 +2504,7 @@ impl Desk {
     ) -> Result<(), Fault> {
         self.close_popovers();
         let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
-        let Some(summary) = self.stage_hub.agents.iter().find(|entry| entry.id == agent_id).cloned() else {
+        let Some(summary) = self.drawer_cache.review.agents.iter().find(|entry| entry.id == agent_id).cloned() else {
             return Ok(());
         };
         let target_stage = match summary.scope {
@@ -2514,7 +2525,7 @@ impl Desk {
 
     pub fn colony_tree_agent_clicked(&mut self, turn: &mut Turn<'_, Self>, raw_agent_id: u64) -> Result<(), Fault> {
         let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
-        if let Some(summary) = self.stage_hub.agents.iter().find(|a| a.id == agent_id).cloned() {
+        if let Some(summary) = self.drawer_cache.review.agents.iter().find(|a| a.id == agent_id).cloned() {
             let target_stage = match summary.scope {
                 StageAgentScope::General => StageId::Void,
                 StageAgentScope::Project(project) => StageId::Project(project),
@@ -2549,10 +2560,10 @@ impl Desk {
     }
 
     pub fn select_project_create_provider(&mut self, index: u64) {
-        let profiles: Vec<Str> = if self.stage_hub.available_profiles.is_empty() {
+        let profiles: Vec<Str> = if self.drawer_cache.review.available_profiles.is_empty() {
             vec![Str::from_static("agy"), Str::from_static("claude")]
         } else {
-            self.stage_hub.available_profiles.clone()
+            self.drawer_cache.review.available_profiles.clone()
         };
         if let Some(profile) = profiles.get(usize::try_from(index).unwrap_or(usize::MAX)) {
             self.drawer_cache.colony.create_popover.provider = profile.clone();
@@ -2580,11 +2591,11 @@ impl Desk {
     ) -> Result<(), Fault> {
         let scope = stage_to_agent_scope(stage_id);
         let provider = if self.drawer_cache.colony.create_popover.provider.is_empty() {
-            self.stage_hub.available_profiles.first().cloned().unwrap_or_else(|| Str::from_static("agy"))
+            self.drawer_cache.review.available_profiles.first().cloned().unwrap_or_else(|| Str::from_static("agy"))
         } else {
             self.drawer_cache.colony.create_popover.provider.clone()
         };
-        let prev_max_id = self.stage_hub.agents.iter().map(|a| a.id.raw()).max().unwrap_or(0);
+        let prev_max_id = self.drawer_cache.review.agents.iter().map(|a| a.id.raw()).max().unwrap_or(0);
         self.drawer_cache.colony.pending_select_created_agent =
             Some(PendingCreatedAgent { prev_max_id, title: archetype.clone(), scope });
         self.ensure_project_expanded(stage_id);
@@ -2597,8 +2608,8 @@ impl Desk {
         if self.active_stage_id() != stage_id {
             self.select_stage(stage_id, turn)?;
         }
-        self.send_stage_command(
-            &StageBusCommand::Agent(StageAgentAction::Create {
+        self.send_review_action(
+            &aethereal_bloomery_stage::ReviewAction::Agent(StageAgentAction::Create {
                 title: archetype,
                 scope,
                 profile: provider,
@@ -2656,7 +2667,8 @@ impl Desk {
     pub fn toggle_pause_colony_agent(&mut self, turn: &mut Turn<'_, Self>, raw_agent_id: u64) -> Result<(), Fault> {
         let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
         let is_paused = self
-            .stage_hub
+            .drawer_cache
+            .review
             .agents
             .iter()
             .find(|a| a.id == agent_id)
@@ -2678,7 +2690,10 @@ impl Desk {
                 &ColonyAction::ControlAgent { agent_id, control: AgentControl::Pause, reason: Str::empty() },
                 turn,
             )?;
-            self.send_stage_command(&StageBusCommand::Agent(StageAgentAction::Stop { agent_id }), turn)?;
+            self.send_review_action(
+                &aethereal_bloomery_stage::ReviewAction::Agent(StageAgentAction::Stop { agent_id }),
+                turn,
+            )?;
         }
         Ok(())
     }
@@ -2703,7 +2718,10 @@ impl Desk {
             &ColonyAction::ControlAgent { agent_id, control: AgentControl::StopTurn, reason: Str::empty() },
             turn,
         )?;
-        self.send_stage_command(&StageBusCommand::Agent(StageAgentAction::Stop { agent_id }), turn)
+        self.send_review_action(
+            &aethereal_bloomery_stage::ReviewAction::Agent(StageAgentAction::Stop { agent_id }),
+            turn,
+        )
     }
 
     pub fn move_colony_agent_to_project(

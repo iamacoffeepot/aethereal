@@ -21,7 +21,7 @@ aethereal-guest-build = { path = "../../../aethereal-guest-build" }
 # Guest-compatible dependencies alone: each capability without its host side, so the guest links no GPU,
 # no process, no network, and no substrate.
 [dependencies]
-aethereal-acp = { path = "../../../aethereal-acp", default-features = false }
+aethereal-acp = { path = "../../../aethereal-acp", default-features = false, features = ["mail"] }
 aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
 aethereal-audio = { path = "../../../aethereal-audio", default-features = false }
 aethereal-bloomery-acp = { path = "../../../aethereal-bloomery-acp", default-features = false }

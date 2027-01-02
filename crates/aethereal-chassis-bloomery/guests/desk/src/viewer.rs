@@ -225,7 +225,7 @@ impl Desk {
                 }
             }
         }
-        for agent in &self.stage_hub.agents {
+        for agent in &self.drawer_cache.review.agents {
             if trimmed == agent.branch.to_ref_name().as_str() {
                 return agent.branch.clone();
             }

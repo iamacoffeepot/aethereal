@@ -18,10 +18,10 @@ use super::driving::{
     THEMES, click, click_at, click_button_containing, click_desk_node, enter, inspect, press_escape, right_click,
     send_sandbox, type_into_node, type_text, wear,
 };
-use super::{program, report_demo_stages, run};
+use super::{deploy_desk_views, program, program_with_profiles, report_demo_stages, run, seed_desk_review_and_agents};
 use crate::Desk;
 use crate::tests::{Bench, desk_of};
-use aethereal_actor::{ActorRef, Answered};
+use aethereal_actor::ActorRef;
 use aethereal_bloomery_agent::{
     ColonyAgent, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride, ColonyKnownGoodWasm, ColonyParent,
     ColonySnapshot, ColonyTool,
@@ -35,8 +35,8 @@ use aethereal_bloomery_desk::{
 };
 use aethereal_bloomery_stage::{
     AgentId, AgentLifetime, AgentStatus, CostSummary, DEFAULT_AGENT_KIND_NAME, HeadRef, InboxEntry, InboxEntryId,
-    InboxEntryKind, MergeStatus, ProjectId, QueuedPatch, StageAgentPhase, StageAgentRole, StageAgentRoster,
-    StageAgentScope, StageAgentSummary, StageBus, StageId, StageQueueSync, StageThoughtLevel, SteeringCadence,
+    InboxEntryKind, MergeStatus, ProjectId, QueuedPatch, ReviewAction, StageAgentPhase, StageAgentRole,
+    StageAgentRoster, StageAgentScope, StageAgentSummary, StageBus, StageId, StageThoughtLevel, SteeringCadence,
     colony_agent_path,
 };
 use aethereal_data::{ActorPath, KindName, Str, text};
@@ -182,17 +182,9 @@ fn seed_colony_agents(harness: &mut Harness<Bench>) -> Result<ColonySnapshot, Un
         attention: Default::default(),
         review_cards: Vec::new(),
     };
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            agents,
-            workers: Vec::new(),
-            patches: vec![patch],
-            steering_cadence: SteeringCadence::PerCompile,
-            available_profiles: vec![Str::from_static("claude"), Str::from_static("gemini")],
-            ..Default::default()
-        },
-    )?;
+    let desk = desk_of(harness)?;
+    let _ = bus;
+    seed_desk_review_and_agents(harness, desk, &[patch], &agents, SteeringCadence::PerCompile)?;
     run(harness, 3);
 
     // Wire 4-level supervision tree: Overseer (1) -> Architect (2) -> Builder (3) -> {ShaderLeaf (4), AudioLeaf (5)}
@@ -237,7 +229,7 @@ fn unified_tree_horizon_general_group_attention_bubbling_archive_and_move_invari
     // Catches regressions in the 34px aligned horizon, General group label, instant `+` project rename,
     // collapsed attention bubbling priority (Error > NeedsYou > Thinking), strict project-only move invariant,
     // and searchable Archive footer inspect + Restore (Persistent).
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["claude", "gemini"])?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     seed_colony_agents(&mut harness)?;
@@ -367,10 +359,22 @@ fn unified_tree_horizon_general_group_attention_bubbling_archive_and_move_invari
     )?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.last_move_outcome(), Some(MoveOutcome::Moved { moved_agents: 5 }));
+    harness.wait_until(|h| {
+        run(h, 1);
+        let state = h.state(desk)?;
+        let all_moved = [1_u32, 2, 3, 4, 5].iter().all(|id| {
+            state
+                .review_state()
+                .agents
+                .iter()
+                .any(|a| a.id == AgentId::new(*id) && a.scope == StageAgentScope::Project(ProjectId::new(2)))
+        });
+        Ok(all_moved.then_some(()))
+    })?;
     for id in [1_u32, 2, 3, 4, 5] {
         let scope = harness
             .state(desk)?
-            .stage_hub
+            .review_state()
             .agents
             .iter()
             .find(|a| a.id == AgentId::new(id))
@@ -434,7 +438,7 @@ fn right_panel_inbox_back_bar_hierarchy_trail_code_source_slash_tools_and_four_t
     // collapsible `Root › … › Parent › Current` hierarchy trail, always-visible Code Source strip,
     // peer/trigger message headers, clickable Patch chips, `/` direct tool invocation, Settings -> Agents
     // colony controls, and 4-theme layout audits at both 1024x700 and 1440x900.
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["claude", "gemini"])?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let mut snapshot = seed_colony_agents(&mut harness)?;
@@ -971,13 +975,12 @@ fn honest_commands_hotswap_promote_model_persistence_and_archive_search() -> Res
         ActiveAgent, ColonyCommand, ComposerNode, DeskNode, EffortLevel, ProjectsSidebarNode, SessionModelChoice,
     };
     use aethereal_bloomery_stage::{
-        AgentId, ProjectId, StageAgentPhase, StageAgentScope, StageBus, StageBusCommand, StageQueueSync,
-        StageThoughtLevel,
+        AgentId, ProjectId, StageAgentPhase, StageAgentScope, StageBus, StageBusCommand, StageThoughtLevel,
     };
     use aethereal_data::Str;
     use aethereal_ui::ItemKey;
 
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["claude", "gemini"])?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
     run(&mut harness, 3);
@@ -993,14 +996,7 @@ fn honest_commands_hotswap_promote_model_persistence_and_archive_search() -> Res
     let mut a2 = make_agent(2, "Reviewer", StageAgentScope::Project(ProjectId::new(2)), StageAgentPhase::Idle);
     a2.model = Str::from_static("claude-opus-4-6");
     a2.thought_level = StageThoughtLevel::High;
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            agents: vec![a1, a2],
-            available_profiles: vec![Str::from_static("claude"), Str::from_static("gemini")],
-            ..Default::default()
-        },
-    )?;
+    seed_desk_review_and_agents(&mut harness, desk, &[], &[a1, a2], SteeringCadence::PerCompile)?;
     run(&mut harness, 3);
 
     // Select Agent 1 -> verify offered tools are empty (no fake /status or /check_steering!).
@@ -1127,19 +1123,23 @@ fn new_agent_screen_selects_archetype_attaches_active_project_on_first_send_and_
     click(&mut harness, &second_arch_btn)?;
     run(&mut harness, 2);
     assert!(
-        harness.state(desk)?.stage_hub.agents.is_empty(),
+        harness.state(desk)?.review_state().agents.is_empty(),
         "clicking Start as archetype must not spawn an agent before first send"
     );
     assert!(harness.state(desk)?.new_agent_archetype_items()[1].selected, "clicked archetype becomes selected");
 
     // 3. Submit directly -> creates agent attached to active project (Atelier) with chosen archetype and submits message!
+    deploy_desk_views(&mut harness)?;
     type_text(&mut harness, "Build a luminous wave shader")?;
     enter(&mut harness)?;
-    run(&mut harness, 4);
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok((h.state(desk)?.review_state().agents.len() == 1).then_some(()))
+    })?;
     {
         let state = harness.state(desk)?;
-        assert_eq!(state.stage_hub.agents.len(), 1, "first send spawns exactly one agent");
-        let spawned = &state.stage_hub.agents[0];
+        assert_eq!(state.review_state().agents.len(), 1, "first send spawns exactly one agent");
+        let spawned = &state.review_state().agents[0];
         assert_eq!(
             spawned.scope,
             StageAgentScope::Project(ProjectId::new(1)),
@@ -1185,7 +1185,7 @@ fn general_always_visible_creates_standalone_items_and_switcher_has_unique_keys(
     use aethereal_data::KindName;
     use std::collections::BTreeSet;
 
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["claude"])?;
     let viewers = harness.root::<Viewers<()>>();
     let bus = harness.root::<StageBus>();
     let desk = desk_of(&mut harness)?;
@@ -1218,7 +1218,7 @@ fn general_always_visible_creates_standalone_items_and_switcher_has_unique_keys(
         assert!(general.expanded, "General starts expanded");
         assert!(!general.can_archive, "General is non-deletable and non-renameable");
         assert!(state.colony_children_for(StageId::Void, general.index).is_empty());
-        assert!(state.stage_hub.agents.is_empty());
+        assert!(state.review_state().agents.is_empty());
         assert!(state.viewer.open_stages.is_empty());
         general.index
     };
@@ -1243,14 +1243,23 @@ fn general_always_visible_creates_standalone_items_and_switcher_has_unique_keys(
     );
 
     // 3. General's `+` creates a standalone Agent scoped to StageAgentScope::General.
+    deploy_desk_views(&mut harness)?;
     click(&mut harness, &create_popup)?;
     run(&mut harness, 2);
     click_button_containing(&mut harness, desk, create_prefix.as_str(), "Agent")?;
     run(&mut harness, 2);
     click_button_containing(&mut harness, desk, create_prefix.as_str(), "General")?;
-    run(&mut harness, 4);
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok(h.state(desk)?
+            .review_state()
+            .agents
+            .iter()
+            .any(|agent| agent.scope == StageAgentScope::General)
+            .then_some(()))
+    })?;
     assert!(
-        harness.state(desk)?.stage_hub.agents.iter().any(|agent| agent.scope == StageAgentScope::General),
+        harness.state(desk)?.review_state().agents.iter().any(|agent| agent.scope == StageAgentScope::General),
         "General + Agent must spawn a standalone General-scoped agent"
     );
 
@@ -1258,16 +1267,15 @@ fn general_always_visible_creates_standalone_items_and_switcher_has_unique_keys(
     //    and lists every General agent exactly once.
     harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Atlas") })?;
     run(&mut harness, 4);
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            agents: vec![
-                make_agent(10, "Scout", StageAgentScope::General, StageAgentPhase::Idle),
-                make_agent(11, "Builder", StageAgentScope::Project(ProjectId::new(1)), StageAgentPhase::Idle),
-            ],
-            available_profiles: vec![Str::from_static("claude")],
-            ..Default::default()
-        },
+    seed_desk_review_and_agents(
+        &mut harness,
+        desk,
+        &[],
+        &[
+            make_agent(10, "Scout", StageAgentScope::General, StageAgentPhase::Idle),
+            make_agent(11, "Builder", StageAgentScope::Project(ProjectId::new(1)), StageAgentPhase::Idle),
+        ],
+        SteeringCadence::PerCompile,
     )?;
     run(&mut harness, 3);
 
@@ -1302,7 +1310,7 @@ fn empty_project_deletes_immediately_while_non_empty_project_prompts_two_choices
     };
     use aethereal_data::KindName;
 
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["claude"])?;
     let bus = harness.root::<StageBus>();
     let desk = desk_of(&mut harness)?;
     run(&mut harness, 3);
@@ -1313,13 +1321,12 @@ fn empty_project_deletes_immediately_while_non_empty_project_prompts_two_choices
     harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Has Stage") })?;
     run(&mut harness, 6);
 
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            agents: vec![make_agent(20, "Artisan", StageAgentScope::Project(ProjectId::new(3)), StageAgentPhase::Idle)],
-            available_profiles: vec![Str::from_static("claude")],
-            ..Default::default()
-        },
+    seed_desk_review_and_agents(
+        &mut harness,
+        desk,
+        &[],
+        &[make_agent(20, "Artisan", StageAgentScope::Project(ProjectId::new(3)), StageAgentPhase::Idle)],
+        SteeringCadence::PerCompile,
     )?;
     let viewers = harness.root::<Viewers<()>>();
     harness.tell(
@@ -1432,12 +1439,12 @@ fn context_menu_move_to_moves_agents_and_stages_across_three_scopes_and_clears_m
     // Desk tree and StageBus (`Rescope` / `MoveStageTab`), and (3) center well staying stuck on an active Stage
     // tab after it is moved out of the currently viewed project.
     use aethereal_bloomery_stage::{
-        OpenStageTab, PaneId, ReadStageSnapshot, SeedViewerSnapshot, StageBusCommand, StageTabId, StageTabKind,
-        ViewerAction, ViewerSnapshot, Viewers,
+        OpenStageTab, PaneId, SeedViewerSnapshot, StageBusCommand, StageTabId, StageTabKind, ViewerAction,
+        ViewerSnapshot, Viewers,
     };
     use aethereal_data::KindName;
 
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["claude"])?;
     let viewers = harness.root::<Viewers<()>>();
     let bus = harness.root::<StageBus>();
     let desk = desk_of(&mut harness)?;
@@ -1451,13 +1458,12 @@ fn context_menu_move_to_moves_agents_and_stages_across_three_scopes_and_clears_m
     let nomad_id = AgentId::new(30);
     let stage_tab = StageTabId(7);
 
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            agents: vec![make_agent(30, "Nomad", StageAgentScope::General, StageAgentPhase::Idle)],
-            available_profiles: vec![Str::from_static("claude")],
-            ..Default::default()
-        },
+    seed_desk_review_and_agents(
+        &mut harness,
+        desk,
+        &[],
+        &[make_agent(30, "Nomad", StageAgentScope::General, StageAgentPhase::Idle)],
+        SteeringCadence::PerCompile,
     )?;
     harness.tell(bus, &StageBusCommand::SelectStage(StageId::Void))?;
     harness.tell(
@@ -1547,13 +1553,18 @@ fn context_menu_move_to_moves_agents_and_stages_across_three_scopes_and_clears_m
                 .any(|c| c.agent_id == u64::from(nomad_id.raw())),
             "Nomad appears under {label} in Desk tree"
         );
-        let asked = harness.ask(bus, &ReadStageSnapshot)?;
-        run(&mut harness, 3);
-        let Answered::Yes(snap) = harness.answer(asked)? else {
-            panic!("ReadStageSnapshot must answer");
-        };
-        let bus_agent = snap.agents.iter().find(|a| a.id == nomad_id).expect("Nomad on StageBus");
-        assert_eq!(bus_agent.scope, expected_scope, "StageBus Rescope updated Nomad to {label}");
+        harness.wait_until(|h| {
+            run(h, 1);
+            Ok(h.state(desk)?
+                .review_state()
+                .agents
+                .iter()
+                .any(|a| a.id == nomad_id && a.scope == expected_scope)
+                .then_some(()))
+        })?;
+        let review_agent =
+            harness.state(desk)?.review_state().agents.iter().find(|a| a.id == nomad_id).expect("Nomad in AgentView");
+        assert_eq!(review_agent.scope, expected_scope, "ReviewQueue Rescope updated Nomad to {label}");
     }
 
     // 2. Move active Stage tab `stage_tab` out of viewed General -> Project A -> Project B -> General.
@@ -1612,7 +1623,7 @@ fn dropdown_chevrons_sit_flush_at_right_edge_new_project_sits_below_tree_and_row
     };
     use aethereal_render::text::Colour;
 
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["claude", "gemini"])?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     seed_colony_agents(&mut harness)?;
@@ -1785,20 +1796,19 @@ fn dropdown_chevrons_sit_flush_at_right_edge_new_project_sits_below_tree_and_row
 
 #[test]
 fn agent_context_menu_rename_edits_inline_in_tree_and_commits_on_enter() -> Result<(), Unheard> {
-    use aethereal_bloomery_stage::{ReadStageSnapshot, StageBusCommand};
+    use aethereal_bloomery_stage::StageBusCommand;
 
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["claude"])?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
     let target_agent = AgentId::new(42);
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            agents: vec![make_agent(42, "Scout", StageAgentScope::Project(ProjectId::new(1)), StageAgentPhase::Idle)],
-            available_profiles: vec![Str::from_static("claude")],
-            ..Default::default()
-        },
+    seed_desk_review_and_agents(
+        &mut harness,
+        desk,
+        &[],
+        &[make_agent(42, "Scout", StageAgentScope::Project(ProjectId::new(1)), StageAgentPhase::Idle)],
+        SteeringCadence::PerCompile,
     )?;
     harness.tell(bus, &StageBusCommand::SelectStage(StageId::Project(ProjectId::new(1))))?;
     run(&mut harness, 4);
@@ -1865,13 +1875,23 @@ fn agent_context_menu_rename_edits_inline_in_tree_and_commits_on_enter() -> Resu
         .expect("renamed agent row");
     assert_eq!(renamed_row.title.as_str(), "Navigator", "tree row reflects committed agent title");
 
-    let asked = harness.ask(bus, &ReadStageSnapshot)?;
-    run(&mut harness, 3);
-    let Answered::Yes(snap) = harness.answer(asked)? else {
-        panic!("ReadStageSnapshot must answer");
-    };
-    let persisted = snap.agents.iter().find(|agent| agent.id == target_agent).expect("agent on StageBus");
-    assert_eq!(persisted.title.as_str(), "Navigator", "StageBus persisted renamed agent title");
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok(h.state(desk)?
+            .review_state()
+            .agents
+            .iter()
+            .any(|agent| agent.id == target_agent && agent.title.as_str() == "Navigator")
+            .then_some(()))
+    })?;
+    let persisted = harness
+        .state(desk)?
+        .review_state()
+        .agents
+        .iter()
+        .find(|agent| agent.id == target_agent)
+        .expect("agent 42 present");
+    assert_eq!(persisted.title.as_str(), "Navigator", "ReviewQueue + AgentView persisted renamed agent title");
     Ok(())
 }
 
@@ -1879,36 +1899,40 @@ fn agent_context_menu_rename_edits_inline_in_tree_and_commits_on_enter() -> Resu
 fn orphaned_project_agents_never_leak_into_continue_or_history_and_empty_drafts_prune() -> Result<(), Unheard> {
     use aethereal_bloomery_stage::{ProjectRosterChanged, ProjectRosterState, StageBusCommand};
 
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["claude"])?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
 
     // Project 1 is live; Project 2 will be archived; Project 99 does not exist in stages (deleted/orphaned).
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            agents: vec![
-                make_agent(101, "LiveAgent", StageAgentScope::Project(ProjectId::new(1)), StageAgentPhase::Idle),
-                make_agent(
-                    102,
-                    "ArchivedProjAgent",
-                    StageAgentScope::Project(ProjectId::new(2)),
-                    StageAgentPhase::Idle,
-                ),
-                make_agent(103, "DefaultAgent", StageAgentScope::Project(ProjectId::new(99)), StageAgentPhase::Idle),
-            ],
-            available_profiles: vec![Str::from_static("claude")],
-            ..Default::default()
-        },
+    seed_desk_review_and_agents(
+        &mut harness,
+        desk,
+        &[],
+        &[
+            make_agent(101, "LiveAgent", StageAgentScope::Project(ProjectId::new(1)), StageAgentPhase::Idle),
+            make_agent(102, "ArchivedProjAgent", StageAgentScope::Project(ProjectId::new(2)), StageAgentPhase::Idle),
+            make_agent(103, "DefaultAgent", StageAgentScope::Project(ProjectId::new(99)), StageAgentPhase::Idle),
+        ],
+        SteeringCadence::PerCompile,
     )?;
+    let review_queue = harness.root::<crate::runtime::ReviewQueue>();
     harness.tell(
-        bus,
-        &StageBusCommand::SetProjectRoster(ProjectRosterChanged {
+        review_queue,
+        &ReviewAction::SetProjectRoster(ProjectRosterChanged {
             project: ProjectId::new(2),
             state: ProjectRosterState::Archived,
         }),
     )?;
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok(h.state(desk)?
+            .review_state()
+            .project_roster
+            .iter()
+            .any(|entry| entry.project == ProjectId::new(2) && entry.state == ProjectRosterState::Archived)
+            .then_some(()))
+    })?;
     harness.tell(bus, &StageBusCommand::SelectStage(StageId::Void))?;
     run(&mut harness, 4);
 

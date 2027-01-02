@@ -11,8 +11,8 @@ use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_llm::MediaRef;
 use aethereal_bloomery_stage::{
-    PaneId, ProjectId, ProjectRosterState, StageAgentScope, StageBusCommand, StageControl, StageId, StagePlayback,
-    StageState, ViewerAction, WorkerPhase,
+    PaneId, ProjectId, ProjectRosterState, StageAgentPhase, StageAgentScope, StageBusCommand, StageControl, StageId,
+    StagePlayback, StageState, ViewerAction,
 };
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
@@ -537,10 +537,13 @@ impl Desk {
     #[must_use]
     pub fn other_stage_has_activity(&self) -> bool {
         let current = self.active_stage_id();
-        let other_worker_or_patch = self.stage_hub.workers.iter().any(|job| {
-            matches!(job.phase, WorkerPhase::Editing | WorkerPhase::Compiling | WorkerPhase::Verifying)
-                && job.stage != current
-        }) || self.stage_hub.patches.iter().any(|patch| patch.stage != current);
+        let other_worker_or_patch = self
+            .drawer_cache
+            .review
+            .agents
+            .iter()
+            .any(|agent| agent.phase == StageAgentPhase::Running && scope_stage_id(agent.scope) != current)
+            || self.drawer_cache.review.patches.iter().any(|patch| patch.stage != current);
         if other_worker_or_patch {
             return true;
         }
@@ -583,7 +586,7 @@ impl Desk {
         }
 
         // A project put away in an earlier launch is not restored, so only the roster knows of it.
-        let rostered = self.stage_hub.project_roster.iter().map(|entry| entry.project);
+        let rostered = self.drawer_cache.review.project_roster.iter().map(|entry| entry.project);
         for project in self.archived_stages.iter().copied().chain(rostered) {
             let stage = StageId::Project(project);
             if entries.iter().any(|(existing_id, _, _)| *existing_id == stage) {
@@ -616,17 +619,15 @@ impl Desk {
         for upgrade in self.stage_upgrade_entries() {
             bump(upgrade.stage, &mut next);
         }
-        for agent in &self.stage_hub.agents {
+        for agent in &self.drawer_cache.review.agents {
             if let StageAgentScope::Project(project) = agent.scope {
                 bump(project, &mut next);
             }
         }
-        for worker in &self.stage_hub.workers {
-            if let Some(project) = worker.stage.project() {
-                bump(project, &mut next);
-            }
+        for entry in &self.drawer_cache.review.project_roster {
+            bump(entry.project, &mut next);
         }
-        for patch in &self.stage_hub.patches {
+        for patch in &self.drawer_cache.review.patches {
             if let Some(project) = patch.stage.project() {
                 bump(project, &mut next);
             }
@@ -796,15 +797,13 @@ impl Desk {
     #[must_use]
     pub fn stage_activity_badge(&self, stage_id: StageId) -> Str {
         let workers = self
-            .stage_hub
-            .workers
+            .drawer_cache
+            .review
+            .agents
             .iter()
-            .filter(|job| {
-                job.stage == stage_id
-                    && matches!(job.phase, WorkerPhase::Editing | WorkerPhase::Compiling | WorkerPhase::Verifying)
-            })
+            .filter(|agent| agent.phase == StageAgentPhase::Running && scope_stage_id(agent.scope) == stage_id)
             .count();
-        let patches = self.stage_hub.patches.iter().filter(|patch| patch.stage == stage_id).count();
+        let patches = self.drawer_cache.review.patches.iter().filter(|patch| patch.stage == stage_id).count();
         format_activity_counts(workers, patches)
     }
 
@@ -980,5 +979,12 @@ impl Desk {
             self.record_step_frame(text!("step +{count}"), turn)?;
         }
         Ok(())
+    }
+}
+
+const fn scope_stage_id(scope: StageAgentScope) -> StageId {
+    match scope {
+        StageAgentScope::General => StageId::Void,
+        StageAgentScope::Project(project) => StageId::Project(project),
     }
 }

@@ -11,6 +11,7 @@
 
 use aethereal_bloomery_acp::{AcpTurnTelemetry, ConfiguredThoughtLevel};
 use aethereal_bloomery_agent::{AgentPauseChanged, AgentStateSaved};
+use aethereal_bloomery_build::{AttentionVerdictRecorded, SteeringCadenceChanged};
 use aethereal_bloomery_build::{
     BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, BuildStage, SabiToolchain, StepCompleted,
     StepFailed,
@@ -35,6 +36,10 @@ use aethereal_bloomery_reactor::{
     ReactorFault, ReactorFaultReason, ReactorName, ViewFault, ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewName,
     ViewQueryReply, ViewRun,
 };
+use aethereal_bloomery_stage::{
+    AttentionFrameId, AttentionSummary, AttentionVerdict, CostSummary, DomainReviewAttached, DomainReviewCard, HeadRef,
+    MergeStatus, PatchCommitRef, PatchDeployPin, PatchDiffStats, PatchTreeRef, ReviewDomain, StageId, SteeringCadence,
+};
 use aethereal_bloomery_stage::{ProjectRosterChanged, ProjectRosterState};
 use aethereal_bloomery_tree::git::pack::GitLinkPolicy;
 use aethereal_bloomery_tree::git::{GitNames, GitOid};
@@ -43,7 +48,7 @@ use aethereal_bloomery_views::{
     AgentConfig, AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentModelChoice, AgentPatchClosed,
     AgentPatchLinked, AgentPinned, AgentPrompted, AgentRenamed, AgentRescoped, AgentRole, AgentRosterChanged,
     AgentRosterState, AgentScope, AgentThoughtLevel, BuildDeployed, DeskId, DeskPrewarm, DeskRequested, DeskSession,
-    StagePinLayer, StagePinned,
+    PatchCloseOutcome, PatchClosed, PatchMergeChecked, PatchQueued, StagePinLayer, StagePinned,
 };
 use aethereal_chassis_bloomery::runtime::{DeployedScreenTried, DeploysKept, TrialOutcome};
 use aethereal_data::base64;
@@ -658,6 +663,67 @@ fn verify_git_and_project_roster_kinds(ledger: &SchemaLedger) {
         },
         &[],
     );
+    verify_and_migrate_kind(
+        ledger,
+        &PatchQueued {
+            patch_id: 1,
+            stage: StageId::Void,
+            title: text!("Sample patch"),
+            summary: text!("Summary"),
+            branch: HeadRef::Branch(text!("feat/sample")),
+            crate_dir: text!("crates/demo"),
+            commit: dummy_ref::<Commit>(),
+            base_commit: PatchCommitRef::Absent,
+            base_tree: PatchTreeRef::Absent,
+            tree: dummy_ref::<Tree>(),
+            build: Seq::new(1),
+            pin: PatchDeployPin::Absent,
+            files_touched: text!("src/sample.rs"),
+            diff_stats: PatchDiffStats::default(),
+            diff_lines: Vec::new(),
+            merge_status: MergeStatus::Clean,
+            cost: CostSummary::default(),
+            attention: AttentionSummary::default(),
+            attention_report_json: Str::empty(),
+        },
+        &[],
+    );
+    verify_and_migrate_kind(ledger, &PatchClosed { patch_id: 1, outcome: PatchCloseOutcome::Merged }, &[]);
+    verify_and_migrate_kind(
+        ledger,
+        &PatchMergeChecked { patch_id: 1, main_commit: dummy_ref::<Commit>(), status: MergeStatus::Clean },
+        &[],
+    );
+    verify_and_migrate_kind(
+        ledger,
+        &DomainReviewAttached {
+            patch_id: Some(1),
+            branch: Str::from_static("feat/sample"),
+            commit: Some(dummy_ref::<Commit>().digest()),
+            card: DomainReviewCard {
+                domain: ReviewDomain::default(),
+                title: text!("UI check"),
+                summary: text!("Clean"),
+                comparisons: Vec::new(),
+                metrics: Vec::new(),
+                critiques: Vec::new(),
+                audio_ab: None,
+            },
+        },
+        &[],
+    );
+    verify_and_migrate_kind(
+        ledger,
+        &AttentionVerdictRecorded {
+            patch_id: 1,
+            frame_id: AttentionFrameId::from_external("frame-1"),
+            fingerprint: text!("fp-1"),
+            verdict: AttentionVerdict::RealCatch,
+            verdict_jsonl: Str::from_static("{}"),
+        },
+        &[],
+    );
+    verify_and_migrate_kind(ledger, &SteeringCadenceChanged { cadence: SteeringCadence::PerCompile }, &[]);
     verify_and_migrate_kind(ledger, &GitRemoteRemoved { head: Symbol::new("project/ichor") }, &[]);
     verify_and_migrate_kind(
         ledger,

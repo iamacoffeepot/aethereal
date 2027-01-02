@@ -277,9 +277,12 @@ dependencies = [
 name = "aethereal-bloomery-kind"
 version = "0.1.0"
 dependencies = [
+ "aethereal-acp",
  "aethereal-actor",
+ "aethereal-bloomery-acp",
  "aethereal-bloomery-agent",
  "aethereal-bloomery-journal",
+ "aethereal-bloomery-program",
  "aethereal-bloomery-reactor",
  "aethereal-bloomery-stage",
  "aethereal-data",
@@ -291,8 +294,11 @@ dependencies = [
  "aethereal-lattice",
  "aethereal-library",
  "aethereal-math",
+ "aethereal-mcp",
+ "aethereal-process",
  "aethereal-render",
  "aethereal-substrate",
+ "aethereal-tools",
  "aethereal-ui",
  "aethereal-window",
  "wgpu",
@@ -320,20 +326,27 @@ dependencies = [
 name = "aethereal-bloomery-patch"
 version = "0.1.0"
 dependencies = [
+ "aethereal-acp",
  "aethereal-actor",
+ "aethereal-bloomery-acp",
  "aethereal-bloomery-agent",
  "aethereal-bloomery-desk-ui",
  "aethereal-bloomery-journal",
+ "aethereal-bloomery-program",
  "aethereal-bloomery-reactor",
  "aethereal-bloomery-stage",
+ "aethereal-bloomery-views",
  "aethereal-data",
  "aethereal-files",
  "aethereal-guest-build",
  "aethereal-lattice",
  "aethereal-library",
  "aethereal-math",
+ "aethereal-mcp",
+ "aethereal-process",
  "aethereal-render",
  "aethereal-substrate",
+ "aethereal-tools",
  "aethereal-ui",
  "aethereal-window",
 ]
@@ -461,12 +474,14 @@ name = "aethereal-bloomery-stage"
 version = "0.1.0"
 dependencies = [
  "aethereal-actor",
+ "aethereal-bloomery-acp",
  "aethereal-bloomery-agent",
  "aethereal-bloomery-build",
  "aethereal-bloomery-derive",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-llm",
  "aethereal-bloomery-program",
+ "aethereal-bloomery-programs",
  "aethereal-bloomery-reactor",
  "aethereal-bloomery-tree",
  "aethereal-bloomery-views",

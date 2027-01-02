@@ -5,7 +5,7 @@
 use super::driving::{click, click_at, click_node, hover, type_text};
 use super::{report_demo_stages, sample_pr4_agents, sample_sabi_review_patch};
 use crate::Desk;
-use crate::tests::{Bench, desk_of, program, run, window_of};
+use crate::tests::{Bench, desk_of, program, program_with_profiles, run, window_of};
 use aethereal_acp::protocol::SessionUpdate;
 use aethereal_bloomery_acp::{AcpStreamEvent, ReportedModels, ReportedModes, StreamEvent};
 use aethereal_bloomery_desk::{
@@ -13,9 +13,7 @@ use aethereal_bloomery_desk::{
     ProjectsSidebarNode, SessionModelChoice, TitlebarNode, ToolMode, Visibility,
 };
 use aethereal_bloomery_llm::{AgentProfileName, ExternalSessionId, ModelId};
-use aethereal_bloomery_stage::{
-    AgentId, HeadRef, ProjectId, StageAgentPhase, StageBus, StageId, StageQueueSync, SteeringCadence,
-};
+use aethereal_bloomery_stage::{AgentId, HeadRef, ProjectId, StageAgentPhase, StageId, SteeringCadence};
 use aethereal_bloomery_views::agent_wire_session_id;
 use aethereal_data::{Str, text};
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -262,10 +260,9 @@ fn sample_suffixed_acp_models() -> Vec<ModelId> {
 
 #[test]
 fn model_picker_deduplicates_clamps_in_1024x700_and_locks_provider_after_send() -> Result<(), Unheard> {
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["agy", "claude"])?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
 
     // Resize to compact 1024x700 viewport.
     harness.tell(desk, &Resize { viewport: Viewport::window(1024, 700, 1.0) })?;
@@ -274,17 +271,7 @@ fn model_picker_deduplicates_clamps_in_1024x700_and_locks_provider_after_send() 
     // Sync an agent and report 16 effort-suffixed models across 4 families.
     let mut agents = sample_pr4_agents();
     agents[0].phase = StageAgentPhase::Idle;
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            agents,
-            workers: Vec::new(),
-            patches: Vec::new(),
-            steering_cadence: SteeringCadence::PerCompile,
-            available_profiles: vec![Str::from_static("agy"), Str::from_static("claude")],
-            ..Default::default()
-        },
-    )?;
+    super::seed_desk_review_and_agents(&mut harness, desk, &[], &agents, SteeringCadence::PerCompile)?;
     run(&mut harness, 2);
 
     switch_agent_via_switcher(&mut harness, 1)?;
@@ -501,26 +488,15 @@ fn f1_true_play_mode_toggles_both_rails_shows_symmetric_reopen_tabs_and_clamps_1
 
 #[test]
 fn queued_patch_chat_card_shows_inline_preview_and_review_actions() -> Result<(), Unheard> {
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["agy"])?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
 
     let mut agents = sample_pr4_agents();
     agents[0].phase = StageAgentPhase::Idle;
     let mut ready_patch = sample_sabi_review_patch();
     ready_patch.branch = HeadRef::DeskAgent(AgentId::new(1));
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            agents,
-            workers: Vec::new(),
-            patches: vec![ready_patch],
-            steering_cadence: SteeringCadence::PerCompile,
-            available_profiles: vec![Str::from_static("agy")],
-            ..Default::default()
-        },
-    )?;
+    super::seed_desk_review_and_agents(&mut harness, desk, &[ready_patch], &agents, SteeringCadence::PerCompile)?;
     run(&mut harness, 2);
 
     // Switch to Agent 1 and emit a completed stage_queue_patch tool call so Chat renders a Queued patch card.

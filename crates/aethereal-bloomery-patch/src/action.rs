@@ -7,7 +7,7 @@ use aethereal_data::Plain;
 pub use aethereal_bloomery_stage::{
     ApplyPatch, DismissPatch, InboxAction, InboxActionHearing, InboxStageActor, LoadInbox, LoadPatch, OpenAgentChat,
     OpenHumanCode, OpenInboxEntry, PatchAction, PatchActionHearing, PatchStageActor, RecordPatchAttentionVerdict,
-    ResolveInboxEntry, SubscribeInboxActions, SubscribePatchActions,
+    ResolveInboxEntry, SubscribeInboxActions, SubscribePatchActions, WatchPatch,
 };
 
 /// Selects any of the four Bloomery Studio [`WorkbenchTheme`] palettes (`Sumi`, `Obsidian`, `Kuro`, `Washi`) on a

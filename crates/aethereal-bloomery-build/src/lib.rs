@@ -59,10 +59,13 @@ pub use sabi::{
 };
 pub use vocabulary::{
     AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
-    AttentionVerdictRecorded, BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, BuildStage,
-    CostEntrySummary, CostProofTier, CostSummary, CrateDep, CrateNode, CrateType, DepTarget, EditSteeringOutcome,
-    EnvVar, GraphError, Order, PrebuiltLibrary, SabiBlob, SabiToolchain, SteeringCadence, SteeringCadenceChanged,
-    StepCompleted, StepFailed, TEST_HARNESS_CRATE_NAME, TestHarness, TrajectoryPhase,
+    AttentionVerdictRecorded, AudioComparison, BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested,
+    BuildStage, CostEntrySummary, CostProofTier, CostSummary, CrateDep, CrateNode, CrateType, CritiqueVerdict,
+    DepTarget, DomainReviewAttached, DomainReviewCard, EditSteeringOutcome, EnvVar, GraphError, MetricStatus, Order,
+    PatchCommitRef, PatchDeployLayer, PatchDeployPin, PatchDiffStats, PatchPinKind, PatchTreeRef, PrebuiltLibrary,
+    ProjectRosterChanged, ProjectRosterState, ReviewCritique, ReviewDomain, ReviewMetric, SabiBlob, SabiToolchain,
+    SteeringCadence, SteeringCadenceChanged, StepCompleted, StepFailed, TEST_HARNESS_CRATE_NAME, TestHarness,
+    TrajectoryPhase, VisualComparison, blob_ref_from_digest,
 };
 
 use aethereal_bloomery_journal::BYTES_PER_WRITTEN;

@@ -20,7 +20,9 @@ aethereal-guest-build = { path = "../aethereal-guest-build" }
 aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
 aethereal-bloomery-agent = { path = "../aethereal-bloomery-agent" }
 aethereal-bloomery-desk-ui = { path = "../aethereal-chassis-bloomery/guests/desk-ui" }
+aethereal-bloomery-reactor = { path = "../aethereal-bloomery-reactor", default-features = false, features = ["mail"] }
 aethereal-bloomery-stage = { path = "../aethereal-chassis-bloomery/guests/stage" }
+aethereal-bloomery-views = { path = "../aethereal-chassis-bloomery/guests/views", default-features = false }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-files = { path = "../aethereal-files" }
 aethereal-lattice = { path = "../aethereal-lattice" }
@@ -32,6 +34,12 @@ aethereal-bloomery-agent = { path = "../aethereal-bloomery-agent", features = ["
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
 aethereal-bloomery-reactor = { path = "../aethereal-bloomery-reactor", default-features = false, features = ["host"] }
 aethereal-bloomery-stage = { path = "../aethereal-chassis-bloomery/guests/stage", features = ["host"] }
+aethereal-acp = { path = "../aethereal-acp" }
+aethereal-bloomery-acp = { path = "../aethereal-bloomery-acp" }
+aethereal-bloomery-program = { path = "../aethereal-bloomery-program" }
+aethereal-mcp = { path = "../aethereal-mcp" }
+aethereal-process = { path = "../aethereal-process" }
+aethereal-tools = { path = "../aethereal-tools" }
 aethereal-library = { path = "../aethereal-library" }
 aethereal-ui = { path = "../aethereal-ui", features = ["board"] }
 aethereal-math = { path = "../aethereal-math" }

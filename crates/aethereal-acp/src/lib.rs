@@ -13,6 +13,8 @@
 //! attached the same way.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "mail")]
+mod acp;
 mod claude;
 mod machine;
 mod ndjson;
@@ -22,6 +24,8 @@ pub mod remote;
 #[cfg(feature = "stdio")]
 mod stdio;
 
+#[cfg(feature = "mail")]
+pub use acp::{Acp, AcpProfiles, ListProfiles, ProfileList};
 pub use claude::{
     ClaudeMachine, ClaudeSessionTarget, build_cli_args, build_mcp_config_json, claude_capabilities,
     fallback_session_uuid, format_uuid_v4,
@@ -35,9 +39,8 @@ pub use remote::{
 };
 #[cfg(feature = "stdio")]
 pub use stdio::{
-    Acp, AcpConnection, AcpEvent, AcpEvents, AcpSettings, AcpStartError, AgentProfile, AgentProtocol, AnswerPermission,
+    AcpConnection, AcpEvent, AcpEvents, AcpSettings, AcpStartError, AgentProfile, AgentProtocol, AnswerPermission,
     AttachTransport, Authenticate, Cancel, ClaudeLaunchMode, Close, ConnectionConfig, DisconnectReason, Initialize,
-    Launch, LaunchOutcome, Launched, ListProfiles, LoadSession, MintingClaudeSession, NamedProfile, NewSession,
-    OpenConnection, Opened, Plan, ProbeAgent, ProbeResult, Probing, ProfileList, Prompt, Sending,
-    SetSessionConfigOption, Starting,
+    Launch, LaunchOutcome, Launched, LoadSession, MintingClaudeSession, NamedProfile, NewSession, OpenConnection,
+    Opened, Plan, ProbeAgent, ProbeResult, Probing, Prompt, Sending, SetSessionConfigOption, Starting,
 };

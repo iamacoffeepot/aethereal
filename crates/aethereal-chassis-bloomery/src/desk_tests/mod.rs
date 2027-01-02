@@ -22,7 +22,7 @@ use self::driving::{
     THEMES, assert_clean_audit, click, click_at, enter, hover, key, key_on, send_sandbox, type_text, wear,
 };
 use crate::Desk;
-use crate::tests::{Bench, desk_of, pin_desk, program, run, void_of, window_of};
+use crate::tests::{Bench, desk_of, pin_desk, program, program_with_profiles, run, void_of, window_of};
 use aethereal_actor::ActorRef;
 use aethereal_bloomery_desk::styles::{FILE_STAGE_HEADER_HEIGHT_PIXELS, HERO_STAMP};
 use aethereal_bloomery_desk::tool_group::ToolCall;
@@ -996,22 +996,224 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
     Ok(())
 }
 
-fn sample_review_snapshot(
-    base: &aethereal_bloomery_stage::StageHubSnapshot,
-) -> aethereal_bloomery_stage::StageHubSnapshot {
-    use aethereal_bloomery_stage::{MergeStatus, PatchDiffStats, QueuedPatch, WorkerJob, WorkerPhase};
-    let mut snapshot = base.clone();
-    snapshot.workers = vec![WorkerJob {
-        id: 1,
-        stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
-        intent: Str::from_static("Tune paddle response curve"),
-        phase: WorkerPhase::Compiling,
-        detail: Str::from_static("compiling pong"),
-        recent_steps: vec![Str::from_static("Read lib.rs"), Str::from_static("Edit lib.rs (+12 -3)")],
-        stream_preview: Str::from_static("Building..."),
-        elapsed_seconds: 12,
-    }];
-    snapshot.patches = vec![QueuedPatch {
+/// Deploys the bundled `ReviewView`, `AgentView`, `BuildView`, and `GitView` into `ACTIVE_REACTORS` (idempotent)
+/// and waits until `ReviewView` and `AgentView` answer queries on `Bench`.
+pub(crate) fn deploy_desk_views(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
+    use crate::runtime::ACTIVE_REACTORS;
+    use crate::runtime::release::bundled_views_wasm;
+    use aethereal_actor::Answered;
+    use aethereal_bloomery_journal::{Batch, Blob, Cause};
+    use aethereal_bloomery_reactor::{QueryView, ReactorSet, Reactors, View as _, ViewQueried, ViewRef, to_bare};
+    use aethereal_bloomery_views::{AgentQuery, AgentView, BuildView, GitView, ReviewQuery, ReviewView};
+
+    let reactors = harness.root::<Reactors>();
+    let probe_q = harness.put(to_bare(&ReviewQuery::Counts).expect("encode ReviewQuery::Counts"))?;
+    let probe = harness.ask(reactors, &QueryView { view: ReviewView::NAME, query: probe_q })?;
+    run(harness, 1);
+    if matches!(harness.answer(probe)?, Answered::Yes(ViewQueried::Answer { .. })) {
+        return Ok(());
+    }
+
+    let views_bytes = bundled_views_wasm().expect("bundled genesis views wasm");
+    let mut batch = Batch::new();
+    let bundle = batch.stage(&Blob(views_bytes.to_vec())).expect("stage views wasm blob");
+    let mut set = ReactorSet::default();
+    for name in [ReviewView::NAME, AgentView::NAME, BuildView::NAME, GitView::NAME] {
+        set.views.insert(name, ViewRef { bundle, name });
+    }
+    let set_ref = batch.stage(&set).expect("stage ReactorSet");
+    batch.event(&ACTIVE_REACTORS.move_to(set_ref).into_event(), Cause::Seed).expect("stage ACTIVE_REACTORS");
+    git::commit_bench_batch(harness, &batch)?;
+
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let rq = h.put(to_bare(&ReviewQuery::Counts).expect("encode ReviewQuery::Counts"))?;
+        let ra = h.ask(reactors, &QueryView { view: ReviewView::NAME, query: rq })?;
+        let aq = h.put(
+            to_bare(&AgentQuery::Roster { active_lru_cap: 8, include_deleted: false })
+                .expect("encode AgentQuery::Roster"),
+        )?;
+        let aa = h.ask(reactors, &QueryView { view: AgentView::NAME, query: aq })?;
+        let r_ok = matches!(h.answer(ra)?, Answered::Yes(ViewQueried::Answer { .. }));
+        let a_ok = matches!(h.answer(aa)?, Answered::Yes(ViewQueried::Answer { .. }));
+        Ok((r_ok && a_ok).then_some(()))
+    })?;
+    run(harness, 4);
+    Ok(())
+}
+
+/// Commits real `Journal` events for `patches`, `agents`, and `steering_cadence`, then waits until `Desk`'s
+/// `Watched<ReviewView>` and `Watched<AgentView>` project them into `Desk::review_state()`.
+pub(crate) fn seed_desk_review_and_agents(
+    harness: &mut Harness<Bench>,
+    desk: ActorRef<Desk>,
+    patches: &[aethereal_bloomery_stage::QueuedPatch],
+    agents: &[aethereal_bloomery_stage::StageAgentSummary],
+    steering_cadence: aethereal_bloomery_stage::SteeringCadence,
+) -> Result<(), Unheard> {
+    use aethereal_bloomery_build::SteeringCadenceChanged;
+    use aethereal_bloomery_journal::{Batch, Cause, Seq};
+    use aethereal_bloomery_llm::{AgentProfileName, SessionCancelled};
+    use aethereal_bloomery_stage::{
+        DomainReviewAttached, PatchCommitRef, PatchDeployPin, PatchTreeRef, StageAgentPhase, StageAgentRole,
+        StageAgentRoster, StageAgentScope, StageThoughtLevel, SteeringCadence,
+    };
+    use aethereal_bloomery_tree::{Commit, Tree};
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentModelChoice, AgentPinned, AgentRole, AgentRosterChanged, AgentRosterState,
+        AgentScope, AgentThoughtLevel, PatchQueued, agent_wire_session_id,
+    };
+
+    deploy_desk_views(harness)?;
+
+    let mut batch = Batch::new();
+    let empty_tree = batch.stage(&Tree::empty()).expect("stage empty tree");
+    let dummy_commit = batch
+        .stage(&Commit {
+            tree: empty_tree,
+            parents: Vec::new(),
+            message: Str::from_static("seeded desk test commit"),
+            author: None,
+        })
+        .expect("stage commit");
+
+    if steering_cadence != SteeringCadence::PerCompile {
+        batch.event(&SteeringCadenceChanged { cadence: steering_cadence }, Cause::Seed).expect("stage cadence");
+    }
+
+    for patch in patches {
+        batch
+            .event(
+                &PatchQueued {
+                    patch_id: patch.id,
+                    stage: patch.stage,
+                    title: patch.title.clone(),
+                    summary: patch.summary.clone(),
+                    branch: patch.branch.clone(),
+                    crate_dir: Str::from_static("crates/demo"),
+                    commit: dummy_commit,
+                    base_commit: PatchCommitRef::Absent,
+                    base_tree: PatchTreeRef::Absent,
+                    tree: empty_tree,
+                    build: Seq::new(1),
+                    pin: PatchDeployPin::Absent,
+                    files_touched: patch.files_touched.clone(),
+                    diff_stats: patch.diff_stats,
+                    diff_lines: patch.diff_lines.clone(),
+                    merge_status: patch.merge_status,
+                    cost: patch.cost.clone(),
+                    attention: patch.attention.clone(),
+                    attention_report_json: Str::empty(),
+                },
+                Cause::Seed,
+            )
+            .expect("stage PatchQueued");
+        for card in &patch.review_cards {
+            batch
+                .event(
+                    &DomainReviewAttached {
+                        patch_id: Some(patch.id),
+                        branch: Str::copy_str(patch.branch.to_string().as_str()),
+                        commit: Some(dummy_commit.digest()),
+                        card: card.clone(),
+                    },
+                    Cause::Seed,
+                )
+                .expect("stage DomainReviewAttached");
+        }
+    }
+
+    for agent in agents {
+        let profile_str = if agent.profile.is_empty() {
+            "agy"
+        } else {
+            agent.profile.as_str()
+        };
+        let profile = AgentProfileName::parse(profile_str)
+            .unwrap_or_else(|_| AgentProfileName::parse("agy").expect("default profile"));
+        let model = AgentModelChoice::parse(Some(agent.model.as_str())).unwrap_or(AgentModelChoice::ProviderDefault);
+        let thought_level = match agent.thought_level {
+            StageThoughtLevel::ProviderDefault => AgentThoughtLevel::ProviderDefault,
+            StageThoughtLevel::Low => AgentThoughtLevel::Low,
+            StageThoughtLevel::Medium => AgentThoughtLevel::Medium,
+            StageThoughtLevel::High => AgentThoughtLevel::High,
+        };
+        let role = match agent.role {
+            StageAgentRole::Main => AgentRole::Main,
+            StageAgentRole::Agent => AgentRole::Agent,
+        };
+        let scope = match agent.scope {
+            StageAgentScope::General => AgentScope::General,
+            StageAgentScope::Project(project) => AgentScope::Project(project),
+        };
+        let session = agent_wire_session_id(agent.session).expect("agent wire session id");
+        let initial_prompt = (agent.phase == StageAgentPhase::Running).then(|| Str::from_static("seeded running turn"));
+        batch
+            .event(
+                &AgentCreated {
+                    agent_id: agent.id,
+                    session,
+                    generation: agent.session.generation,
+                    role,
+                    scope,
+                    title: agent.title.clone(),
+                    branch: agent.branch.clone(),
+                    config: AgentConfig { profile, model, thought_level },
+                    initial_prompt,
+                    initial_media: Vec::new(),
+                    system_prompt: Str::empty(),
+                },
+                Cause::Seed,
+            )
+            .expect("stage AgentCreated");
+        if agent.pinned {
+            batch.event(&AgentPinned { agent_id: agent.id, pinned: true }, Cause::Seed).expect("stage AgentPinned");
+        }
+        if agent.roster != StageAgentRoster::Active {
+            let state = match agent.roster {
+                StageAgentRoster::Active => AgentRosterState::Active,
+                StageAgentRoster::Recent => AgentRosterState::Recent,
+                StageAgentRoster::Archived => AgentRosterState::Archived,
+                StageAgentRoster::Deleted => AgentRosterState::Deleted,
+            };
+            batch
+                .event(&AgentRosterChanged { agent_id: agent.id, state }, Cause::Seed)
+                .expect("stage AgentRosterChanged");
+        }
+        match agent.phase {
+            StageAgentPhase::Running => {}
+            StageAgentPhase::Stopped => {
+                let session = agent_wire_session_id(agent.session).expect("agent wire session id");
+                batch
+                    .event(&SessionCancelled { session, reason: Str::from_static("seeded stopped") }, Cause::Seed)
+                    .expect("stage SessionCancelled");
+            }
+            StageAgentPhase::Idle | StageAgentPhase::Faulted => {}
+        }
+    }
+
+    if !patches.is_empty() || !agents.is_empty() || steering_cadence != SteeringCadence::PerCompile {
+        git::commit_bench_batch(harness, &batch)?;
+    }
+
+    let expected_patch_ids: Vec<u64> = patches.iter().map(|p| p.id).collect();
+    let expected_agent_ids: Vec<aethereal_bloomery_stage::AgentId> = agents.iter().map(|a| a.id).collect();
+    harness.wait_until(|h| {
+        run(h, 1);
+        let state = h.state(desk)?;
+        let rev = state.review_state();
+        let patches_ok = expected_patch_ids.iter().all(|id| rev.patches.iter().any(|p| p.id == *id));
+        let agents_ok = expected_agent_ids.iter().all(|id| rev.agents.iter().any(|a| a.id == *id));
+        let cadence_ok = rev.steering_cadence == steering_cadence;
+        Ok((patches_ok && agents_ok && cadence_ok).then_some(()))
+    })?;
+    run(harness, 2);
+    Ok(())
+}
+
+fn sample_review_patches() -> Vec<aethereal_bloomery_stage::QueuedPatch> {
+    use aethereal_bloomery_stage::{MergeStatus, PatchDiffStats, QueuedPatch};
+    vec![QueuedPatch {
         id: 10,
         stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
         title: Str::from_static("Paddle response curve"),
@@ -1040,8 +1242,7 @@ fn sample_review_snapshot(
         cost: aethereal_bloomery_stage::CostSummary::default(),
         attention: aethereal_bloomery_stage::AttentionSummary::default(),
         review_cards: Vec::new(),
-    }];
-    snapshot
+    }]
 }
 
 #[test]
@@ -1071,27 +1272,21 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
         expanded.ui.laid(&DeskNode::RightPanel(RightPanelNode::Sidebar).path()).expect("unified right panel laid out");
     assert_eq!((sidebar.rect.min.x, sidebar.rect.width()), (912.0, SIDEBAR_WIDTH_PIXELS));
 
-    // Sync 1 worker and 1 patch through StageBus so Desk exercises authoritative StageBus -> Desk review transitions.
-    let snapshot = sample_review_snapshot(expanded.stage_hub());
-    let bus = harness.root::<aethereal_bloomery_stage::StageBus>();
-    harness.tell(
-        bus,
-        &aethereal_bloomery_stage::StageQueueSync {
-            agents: Vec::new(),
-            workers: snapshot.workers,
-            patches: snapshot.patches,
-            steering_cadence: snapshot.steering_cadence,
-            ..Default::default()
-        },
+    // Seed 1 patch through Journal -> ReviewView so Desk exercises real Watched<ReviewView> transitions.
+    let patches = sample_review_patches();
+    seed_desk_review_and_agents(
+        &mut harness,
+        desk,
+        &patches,
+        &[],
+        aethereal_bloomery_stage::SteeringCadence::PerCompile,
     )?;
-    run(&mut harness, 2);
     let populated = harness.state(desk)?;
-    assert_eq!(populated.stage_hub().workers.len(), 1);
-    assert_eq!(populated.stage_hub().patches.len(), 1);
+    assert_eq!(populated.review_state().patches.len(), 1);
     assert!(populated.show_queue_count_badge());
     assert_eq!(populated.queue_count_badge_text().as_str(), "1", "Queue badge counts ready patches only");
 
-    let first_patch_id = populated.stage_hub().patches[0].id;
+    let first_patch_id = populated.review_state().patches[0].id;
 
     // Click patch row -> dispatches deployed PatchStage open while Inbox drawer stays calm.
     let patch_card =
@@ -1122,11 +1317,15 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     run(&mut harness, 2);
     assert!(harness.state(desk)?.patches_section_expanded());
 
-    // Completing the patch through StageBus removes it from Inbox cleanly without modifying composer draft.
-    harness.tell(bus, &aethereal_bloomery_stage::StageBusCommand::CompletePatch(first_patch_id))?;
-    run(&mut harness, 3);
+    // Discarding the patch directly through ReviewQueue removes it from Inbox cleanly without modifying composer draft.
+    let review_queue = harness.root::<crate::runtime::ReviewQueue>();
+    harness.tell(review_queue, &aethereal_bloomery_stage::ReviewAction::DiscardPatch(first_patch_id))?;
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok(h.state(desk)?.review_state().patches.is_empty().then_some(()))
+    })?;
     let after_merge = harness.state(desk)?;
-    assert!(after_merge.stage_hub().patches.is_empty(), "completed patch removed from Inbox");
+    assert!(after_merge.review_state().patches.is_empty(), "discarded patch removed from Inbox");
     assert!(after_merge.state().draft().is_empty(), "direct clean apply must not prefill composer");
     assert_eq!(after_merge.computed_stage_rect(), Some(StageRect { x: 248.0, y: 113.0, width: 664.0, height: 607.0 }));
 
@@ -1624,11 +1823,15 @@ fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() 
         "Pen chip hover preview shows ink and point count: {pen_chip:?}"
     );
 
+    deploy_desk_views(&mut harness)?;
     type_text(&mut harness, "Inspect this sequence")?;
     enter(&mut harness)?;
-    run(&mut harness, 3);
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok((h.state(desk)?.review_state().agents.len() == 1).then_some(()))
+    })?;
     let after_send = harness.state(desk)?;
-    assert_eq!(after_send.stage_hub().agents.len(), 1, "first send on Pong promotes its draft into a project agent");
+    assert_eq!(after_send.review_state().agents.len(), 1, "first send on Pong promotes its draft into a project agent");
     let sent_text = after_send
         .thread
         .messages()
@@ -1960,10 +2163,15 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
     // 2. Switch unified Right Panel to Inbox, inject a 2-file patch snapshot, and verify Inbox card & Open Stage.
     click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabQueue).path())?;
     run(&mut harness, 2);
-    let snapshot = sample_review_snapshot(harness.state(desk)?.stage_hub());
-    harness.tell(desk, &snapshot)?;
+    seed_desk_review_and_agents(
+        &mut harness,
+        desk,
+        &sample_review_patches(),
+        &[],
+        aethereal_bloomery_stage::SteeringCadence::PerCompile,
+    )?;
     run(&mut harness, 2);
-    let first_patch_id = harness.state(desk)?.stage_hub().patches[0].id;
+    let first_patch_id = harness.state(desk)?.review_state().patches[0].id;
     let patch_card = DeskNode::inbox(InboxPaneNode::PatchesList)
         .path()
         .child(Segment::Item(aethereal_ui::ItemKey::new(first_patch_id)));
@@ -2218,23 +2426,14 @@ pub(super) fn sample_sabi_review_patch() -> aethereal_bloomery_stage::QueuedPatc
 fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), Unheard> {
     // Catches broken Review Cost/Attention toggle panels, missing Queue/Review override alerts, dropped
     // Helpful/Noise/Taste verdict commands through StageBus, or broken Workspace Preferences cadence switching.
-    use aethereal_bloomery_stage::{AttentionVerdict, StageBus, StageQueueSync, SteeringCadence};
+    use aethereal_bloomery_stage::{AttentionVerdict, ReviewAction, SteeringCadence};
     use aethereal_ui::ItemKey;
 
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
-
-    let sync = StageQueueSync {
-        agents: Vec::new(),
-        workers: Vec::new(),
-        patches: vec![sample_sabi_review_patch()],
-        steering_cadence: SteeringCadence::PerCompile,
-        ..Default::default()
-    };
-    harness.tell(bus, &sync)?;
-    run(&mut harness, 3);
+    let review_queue = harness.root::<crate::runtime::ReviewQueue>();
+    seed_desk_review_and_agents(&mut harness, desk, &[sample_sabi_review_patch()], &[], SteeringCadence::PerCompile)?;
 
     // 1. Queue tab surfaces the override alert and Sabi summary on the patch card.
     click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabQueue).path())?;
@@ -2245,14 +2444,18 @@ fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), U
     assert_eq!(patch_items[0].override_label.as_str(), "1 override");
     assert_eq!(patch_items[0].sabi_meta.as_str(), "Cost · 1 proved");
 
-    // 2. StageBus hydrates deployed PatchStage with full Sabi Cost, Sabi Attention, and override provenance.
-    let load_patch =
-        harness.state(bus)?.build_load_patch(77).expect("StageBus builds typed LoadPatch payload for queued patch 77");
-    assert_eq!(load_patch.cost.as_ref().expect("cost summary").proved_closed_count, 1);
-    let loaded_attention = load_patch.attention.as_ref().expect("attention summary");
-    assert_eq!(loaded_attention.items.len(), 2);
+    // 2. Desk holds ReviewView patch 77 with full Sabi Cost, Sabi Attention, and override provenance.
+    let loaded_patch = harness
+        .state(desk)?
+        .review_state()
+        .patches
+        .iter()
+        .find(|p| p.id == 77)
+        .expect("ReviewView supplies queued patch 77 to Desk");
+    assert_eq!(loaded_patch.cost.proved_closed_count, 1);
+    assert_eq!(loaded_patch.attention.items.len(), 2);
     assert!(matches!(
-        &loaded_attention.items[0].resolution,
+        &loaded_patch.attention.items[0].resolution,
         aethereal_bloomery_stage::AttentionResolution::Discharged { reason }
             if reason.as_str().contains("Capacity pre-warmed at init")
     ));
@@ -2265,19 +2468,23 @@ fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), U
 
     // 4. Recording an Attention verdict (Helpful -> RealCatch) through StageBus updates the authoritative snapshot.
     harness.tell(
-        bus,
-        &aethereal_bloomery_stage::StageBusCommand::RecordAttentionVerdict {
+        review_queue,
+        &ReviewAction::RecordAttentionVerdict {
             patch_id: 77,
             frame_id: aethereal_bloomery_stage::AttentionFrameId::from_external("alloc:pong::trail::step_trail"),
             fingerprint: Str::from_static("fp-override-1"),
             verdict: AttentionVerdict::RealCatch,
         },
     )?;
-    run(&mut harness, 3);
+    harness.wait_until(|h| {
+        run(h, 1);
+        Ok((h.state(desk)?.review_state().patches[0].attention.items[0].verdict == AttentionVerdict::RealCatch)
+            .then_some(()))
+    })?;
     assert_eq!(
-        harness.state(desk)?.stage_hub().patches[0].attention.items[0].verdict,
+        harness.state(desk)?.review_state().patches[0].attention.items[0].verdict,
         AttentionVerdict::RealCatch,
-        "Helpful verdict must round-trip through StageBus",
+        "Helpful verdict must round-trip through ReviewQueue and ReviewView",
     );
 
     // 5. Settings -> Agents Sabi Steering Cadence switches cleanly between PerEdit, PrePr, and PerCompile.
@@ -2287,15 +2494,15 @@ fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), U
     run(&mut harness, 2);
     click(&mut harness, &DeskNode::settings(SettingsModalNode::CadencePerEditBtn).path())?;
     run(&mut harness, 3);
-    assert_eq!(harness.state(desk)?.stage_hub().steering_cadence, SteeringCadence::PerEdit);
+    assert_eq!(harness.state(desk)?.review_state().steering_cadence, SteeringCadence::PerEdit);
 
     click(&mut harness, &DeskNode::settings(SettingsModalNode::CadencePrePrBtn).path())?;
     run(&mut harness, 3);
-    assert_eq!(harness.state(desk)?.stage_hub().steering_cadence, SteeringCadence::PrePr);
+    assert_eq!(harness.state(desk)?.review_state().steering_cadence, SteeringCadence::PrePr);
 
     click(&mut harness, &DeskNode::settings(SettingsModalNode::CadencePerCompileBtn).path())?;
     run(&mut harness, 3);
-    assert_eq!(harness.state(desk)?.stage_hub().steering_cadence, SteeringCadence::PerCompile);
+    assert_eq!(harness.state(desk)?.review_state().steering_cadence, SteeringCadence::PerCompile);
 
     Ok(())
 }
@@ -2357,7 +2564,7 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
     use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
     use aethereal_bloomery_desk::{ActiveAgent, AgentConnectionNotice, OpenAgentStage};
     use aethereal_bloomery_llm::ExternalSessionId;
-    use aethereal_bloomery_stage::{StageBus, StageQueueSync, SteeringCadence};
+    use aethereal_bloomery_stage::{StageBus, SteeringCadence};
     use aethereal_ui::ItemKey;
 
     let mut harness = program()?;
@@ -2365,16 +2572,7 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
     let bus = harness.root::<StageBus>();
     harness.tell(bus, &aethereal_bloomery_stage::StageBusCommand::UpsertStageState(demo_pong_stage_state()))?;
     harness.tell(bus, &aethereal_bloomery_stage::StageBusCommand::UpsertStageState(demo_sandbox_stage_state()))?;
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            agents: sample_stage_agents(),
-            workers: Vec::new(),
-            patches: Vec::new(),
-            steering_cadence: SteeringCadence::PerCompile,
-            ..Default::default()
-        },
-    )?;
+    seed_desk_review_and_agents(&mut harness, desk, &[], &sample_stage_agents(), SteeringCadence::PerCompile)?;
     run(&mut harness, 3);
 
     let void_state = harness.state(desk)?;
@@ -2467,27 +2665,16 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
     use aethereal_bloomery_acp::{AcpStreamEvent, ReportedModels, ReportedModes, StreamEvent};
     use aethereal_bloomery_desk::{EffortLevel, HistoryFilter, PendingAgentConfig, SessionModelChoice, StageLens};
     use aethereal_bloomery_llm::{AgentProfileName, ExternalSessionId, ModelId};
-    use aethereal_bloomery_stage::{StageBus, StageHibernationPolicy, StageQueueSync, SteeringCadence};
+    use aethereal_bloomery_stage::{StageHibernationPolicy, SteeringCadence};
     use aethereal_ui::ItemKey;
 
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["agy", "claude"])?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
 
     let mut agents = sample_pr4_agents();
     agents[0].phase = aethereal_bloomery_stage::StageAgentPhase::Idle;
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            agents,
-            workers: Vec::new(),
-            patches: Vec::new(),
-            steering_cadence: SteeringCadence::PerCompile,
-            available_profiles: vec![Str::from_static("agy"), Str::from_static("claude")],
-            ..Default::default()
-        },
-    )?;
+    seed_desk_review_and_agents(&mut harness, desk, &[], &agents, SteeringCadence::PerCompile)?;
     run(&mut harness, 3);
 
     click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentSwitcherBtn).path())?;
@@ -2950,14 +3137,10 @@ fn provider_names_icons_and_two_tiered_model_catalog_survive_draft_tabs() -> Res
     // startup, live ACP models failing to cache across Draft tabs, and stuck loading spinners on unavailable providers.
     use aethereal_bloomery_acp::{AcpStreamEvent, ReportedModels, ReportedModes, StreamEvent};
     use aethereal_bloomery_llm::{AgentProfileName, ExternalSessionId, ModelId};
-    use aethereal_bloomery_stage::{StageBus, StageQueueSync};
-
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["agy", "claude", "codex", "gemini"])?;
+    deploy_desk_views(&mut harness)?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
-    let profiles = ["agy", "claude", "codex", "gemini"].map(Str::from_static).to_vec();
-    harness.tell(bus, &StageQueueSync { available_profiles: profiles, ..Default::default() })?;
     run(&mut harness, 3);
 
     // 1. Friendly display names, vendor subtitles, distinct geometric marks, and zero hardcoded fallback models.
@@ -2984,7 +3167,7 @@ fn provider_names_icons_and_two_tiered_model_catalog_survive_draft_tabs() -> Res
     run(&mut harness, 3);
     let active_session = harness
         .state(desk)?
-        .stage_hub()
+        .review_state()
         .agents
         .first()
         .map(|agent| aethereal_bloomery_views::agent_wire_session_id(agent.session))
@@ -3056,11 +3239,11 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
     // disappearing from `ProjectsSidebar`.
     use aethereal_bloomery_stage::{
         AgentId, HeadRef, ProjectId, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope,
-        StageAgentSummary, StageBus, StageBusCommand, StageId, StageQueueSync, StageState, StageThoughtLevel,
+        StageAgentSummary, StageBus, StageBusCommand, StageId, StageState, StageThoughtLevel, SteeringCadence,
     };
     use aethereal_ui::ItemKey;
 
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["agy"])?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
 
@@ -3080,34 +3263,28 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
         }),
     )?;
     harness.tell(bus, &StageBusCommand::RegisterRestoredStage { id: ProjectId::new(2), title: Str::empty() })?;
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            agents: vec![StageAgentSummary {
-                id: AgentId::new(7),
-                role: StageAgentRole::Agent,
-                scope: StageAgentScope::Project(ProjectId::new(1)),
-                title: Str::from_static("Old Pong Chat"),
-                session: AgentId::new(7).session(1),
-                branch: HeadRef::DeskAgent(AgentId::new(7)),
-                phase: StageAgentPhase::Idle,
-                roster: StageAgentRoster::Active,
-                pinned: false,
-                sticky: false,
-                behind_main: false,
-                open_patch_count: 0,
-                profile: Str::from_static("agy"),
-                model: Str::from_static("gemini-2.5-pro"),
-                thought_level: StageThoughtLevel::High,
-                detail: Str::from_static("Idle"),
-                recent_steps: Vec::new(),
-                stream_preview: Str::empty(),
-                elapsed_seconds: 0,
-            }],
-            available_profiles: vec![Str::from_static("agy")],
-            ..Default::default()
-        },
-    )?;
+    let old_agent = StageAgentSummary {
+        id: AgentId::new(7),
+        role: StageAgentRole::Agent,
+        scope: StageAgentScope::Project(ProjectId::new(1)),
+        title: Str::from_static("Old Pong Chat"),
+        session: AgentId::new(7).session(1),
+        branch: HeadRef::DeskAgent(AgentId::new(7)),
+        phase: StageAgentPhase::Idle,
+        roster: StageAgentRoster::Active,
+        pinned: false,
+        sticky: false,
+        behind_main: false,
+        open_patch_count: 0,
+        profile: Str::from_static("agy"),
+        model: Str::from_static("gemini-2.5-pro"),
+        thought_level: StageThoughtLevel::High,
+        detail: Str::from_static("Idle"),
+        recent_steps: Vec::new(),
+        stream_preview: Str::empty(),
+        elapsed_seconds: 0,
+    };
+    seed_desk_review_and_agents(&mut harness, desk, &[], &[old_agent], SteeringCadence::PerCompile)?;
     run(&mut harness, 3);
 
     // Cold-restored `stage-2` appears in ProjectsSidebar with playful codename `"Amber Kitsune"`.
@@ -3137,7 +3314,7 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
     let after_delete = harness.state(desk)?;
     assert!(after_delete.is_stage_deleted(StageId::Project(ProjectId::new(1))));
     let old_agent = after_delete
-        .stage_hub()
+        .review_state()
         .agents
         .iter()
         .find(|a| a.id == AgentId::new(7))
@@ -3360,10 +3537,12 @@ fn active_agent_prompt_and_queued_message_capture_viewport_png_and_recording_med
     harness.tell(bus, &StageBusCommand::UpsertStageState(demo_pong_stage_state()))?;
     run(&mut harness, 3);
 
+    deploy_desk_views(&mut harness)?;
+    let review_queue = harness.root::<crate::runtime::ReviewQueue>();
     // Create an idle live agent on project-1 and switch to it.
     harness.tell(
-        bus,
-        &StageBusCommand::Agent(StageAgentAction::Create {
+        review_queue,
+        &aethereal_bloomery_stage::ReviewAction::Agent(StageAgentAction::Create {
             title: Str::from_static("Paddle Stylist"),
             scope: StageAgentScope::Project(ProjectId::new(1)),
             profile: Str::from_static("agy"),
@@ -3662,20 +3841,9 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
 fn provider_picker_and_create_chips_format_antigravity_and_claude_cleanly() -> Result<(), Unheard> {
     // Catches Desk failing to format the default Studio `["agy", "claude"]` profiles as `"Antigravity"` and
     // `"Claude"` across the composer provider picker, `+` creation popover chips, and Settings -> Agents TTL rows.
-    use aethereal_bloomery_stage::{StageBus, StageQueueSync};
-
-    let mut harness = program()?;
+    let mut harness = program_with_profiles(&["agy", "claude"])?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
     run(&mut harness, 3);
-
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            available_profiles: vec![Str::from_static("agy"), Str::from_static("claude")],
-            ..Default::default()
-        },
-    )?;
     run(&mut harness, 3);
 
     let state = harness.state(desk)?;

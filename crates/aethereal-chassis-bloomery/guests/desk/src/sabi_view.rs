@@ -5,28 +5,28 @@
 
 use crate::Desk;
 use aethereal_actor::{Fault, Turn};
-use aethereal_bloomery_stage::{AttentionSummary, CostSummary, StageBusCommand, SteeringCadence, TrajectoryPhase};
+use aethereal_bloomery_stage::{AttentionSummary, CostSummary, ReviewAction, SteeringCadence, TrajectoryPhase};
 use aethereal_data::{Str, text};
 
 impl Desk {
     #[must_use]
     pub fn is_cadence_per_edit(&self) -> bool {
-        self.stage_hub.steering_cadence == SteeringCadence::PerEdit
+        self.drawer_cache.review.steering_cadence == SteeringCadence::PerEdit
     }
 
     #[must_use]
     pub fn is_cadence_per_compile(&self) -> bool {
-        self.stage_hub.steering_cadence == SteeringCadence::PerCompile
+        self.drawer_cache.review.steering_cadence == SteeringCadence::PerCompile
     }
 
     #[must_use]
     pub fn is_cadence_pre_pr(&self) -> bool {
-        self.stage_hub.steering_cadence == SteeringCadence::PrePr
+        self.drawer_cache.review.steering_cadence == SteeringCadence::PrePr
     }
 
     pub fn apply_steering_cadence(&mut self, cadence: SteeringCadence, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.stage_hub.steering_cadence = cadence;
-        self.send_stage_command(&StageBusCommand::SetSteeringCadence(cadence), turn)
+        self.drawer_cache.review.steering_cadence = cadence;
+        self.send_review_action(&ReviewAction::SetSteeringCadence(cadence), turn)
     }
 }
 

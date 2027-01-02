@@ -22,7 +22,7 @@ use aethereal_bloomery_desk::{
 };
 use aethereal_bloomery_stage::{
     ColonyDeskDirective, DomainReviewCard, HeadRef, ProjectId, ReviewDomain, StageBus, StageBusCommand, StageId,
-    StageQueueSync, SteeringCadence,
+    SteeringCadence, patch_diff_blob_for_id,
 };
 use aethereal_data::{KindName, Str};
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -63,20 +63,11 @@ fn desk_inbox_patch_cards_colony_directives_and_four_theme_audits() -> Result<()
         critiques: Vec::new(),
         audio_ab: None,
     });
-    let diff_blob = StageBus::queued_patch_diff_blob(&patch);
+    let diff_blob = patch_diff_blob_for_id(patch.id);
     let agents = sample_stage_agents();
     let agent_id = agents[0].id;
 
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            agents,
-            workers: Vec::new(),
-            patches: vec![patch],
-            steering_cadence: SteeringCadence::PerCompile,
-            ..Default::default()
-        },
-    )?;
+    super::seed_desk_review_and_agents(&mut harness, desk, &[patch], &agents, SteeringCadence::PerCompile)?;
     harness.tell(
         desk,
         &ColonySnapshot {

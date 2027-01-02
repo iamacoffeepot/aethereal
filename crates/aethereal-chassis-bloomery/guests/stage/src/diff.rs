@@ -1,14 +1,14 @@
-//! On-demand full single-file patch diff protocol shared between `Desk`, [`crate::StageBus`], and host `QueueBridge`.
+//! On-demand full single-file patch diff protocol spoken directly between `Desk` and [`crate::ReviewQueue`].
 //!
-//! Keeps [`crate::StageHubSnapshot`] lean by omitting oversized file hunks from `QueuedPatch.diff_lines`, while letting
-//! `Desk`'s Review surface ask `StageBus` -> `QueueBridge` to compute the full unified diff of one file directly from
-//! `Journal` trees and blobs off `wasm32` and return it as a zero-copy [`Utf8`] blob.
+//! Keeps `ReviewView::Summary` lean by omitting oversized file hunks while letting `Desk`'s Review surface ask
+//! `path::<ReviewQueue>(())` directly to compute the full unified diff of one file from `Journal` trees and blobs off
+//! `wasm32` and return it as a zero-copy [`Utf8`] blob.
 
 use aethereal_actor::Utf8;
 use aethereal_data::{Bound, Plain, Str};
 
-/// Read-only request from `Desk` to [`crate::StageBus`] (forwarded to host `QueueBridge`) to load the full unified
-/// diff for one file path inside a queued patch.
+/// Read-only request sent directly from `Desk` to [`crate::ReviewQueue`] to load the full unified diff for one file
+/// path inside a queued patch.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.load_patch_file_diff")]
 pub struct LoadPatchFileDiff {
@@ -16,7 +16,7 @@ pub struct LoadPatchFileDiff {
     pub path: Str,
 }
 
-/// On-demand full single-file diff reply returned to `Desk` from [`crate::StageBus`].
+/// On-demand full single-file diff reply returned directly from [`crate::ReviewQueue`] to the caller.
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.stage.patch_file_diff_loaded")]
 pub enum PatchFileDiffLoaded {
@@ -26,14 +26,6 @@ pub enum PatchFileDiffLoaded {
     BinaryOrOversized { patch_id: u64, path: Str, reason: Str },
     /// File has no textual changes between the patch base and target trees.
     Unchanged { patch_id: u64, path: Str },
-    /// Patch or source artifacts could not be read (for example, patch closed or no queue bridge attached).
+    /// Patch or source artifacts could not be read (for example, patch closed or review queue unavailable).
     Unavailable { patch_id: u64, path: Str, reason: Str },
-}
-
-/// Reply sent from host `QueueBridge` back to [`crate::StageBus`] to answer a held [`LoadPatchFileDiff`] request.
-#[derive(Debug, Clone, PartialEq, Eq, Bound)]
-#[kind(name = "bloomery.stage.patch_file_diff_result")]
-pub struct StagePatchFileDiffResult {
-    pub request_id: u64,
-    pub result: PatchFileDiffLoaded,
 }

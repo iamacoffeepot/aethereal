@@ -36,7 +36,6 @@ fn docked_snapshot() -> StageHubSnapshot {
                 supports_playback: true,
             },
         ],
-        ..StageHubSnapshot::default()
     }
 }
 
@@ -117,11 +116,10 @@ fn desk_passes_universal_audit_and_popup_dismissal_invariants_across_dark_and_li
 
 #[test]
 fn desk_composer_popovers_history_popover_and_import_modal_pass_universal_audit() -> Result<(), Unheard> {
-    let mut harness = program()?;
+    let mut harness = super::program_with_profiles(&["agy"])?;
     let desk = desk_of(&mut harness)?;
 
-    let mut snap = docked_snapshot();
-    snap.available_profiles = vec![Str::from_static("agy")];
+    let snap = docked_snapshot();
     harness.tell(desk, &snap)?;
     run(&mut harness, 2);
     super::open_desk_chat(&mut harness)?;
@@ -348,46 +346,52 @@ fn four_theme_strict_viewport_and_scale_audit_matrix() -> Result<(), Unheard> {
                 supports_playback: true,
             },
         ],
-        agents: vec![StageAgentSummary {
-            id: AgentId(1),
-            role: StageAgentRole::Main,
-            scope: StageAgentScope::Project(ProjectId::new(1)),
-            title: Str::from_static("DefaultAgent"),
-            session: AgentSessionId::new(AgentId(1), 1),
-            branch: HeadRef::EngineMain,
-            phase: StageAgentPhase::Running,
-            roster: StageAgentRoster::Active,
-            pinned: true,
-            sticky: true,
-            behind_main: false,
-            open_patch_count: 1,
-            profile: Str::from_static("claude"),
-            model: Str::from_static("claude-sonnet-4"),
-            thought_level: StageThoughtLevel::Medium,
-            detail: Str::from_static("Working"),
-            recent_steps: Vec::new(),
-            stream_preview: Str::empty(),
-            elapsed_seconds: 5,
-        }],
-        patches: vec![QueuedPatch {
-            id: 77,
-            stage: project_stage,
-            title: Str::from_static("Refactor Pong physics collision sweep across very long patch summary title"),
-            summary: Str::from_static("Updated collision response"),
-            branch: HeadRef::Branch(Str::from_static("desk-agent-1")),
-            files_touched: Str::from_static("3 files"),
-            merge_status: MergeStatus::Clean,
-            merge_error: Str::empty(),
-            previewing: false,
-            diff_stats: PatchDiffStats { files: 3, added: 42, removed: 12 },
-            diff_lines: Vec::new(),
-            cost: CostSummary::default(),
-            attention: AttentionSummary::default(),
-            review_cards: Vec::new(),
-        }],
-        ..StageHubSnapshot::default()
     };
     harness.tell(desk, &snapshot)?;
+    let seeded_agents = vec![StageAgentSummary {
+        id: AgentId(1),
+        role: StageAgentRole::Main,
+        scope: StageAgentScope::Project(ProjectId::new(1)),
+        title: Str::from_static("DefaultAgent"),
+        session: AgentSessionId::new(AgentId(1), 1),
+        branch: HeadRef::EngineMain,
+        phase: StageAgentPhase::Running,
+        roster: StageAgentRoster::Active,
+        pinned: true,
+        sticky: true,
+        behind_main: false,
+        open_patch_count: 1,
+        profile: Str::from_static("claude"),
+        model: Str::from_static("claude-sonnet-4"),
+        thought_level: StageThoughtLevel::Medium,
+        detail: Str::from_static("Working"),
+        recent_steps: Vec::new(),
+        stream_preview: Str::empty(),
+        elapsed_seconds: 5,
+    }];
+    let seeded_patches = vec![QueuedPatch {
+        id: 77,
+        stage: project_stage,
+        title: Str::from_static("Refactor Pong physics collision sweep across very long patch summary title"),
+        summary: Str::from_static("Updated collision response"),
+        branch: HeadRef::Branch(Str::from_static("desk-agent-1")),
+        files_touched: Str::from_static("3 files"),
+        merge_status: MergeStatus::Clean,
+        merge_error: Str::empty(),
+        previewing: false,
+        diff_stats: PatchDiffStats { files: 3, added: 42, removed: 12 },
+        diff_lines: Vec::new(),
+        cost: CostSummary::default(),
+        attention: AttentionSummary::default(),
+        review_cards: Vec::new(),
+    }];
+    super::seed_desk_review_and_agents(
+        &mut harness,
+        desk,
+        &seeded_patches,
+        &seeded_agents,
+        aethereal_bloomery_stage::SteeringCadence::PerCompile,
+    )?;
     run(&mut harness, 4);
 
     // Paint open must keep +1/+5/+30 visible and X-Ray HUD must clear the 42px stage toolbar.

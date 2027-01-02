@@ -44,8 +44,8 @@ use aethereal_bloomery_journal::{
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_bloomery_stage::{
-    ProjectId, ProjectRosterChanged, ProjectRosterState, StageBus, StageRuntimeFault, SubscribeProjectRoster,
-    SyncProjectRoster,
+    ProjectId, ProjectRosterChanged, ProjectRosterState, ReserveProjectIds, ReviewQueue, StageBus, StageRuntimeFault,
+    SubscribeProjectRoster,
 };
 use aethereal_bloomery_views::{DeskId, DeskPrewarm, DeskSession};
 use aethereal_daemons::DaemonsControl;
@@ -511,6 +511,7 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
         ToolsEffects,
         LibraryEffects,
         StageBus,
+        ReviewQueue,
         SabiSeed,
         Viewers<D>
     ),
@@ -520,7 +521,7 @@ impl<D: DefaultPins> Boot<D> {
     /// Asks the board to say where it stands.
     fn begin(config: BootConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Screens<D>>(())).send(&BoardSubscribe)?;
-        turn.to(path::<StageBus>(())).send(&SubscribeProjectRoster)?;
+        turn.to(path::<ReviewQueue>(())).send(&SubscribeProjectRoster)?;
         let source = match &config.genesis {
             Some(GenesisSource::Directory(source_dir)) => FreshnessSource::Directory(source_dir.clone()),
             _ => FreshnessSource::Standalone,
@@ -711,7 +712,8 @@ impl<D: DefaultPins> Boot<D> {
 
         let put_away = self.scan.put_away_projects();
         if !put_away.is_empty() {
-            turn.to(path::<StageBus>(())).send(&SyncProjectRoster { entries: put_away })?;
+            let projects = put_away.iter().map(|entry| entry.project).collect();
+            turn.to(path::<StageBus>(())).send(&ReserveProjectIds { projects })?;
         }
 
         if self.scan.heads.release != ReleaseHead::Unset {

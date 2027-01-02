@@ -563,6 +563,10 @@ fn deploy_views(harness: &mut Harness<Bench>) -> Result<Seq, Unheard> {
     let mut reactors = ReactorSet::default();
     reactors.views.insert(GenesisView::NAME, ViewRef { bundle, name: GenesisView::NAME });
     reactors.views.insert(BranchView::NAME, ViewRef { bundle, name: BranchView::NAME });
+    reactors.views.insert(
+        aethereal_bloomery_views::ReviewView::NAME,
+        ViewRef { bundle, name: aethereal_bloomery_views::ReviewView::NAME },
+    );
     let reactors = batch.stage(&reactors)?;
     batch.event(&ACTIVE_REACTORS.move_to(reactors).into_event(), Cause::Seed)?;
     let seq = commit_batch(harness, &batch)?.head;
@@ -615,9 +619,15 @@ fn started_with(
         .root::<Tools>()
         .root::<Daemons>()
         .root::<Journal>()
+        .root::<aethereal_bloomery_program::Driver>()
         .root::<Reactors>()
+        .root::<aethereal_process::Processes>()
+        .root::<aethereal_acp::Acp>()
+        .root::<aethereal_mcp::Mcp>()
+        .root::<aethereal_bloomery_acp::AcpSessions>()
         .root::<JournalMount>()
         .root::<StageBus>()
+        .root::<crate::runtime::ReviewQueue>()
         .root::<Screens>()
         .root::<Toolbox<(DaemonsTools, ScreensTools), Tools>>()
         .root_by::<crate::runtime::StandaloneViewers<()>>(viewer)
@@ -1998,13 +2008,12 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
     use aethereal_bloomery_stage::{
         ACTIVE_STAGES, AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary,
         AttentionVerdict, CostEntrySummary, CostProofTier, CostSummary, DomainReviewCard, MergeStatus, PatchDiffStats,
-        QueuedPatch, ReviewDomain, StageInputKind, StageQueueSync, StageSet, StageTabKind, SteeringCadence,
-        TrajectoryPhase,
+        ReviewDomain, StageInputKind, StageSet, StageTabKind, SteeringCadence, TrajectoryPhase,
     };
     use aethereal_data::FixedStr;
 
     let mut harness = bridged()?;
-    let bus = harness.root::<StageBus>();
+    let _bus = harness.root::<StageBus>();
     let viewers = harness.root::<Viewers<()>>();
     let board = harness.root::<Screens>();
 
@@ -2036,76 +2045,103 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
 
     // 2. Sync a patch with Sabi Cost, Sabi Attention, and DomainReviewCard, plus a HumanInbox entry.
     let project = StageId::Project(ProjectId::new(1));
-    let queued = QueuedPatch {
-        id: 77,
-        stage: project,
-        title: Str::from_static("Optimize trail loop"),
-        summary: Str::from_static("Avoid per-tick clone"),
-        branch: HeadRef::Project(ProjectId::new(1)),
-        files_touched: Str::from_static("src/trail.rs"),
-        merge_status: MergeStatus::Clean,
-        merge_error: Str::empty(),
-        previewing: false,
-        diff_stats: PatchDiffStats { files: 1, added: 2, removed: 1 },
-        diff_lines: vec![
-            Str::from_static("--- a/src/trail.rs"),
-            Str::from_static("+++ b/src/trail.rs"),
-            Str::from_static("@@ -1,1 +1,2 @@"),
-            Str::from_static("-let v = x.clone();"),
-            Str::from_static("+let v = &x;"),
-        ],
-        cost: CostSummary {
-            entries: vec![CostEntrySummary {
-                fn_id: Str::from_static("trail::step"),
-                time_bound: Str::from_static("O(n)"),
-                space_bound: Str::from_static("O(1)"),
-                allocs_bound: Str::from_static("0"),
-                proof_tier: CostProofTier::StaticMir,
-                certificate_prefix: Str::from_static("8f3c2a1b9e40"),
-                assumes_open: false,
-                super_linear: false,
-            }],
-            proved_closed_count: 1,
-            super_linear_count: 0,
-            unproved_count: 0,
-            budget_breaches: 0,
+    let diff_blob = aethereal_bloomery_stage::patch_diff_blob_for_id(77);
+    let mut patch_batch = Batch::new();
+    let tree_ref = patch_batch.stage(&Tree::default())?;
+    let commit_ref = patch_batch.stage(&aethereal_bloomery_tree::Commit {
+        tree: tree_ref,
+        parents: Vec::new(),
+        message: Str::from_static("Optimize trail loop"),
+        author: Some(Str::from_static("agent")),
+    })?;
+    patch_batch.event(
+        &aethereal_bloomery_views::PatchQueued {
+            patch_id: 77,
+            stage: project,
+            title: Str::from_static("Optimize trail loop"),
+            summary: Str::from_static("Avoid per-tick clone"),
+            branch: HeadRef::Project(ProjectId::new(1)),
+            crate_dir: Str::from_static("crates/trail"),
+            commit: commit_ref,
+            base_commit: aethereal_bloomery_stage::PatchCommitRef::Absent,
+            base_tree: aethereal_bloomery_stage::PatchTreeRef::Absent,
+            tree: tree_ref,
+            build: Seq::new(1),
+            pin: aethereal_bloomery_stage::PatchDeployPin::Absent,
+            files_touched: Str::from_static("src/trail.rs"),
+            diff_stats: PatchDiffStats { files: 1, added: 2, removed: 1 },
+            diff_lines: vec![
+                Str::from_static("--- a/src/trail.rs"),
+                Str::from_static("+++ b/src/trail.rs"),
+                Str::from_static("@@ -1,1 +1,2 @@"),
+                Str::from_static("-let v = x.clone();"),
+                Str::from_static("+let v = &x;"),
+            ],
+            merge_status: MergeStatus::Clean,
+            cost: CostSummary {
+                entries: vec![CostEntrySummary {
+                    fn_id: Str::from_static("trail::step"),
+                    time_bound: Str::from_static("O(n)"),
+                    space_bound: Str::from_static("O(1)"),
+                    allocs_bound: Str::from_static("0"),
+                    proof_tier: CostProofTier::StaticMir,
+                    certificate_prefix: Str::from_static("8f3c2a1b9e40"),
+                    assumes_open: false,
+                    super_linear: false,
+                }],
+                proved_closed_count: 1,
+                super_linear_count: 0,
+                unproved_count: 0,
+                budget_breaches: 0,
+            },
+            attention: AttentionSummary {
+                cadence: SteeringCadence::PerCompile,
+                phase: TrajectoryPhase::Converging,
+                items: vec![AttentionItem {
+                    frame_id: AttentionFrameId::from_external("alloc:trail::step"),
+                    fingerprint: Str::from_static("fp-1"),
+                    axis: Str::from_static("allocation"),
+                    role: AttentionFrameRole::Defect,
+                    objective_score: 75,
+                    taste_score: 60,
+                    summary: Str::from_static("Buffer pre-sized"),
+                    location: Str::from_static("src/trail.rs:1"),
+                    why_trail: Str::from_static("bounded by capacity"),
+                    budget_note: Str::empty(),
+                    resolution: AttentionResolution::Discharged {
+                        reason: Str::from_static("Capacity pre-warmed at init"),
+                    },
+                    verdict: AttentionVerdict::Unrated,
+                }],
+                open_defects: 0,
+                open_hotspots: 0,
+                addressed_count: 0,
+                discharged_count: 1,
+                balloon_squeeze: false,
+                taste_calibrated: false,
+            },
+            attention_report_json: Str::empty(),
         },
-        attention: AttentionSummary {
-            cadence: SteeringCadence::PerCompile,
-            phase: TrajectoryPhase::Converging,
-            items: vec![AttentionItem {
-                frame_id: AttentionFrameId::from_external("alloc:trail::step"),
-                fingerprint: Str::from_static("fp-1"),
-                axis: Str::from_static("allocation"),
-                role: AttentionFrameRole::Defect,
-                objective_score: 75,
-                taste_score: 60,
-                summary: Str::from_static("Buffer pre-sized"),
-                location: Str::from_static("src/trail.rs:1"),
-                why_trail: Str::from_static("bounded by capacity"),
-                budget_note: Str::empty(),
-                resolution: AttentionResolution::Discharged { reason: Str::from_static("Capacity pre-warmed at init") },
-                verdict: AttentionVerdict::Unrated,
-            }],
-            open_defects: 0,
-            open_hotspots: 0,
-            addressed_count: 0,
-            discharged_count: 1,
-            balloon_squeeze: false,
-            taste_calibrated: false,
+        Cause::Seed,
+    )?;
+    patch_batch.event(
+        &aethereal_bloomery_stage::DomainReviewAttached {
+            patch_id: Some(77),
+            branch: Str::from_static("project/1"),
+            commit: Some(commit_ref.digest()),
+            card: DomainReviewCard {
+                title: Str::from_static("Trail Ribbon"),
+                domain: ReviewDomain::default(),
+                summary: Str::from_static("Zero-copy borrow preserves ribbon geometry"),
+                comparisons: Vec::new(),
+                metrics: Vec::new(),
+                critiques: Vec::new(),
+                audio_ab: None,
+            },
         },
-        review_cards: vec![DomainReviewCard {
-            title: Str::from_static("Trail Ribbon"),
-            domain: ReviewDomain::default(),
-            summary: Str::from_static("Zero-copy borrow preserves ribbon geometry"),
-            comparisons: Vec::new(),
-            metrics: Vec::new(),
-            critiques: Vec::new(),
-            audio_ab: None,
-        }],
-    };
-    let diff_blob = StageBus::queued_patch_diff_blob(&queued);
-    harness.tell(bus, &StageQueueSync { patches: vec![queued], ..Default::default() })?;
+        Cause::Seed,
+    )?;
+    commit_batch(&mut harness, &patch_batch)?;
     harness.tell(
         viewers,
         &aethereal_bloomery_agent::ColonySnapshot {
@@ -2160,13 +2196,27 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
     };
     assert_eq!(listed.screens.len(), 2, "both PatchStage and InboxStage pinned as live wasm screens");
 
-    let load_patch = harness.state(bus)?.build_load_patch(77).expect("LoadPatch built");
-    assert_eq!(load_patch.patch.diff_blob, diff_blob);
-    assert_eq!(load_patch.review_cards.len(), 1);
-    assert_eq!(load_patch.cost.as_ref().expect("cost").proved_closed_count, 1);
-    assert_eq!(load_patch.attention.as_ref().expect("attention").items.len(), 1);
-    let load_inbox = harness.state(bus)?.build_load_inbox();
-    assert_eq!(load_inbox.inbox.entries.len(), 1);
+    let reactors = harness.root::<Reactors>();
+    let patch_query = harness.put(to_bytes(&aethereal_bloomery_views::ReviewQuery::Patch(77))?)?;
+    let patch_ask =
+        harness.ask(reactors, &QueryView { view: aethereal_bloomery_views::ReviewView::NAME, query: patch_query })?;
+    let Answered::Yes(ViewQueried::Answer { payload, .. }) = harness.answer(patch_ask)? else {
+        panic!("ReviewView answers Patch(77)");
+    };
+    let bytes = harness.read(&payload).expect("ReviewView payload bytes");
+    let answer: aethereal_bloomery_views::ReviewAnswer =
+        aethereal_data::from_bytes(bytes, &mut aethereal_data::Budget::new(1 << 20))?;
+    let detail = match answer {
+        aethereal_bloomery_views::ReviewAnswer::Patch(aethereal_bloomery_views::ReviewPatchLookup::Found(detail)) => {
+            detail
+        }
+        other => panic!("expected Found(detail) for patch 77, got {other:?}"),
+    };
+    assert_eq!(detail.summary.id, 77);
+    assert_eq!(aethereal_bloomery_stage::patch_diff_blob_for_id(detail.summary.id), diff_blob);
+    assert_eq!(detail.summary.review_cards.len(), 1);
+    assert_eq!(detail.summary.cost.proved_closed_count, 1);
+    assert_eq!(detail.summary.attention.items.len(), 1);
 
     Ok(())
 }
@@ -2352,9 +2402,15 @@ fn ichor_publish_auto_starts_baker_daemon_shared_by_viewers_and_reconnects_on_re
         .root::<Daemons>()
         .root::<DaemonsControlBridge>()
         .root::<Journal>()
+        .root::<aethereal_bloomery_program::Driver>()
         .root::<Reactors>()
+        .root::<aethereal_process::Processes>()
+        .root::<aethereal_acp::Acp>()
+        .root::<aethereal_mcp::Mcp>()
+        .root::<aethereal_bloomery_acp::AcpSessions>()
         .root::<JournalMount>()
         .root::<StageBus>()
+        .root::<crate::runtime::ReviewQueue>()
         .root::<Screens>()
         .root::<Toolbox<(DaemonsTools, ScreensTools), Tools>>()
         .root_by::<crate::runtime::StandaloneViewers<()>>(ViewersSettings::default())

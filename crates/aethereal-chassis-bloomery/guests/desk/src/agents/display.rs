@@ -39,14 +39,14 @@ impl Desk {
     #[must_use]
     pub fn active_agent_summary(&self) -> Option<&StageAgentSummary> {
         let id = self.active_agent.agent_id()?;
-        self.stage_hub.agents.iter().find(|agent| agent.id == id)
+        self.drawer_cache.review.agents.iter().find(|agent| agent.id == id)
     }
 
     /// Agent summary currently popped out to `StageLens::Agent`, if any.
     #[must_use]
     pub fn stage_agent_summary(&self) -> Option<&StageAgentSummary> {
         let id = self.open_agent_stage.agent_id()?;
-        self.stage_hub.agents.iter().find(|agent| agent.id == id)
+        self.drawer_cache.review.agents.iter().find(|agent| agent.id == id)
     }
 
     /// Icon tint colour for active vs inactive Agent Bar icon buttons.
@@ -85,7 +85,7 @@ impl Desk {
     #[must_use]
     pub fn active_agent_open_patch_id(&self) -> Option<u64> {
         let agent = self.active_agent_summary()?;
-        self.stage_hub.patches.iter().find(|patch| patch.branch == agent.branch).map(|patch| patch.id)
+        self.drawer_cache.review.patches.iter().find(|patch| patch.branch == agent.branch).map(|patch| patch.id)
     }
 
     /// Whether the currently viewed chat tab has a live running turn.
@@ -97,7 +97,8 @@ impl Desk {
             ActiveAgent::Agent(agent_id) => {
                 self.state.waits()
                     || self
-                        .stage_hub
+                        .drawer_cache
+                        .review
                         .agents
                         .iter()
                         .any(|agent| agent.id == agent_id && agent.phase == StageAgentPhase::Running)
@@ -169,7 +170,8 @@ impl Desk {
         match &self.agent_rename {
             crate::desk_state::InlineAgentRename::Idle => Str::from_static("Rename agent…"),
             crate::desk_state::InlineAgentRename::Editing { agent_id, .. } => self
-                .stage_hub
+                .drawer_cache
+                .review
                 .agents
                 .iter()
                 .find(|agent| agent.id == *agent_id)
@@ -241,7 +243,8 @@ impl Desk {
         if !self.active_agent.is_main() || self.is_on_void() {
             return Vec::new();
         }
-        self.stage_hub
+        self.drawer_cache
+            .review
             .agents
             .iter()
             .filter(|agent| {

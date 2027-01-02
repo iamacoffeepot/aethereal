@@ -16,7 +16,7 @@ use aethereal_bloomery_desk_ui::syntax;
 use aethereal_bloomery_desk_ui::{PillTone, marks};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_stage::{
-    BinaryKindBadge, MergeStatus, QueuedPatch, StageInputKind, StageManifest, SteeringCadence, WorkerPhase,
+    BinaryKindBadge, MergeStatus, QueuedPatch, StageAgentPhase, StageInputKind, StageManifest, SteeringCadence,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_tree::programs::{SearchTreeOutput, TextMatcher};
@@ -440,7 +440,7 @@ impl Desk {
     /// Plain-English 1-line guidance checkpoint description shown in Settings.
     #[must_use]
     pub fn agent_guidance_cadence_hint(&self) -> &'static str {
-        match self.stage_hub.steering_cadence {
+        match self.drawer_cache.review.steering_cadence {
             SteeringCadence::PerEdit => "Check agent work after each file edit.",
             SteeringCadence::PerCompile => "Check agent work at build and patch milestones.",
             SteeringCadence::PrePr => "Check agent work only before review and merge.",
@@ -633,7 +633,12 @@ impl Desk {
 
     fn filtered_patches(&self) -> Vec<&QueuedPatch> {
         let active = self.active_stage_id();
-        self.stage_hub.patches.iter().filter(|patch| self.is_queue_filter_all() || active == patch.stage).collect()
+        self.drawer_cache
+            .review
+            .patches
+            .iter()
+            .filter(|patch| self.is_queue_filter_all() || active == patch.stage)
+            .collect()
     }
 
     fn filtered_colony_patches(&self) -> Vec<&aethereal_bloomery_agent::ColonyPatchSummary> {
@@ -645,7 +650,7 @@ impl Desk {
             .iter()
             .filter(|loaded| {
                 let pid = loaded.patch.patch_id.raw();
-                if self.stage_hub.patches.iter().any(|p| p.id == pid) {
+                if self.drawer_cache.review.patches.iter().any(|p| p.id == pid) {
                     return false;
                 }
                 if self.is_queue_filter_all() {
@@ -1495,11 +1500,9 @@ impl Desk {
 
     #[must_use]
     pub fn active_worker_count(&self) -> usize {
-        self.stage_hub
-            .workers
-            .iter()
-            .filter(|job| matches!(job.phase, WorkerPhase::Editing | WorkerPhase::Compiling | WorkerPhase::Verifying))
-            .count()
+        let running_agents =
+            self.drawer_cache.review.agents.iter().filter(|agent| agent.phase == StageAgentPhase::Running).count();
+        running_agents.saturating_add(self.drawer_cache.review.active_build_count)
     }
 
     #[must_use]

@@ -81,7 +81,7 @@ impl Desk {
 
     pub fn switch_to_stage_fallback_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let stage = self.active_stage_id();
-        if let Some(agent) = self.stage_hub.agents.iter().find(|item| {
+        if let Some(agent) = self.drawer_cache.review.agents.iter().find(|item| {
             item.roster == StageAgentRoster::Active
                 && match stage {
                     StageId::Void => item.scope == StageAgentScope::General,
@@ -120,7 +120,7 @@ impl Desk {
             ActiveAgent::Draft(draft_id) => {
                 self.draft_agent_tabs.iter().any(|d| d.id == draft_id && d.project == project)
             }
-            ActiveAgent::Agent(agent_id) => self.stage_hub.agents.iter().any(|a| {
+            ActiveAgent::Agent(agent_id) => self.drawer_cache.review.agents.iter().any(|a| {
                 a.id == agent_id
                     && a.roster == StageAgentRoster::Active
                     && match project {
@@ -152,7 +152,8 @@ impl Desk {
             self.switch_active_agent(remembered, turn)
         } else if let Some(existing_id) = (!self.is_stage_archived(next_stage) && !self.is_stage_deleted(next_stage))
             .then(|| {
-                self.stage_hub
+                self.drawer_cache
+                    .review
                     .agents
                     .iter()
                     .find(|a| {
@@ -190,7 +191,8 @@ impl Desk {
             return Ok(());
         }
         if let Some(existing_id) = self
-            .stage_hub
+            .drawer_cache
+            .review
             .agents
             .iter()
             .find(|agent| agent.roster == StageAgentRoster::Active && agent.scope == StageAgentScope::Project(project))
@@ -216,7 +218,7 @@ impl Desk {
         let ActiveAgent::Agent(agent_id) = self.active_agent else {
             return Ok(());
         };
-        let Some(agent) = self.stage_hub.agents.iter().find(|a| a.id == agent_id).cloned() else {
+        let Some(agent) = self.drawer_cache.review.agents.iter().find(|a| a.id == agent_id).cloned() else {
             return Ok(());
         };
         let awaiting_next_generation = self.state.waits()
@@ -268,7 +270,8 @@ impl Desk {
     pub fn project_history_popover_items(&self) -> Vec<HistoryPopoverItem> {
         let project = self.active_stage_id();
         let needle = self.history_search.as_str().trim().to_ascii_lowercase();
-        self.stage_hub
+        self.drawer_cache
+            .review
             .agents
             .iter()
             .filter(|agent| agent.roster != StageAgentRoster::Deleted)

@@ -29,8 +29,8 @@ use aethereal_bloomery_journal::{Batch, Blob, Found, Ref, Seq, StageId, Vault, s
 use aethereal_bloomery_program::unpack;
 use aethereal_bloomery_programs::{BuildQueued, PlanCrateGraph, PlanMode, RequestBuild};
 use aethereal_bloomery_stage::{
-    AttentionSummary, CostSummary, MergeStatus, PatchCommitRef, PatchTreeRef, StageBus, VerifiedPatchPin,
-    VerifiedPatchRegistration,
+    AttentionSummary, CostSummary, MergeStatus, PatchCommitRef, PatchTreeRef, ReviewAction, ReviewQueue,
+    VerifiedPatchPin, VerifiedPatchRegistration,
 };
 use aethereal_bloomery_test::{IgnorePolicy, ListTests, RunTests, TestCaseOutcome, TestList, TestReport};
 use aethereal_bloomery_tree::programs::{
@@ -1235,7 +1235,8 @@ impl Colony {
                         attention,
                         attention_report_json,
                     };
-                    turn.to(path::<StageBus>(())).send(&registration)?;
+                    turn.to(path::<ReviewQueue>(()))
+                        .send(&ReviewAction::RegisterVerifiedPatch(Box::new(registration)))?;
                     self.publish_colony_snapshot(turn)?;
                 }
 

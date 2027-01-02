@@ -11,8 +11,8 @@ use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_llm::AgentProfileName;
 use aethereal_bloomery_stage::{
-    AgentId, StageAgentAction, StageAgentRoster, StageAgentRuntimeSettings, StageAgentScope, StageBusCommand,
-    StageHibernationPolicy, StageThoughtLevel,
+    AgentId, StageAgentAction, StageAgentRoster, StageAgentRuntimeSettings, StageAgentScope, StageHibernationPolicy,
+    StageThoughtLevel,
 };
 use aethereal_data::{Str, text};
 use aethereal_lattice::icons::Icon;
@@ -177,7 +177,7 @@ impl Desk {
         if !self.session_capabilities.profile.is_empty() {
             return self.session_capabilities.profile.clone();
         }
-        self.stage_hub.available_profiles.first().cloned().unwrap_or_else(Str::empty)
+        self.drawer_cache.review.available_profiles.first().cloned().unwrap_or_else(Str::empty)
     }
 
     /// Effective model choice for the active chat (explicit selection, active agent model, or reported current model).
@@ -224,7 +224,8 @@ impl Desk {
     #[must_use]
     pub fn profile_picker_items(&self) -> Vec<ProviderOptionItem> {
         let current = self.effective_profile_name();
-        self.stage_hub
+        self.drawer_cache
+            .review
             .available_profiles
             .iter()
             .enumerate()
@@ -251,7 +252,7 @@ impl Desk {
         let Some(idx) = usize::try_from(index).ok() else {
             return Ok(());
         };
-        let Some(profile) = self.stage_hub.available_profiles.get(idx).cloned() else {
+        let Some(profile) = self.drawer_cache.review.available_profiles.get(idx).cloned() else {
             return Ok(());
         };
         let changed_provider = self.effective_profile_name() != profile;
@@ -554,7 +555,7 @@ impl Desk {
             };
             let wire_model = model.to_wire();
             self.drawer_cache.colony.save_agent_config(agent_id, wire_profile.clone(), model.clone(), effort);
-            if let Some(summary) = self.stage_hub.agents.iter_mut().find(|item| item.id == agent_id) {
+            if let Some(summary) = self.drawer_cache.review.agents.iter_mut().find(|item| item.id == agent_id) {
                 if !wire_profile.is_empty() {
                     summary.profile = wire_profile.clone();
                 }
@@ -563,7 +564,7 @@ impl Desk {
             }
             let action =
                 StageAgentAction::SwitchConfig { agent_id, profile: wire_profile, model: wire_model, thought_level };
-            self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+            self.send_review_action(&aethereal_bloomery_stage::ReviewAction::Agent(action), turn)?;
             let now_secs = turn.wall_time().secs();
             self.wall_now_secs = now_secs;
             let summary = self.composer_config_label();
@@ -582,7 +583,7 @@ impl Desk {
             ActiveAgent::Agent(agent_id) => {
                 let next_gen = self.active_agent_summary().map_or(2, |item| item.session.generation.saturating_add(1));
                 let action = StageAgentAction::Compact { agent_id };
-                self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+                self.send_review_action(&aethereal_bloomery_stage::ReviewAction::Agent(action), turn)?;
                 self.thread.notice(
                     text!("*Compacted context into generation {next_gen} — full history stays visible above.*"),
                     now_secs,
@@ -612,7 +613,7 @@ impl Desk {
         match self.active_agent {
             ActiveAgent::Agent(agent_id) => {
                 let action = StageAgentAction::Hibernate { agent_id };
-                self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+                self.send_review_action(&aethereal_bloomery_stage::ReviewAction::Agent(action), turn)?;
                 self.thread.notice(
                     Str::from_static("*Hibernated idle agent subprocess — next message resumes seamlessly.*"),
                     now_secs,
@@ -635,43 +636,43 @@ impl Desk {
 
     /// Current multi-agent runtime settings synchronized through `StageBus`.
     #[must_use]
-    pub const fn runtime_settings(&self) -> StageAgentRuntimeSettings {
-        self.stage_hub.runtime_settings
+    pub fn runtime_settings(&self) -> StageAgentRuntimeSettings {
+        self.drawer_cache.review.runtime_settings
     }
 
     #[must_use]
     pub fn is_hibernation_off(&self) -> bool {
-        self.stage_hub.runtime_settings.idle_hibernation == StageHibernationPolicy::Off
+        self.drawer_cache.review.runtime_settings.idle_hibernation == StageHibernationPolicy::Off
     }
 
     #[must_use]
     pub fn is_hibernation_5m(&self) -> bool {
-        self.stage_hub.runtime_settings.idle_hibernation == StageHibernationPolicy::AfterSeconds(300)
+        self.drawer_cache.review.runtime_settings.idle_hibernation == StageHibernationPolicy::AfterSeconds(300)
     }
 
     #[must_use]
     pub fn is_hibernation_15m(&self) -> bool {
-        self.stage_hub.runtime_settings.idle_hibernation == StageHibernationPolicy::AfterSeconds(900)
+        self.drawer_cache.review.runtime_settings.idle_hibernation == StageHibernationPolicy::AfterSeconds(900)
     }
 
     #[must_use]
-    pub const fn is_auto_compact_enabled(&self) -> bool {
-        self.stage_hub.runtime_settings.auto_compact_on_hibernate
+    pub fn is_auto_compact_enabled(&self) -> bool {
+        self.drawer_cache.review.runtime_settings.auto_compact_on_hibernate
     }
 
     #[must_use]
-    pub const fn is_lru_cap_4(&self) -> bool {
-        self.stage_hub.runtime_settings.active_lru_cap == 4
+    pub fn is_lru_cap_4(&self) -> bool {
+        self.drawer_cache.review.runtime_settings.active_lru_cap == 4
     }
 
     #[must_use]
-    pub const fn is_lru_cap_8(&self) -> bool {
-        self.stage_hub.runtime_settings.active_lru_cap == 8
+    pub fn is_lru_cap_8(&self) -> bool {
+        self.drawer_cache.review.runtime_settings.active_lru_cap == 8
     }
 
     #[must_use]
-    pub const fn is_lru_cap_12(&self) -> bool {
-        self.stage_hub.runtime_settings.active_lru_cap == 12
+    pub fn is_lru_cap_12(&self) -> bool {
+        self.drawer_cache.review.runtime_settings.active_lru_cap == 12
     }
 
     /// Updates and broadcasts multi-agent runtime settings through `StageBus`.
@@ -680,8 +681,15 @@ impl Desk {
         next: StageAgentRuntimeSettings,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.stage_hub.runtime_settings = next;
-        self.send_stage_command(&StageBusCommand::Agent(StageAgentAction::ConfigureRuntime(next)), turn)
+        let cap_changed = self.drawer_cache.review.runtime_settings.active_lru_cap != next.active_lru_cap;
+        self.drawer_cache.review.runtime_settings = next;
+        if cap_changed && !self.is_sandbox() {
+            self.rewatch_agent_roster(turn)?;
+        }
+        self.send_review_action(
+            &aethereal_bloomery_stage::ReviewAction::Agent(StageAgentAction::ConfigureRuntime(next)),
+            turn,
+        )
     }
 
     #[must_use]
@@ -705,8 +713,8 @@ impl Desk {
     }
 
     #[must_use]
-    pub const fn auto_compact_toggle_label(&self) -> &'static str {
-        if self.stage_hub.runtime_settings.auto_compact_on_hibernate {
+    pub fn auto_compact_toggle_label(&self) -> &'static str {
+        if self.drawer_cache.review.runtime_settings.auto_compact_on_hibernate {
             "Auto-compact on hibernate: On"
         } else {
             "Auto-compact on hibernate: Off"
@@ -748,7 +756,8 @@ impl Desk {
     #[must_use]
     pub fn history_stage_items(&self) -> Vec<HistoryAgentItem> {
         let needle = self.history_search.as_str().trim().to_ascii_lowercase();
-        self.stage_hub
+        self.drawer_cache
+            .review
             .agents
             .iter()
             .filter(|agent| match self.history_filter {
@@ -826,14 +835,14 @@ impl Desk {
     pub fn archive_agent_by_id(&mut self, raw_agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
         let action = StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Archived };
-        self.send_stage_command(&StageBusCommand::Agent(action), turn)
+        self.send_review_action(&aethereal_bloomery_stage::ReviewAction::Agent(action), turn)
     }
 
     /// Soft-deletes one agent from the History UI while keeping its immutable journal intact.
     pub fn delete_agent_by_id(&mut self, raw_agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
         let action = StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Deleted };
-        self.send_stage_command(&StageBusCommand::Agent(action), turn)
+        self.send_review_action(&aethereal_bloomery_stage::ReviewAction::Agent(action), turn)
     }
 }
 

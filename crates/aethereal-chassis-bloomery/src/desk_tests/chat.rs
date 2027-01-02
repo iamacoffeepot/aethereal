@@ -840,7 +840,8 @@ fn switching_chats_mid_reply_restores_completed_reply_by_journal_seq() -> Result
         Ok((h.state(desk)?.thread.len() == 2).then_some(()))
     })?;
 
-    // Start turn 2 on Agent A: record UserPrompted and stream partial prose mid-sentence.
+    // Start turn 2 on Agent A: submit from Desk, record UserPrompted, and stream partial prose mid-sentence.
+    submit_prompt(&mut harness, desk, "Explain the full architecture")?;
     let mut b3 = Batch::new();
     b3.event(
         &UserPrompted {
@@ -854,7 +855,6 @@ fn switching_chats_mid_reply_restores_completed_reply_by_journal_seq() -> Result
     append_one(&mut harness, b3, t2_prompt_seconds * 1000)?;
     wait_for_agent_timeline(&mut harness, agent_a, 3, AgentPhase::Running)?;
 
-    submit_prompt(&mut harness, desk, "Explain the full architecture")?;
     send_agent_text(&mut harness, &session_a, "Hello, here is")?;
     run(&mut harness, 2);
 
