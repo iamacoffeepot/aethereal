@@ -6,7 +6,7 @@ use super::encode::{PreparedLaunch, prepare_launch};
 use super::graph::{plan_startup_waves, reverse_cascade_levels};
 use crate::root::{Daemons, TimerContext, TimerPurpose, WaveTick};
 use crate::state::{
-    ActiveOp, AfterCascadeStop, BatchOp, CascadeStopOp, RespawnWaveOp, RestartTargetState, ScheduledTimer,
+    ActiveOp, AfterCascadeStop, CascadeStopOp, RespawnWaveOp, RestartTargetState, ScheduledTimer, Starter,
     StopTracking, TrackedDaemon,
 };
 use crate::{
@@ -19,7 +19,7 @@ use aethereal_actor::{
     Time, Turn, path,
 };
 use aethereal_data::{ActorId, ActorPath, Kind, KindName, PathSegment, Str, text};
-use aethereal_library::{Library, PublishHook, PublishSynced, RegisterPublishHook};
+use aethereal_library::{Library, PublishHook, RegisterPublishHook};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -173,48 +173,9 @@ impl Daemons {
             Err(cycle) => return Ok(Reply::Now(BatchResult::Refused(BatchRefused::Cycle(cycle)))),
         };
 
-        let mut started_paths: BTreeMap<u32, ActorPath> = BTreeMap::new();
-        let mut prepared_slots: Vec<Option<PreparedLaunch>> = prepared_all.into_iter().map(Some).collect();
         let ids: Vec<DaemonId> = graph_nodes.into_iter().map(|(id, _)| id).collect();
-
-        if let Some(wave_zero) = waves.first() {
-            for &index in wave_zero {
-                let Some(prepared) = prepared_slots[index].take() else {
-                    continue;
-                };
-                match self.spawn_prepared(specs[index].clone(), prepared, turn) {
-                    Ok(path) => {
-                        let slot = u32::try_from(index).unwrap_or(u32::MAX);
-                        started_paths.insert(slot, path);
-                    }
-                    Err(reason) => {
-                        return Ok(Reply::Now(BatchResult::Refused(BatchRefused::SpecRefused {
-                            daemon: ids[index].clone(),
-                            reason,
-                        })));
-                    }
-                }
-            }
-        }
-
-        if waves.len() <= 1 {
-            let paths = (0..specs.len())
-                .filter_map(|index| started_paths.remove(&u32::try_from(index).unwrap_or(u32::MAX)))
-                .collect();
-            return Ok(Reply::Now(BatchResult::Started { paths }));
-        }
-
         let (held, later) = turn.hold();
-        let op_id = self.take_op_id();
-        let u32_waves: Vec<Vec<u32>> = waves
-            .into_iter()
-            .map(|wave| wave.into_iter().map(|index| u32::try_from(index).unwrap_or(u32::MAX)).collect())
-            .collect();
-        self.ops.insert(
-            op_id,
-            ActiveOp::Batch(BatchOp { held, specs, ids, waves: u32_waves, next_wave: 1, started_paths }),
-        );
-        turn.to(turn.me()).send(&WaveTick { op_id })?;
+        self.begin_start(Starter::Batch { held }, specs, ids, waves, turn)?;
 
         Ok(Reply::Later(later))
     }
@@ -341,68 +302,7 @@ impl Daemons {
             return Ok(());
         };
         match op {
-            ActiveOp::Batch(mut batch) => {
-                let wave_index = batch.next_wave as usize;
-                let Some(wave) = batch.waves.get(wave_index).cloned() else {
-                    let paths = (0..batch.specs.len())
-                        .filter_map(|index| batch.started_paths.remove(&u32::try_from(index).unwrap_or(u32::MAX)))
-                        .collect();
-                    turn.answer(batch.held, &BatchResult::Started { paths })?;
-                    return Ok(());
-                };
-
-                for &index in batch.started_paths.keys() {
-                    let prev_id = &batch.ids[index as usize];
-                    if !self.is_running(prev_id) {
-                        let reply = BatchResult::Refused(BatchRefused::SpecRefused {
-                            daemon: prev_id.clone(),
-                            reason: StartRefused::BeginFailed(text!("daemon exited before dependent wave began")),
-                        });
-                        turn.answer(batch.held, &reply)?;
-                        return Ok(());
-                    }
-                }
-
-                for slot in wave {
-                    let index = slot as usize;
-                    let spec = batch.specs[index].clone();
-                    let prepared = match prepare_launch(&spec, turn) {
-                        Ok(prepared) => prepared,
-                        Err(reason) => {
-                            let reply = BatchResult::Refused(BatchRefused::SpecRefused {
-                                daemon: batch.ids[index].clone(),
-                                reason,
-                            });
-                            turn.answer(batch.held, &reply)?;
-                            return Ok(());
-                        }
-                    };
-                    match self.spawn_prepared(spec, prepared, turn) {
-                        Ok(path) => {
-                            batch.started_paths.insert(slot, path);
-                        }
-                        Err(reason) => {
-                            let reply = BatchResult::Refused(BatchRefused::SpecRefused {
-                                daemon: batch.ids[index].clone(),
-                                reason,
-                            });
-                            turn.answer(batch.held, &reply)?;
-                            return Ok(());
-                        }
-                    }
-                }
-
-                batch.next_wave += 1;
-                if (batch.next_wave as usize) < batch.waves.len() {
-                    self.ops.insert(op_id, ActiveOp::Batch(batch));
-                    turn.to(turn.me()).send(&WaveTick { op_id })?;
-                } else {
-                    let paths = (0..batch.specs.len())
-                        .filter_map(|index| batch.started_paths.remove(&u32::try_from(index).unwrap_or(u32::MAX)))
-                        .collect();
-                    turn.answer(batch.held, &BatchResult::Started { paths })?;
-                }
-            }
+            ActiveOp::Start(start) => self.advance_start(op_id, start, turn)?,
             ActiveOp::RespawnWave(mut respawn) => {
                 let wave_index = respawn.next_wave as usize;
                 let Some(wave) = respawn.waves.get(wave_index).cloned() else {
@@ -426,12 +326,6 @@ impl Daemons {
                     self.ops.insert(op_id, ActiveOp::RespawnWave(respawn));
                     turn.to(turn.me()).send(&WaveTick { op_id })?;
                 }
-            }
-            ActiveOp::StartWithDeps(start_op) => {
-                self.advance_start_with_deps(op_id, start_op, turn)?;
-            }
-            ActiveOp::SyncPublish(sync_op) => {
-                self.advance_sync_publish(op_id, sync_op, turn)?;
             }
             ActiveOp::CascadeStop(stop_op) => {
                 self.ops.insert(op_id, ActiveOp::CascadeStop(stop_op));
@@ -707,11 +601,7 @@ impl Daemons {
                         turn.answer(state.held, &RestartResult::Refused(RestartRefused::Unresponsive(id)))?;
                     }
                     AfterCascadeStop::WaitForDependency { .. } => {}
-                    AfterCascadeStop::RollbackSyncPublish { held, kind, why } => {
-                        self.sync_in_flight = false;
-                        turn.answer(held, &PublishSynced::Failed { kind, why })?;
-                        self.drain_pending_syncs(turn)?;
-                    }
+                    AfterCascadeStop::UndoStart(undone) => self.refuse_start(*undone, turn)?,
                 }
             }
         }
@@ -871,11 +761,7 @@ impl Daemons {
                     self.waiting_cascade_respawns.entry(dependency).or_default().extend(respawn_dependents);
                 }
             }
-            AfterCascadeStop::RollbackSyncPublish { held, kind, why } => {
-                self.sync_in_flight = false;
-                turn.answer(held, &PublishSynced::Failed { kind, why })?;
-                self.drain_pending_syncs(turn)?;
-            }
+            AfterCascadeStop::UndoStart(undone) => self.refuse_start(*undone, turn)?,
         }
 
         Ok(())

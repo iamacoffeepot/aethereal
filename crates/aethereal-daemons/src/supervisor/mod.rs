@@ -6,4 +6,5 @@ pub(crate) mod controller;
 mod encode;
 mod graph;
 mod lifecycle;
+mod start;
 mod sync;
