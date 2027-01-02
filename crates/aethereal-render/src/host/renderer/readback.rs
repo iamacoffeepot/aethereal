@@ -188,7 +188,8 @@ impl Renderer {
         };
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let reading = copy_texture(&device, &mut encoder, &made, format, Order::Kept);
+        let order = readback::frame_format(made.format()).map_or(Order::Kept, |(_, order)| order);
+        let reading = copy_texture(&device, &mut encoder, &made, format, order);
         queue.submit([encoder.finish()]);
         let (read, mapping) = kept.reading(reading);
         let (held, later) = turn.hold();

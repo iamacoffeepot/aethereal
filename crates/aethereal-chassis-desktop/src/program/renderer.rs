@@ -6,9 +6,10 @@ use crate::budgeting;
 use crate::gpu::{self, OnScreen, Unopened};
 use crate::running::Desktop;
 use crate::serving::{Drawing, Kept};
+use aethereal_actor::ActorRef;
 use aethereal_data::Plain;
 use aethereal_render::surface::{Front, WindowSurface};
-use aethereal_render::{Gpu, Renderer, RendererConfig};
+use aethereal_render::{Gpu, Renderer, RendererConfig, SharedGpuHandle};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 use aethereal_window::InitialWindows;
 use std::collections::HashMap;
@@ -39,13 +40,13 @@ impl Bootstrap<Desktop> for Renderer {
     const SECTION: &'static str = "renderer";
     type Settings = RendererSettings;
     type Needs = (InitialWindows,);
-    type Provides = ();
+    type Provides = (SharedGpuHandle, ActorRef<Renderer>);
 
     async fn bootstrap(
         settings: RendererSettings,
         _: (InitialWindows,),
         cx: &mut Bootstrapping<'_, Desktop, Self>,
-    ) -> Result<(), Unbuilt> {
+    ) -> Result<(SharedGpuHandle, ActorRef<Renderer>), Unbuilt> {
         let present = settings.present;
         let instance = cx.host().instance().clone();
         let mut surfaced = Vec::new();
@@ -65,7 +66,9 @@ impl Bootstrap<Desktop> for Renderer {
             windows.push(Kept::new(native, feed, surface, mode));
         }
 
-        let polled = Gpu::new(gpu.device().clone(), gpu.queue().clone());
+        let shared_device = gpu.device().clone();
+        let shared_queue = gpu.queue().clone();
+        let polled = Gpu::new(shared_device.clone(), shared_queue.clone());
         let formats = windows.iter().map(|kept| kept.surface.drawn()).collect();
         let routes: HashMap<_, _> = windows.iter().map(|kept| (kept.native.id(), kept.feed.window())).collect();
         let (presenting, presents) = cx.controller();
@@ -74,7 +77,10 @@ impl Bootstrap<Desktop> for Renderer {
         let (mapped, mappings) = cx.source();
         let (surfaced, surfacing) = cx.source();
         let roots = cx.root_list();
-        cx.begin(&(), RendererConfig { gpu, front, presenting, windows: formats, mapping, mapped, surfaced, roots })?;
+        let renderer = cx.begin(
+            &(),
+            RendererConfig { gpu, front, presenting, windows: formats, mapping, mapped, surfaced, roots },
+        )?;
 
         cx.serve(Drawing {
             windows,
@@ -91,6 +97,6 @@ impl Bootstrap<Desktop> for Renderer {
             budget,
         });
 
-        Ok(())
+        Ok((SharedGpuHandle::new(shared_device, shared_queue), renderer))
     }
 }

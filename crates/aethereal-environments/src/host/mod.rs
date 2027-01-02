@@ -8,6 +8,7 @@ mod render;
 mod root;
 mod runner;
 mod scheduler;
+mod session;
 
 pub use control::{FramesStepped, ReadBackCtx, VerdictSink};
 pub use overlay::{OverlayMount, OverlayMountConfig, OverlayTracker};
@@ -15,7 +16,11 @@ pub use raw::{
     RawCapabilitySpec, RawCapturedFrame, RawEnvironmentOutcome, RawEnvironmentSpec, RawEvidenceItem,
     RawFilesCapability, RawModuleSource, RawOverlayDiff, RawSeededFile,
 };
-pub use root::{EnvRunner, RunCompleted, RunJobContext};
+pub use root::{
+    EnvRunner, EnvSession, RunCompleted, RunJobContext, SessionOpCompleted, SessionOpJobContext, SessionTickContext,
+    TextureAdoptContext, TextureRebindContext,
+};
+pub use session::LiveSession;
 
 use crate::FilesAccess;
 use aethereal_actor::{Actor, Given, Guests, NoGuests, Refused, Resource, Root, Service, Services, WallTime};
@@ -38,7 +43,7 @@ pub enum ProviderError {
 }
 
 /// Shared GPU handles (`wgpu::Device` and `wgpu::Queue`) reused across isolated offscreen child `Engine`s
-/// (ADR-0077 Phase B).
+/// (ADR-0077 Phase B & C).
 #[derive(Clone)]
 pub struct SharedGpu {
     device: wgpu::Device,
@@ -50,6 +55,12 @@ impl SharedGpu {
     #[must_use]
     pub const fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         Self { device, queue }
+    }
+
+    /// Creates a shared GPU handle from a bootstrapped [`SharedGpuHandle`](aethereal_render::SharedGpuHandle).
+    #[must_use]
+    pub fn from_handle(handle: &aethereal_render::SharedGpuHandle) -> Self {
+        Self { device: handle.device().clone(), queue: handle.queue().clone() }
     }
 
     /// Borrowed `wgpu::Device`.
@@ -463,6 +474,13 @@ impl EnvironmentHostBuilder {
     #[must_use]
     pub fn with_shared_gpu(mut self, device: wgpu::Device, queue: wgpu::Queue) -> Self {
         self.gpu = GpuSupport::Shared(SharedGpu::new(device, queue));
+        self
+    }
+
+    /// Enables offscreen GPU rendering from a bootstrapped [`SharedGpuHandle`](aethereal_render::SharedGpuHandle).
+    #[must_use]
+    pub fn with_shared_gpu_handle(mut self, handle: &aethereal_render::SharedGpuHandle) -> Self {
+        self.gpu = GpuSupport::Shared(SharedGpu::from_handle(handle));
         self
     }
 

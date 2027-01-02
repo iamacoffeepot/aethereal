@@ -13,10 +13,15 @@ pub mod mapping;
 pub mod mark;
 pub mod picking;
 pub mod renderer;
+pub mod shared_texture;
 pub mod surface;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub mod test_gpu;
 pub mod text;
 
-pub use gpu::Gpu;
+pub use gpu::{Gpu, SharedGpuHandle};
 pub use renderer::RendererConfig;
+pub use shared_texture::{
+    AdoptSharedTexture, MarkSharedTextureDirty, RebindSharedTexture, SharedTexture, SharedTextureAdopted,
+    SharedTextureRebound, SharedTextureRefused,
+};

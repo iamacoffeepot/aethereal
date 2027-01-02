@@ -6,11 +6,22 @@
 //! - [`bloomery_cpu_environment_host`]: shared host-wiring helper combining Bloomery's CPU capability providers with
 //!   `Library`, `Daemons`, `Files`, and `AudioSilent`.
 
+mod blueprint;
 mod gpu;
 #[cfg(test)]
 mod tests;
+mod tools;
 
+pub use blueprint::{
+    BloomeryEnvironments, BloomeryEnvironmentsSettings, BloomeryJournalModuleResolver, bloomery_studio_environment_host,
+};
 pub use gpu::{BLOOMERY_SCREENS_KIND, BloomeryScreensProvider, bloomery_gpu_environment_host};
+pub use tools::{
+    CaptureEnvironmentInput, CapturedEnvironmentOutput, CloseEnvironmentInput, ClosedEnvironmentOutput,
+    DriveEnvironmentInput, EnvironmentTools, EnvironmentToolsConfig, ListEnvironmentsInput, OpenEnvironmentInput,
+    ResetEnvironmentInput, ResizeEnvironmentInput, SetEnvironmentPlaybackInput, StepEnvironmentInput,
+    ToolJournalOverlay, ToolModuleSource, ToolOverlayFile, ToolTreeOverlay,
+};
 
 use aethereal_actor::{Guests, Service};
 use aethereal_bloomery_journal::{Blob, Found, Journal, JournalSettings, OverlayVault, Ref, Vault};
@@ -210,7 +221,7 @@ pub fn bloomery_cpu_environment_host(
 }
 
 /// Reads and decodes one framed artifact of kind `K` from `vault`.
-fn read_artifact_value<K: aethereal_data::Kind + Plain>(
+pub(super) fn read_artifact_value<K: aethereal_data::Kind + Plain>(
     vault: &dyn Vault,
     digest: aethereal_data::Digest,
     label: &str,

@@ -9,6 +9,34 @@ use std::sync::Arc;
 /// The most uncaptured GPU errors buffered between renderer turns before newer ones are dropped.
 const MOST_QUEUED_GPU_ERRORS: usize = 64;
 
+/// Cloneable bootstrap provision exposing the host's shared `wgpu::Device` and `wgpu::Queue` to sibling host roots
+/// (such as `Environments`, ADR-0077 Phase C).
+#[derive(Clone)]
+pub struct SharedGpuHandle {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+impl SharedGpuHandle {
+    /// Creates a shared GPU provision handle for sibling host roots.
+    #[must_use]
+    pub const fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        Self { device, queue }
+    }
+
+    /// Borrowed shared `wgpu::Device`.
+    #[must_use]
+    pub const fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Borrowed shared `wgpu::Queue`.
+    #[must_use]
+    pub const fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+}
+
 /// A device and its queue, with a sink for uncaptured GPU validation/runtime errors logged by the renderer. Each
 /// window's surface is the chassis's ([`WindowSurface`](crate::surface::WindowSurface)), which hands the renderer each
 /// frame's texture.

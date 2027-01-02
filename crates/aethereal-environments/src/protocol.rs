@@ -1,7 +1,10 @@
 //! Typed protocols spoken between scenario guests, [`TestControl`](crate::TestControl), callers, and the host
 //! [`Environments`](crate::Environments) root (ADR-0042, ADR-0077).
 
-use crate::{EnvironmentId, EnvironmentOutcome, EnvironmentSpec};
+use crate::{
+    CapturedFrame, EnvironmentId, EnvironmentOutcome, EnvironmentSpec, OverlayDiff, OverlayPersistence, SessionInfo,
+    SessionInput, SessionPlayback,
+};
 use aethereal_actor::{Bytes, protocol};
 use aethereal_data::{Bound, Digest, Plain, Str};
 use alloc::vec::Vec;
@@ -149,9 +152,167 @@ pub struct CapabilityList {
     pub capabilities: Vec<Str>,
 }
 
+/// Request sent to [`Environments`](crate::Environments) to open a live interactive child `Engine` session
+/// (ADR-0077 Phase C).
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.env.open_session")]
+pub struct OpenSession {
+    /// Declarative specification of the child environment.
+    pub spec: EnvironmentSpec,
+    /// Initial playback mode (`Running` or `Paused`).
+    pub playback: SessionPlayback,
+}
+
+/// Reply to [`OpenSession`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.session_opened")]
+pub enum SessionOpened {
+    /// Interactive session booted cleanly.
+    Opened { info: SessionInfo },
+    /// Session open was refused (capability gate, max sessions reached, or setup failure).
+    Refused { reason: Str },
+}
+
+/// Request sent to [`Environments`](crate::Environments) to advance a live session by `frames` frames (`0` is treated
+/// as `1`), even while `Paused`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.step_session")]
+pub struct StepSession {
+    pub id: EnvironmentId,
+    pub frames: u32,
+}
+
+/// Reply to [`StepSession`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.session_stepped")]
+pub enum SessionStepped {
+    Stepped { id: EnvironmentId, frames_run: u32, total_frames: u64 },
+    Error { reason: Str },
+}
+
+/// Request sent to [`Environments`](crate::Environments) to switch a live session between `Running` and `Paused`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.set_session_playback")]
+pub struct SetSessionPlayback {
+    pub id: EnvironmentId,
+    pub playback: SessionPlayback,
+}
+
+/// Reply to [`SetSessionPlayback`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.session_playback_set")]
+pub enum SessionPlaybackSet {
+    Set { id: EnvironmentId, playback: SessionPlayback },
+    Error { reason: Str },
+}
+
+/// Request sent to [`Environments`](crate::Environments) to drop the session's child `Engine` and instantiate a fresh
+/// one from its original specification with zero state leaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.reset_session")]
+pub struct ResetSession {
+    pub id: EnvironmentId,
+}
+
+/// Reply to [`ResetSession`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.session_reset")]
+pub enum SessionReset {
+    Reset { info: SessionInfo },
+    Error { reason: Str },
+}
+
+/// Request sent to [`Environments`](crate::Environments) to resize a live GPU session's offscreen viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.resize_session")]
+pub struct ResizeSession {
+    pub id: EnvironmentId,
+    pub width_pixels: u32,
+    pub height_pixels: u32,
+}
+
+/// Reply to [`ResizeSession`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.session_resized")]
+pub enum SessionResized {
+    Resized { info: SessionInfo },
+    Error { reason: Str },
+}
+
+/// Request sent to [`Environments`](crate::Environments) to deliver typed pointer, keyboard, wheel, or focus events
+/// into a live session's virtual window and step a frame.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.env.drive_session_input")]
+pub struct DriveSessionInput {
+    pub id: EnvironmentId,
+    pub events: Vec<SessionInput>,
+}
+
+/// Reply to [`DriveSessionInput`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.session_input_applied")]
+pub enum SessionInputApplied {
+    Applied { id: EnvironmentId, applied: u32 },
+    Error { reason: Str },
+}
+
+/// Request sent to [`Environments`](crate::Environments) to read back the current offscreen texture of a live session
+/// as PNG bytes and a deterministic RGBA8 digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.capture_session_frame")]
+pub struct CaptureSessionFrame {
+    pub id: EnvironmentId,
+}
+
+/// Reply to [`CaptureSessionFrame`].
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.env.session_frame_captured")]
+pub enum SessionFrameCaptured {
+    Captured { id: EnvironmentId, frame: CapturedFrame },
+    Error { reason: Str },
+}
+
+/// Request sent to [`Environments`](crate::Environments) to tear down a live session, release its GPU texture, and
+/// optionally return its RAM file overlay diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.close_session")]
+pub struct CloseSession {
+    pub id: EnvironmentId,
+    pub persistence: OverlayPersistence,
+}
+
+/// Reply to [`CloseSession`].
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.env.session_closed")]
+pub enum SessionClosed {
+    Closed { id: EnvironmentId, diff: OverlayDiff },
+    Error { reason: Str },
+}
+
+/// Request sent to [`Environments`](crate::Environments) listing all active interactive sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.list_sessions")]
+pub struct ListSessions;
+
+/// Reply to [`ListSessions`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.session_list")]
+pub struct SessionList {
+    pub sessions: Vec<SessionInfo>,
+}
+
 /// Protocol spoken to the host [`Environments`](crate::Environments) root (ADR-0077).
 #[protocol(
     RunEnvironment(answers = EnvironmentResult),
-    ListCapabilities(answers = CapabilityList)
+    ListCapabilities(answers = CapabilityList),
+    OpenSession(answers = SessionOpened),
+    StepSession(answers = SessionStepped),
+    SetSessionPlayback(answers = SessionPlaybackSet),
+    ResetSession(answers = SessionReset),
+    ResizeSession(answers = SessionResized),
+    DriveSessionInput(answers = SessionInputApplied),
+    CaptureSessionFrame(answers = SessionFrameCaptured),
+    CloseSession(answers = SessionClosed),
+    ListSessions(answers = SessionList),
 )]
 pub struct EnvironmentsProtocol;

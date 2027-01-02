@@ -15,10 +15,12 @@ use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::frame::Frame;
 use aethereal_render::mesh::{FullscreenQuad, MeshId, Meshed};
 use aethereal_render::pass::Interface;
-use aethereal_render::placement::{Drawn, Join, Place, Placed};
+use aethereal_render::placement::{Bind, Drawn, Join, Place, Placed, Resource as RenderResource};
+use aethereal_render::program::{Binding, BindingKind};
 use aethereal_render::program::{CreateProgram, ProgramId, Programmed};
 use aethereal_render::shape::{ColourFormat, Shape};
-use aethereal_window::WindowId;
+use aethereal_render::uniforms::{CreateUniforms, Uniformed, UniformsId, WriteUniforms};
+use aethereal_window::{Event, KeyEvent, KeySet, Keyed, Subscribe, Window, WindowId};
 
 /// Basic passing scenario that emits evidence and reports [`ReportPass`].
 #[derive(Debug, Default, Plain, Portability)]
@@ -373,6 +375,7 @@ aethereal_actor::guest!(
     DaemonsScenario,
     OffscreenRenderScenario,
     ReadFrameWithoutRenderScenario,
+    InteractivePlaytestScenario,
 );
 
 impl Upgrades for PassScenario {
@@ -677,6 +680,275 @@ impl Upgrades for OffscreenRenderScenario {
 }
 
 impl Upgrades for ReadFrameWithoutRenderScenario {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}
+
+/// Uniform-tinted fullscreen quad WGSL shader rendered by [`InteractivePlaytestScenario`].
+const TINTED_QUAD_WGSL: &str = r#"
+@group(0) @binding(0) var<uniform> tint: vec4<f32>;
+
+@vertex
+fn vs(@location(0) pos: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(pos, 0.0, 1.0);
+}
+
+@fragment
+fn fs() -> @location(0) vec4<f32> {
+    return tint;
+}
+"#;
+
+/// Ask contexts for [`InteractivePlaytestScenario`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.sample.interactive_ctx")]
+pub enum InteractiveCtx {
+    MakeMesh,
+    MakeProgram,
+    MakeUniforms,
+    PlaceQuad,
+    WriteOverlay,
+}
+
+/// Explicit linear setup lifecycle inside [`InteractivePlaytestScenario`] (Rule 7: no `Option` or phase flags).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.env.sample.interactive_phase")]
+pub enum InteractivePhase {
+    #[default]
+    Waiting,
+    MakingProgram {
+        mesh: MeshId,
+    },
+    MakingUniforms {
+        mesh: MeshId,
+        program: ProgramId,
+    },
+    Placing {
+        uniforms: UniformsId,
+    },
+    Ready {
+        uniforms: UniformsId,
+    },
+}
+
+/// Interactive playtest scenario rendering a uniform-tinted quad whose color responds to held keys (orange), pointer
+/// clicks (emerald + overlay file write), and `FocusLost` releasing held keys back to idle (teal).
+#[derive(Debug, Default, Plain, Portability)]
+#[kind(name = "aether.env.sample.interactive_playtest")]
+pub struct InteractivePlaytestScenario {
+    phase: InteractivePhase,
+    held_keys: u32,
+    clicks: u32,
+}
+
+impl InteractivePlaytestScenario {
+    fn encode_tint(&self) -> Vec<u8> {
+        let rgba: [f32; 4] = if self.held_keys > 0 {
+            [0.95, 0.45, 0.10, 1.0]
+        } else if self.clicks > 0 {
+            [0.15, 0.85, 0.30, 1.0]
+        } else {
+            [0.15, 0.65, 0.85, 1.0]
+        };
+        let mut bytes = Vec::with_capacity(16);
+        for channel in rgba {
+            bytes.extend_from_slice(&channel.to_le_bytes());
+        }
+
+        bytes
+    }
+
+    fn update_tint(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let InteractivePhase::Ready { uniforms } = self.phase else {
+            return Ok(());
+        };
+        let Ok(bytes) = turn.put(self.encode_tint()) else {
+            return Ok(());
+        };
+        turn.to(path::<Renderer>(())).send(&WriteUniforms { uniforms, first: 0, bytes })?;
+
+        Ok(())
+    }
+}
+
+#[actor(parent = TestControl, depends(Renderer, Files, Window))]
+impl InteractivePlaytestScenario {
+    fn begin(_: NoConfig) -> Result<Self, Fault> {
+        Ok(Self::default())
+    }
+
+    #[tell]
+    fn start(&mut self, _: StartScenario, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<Window>(WindowId::PRIMARY)).send(&Subscribe)?;
+        let Ok(mesh) = FullscreenQuad::create_mesh(turn) else {
+            return Ok(());
+        };
+        turn.to(path::<Renderer>(())).ask(&mesh, &InteractiveCtx::MakeMesh)?;
+
+        Ok(())
+    }
+
+    #[tell]
+    fn on_window_event(&mut self, event: Event, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match event {
+            Event::PointerDown { .. } => {
+                self.clicks = self.clicks.saturating_add(1);
+                self.update_tint(turn)?;
+                if let (Ok(file_path), Ok(bytes)) =
+                    (FilePath::parse("playtest/click.txt"), turn.put(b"clicked".to_vec()))
+                {
+                    turn.to(path::<Files>(())).ask(
+                        &WriteFile { mount: Mount::save(), path: file_path, bytes, how: Writes::Whole },
+                        &InteractiveCtx::WriteOverlay,
+                    )?;
+                }
+            }
+            Event::FocusLost => {
+                self.update_tint(turn)?;
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    #[tell]
+    fn on_keyed(&mut self, keyed: Keyed, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match keyed.event {
+            KeyEvent::KeyDown { repeat: false, .. } => {
+                self.held_keys = self.held_keys.saturating_add(1);
+                self.update_tint(turn)?;
+            }
+            KeyEvent::KeyUp { .. } => {
+                self.held_keys = self.held_keys.saturating_sub(1);
+                self.update_tint(turn)?;
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_mesh(
+        &mut self,
+        (answered, ctx): (Answered<Meshed>, InteractiveCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if ctx != InteractiveCtx::MakeMesh {
+            return Ok(());
+        }
+        let Answered::Yes(Meshed::Made(mesh)) = answered else {
+            return Ok(());
+        };
+        let Ok(wgsl) = turn.put(TINTED_QUAD_WGSL.as_bytes().to_vec()) else {
+            return Ok(());
+        };
+        let mut program = CreateProgram::new(
+            wgsl,
+            text!("vs"),
+            text!("fs"),
+            FullscreenQuad::layout(),
+            Shape::flat(ColourFormat::Bgra8),
+        );
+        program.bindings = vec![Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }];
+        self.phase = InteractivePhase::MakingProgram { mesh };
+        turn.to(path::<Renderer>(())).ask(&program, &InteractiveCtx::MakeProgram)?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_program(
+        &mut self,
+        (answered, ctx): (Answered<Programmed>, InteractiveCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if ctx != InteractiveCtx::MakeProgram {
+            return Ok(());
+        }
+        let Answered::Yes(Programmed::Made(program)) = answered else {
+            return Ok(());
+        };
+        let InteractivePhase::MakingProgram { mesh } = self.phase else {
+            return Ok(());
+        };
+        let Ok(initial) = turn.put(self.encode_tint()) else {
+            return Ok(());
+        };
+        self.phase = InteractivePhase::MakingUniforms { mesh, program };
+        turn.to(path::<Renderer>(())).ask(&CreateUniforms { bytes: initial }, &InteractiveCtx::MakeUniforms)?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_uniforms(
+        &mut self,
+        (answered, ctx): (Answered<Uniformed>, InteractiveCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if ctx != InteractiveCtx::MakeUniforms {
+            return Ok(());
+        }
+        let Answered::Yes(Uniformed::Made(uniforms)) = answered else {
+            return Ok(());
+        };
+        let InteractivePhase::MakingUniforms { mesh, program } = self.phase else {
+            return Ok(());
+        };
+        let place = Place {
+            mesh,
+            instances: Drawn::Count(1),
+            joins: vec![Join::to::<Interface>(
+                Frame::Main(WindowId::PRIMARY),
+                program,
+                vec![Bind { group: 0, binding: 0, to: RenderResource::Uniforms(uniforms) }],
+            )],
+        };
+        self.phase = InteractivePhase::Placing { uniforms };
+        turn.to(path::<Renderer>(())).ask(&place, &InteractiveCtx::PlaceQuad)?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_placed(
+        &mut self,
+        (answered, ctx): (Answered<Placed>, InteractiveCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if ctx != InteractiveCtx::PlaceQuad {
+            return Ok(());
+        }
+        let Answered::Yes(Placed::Made(placement)) = answered else {
+            return Ok(());
+        };
+        let InteractivePhase::Placing { uniforms } = self.phase else {
+            return Ok(());
+        };
+        self.phase = InteractivePhase::Ready { uniforms };
+        turn.to(path::<Renderer>(())).send(&DrawList {
+            entries: vec![
+                Entry::Draw { placement, pointer: Pointer::Ignores },
+                Entry::Keys { frame: Frame::Main(WindowId::PRIMARY), keys: KeySet::All, blocks: true },
+            ],
+        })?;
+        self.update_tint(turn)
+    }
+
+    #[answer]
+    fn on_write(
+        &mut self,
+        (_answered, _ctx): (Answered<FileWritten>, InteractiveCtx),
+        _: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+impl Upgrades for InteractivePlaytestScenario {
     fn upgrade(&self) -> Upgrade {
         Upgrade::Now
     }

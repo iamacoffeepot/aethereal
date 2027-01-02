@@ -5,13 +5,14 @@ use super::{Host, Serves, Stage, Unbuilt};
 use crate::Feed;
 use aethereal_actor::Actor;
 use aethereal_actor::{
-    ActorRef, Actors, Bytes, ChildOf, Controller, Given, Path, PathTo, Publisher, Requests, Resource, Root, Rooted,
-    Source, Table,
+    ActorRef, Actors, Bytes, ChildOf, Controller, Given, Guests, Path, PathTo, Publisher, Requests, Resource, Root,
+    Rooted, Source, Table,
 };
 use aethereal_data::config::RootSettings;
 use aethereal_data::{ActorId, Encode, Kind};
 use core::marker::PhantomData;
 use core::time::Duration;
+use std::sync::Arc;
 
 /// How a root bootstraps itself on the host `H` (ADR-0029).
 ///
@@ -292,6 +293,12 @@ impl<'host, H: Host, A: Root> Bootstrapping<'host, H, A> {
     /// [`Unbuilt::Refused`] when the blob was refused.
     pub fn put_blob(&mut self, bytes: Vec<u8>) -> Result<Bytes, Unbuilt> {
         Ok(self.stage.engine.put_blob(bytes)?)
+    }
+
+    /// The shared [`Guests`] runtime installed on the engine being bootstrapped (ADR-0015, ADR-0077).
+    #[must_use]
+    pub fn guests(&self) -> Arc<dyn Guests> {
+        self.stage.engine.guests()
     }
 
     /// The program's root list, for the renderer's config to carry: the id of each root it draws, in draw order

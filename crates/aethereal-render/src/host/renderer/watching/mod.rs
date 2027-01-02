@@ -113,7 +113,7 @@ impl Weighs for Texture {
     fn memory(&self) -> GpuMemory {
         let bytes = stats::texture_bytes(&self.made);
         match self.origin {
-            Origin::Pixels => GpuMemory { textures_bytes: bytes, ..GpuMemory::default() },
+            Origin::Pixels | Origin::Shared => GpuMemory { textures_bytes: bytes, ..GpuMemory::default() },
             Origin::Frame(_) => GpuMemory { targets_bytes: bytes, ..GpuMemory::default() },
         }
     }

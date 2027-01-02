@@ -670,4 +670,79 @@ aethereal_actor::guest!(
     IdleScenario,
     CounterTestScreen,
     UiVerificationScenario,
+    InteractiveCounterSessionScenario,
 );
+
+/// Ask context for [`InteractiveCounterSessionScenario`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.env.test.interactive_counter_ctx")]
+pub enum InteractiveCounterCtx {
+    PinCounter,
+    WriteOverlay,
+}
+
+/// Interactive Bloomery session scenario that pins [`CounterTestScreen`] onto `Screens`, writes a file into the
+/// isolated RAM overlay (`fixture/entry.rs`), and stays alive for host pointer clicks, captures, resets, and diff
+/// extraction (ADR-0077 Phase C1).
+#[derive(Debug, Default, Plain, Portability)]
+#[kind(name = "bloomery.env.test.interactive_counter_session")]
+pub struct InteractiveCounterSessionScenario;
+
+#[actor(parent = TestControl, depends(Files, Screens as BoardControl))]
+impl InteractiveCounterSessionScenario {
+    fn begin(_: NoConfig) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    #[tell]
+    fn start(&mut self, _: StartScenario, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path_as::<Screens, BoardControl>(())).ask(
+            &PinScreen {
+                name: PinName::new("counter"),
+                kind: CounterTestScreen::NAME,
+                layer: Some(PinLayer::Board),
+                at: None,
+            },
+            &InteractiveCounterCtx::PinCounter,
+        )?;
+        if let (Ok(file_path), Ok(bytes)) = (
+            FilePath::parse("fixture/entry.rs"),
+            turn.put(
+                b"fn interactive() {}
+"
+                .to_vec(),
+            ),
+        ) {
+            turn.to(path::<Files>(())).ask(
+                &WriteFile { mount: Mount::save(), path: file_path, bytes, how: Writes::Whole },
+                &InteractiveCounterCtx::WriteOverlay,
+            )?;
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn on_pinned(
+        &mut self,
+        (_answered, _ctx): (Answered<BoardReply>, InteractiveCounterCtx),
+        _: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    #[answer]
+    fn on_written(
+        &mut self,
+        (_answered, _ctx): (Answered<FileWritten>, InteractiveCounterCtx),
+        _: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+impl Upgrades for InteractiveCounterSessionScenario {
+    fn upgrade(&self) -> Upgrade {
+        Upgrade::Now
+    }
+}

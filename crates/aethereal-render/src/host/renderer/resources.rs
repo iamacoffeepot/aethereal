@@ -26,6 +26,10 @@ use crate::shape::{DepthFormat, Shape};
 use crate::storage::{CreateStorage, CreateZeroedStorage, Stored, WriteStorage};
 
 use crate::host::check::uniforms;
+use crate::host::shared_texture::{
+    AdoptSharedTexture, MarkSharedTextureDirty, RebindSharedTexture, SharedTextureAdopted, SharedTextureRebound,
+    SharedTextureRefused, shared_texture_format,
+};
 use crate::texture::{
     self, CreateTexture, CreateTexture3d, Texture3dId, TextureFormat, TextureId, Textured, Textured3d, WriteTexture3d,
 };
@@ -69,11 +73,13 @@ pub struct Texture3d {
     pub writable: bool,
 }
 
-/// What a texture holds: the pixels it was made of, or what the frame of this id draws into it at each `Render`.
-#[derive(Clone, Copy)]
+/// What a texture holds: the pixels it was made of, what the frame of this id draws into it at each `Render`, or an
+/// external same-device shared texture adopted zero-copy via [`AdoptSharedTexture`](crate::AdoptSharedTexture).
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Origin {
     Pixels,
     Frame(u64),
+    Shared,
 }
 
 /// A program on the GPU: its pipeline, with what its stages read, what it binds, the layout of each group it binds in,
@@ -263,6 +269,87 @@ impl Renderer {
         })?;
 
         Ok(Textured::Made(TextureId { id }))
+    }
+
+    pub(crate) fn handle_adopt_shared_texture(
+        &mut self,
+        request: AdoptSharedTexture,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<SharedTextureAdopted, Fault> {
+        let handle = turn.take(request.texture)?;
+        let made = turn.resource(&handle)?.0.clone();
+        let _ = turn.give(handle)?;
+
+        if !made.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) {
+            return Ok(SharedTextureAdopted::Refused(SharedTextureRefused::MissingTextureBinding));
+        }
+        let Some(format) = shared_texture_format(made.format()) else {
+            return Ok(SharedTextureAdopted::Refused(SharedTextureRefused::UnsupportedFormat));
+        };
+
+        let view = made.create_view(&wgpu::TextureViewDescriptor::default());
+        let texture = Texture { made, view, kind: TextureKind::Colour(format), origin: Origin::Shared };
+        let id = self.made(turn, |kept, id, maker| {
+            kept.textures.keep(id, maker, texture);
+        })?;
+
+        Ok(SharedTextureAdopted::Adopted(TextureId { id }))
+    }
+
+    pub(crate) fn handle_rebind_shared_texture(
+        &mut self,
+        request: RebindSharedTexture,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<SharedTextureRebound, Fault> {
+        let by = turn.sender().id();
+        let handle = turn.take(request.texture)?;
+        let made = turn.resource(&handle)?.0.clone();
+        let _ = turn.give(handle)?;
+
+        if !made.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) {
+            return Ok(SharedTextureRebound::Refused(SharedTextureRefused::MissingTextureBinding));
+        }
+        let Some(format) = shared_texture_format(made.format()) else {
+            return Ok(SharedTextureRebound::Refused(SharedTextureRefused::UnsupportedFormat));
+        };
+
+        let device = turn.open(&mut self.gpu)?.device().clone();
+        let kept = turn.open(&mut self.kept)?;
+        match kept.textures.maker(request.id.id) {
+            None => return Ok(SharedTextureRebound::Refused(SharedTextureRefused::UnknownTexture)),
+            Some(owner) if owner != by => return Ok(SharedTextureRebound::Refused(SharedTextureRefused::NotOwner)),
+            Some(_) => {}
+        }
+        if kept.textures.get(request.id.id).is_none_or(|tex| tex.origin != Origin::Shared) {
+            return Ok(SharedTextureRebound::Refused(SharedTextureRefused::NotOwner));
+        }
+
+        let view = made.create_view(&wgpu::TextureViewDescriptor::default());
+        let _ = kept.textures.change(request.id.id, |tex| {
+            tex.made = made;
+            tex.view = view.clone();
+            tex.kind = TextureKind::Colour(format);
+        });
+        kept.rebind(&device, request.id.id, &view);
+        kept.mark_dirty();
+
+        Ok(SharedTextureRebound::Rebound)
+    }
+
+    pub(crate) fn handle_mark_shared_texture_dirty(
+        &mut self,
+        mail: MarkSharedTextureDirty,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let by = turn.sender().id();
+        let kept = turn.open(&mut self.kept)?;
+        let is_owned_shared = kept.textures.maker(mail.texture.id) == Some(by)
+            && kept.textures.get(mail.texture.id).is_some_and(|tex| tex.origin == Origin::Shared);
+        if is_owned_shared {
+            kept.mark_dirty();
+        }
+
+        Ok(())
     }
 
     pub fn handle_create_texture_3d(
