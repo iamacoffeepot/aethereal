@@ -8,13 +8,14 @@
 use crate::depths::Depths;
 use crate::inspect::{InspectReactors, ReactorsSnapshot};
 use crate::mail::{
-    DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, ViewBundleDescribed, ViewQueried,
+    DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, UnwatchView, ViewBundleDescribed,
+    ViewQueried, ViewUpdated, ViewWatched, WatchView,
 };
 use crate::{
     Cursors, Emission, ReactorBundleManifest, ReactorManifest, ReactorName, ReactorRef, ReactorSet, ViewBundleManifest,
     ViewName, ViewRef,
 };
-use aethereal_actor::{ActorRef, Bytes, Given, Handle, Held, Later, actor};
+use aethereal_actor::{ActorRef, Bytes, Given, Handle, Held, Later, ProtocolRef, Speaks, actor};
 use aethereal_bloomery_journal::{Entry, Head, Lane, Ref, Seq, Symbol};
 use aethereal_data::{Bound, Digest, KindId, KindKey, Plain, Str};
 use alloc::boxed::Box;
@@ -25,7 +26,7 @@ use alloc::vec::Vec;
 use crate::host::{
     Appending, Asking, Compiling, Fetching, Heading, PagingLog, Reaction, ReactionFinished, ReactorBundleCode,
     ReactorBundleCompiled, ReactorBundleCompiler, ReactorCompiler, ViewCompiler, ViewFaulted, ViewReached, ViewRunner,
-    ViewSwapped, ViewWarmed,
+    ViewSwapped, ViewWarmed, Watching,
 };
 #[cfg(feature = "host")]
 use aethereal_actor::guard::Child;
@@ -141,16 +142,17 @@ pub struct Reactors {
     pub(crate) compiled: BTreeMap<Digest, Compiled>,
     pub(crate) reactions: BTreeMap<u64, ActiveReaction>,
     pub(crate) forwards: BTreeMap<u64, Held<ViewQueried>>,
-    pub(crate) held: VecDeque<HeldQuery>,
+    pub(crate) watch_forwards: BTreeMap<u64, Held<ViewWatched>>,
+    pub(crate) held: VecDeque<HeldRequest>,
     pub(crate) lane: Lane<Commit>,
     pub(crate) next: u64,
 }
 
-/// A query held until the root has replayed the log it began with.
+/// A query or watch request held until the root has replayed the log it began with.
 #[derive(Bound)]
-pub struct HeldQuery {
-    pub(crate) query: QueryView,
-    pub(crate) held: Held<ViewQueried>,
+pub enum HeldRequest {
+    Query { query: QueryView, held: Held<ViewQueried> },
+    Watch { subscriber: ProtocolRef<(ViewUpdated,)>, watch: WatchView, held: Held<ViewWatched> },
 }
 
 /// Where the root is in its life.
@@ -364,6 +366,20 @@ impl Reactors {
     }
 
     #[request]
+    fn watch_view(
+        &mut self,
+        watch: WatchView,
+        turn: &mut Turn<'_, Self, Speaks<(ViewUpdated,)>>,
+    ) -> Result<Later<ViewWatched>, Fault> {
+        self.handle_watch_view(watch, turn)
+    }
+
+    #[tell]
+    fn unwatch_view(&mut self, unwatch: UnwatchView, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_unwatch_view(unwatch, turn)
+    }
+
+    #[request]
     fn describe_view_bundle(
         &mut self,
         describe: DescribeViewBundle,
@@ -485,6 +501,11 @@ impl Reactors {
     fn asked(&mut self, answered: (Answered<ViewQueried>, Asking), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_asked(answered, turn)
     }
+
+    #[answer]
+    fn watched(&mut self, answered: (Answered<ViewWatched>, Watching), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_watched(answered, turn)
+    }
 }
 
 #[cfg(test)]
@@ -499,7 +520,7 @@ mod kind_tests {
         // host has none of.
         // Tripwire: the ids of `Reactors` and `ReactorConfig`, identical with `host` and with `mail` alone, which
         // `cargo xtask check` builds and tests both ways.
-        assert_eq!(u64::from_le_bytes(KindId::of::<Reactors>().plain_bytes()), 0xd9ce_5245_c0ca_3c0c);
+        assert_eq!(u64::from_le_bytes(KindId::of::<Reactors>().plain_bytes()), 0xa3c8_98ee_f98b_7677);
         assert_eq!(u64::from_le_bytes(KindId::of::<ReactorConfig>().plain_bytes()), 0xb6bf_efad_b2e7_0c11);
     }
 }

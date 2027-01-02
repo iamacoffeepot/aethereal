@@ -11,23 +11,25 @@ pub use reaction::{AskingView, Reaction, ReactionConfig, ReactionFinished, Readi
 
 use super::compiler::ReactorBundleCompiled;
 use super::mail::{
-    DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, ViewBundleDescribed, ViewFaulted,
-    ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
+    DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, UnwatchView, ViewBundleDescribed,
+    ViewFaulted, ViewQueried, ViewReached, ViewSwapped, ViewUpdated, ViewWarmed, ViewWatched, WatchView,
 };
-use super::runner::ViewRunner;
+use super::runner::{RegisterWatch, RemoveWatch, ViewRunner};
 use super::settings::ReactorConfig;
 use crate::depths::Depths;
 use crate::reactors::{
     ActiveReaction, ActiveState, Bundle, Commit, Compiled, ConfigArtifact, Cutover, Deployed, Deploying, Deployment,
-    Form, HeldQuery, Outcome, Paging, PendingSpawn, Phase, Reactors, ReactorsDeclared, Serving, Startup, Step, Trouble,
-    Version, ViewSlot, ViewsDeclared, Waiter, Warm,
+    Form, HeldRequest, Outcome, Paging, PendingSpawn, Phase, Reactors, ReactorsDeclared, Serving, Startup, Step,
+    Trouble, Version, ViewSlot, ViewsDeclared, Waiter, Warm,
 };
 use crate::{
     ActiveReactionPhase, ActiveReactionStatus, Cursors, ReactorRootPhase, ReactorRootStep, ReactorRuntimeStatus,
     ReactorsSnapshot, ViewDeploymentStatus, ViewName, ViewRef, ViewRuntimeStatus, ViewWarmStatus,
 };
 use aethereal_actor::guard::Child;
-use aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Held, Later, Stop, Turn, path};
+use aethereal_actor::{
+    ActorRef, Answered, Beginning, Ended, Fault, Held, Later, ProtocolRef, Speaks, Stop, Turn, path,
+};
 use aethereal_bloomery_journal::{
     Advanced, Appended, ArtifactRead, EntriesRead, GetHead, HeadIs, Journal, Lane, Listen, Seq,
 };
@@ -126,6 +128,14 @@ pub enum Asking {
     Forward { number: u64 },
 }
 
+/// What the root keeps for a [`WatchView`] it forwards to a view's runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor.watching")]
+pub struct Watching {
+    /// Correlation token indexing `watch_forwards`.
+    pub number: u64,
+}
+
 /// What the root keeps for a read of an artifact: what it read it for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.reactor.fetching")]
@@ -172,6 +182,7 @@ impl Reactors {
             compiled: BTreeMap::new(),
             reactions: BTreeMap::new(),
             forwards: BTreeMap::new(),
+            watch_forwards: BTreeMap::new(),
             held: VecDeque::new(),
             lane: Lane::default(),
             next: 0,
@@ -187,12 +198,46 @@ impl Reactors {
     ) -> Result<Later<ViewQueried>, Fault> {
         let (held, later) = turn.hold();
         if self.is_replaying() {
-            self.held.push_back(HeldQuery { query, held });
+            self.held.push_back(HeldRequest::Query { query, held });
             return Ok(later);
         }
         self.forward(&query, held, turn)?;
 
         Ok(later)
+    }
+
+    /// Forwards a reactive watch subscription to the view's runner carrying the original subscriber so updates push
+    /// directly without hopping through [`Reactors`].
+    pub fn handle_watch_view(
+        &mut self,
+        watch: WatchView,
+        turn: &mut Turn<'_, Self, Speaks<(ViewUpdated,)>>,
+    ) -> Result<Later<ViewWatched>, Fault> {
+        let subscriber = *turn.from();
+        turn.unguarded(|turn| {
+            let (held, later) = turn.hold();
+            if self.is_replaying() {
+                self.held.push_back(HeldRequest::Watch { subscriber, watch, held });
+                return Ok(later);
+            }
+            self.forward_watch(subscriber, &watch, held, turn)?;
+
+            Ok(later)
+        })
+    }
+
+    /// Forwards a watch cancellation to the view's runner carrying the sender's [`ActorId`] for ownership checks.
+    pub fn handle_unwatch_view(&mut self, unwatch: UnwatchView, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.phase == Phase::Stopping {
+            return Ok(());
+        }
+        let Some(runner) = self.views.get(&unwatch.view).map(|slot| slot.runner) else {
+            return Ok(());
+        };
+        let subscriber = turn.sender().id();
+        turn.to(runner).send(&RemoveWatch { subscriber, watch: unwatch.watch })?;
+
+        Ok(())
     }
 
     pub(crate) fn handle_describe_view_bundle(
@@ -405,8 +450,11 @@ impl Reactors {
                 let _ = turn.give(code)?;
             }
         }
-        for HeldQuery { held, .. } in mem::take(&mut self.held) {
-            turn.answer(held, &ViewQueried::NotDeployed)?;
+        for request in mem::take(&mut self.held) {
+            match request {
+                HeldRequest::Query { held, .. } => turn.answer(held, &ViewQueried::NotDeployed)?,
+                HeldRequest::Watch { held, .. } => turn.answer(held, &ViewWatched::NotDeployed)?,
+            }
         }
 
         Ok(())
@@ -495,6 +543,23 @@ impl Reactors {
 
         self.pump(turn)
     }
+
+    pub fn handle_watched(
+        &mut self,
+        (answered, Watching { number }): (Answered<ViewWatched>, Watching),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.watch_forwards.remove(&number) else {
+            return Ok(());
+        };
+        let watched = match answered {
+            Answered::Yes(watched) => watched,
+            Answered::No(_) => ViewWatched::NotDeployed,
+        };
+        turn.answer(held, &watched)?;
+
+        self.pump(turn)
+    }
 }
 
 impl Reactors {
@@ -532,8 +597,11 @@ impl Reactors {
         if self.is_replaying() {
             return Ok(());
         }
-        for HeldQuery { query, held } in mem::take(&mut self.held) {
-            self.forward(&query, held, turn)?;
+        for request in mem::take(&mut self.held) {
+            match request {
+                HeldRequest::Query { query, held } => self.forward(&query, held, turn)?,
+                HeldRequest::Watch { subscriber, watch, held } => self.forward_watch(subscriber, &watch, held, turn)?,
+            }
         }
 
         Ok(())
@@ -551,6 +619,27 @@ impl Reactors {
         self.next += 1;
         turn.to(runner).ask(query, &Asking::Forward { number })?;
         self.forwards.insert(number, held);
+
+        Ok(())
+    }
+
+    /// Forwards `watch` to its view's runner, passing `subscriber` so updates push directly to the watcher.
+    fn forward_watch(
+        &mut self,
+        subscriber: ProtocolRef<(ViewUpdated,)>,
+        watch: &WatchView,
+        held: Held<ViewWatched>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let runner = self.views.get(&watch.view).filter(|slot| slot.active().is_some()).map(|slot| slot.runner);
+        let Some(runner) = runner.filter(|_| self.phase != Phase::Stopping) else {
+            turn.answer(held, &ViewWatched::NotDeployed)?;
+            return Ok(());
+        };
+        let number = self.next;
+        self.next += 1;
+        turn.to(runner).ask(&RegisterWatch { subscriber, query: watch.query.clone() }, &Watching { number })?;
+        self.watch_forwards.insert(number, held);
 
         Ok(())
     }
