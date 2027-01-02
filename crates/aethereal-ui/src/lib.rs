@@ -139,7 +139,6 @@ pub mod svg;
 mod table;
 mod tree;
 mod view;
-mod viewport;
 mod widget;
 pub mod widgets;
 
@@ -197,10 +196,6 @@ pub use tree::{Look, node_in_screen_sourced, node_sourced, same, styled_in_scree
 pub use view::{
     Controls, EventData, Handed, Method, Subview, SubviewNode, Took, View, ended, handed, output, plain, take_in,
     unmatched,
-};
-pub use viewport::{
-    ActiveViewport, DEFAULT_MAX_VIEWPORT_PIXELS, LogicalViewportSize, OffscreenViewport, PendingViewport,
-    ViewportAction, ViewportPixels, ViewportReply,
 };
 pub use widget::{
     Anchor, Arrange, Axis, Capsule, Draws, Inside, Jump, Keeps, Laid, Layer, Lines, MarkDraw, Offer, Offered, Opens,

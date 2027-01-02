@@ -5,12 +5,9 @@
 //! |---|---|
 //! | `hash` | `hash(i, j, k, seed)`, the integer hash of a cell and a seed to a fraction in [0, 1), mixed as JavaScript's `Math.imul` mixes, the top 24 bits |
 //! | `noise` | `noise(x, z, k, seed)`, value noise over the hash from -1 to 1, and `fbm`, its two-octave sum |
-//! | `shape` | `smooth_step(a, b, x)` and `smooth_min(a, b, k)` |
 //! | `colour` | `from_oklab`, Oklab to linear sRGB; `encode`, linear to sRGB encoding; and `tone`, the filmic tone curve |
-//! | `grid` | `bilinear(uv, size)`, the four cells and two weights of a bilinear sample of a grid of floats in a storage buffer |
 //! | `scan` | `scan(value, local)`, the exclusive and inclusive prefix sums of `u32` across a workgroup and its total; `scan_from`, the same counted from a carry; and `WORKGROUP_SIZE` |
 //! | `compact` | `place(keep, local, first)`, where an ordered compaction writes each element a predicate keeps, and where the workgroup's kept elements end |
-//! | `segment` | `Segment`, two `vec2<f32>`, and `along`, `closest_point`, `distance_to`, `contains_point`, `side`, and `crosses`, with the meanings of `aethereal_math::Segment`; its sides are the `i32` constants `SIDE_POSITIVE`, `SIDE_NEGATIVE`, and `SIDE_ON` |
 //!
 //! A program imports what it uses by the package's name, and the linker brings what that uses in turn:
 //!
@@ -39,30 +36,15 @@
 //! never meet the program's own; the program's own declarations, its entry points among them, keep their names. Each
 //! piece is declared `public`, as WESL requires of a declaration another package imports.
 //!
-//! `grid` does not read the buffer: a module of a package cannot name a storage buffer the program declares, and
-//! passing one by pointer needs WGSL's `unrestricted_pointer_parameters`, which WebGPU does not enable by default. It
-//! answers the four cells and the two weights, and the program reads and blends them:
-//!
-//! ```wgsl
-//! import aethereal_render::grid::bilinear;
-//!
-//! @group(0) @binding(0) var<storage, read> heights: array<f32>;
-//!
-//! fn height_at(uv: vec2<f32>) -> f32 {
-//!     let b = bilinear(uv, vec2(1000, 1000));
-//!     let near = mix(heights[b.cells.x], heights[b.cells.y], b.weights.x);
-//!     let far = mix(heights[b.cells.z], heights[b.cells.w], b.weights.x);
-//!     return mix(near, far, b.weights.y);
-//! }
-//! ```
-//!
-//! `scan` and `compact` read and write no buffer either, for the same reason. Each invocation hands its value, or
-//! whether its element is kept, and its `@builtin(local_invocation_index)`, and the sums come back through workgroup
-//! memory the module declares. Their workgroup is a fixed [`WORKGROUP_SIZE`], 256 invocations: the renderer refuses a
-//! constant a pipeline overrides (ADR-0026), and 256 is the most WebGPU lets every device run. A program declares its
-//! entry point with the shader's constant, `@workgroup_size(WORKGROUP_SIZE)`, and counts its workgroups with this one.
-//! Every invocation calls them alike, as they wait at the workgroup's barriers: one past the end of the elements hands
-//! 0, or keeps nothing, and does not return early.
+//! `scan` and `compact` read and write no buffer: a module of a package cannot name a storage buffer the program
+//! declares, and passing one by pointer needs WGSL's `unrestricted_pointer_parameters`, which WebGPU does not enable by
+//! default. Each invocation hands its value, or whether its element is kept, and its
+//! `@builtin(local_invocation_index)`, and the sums come back through workgroup memory the module declares. Their
+//! workgroup is a fixed [`WORKGROUP_SIZE`], 256 invocations: the renderer refuses a constant a pipeline overrides
+//! (ADR-0026), and 256 is the most WebGPU lets every device run. A program declares its entry point with the shader's
+//! constant, `@workgroup_size(WORKGROUP_SIZE)`, and counts its workgroups with this one. Every invocation calls them
+//! alike, as they wait at the workgroup's barriers: one past the end of the elements hands 0, or keeps nothing, and
+//! does not return early.
 //!
 //! Compacting more than one workgroup's elements is three dispatches, each joining a compute pass of its own, as the
 //! dispatches of one pass run in no order (ADR-0026). The first counts what each workgroup keeps into `totals`, one a

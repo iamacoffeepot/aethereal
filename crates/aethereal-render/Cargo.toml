@@ -88,15 +88,13 @@ wesl = { version = "=0.6.0", features = ["package"], optional = true }
 
 # The renderer's tests make what it makes on a device that draws nothing, as no machine they run on need have a GPU.
 # The shader pieces' test links each module of the package as a dependent's build script does. The scan's and the
-# compaction's test runs them on whatever adapter the machine has, by the desktop chassis's backends, and the segment's
-# runs the WGSL `Segment` on a Vulkan adapter and compares it with `aethereal-math`'s on the table of cases both follow;
-# each skips without an adapter.
+# compaction's test runs them on whatever adapter the machine has, by the desktop chassis's backends, and skips without
+# one.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 aethereal-window = { path = "../aethereal-window", features = ["harness"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["noop", "dx12", "metal", "vulkan"] }
 wesl = "=0.6.0"
-aethereal-math = { path = "../aethereal-math", features = ["cases"] }
 pollster = { workspace = true }
 # Reads back the MP4s `record_clip` writes, as a player would, to check what they hold (MIT).
 mp4 = "=0.14.0"
