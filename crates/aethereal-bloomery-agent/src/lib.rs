@@ -23,22 +23,25 @@ mod vocab;
 
 #[cfg(feature = "actor")]
 pub mod agent;
-#[cfg(feature = "actor")]
+#[cfg(feature = "mail")]
+mod colony;
+#[cfg(feature = "mail")]
 mod inbox;
-#[cfg(feature = "actor")]
+#[cfg(feature = "mail")]
 mod mail;
 #[cfg(feature = "actor")]
 pub mod manifest;
-#[cfg(feature = "actor")]
+#[cfg(feature = "mail")]
 mod proposal;
 
 pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, StageId};
 pub use vocab::{
-    ACTIVE_AGENTS, AGENT_SECTION_NAME, AgentBundleManifest, AgentKeyed, AgentManifest, AgentManifestError, AgentSet,
-    CodeSource, DEFAULT_AGENT_KIND_NAME, HUMAN_ACTOR_KIND_NAME, MAX_AGENT_CRATE_NAME_BYTES, MAX_AGENT_LABEL_BYTES,
-    MAX_AGENT_PROMPT_BYTES, MAX_AGENT_SOURCE_FILE_BYTES, RelativePathError, STARTER_AGENT_NAMESPACE, colony_agent_path,
-    colony_human_path, colony_supervisor, format_relative_path, is_human_actor_path, logical_actor_path,
-    parse_relative_path, read_agent_bundle_manifest, strip_generation_segment,
+    ACTIVE_AGENTS, AGENT_SECTION_NAME, AgentBundleManifest, AgentKeyed, AgentManifest, AgentManifestError,
+    AgentPauseChanged, AgentSet, AgentStateSaved, CodeSource, DEFAULT_AGENT_KIND_NAME, HUMAN_ACTOR_KIND_NAME,
+    MAX_AGENT_CRATE_NAME_BYTES, MAX_AGENT_LABEL_BYTES, MAX_AGENT_PROMPT_BYTES, MAX_AGENT_SOURCE_FILE_BYTES,
+    RelativePathError, STARTER_AGENT_NAMESPACE, colony_agent_path, colony_human_path, colony_supervisor,
+    format_relative_path, is_human_actor_path, logical_actor_path, parse_relative_path, read_agent_bundle_manifest,
+    strip_generation_segment,
 };
 
 #[cfg(feature = "actor")]
@@ -54,23 +57,31 @@ pub use agent::{
     ReadAgentTools, RegisterAgent, ReportStatus, SaveAgentState, ScheduleSelf, SendMail, SetCodeSource, SpawnChild,
     SubscribeColonyBridge, ToolsEndpoint, VerifyPatchProposal, WithdrawAgentTools, resolve_logical_path,
 };
-#[cfg(feature = "actor")]
+#[cfg(feature = "mail")]
+pub use colony::{
+    Colony, ColonyAction, ColonyAgent, ColonyArchetypeChoice, ColonyArchiveCountdown, ColonyArchivePolicy,
+    ColonyCodeOverride, ColonyCompactThreshold, ColonyConfig, ColonyDeployedAgent, ColonyHearing, ColonyIdleHibernate,
+    ColonyKnownGoodWasm, ColonyParent, ColonyPatchSummary, ColonyRuntimeHearing, ColonySelectedAgent, ColonySnapshot,
+    ColonyTool, ColonyToolResult, EmitColonyToolResult, ReadColonySnapshot, SubscribeColony, SubscribeColonyRuntime,
+    SyncColonySnapshot, UnsubscribeColony,
+};
+#[cfg(feature = "mail")]
 pub use inbox::{
     AutoTriagePolicy, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm,
     PatchReviewCard,
 };
-#[cfg(feature = "actor")]
+#[cfg(feature = "mail")]
 pub use mail::{
-    AgentControl, AgentEvent, AgentIdentity, AgentLifetime, AgentMail, AgentPauseChanged, AgentStateRestore,
-    AgentStateSaved, AgentStatus, AgentTimer, CompactionPolicy, DEFAULT_COMPACT_AFTER_TOKENS,
-    DEFAULT_IDLE_HIBERNATE_SECONDS, DataLink, DataLinkPatch, InitialPrompt, MailAttachment, MailPayload, PromptRequest,
-    SessionScope, SpawnAgentSpec, SupervisionScope, TimerToken, TurnDone, TurnOutcome,
+    AgentControl, AgentEvent, AgentIdentity, AgentLifetime, AgentMail, AgentStateRestore, AgentStatus, AgentTimer,
+    CompactionPolicy, DEFAULT_COMPACT_AFTER_TOKENS, DEFAULT_IDLE_HIBERNATE_SECONDS, DataLink, DataLinkPatch,
+    InitialPrompt, MailAttachment, MailPayload, PromptRequest, SessionScope, SpawnAgentSpec, SupervisionScope,
+    TimerToken, TurnDone, TurnOutcome,
 };
 #[cfg(feature = "actor")]
 pub use manifest::{
     declared_is_replaceable, declared_offers_tooling, declared_spawns_agent_actor, read_agent_manifest,
 };
-#[cfg(feature = "actor")]
+#[cfg(feature = "mail")]
 pub use proposal::{
     AttentionDischarge, MergeStatus, PatchProposal, PatchTestSummary, PatchVerificationOutcome, PatchVerified,
     ProposalBase, ProposalBuildRef, ProposalCrateTarget, ProposalTree,

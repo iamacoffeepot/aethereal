@@ -3,6 +3,7 @@
 //! requested. A restart folds the whole log again, so a prompt that ended is never run twice; and a live entry is
 //! folded the same way, answering what the peer driver is to do about it.
 
+use crate::AcpTurnTelemetry;
 use crate::mail::RunOutcome;
 use aethereal_bloomery_journal::{Cause, Entry, ErasedRef, Journaled, Seq};
 use aethereal_bloomery_llm::{
@@ -86,6 +87,8 @@ pub enum Folded {
     Prompted { session: SessionId, trigger: Seq, prompted: UserPrompted },
     /// The session's running prompt finished and the session is idle again.
     TurnCompleted { session: SessionId },
+    /// Per-turn ACP token usage telemetry recorded beside a completed turn.
+    TurnTelemetry { session: SessionId, context_tokens: u64 },
     /// The session, which had not ended, is cancelled.
     Cancelled { session: SessionId },
     /// A run a tool call of the session requested at `request` ended, as `outcome` says.
@@ -176,6 +179,19 @@ impl Tracker {
         }
         if let Some(faulted) = event::<SessionFaulted>(entry) {
             self.end(&faulted.session);
+            return Folded::Nothing;
+        }
+        if let Some(telemetry) = event::<AcpTurnTelemetry>(entry) {
+            if let Some(usage) = telemetry.usage {
+                let context_tokens = usage.total_tokens.max(
+                    usage
+                        .input_tokens
+                        .saturating_add(usage.cached_read_tokens)
+                        .saturating_add(usage.cached_write_tokens)
+                        .saturating_add(usage.output_tokens),
+                );
+                return Folded::TurnTelemetry { session: telemetry.session, context_tokens };
+            }
             return Folded::Nothing;
         }
         if let Some(cancelled) = event::<SessionCancelled>(entry) {

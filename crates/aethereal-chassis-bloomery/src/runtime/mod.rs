@@ -63,11 +63,11 @@
 //! driver's and the reactors' flags of one name, `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes`,
 //! stand side by side unrenamed (ADR-0028).
 
-pub mod agent;
 mod asked;
 pub mod audio;
 mod boot;
 pub mod build;
+pub mod colony;
 pub mod daemons;
 mod data;
 #[cfg(test)]
@@ -90,7 +90,7 @@ mod tool_inputs;
 pub mod vfs;
 pub mod viewer;
 
-pub use agent::{AgentBridge, AgentBridgeConfig, AgentBridgeSettings};
+pub use aethereal_bloomery_agent::{Colony, ColonyConfig};
 pub use audio::{
     AudioBridgeSettings, AudioOutputBridge, AudioOutputBridgeConfig, AudioPrefsDocument, AudioPrefsLocation,
     AudioPrefsStore,
@@ -100,6 +100,7 @@ pub use boot::{
     Staging, TrialOutcome,
 };
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
+pub use colony::{ColonyRuntime, ColonyRuntimeConfig, ColonyRuntimeSettings};
 pub use daemons::{DaemonsBridge, DaemonsBridgeConfig};
 pub use data::Platform;
 pub use environments::{

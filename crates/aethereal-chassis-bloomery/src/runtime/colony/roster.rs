@@ -14,7 +14,7 @@ use core::fmt;
 use std::collections::BTreeMap;
 
 /// Default supervising bridge logical [`ActorPath`] when constructing a standalone [`AgentRoster`].
-pub const DEFAULT_SUPERVISOR_PATH: ActorPath = ActorPath::new("bloomery.agent_bridge.actor");
+pub const DEFAULT_SUPERVISOR_PATH: ActorPath = ActorPath::new("bloomery.colony.runtime");
 
 /// Default maximum supervision tree depth allowed for spawned child agents (Bloomery ADR-0005 §2.7).
 pub const DEFAULT_MAX_SPAWN_DEPTH: u16 = 4;
@@ -481,7 +481,7 @@ impl AgentRoster {
         }
     }
 
-    /// Updates the supervising bridge [`ActorPath`] (typically called once in `AgentBridge::begin`).
+    /// Updates the supervising bridge [`ActorPath`] (typically called once in `ColonyRuntime::begin`).
     pub fn set_supervisor(&mut self, supervisor: ActorPath) {
         self.supervisor = supervisor;
     }

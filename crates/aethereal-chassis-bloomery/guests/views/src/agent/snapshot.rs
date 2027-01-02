@@ -4,7 +4,7 @@ use super::{AgentConfig, AgentId, AgentPhase, AgentRole, AgentRosterState, Agent
 use aethereal_bloomery_journal::{Ref, Seq};
 use aethereal_bloomery_llm::{AgentProfileName, SessionId, ToolCallInput, ToolName, TurnStopReason};
 use aethereal_bloomery_tree::Commit;
-use aethereal_data::{Plain, Str};
+use aethereal_data::{ActorPath, Plain, Str};
 use alloc::vec::Vec;
 
 /// One Ready-to-Review patch linked to an agent.
@@ -154,6 +154,46 @@ pub struct AgentRosterSnapshot {
     pub agents: Vec<AgentSummary>,
 }
 
+/// Latest completed LLM turn recorded in the journal for one agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_last_turn")]
+pub enum AgentLastTurn {
+    /// No `TurnCompleted` event has been recorded for this agent yet.
+    #[default]
+    None,
+    /// Latest `TurnCompleted` recorded at `seq`.
+    Completed { seq: Seq, session: SessionId, stop_reason: TurnStopReason, assistant_text: Str },
+}
+
+/// Durable per-agent colony state answered by [`AgentQuery::Colony`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_colony_entry")]
+pub struct AgentColonyEntry {
+    pub summary: AgentSummary,
+    pub paused: bool,
+    pub last_turn: AgentLastTurn,
+    pub last_prompt_seq: Seq,
+    pub last_settle_seq: Seq,
+    pub archive_count: u32,
+}
+
+/// Latest `AgentStateSaved` checkpoint envelope recorded for one colony actor path.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_saved_state")]
+pub struct AgentSavedState {
+    pub actor: ActorPath,
+    pub state_envelope: Vec<u8>,
+}
+
+/// Durable colony snapshot answered by [`AgentQuery::Colony`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_colony_snapshot")]
+pub struct AgentColonySnapshot {
+    pub agents: Vec<AgentColonyEntry>,
+    pub paused: Vec<AgentId>,
+    pub saved_states: Vec<AgentSavedState>,
+}
+
 /// Query asked of [`AgentView`](super::AgentView).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_query")]
@@ -164,6 +204,8 @@ pub enum AgentQuery {
     ById { agent_id: AgentId, max_timeline: u32 },
     /// Looks up the owning agent for one session generation.
     BySession(SessionId),
+    /// Returns full durable colony state (all agents, pauses, turn markers, and saved actor state envelopes).
+    Colony,
 }
 
 /// Answer returned by [`AgentView`](super::AgentView).
@@ -173,4 +215,5 @@ pub enum AgentAnswer {
     Roster(AgentRosterSnapshot),
     Detail(Option<AgentDetail>),
     Summary(Option<AgentSummary>),
+    Colony(AgentColonySnapshot),
 }

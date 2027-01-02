@@ -172,6 +172,7 @@ dependencies = [
  "aethereal-actor",
  "aethereal-audio",
  "aethereal-bloomery-acp",
+ "aethereal-bloomery-agent",
  "aethereal-bloomery-backdrop",
  "aethereal-bloomery-desk-ui",
  "aethereal-bloomery-git",

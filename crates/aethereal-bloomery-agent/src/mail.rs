@@ -6,11 +6,11 @@
 
 use crate::{Patch, PatchProposal};
 use aethereal_actor::Bytes;
-use aethereal_bloomery_journal::{AgentId, AgentSessionId, Batch, Blob, Entry, ErasedRef, Ref, Seq};
-use aethereal_data::{ActorPath, Bound, Key, Kind, KindKey, KindName, Migrate, Plain, Str};
+use aethereal_bloomery_journal::{AgentSessionId, Batch, Blob, Entry, ErasedRef, Ref, Seq};
+use aethereal_data::{ActorPath, Bound, Key, Kind, KindKey, KindName, Migrate, Plain, Str, to_bytes};
 use aethereal_tools::{Caller, ToolScope};
 use alloc::boxed::Box;
-use std::vec::Vec;
+use alloc::vec::Vec;
 
 /// Subscribed journal or stage event notification delivered to a live `#[agent]` actor at `0` LLM tokens
 /// (Bloomery ADR-0005 §2.3).
@@ -43,6 +43,17 @@ impl AgentEvent {
         let mut batch = Batch::new();
         let payload = batch.stage(&Blob(entry.payload.clone())).ok()?;
         Some(Self { kind_key: entry.kind_key, seq: entry.seq, payload })
+    }
+
+    /// Encodes a typed journal value `value` into an [`AgentEvent`] payload blob at journal sequence `seq`.
+    ///
+    /// Returns `None` when encoding or staging fails.
+    #[must_use]
+    pub fn from_value<K: Plain + Kind>(seq: Seq, value: &K) -> Option<Self> {
+        let raw = to_bytes(value).ok()?;
+        let mut batch = Batch::new();
+        let payload = batch.stage(&Blob(raw)).ok()?;
+        Some(Self::for_kind::<K>(seq, payload))
     }
 
     /// Returns `true` when this event's `kind_key` matches `K::KEY`.
@@ -578,28 +589,6 @@ pub struct AgentStateRestore {
     pub state_envelope: Bytes,
 }
 
-/// Journal event recording the latest opaque ADR-0063 [`Envelope`](aethereal_data::Envelope) checkpoint of a live
-/// `#[agent]` actor's durable state so `AgentBridge` restores it across full Bloomery restarts (Bloomery ADR-0005).
-#[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
-#[kind(name = "bloomery.agent.state_saved")]
-pub struct AgentStateSaved {
-    /// Canonical logical colony [`ActorPath`] of the agent actor that saved this checkpoint.
-    pub actor: ActorPath,
-    /// Self-describing ADR-0063 envelope bytes encoding the actor's durable state.
-    pub state_envelope: Vec<u8>,
-}
-
-/// Journal event recording that the colony paused an agent or lifted its pause, by which `AgentBridge` holds the same
-/// agents paused after a full Bloomery restart (Bloomery ADR-0005 §2.8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
-#[kind(name = "bloomery.agent.pause_changed")]
-pub struct AgentPauseChanged {
-    /// The agent paused or released.
-    pub agent_id: AgentId,
-    /// Whether the colony holds it paused from here on.
-    pub paused: bool,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,9 +596,9 @@ mod tests {
         AgentKeyed, Patch, PatchId, PatchPreviewWasm, PatchReviewCard, RelativePathError, colony_human_path,
         format_relative_path, parse_relative_path, strip_generation_segment,
     };
-    use aethereal_bloomery_journal::{Batch, HeadMoved, HeadRef, Seq};
+    use aethereal_bloomery_journal::{AgentId, Batch, HeadMoved, HeadRef, Seq};
     use aethereal_data::{Budget, KeyName, PathSegment, from_bytes, to_bytes};
-    use std::vec;
+    use alloc::vec;
 
     #[test]
     fn data_link_and_agent_mail_roundtrip_and_cite_journal_blobs() {

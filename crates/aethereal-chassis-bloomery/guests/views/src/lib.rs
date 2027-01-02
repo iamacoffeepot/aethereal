@@ -28,18 +28,19 @@ pub use aethereal_bloomery_git::{
     validate_secret_name,
 };
 pub use agent::{
-    AgentAnswer, AgentConfig, AgentConfigChanged, AgentCreated, AgentDetail, AgentGeneration, AgentGenerationOpened,
-    AgentId, AgentModelChoice, AgentPatchClosed, AgentPatchLinked, AgentPhase, AgentPinned, AgentPrompted, AgentQuery,
-    AgentRenamed, AgentRescoped, AgentRole, AgentRosterChanged, AgentRosterSnapshot, AgentRosterState, AgentScope,
-    AgentSessionId, AgentSummary, AgentThoughtLevel, AgentTimelineItem, AgentView, DEFAULT_ACTIVE_LRU_CAP, HeadRef,
-    LinkedPatch, ProjectId, StageId, SwarmRunId, agent_wire_session_id,
+    AgentAnswer, AgentColonyEntry, AgentColonySnapshot, AgentConfig, AgentConfigChanged, AgentCreated, AgentDetail,
+    AgentGeneration, AgentGenerationOpened, AgentId, AgentLastTurn, AgentModelChoice, AgentPatchClosed,
+    AgentPatchLinked, AgentPhase, AgentPinned, AgentPrompted, AgentQuery, AgentRenamed, AgentRescoped, AgentRole,
+    AgentRosterChanged, AgentRosterSnapshot, AgentRosterState, AgentSavedState, AgentScope, AgentSessionId,
+    AgentSummary, AgentThoughtLevel, AgentTimelineItem, AgentView, DEFAULT_ACTIVE_LRU_CAP, HeadRef, LinkedPatch,
+    ProjectId, StageId, SwarmRunId, agent_wire_session_id,
 };
 pub use branch::{
     BranchHead, BranchQuery, BranchSnapshot, BranchView, OWNED_BRANCH_SLOT, OwnedBranch, desk_branch, is_source_head,
 };
 pub use build::{
-    BASE_LAYER, BuildDeployed, BuildEntry, BuildQuery, BuildSnapshot, BuildView, Deployment, SABI_TOOLCHAIN,
-    StagePinLayer, StagePinned,
+    BASE_LAYER, BuildAnalyseOutput, BuildDeployed, BuildEntry, BuildQuery, BuildSnapshot, BuildView, Deployment,
+    SABI_TOOLCHAIN, StagePinLayer, StagePinned,
 };
 pub use desk::{
     BASELINE_SLOT, DeskId, DeskLife, DeskPrewarm, DeskRequested, DeskSession, DeskSessions, ElementSource,

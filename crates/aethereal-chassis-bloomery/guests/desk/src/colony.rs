@@ -9,15 +9,18 @@ use crate::items::{
     DRAFT_TAB_TAG, DrawerTab, EffortLevel, NewAgentArchetypeItem, NewAgentContinueItem, StageLens, stage_display_name,
 };
 use crate::view::ProjectsSidebarNode;
-use aethereal_actor::{Fault, Turn};
+use aethereal_actor::{Fault, Turn, path};
+use aethereal_bloomery_agent::{
+    Colony, ColonyAction, ColonyAgent, ColonyArchivePolicy, ColonyCompactThreshold, ColonyIdleHibernate,
+    ColonySnapshot, ColonyTool, ColonyToolResult, SubscribeColony,
+};
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::styles::{self, WorkbenchTheme};
 use aethereal_bloomery_desk_ui::thread::ChatPatchRef;
 use aethereal_bloomery_stage::{
     AgentControl, AgentId, AgentLifetime, AgentStatus, ColonyDeskDirective, HeadRef, PaneId, ProjectId,
     ProjectRosterState, StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageAgentSummary,
-    StageBusCommand, StageColonyAction, StageColonyAgent, StageColonyTool, StageId, StageTabId, StageThoughtLevel,
-    StageViewerAction,
+    StageBusCommand, StageId, StageTabId, StageThoughtLevel, StageViewerAction,
 };
 use aethereal_data::{Plain, Str, text};
 use aethereal_render::text::Colour;
@@ -592,9 +595,19 @@ pub enum DeleteProjectPrompt {
     },
 }
 
+/// Live direct subscription state to `path::<Colony>(())`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ColonySubscription {
+    #[default]
+    Unsubscribed,
+    Subscribed,
+}
+
 /// Ephemeral colony workbench state owned inside `Desk::drawer_cache`.
 #[derive(Debug, Default)]
 pub struct ColonyWorkbenchState {
+    pub subscription: ColonySubscription,
+    pub snapshot: ColonySnapshot,
     pub collapsed_agents: Vec<AgentId>,
     pub create_popover: ProjectCreatePopoverState,
     pub archive_search: Str,
@@ -715,30 +728,80 @@ impl Desk {
         Ok(())
     }
 
-    /// Projects live [`StageColonySnapshot`](aethereal_bloomery_stage::StageColonySnapshot) from host `AgentBridge`
-    /// into Desk's settings and `HumanInbox`; the agents themselves are read from the snapshot as it stands.
+    /// Ensures direct subscription to `path::<Colony>(())` is active in live mode (re-subscribing after hot upgrade).
+    pub fn ensure_colony_subscription(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return Ok(());
+        }
+        if self.drawer_cache.colony.subscription == ColonySubscription::Unsubscribed {
+            turn.to(path::<Colony>(())).send(&SubscribeColony)?;
+            self.drawer_cache.colony.subscription = ColonySubscription::Subscribed;
+        }
+        Ok(())
+    }
+
+    /// Sends one typed [`ColonyAction`] directly to `path::<Colony>(())` (or applies its local fallback in sandbox mode).
+    pub fn send_colony_action(&mut self, action: &ColonyAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            self.apply_sandbox_colony_action(action);
+            return Ok(());
+        }
+        self.ensure_colony_subscription(turn)?;
+        turn.to(path::<Colony>(())).send(action)?;
+        Ok(())
+    }
+
+    /// Applies one live [`ColonySnapshot`] pushed directly from [`Colony`].
+    pub fn on_colony_snapshot(&mut self, snapshot: ColonySnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return Ok(());
+        }
+        self.drawer_cache.colony.snapshot = snapshot;
+        self.sync_colony_snapshot();
+        self.sync_stage_rect(turn)
+    }
+
+    /// Applies one direct `0`-token `/` [`ColonyToolResult`] pushed directly from [`Colony`].
+    pub fn on_colony_tool_result(&mut self, result: ColonyToolResult, turn: &mut Turn<'_, Self>) {
+        let now_secs = turn.wall_time().secs();
+        self.wall_now_secs = now_secs;
+        let status = if result.succeeded {
+            "ok"
+        } else {
+            "error"
+        };
+        self.thread.notice(
+            text!("`/{}` ({status}, 0 tokens): {}", result.tool_name.as_str(), result.output.as_str()),
+            now_secs,
+        );
+    }
+
+    /// Projects live [`ColonySnapshot`] from [`Colony`] into Desk's settings and `HumanInbox`; the agents themselves
+    /// are read from the snapshot as it stands.
     pub fn sync_colony_snapshot(&mut self) {
-        let colony = &self.stage_hub.colony;
-        if colony.revision == 0 {
+        let revision = self.drawer_cache.colony.snapshot.revision;
+        let max_spawn_depth = self.drawer_cache.colony.snapshot.max_spawn_depth;
+        let max_autonomous_hops = self.drawer_cache.colony.snapshot.max_autonomous_hops;
+        let ephemeral_auto_archive = self.drawer_cache.colony.snapshot.ephemeral_auto_archive;
+        if revision == 0 {
             return;
         }
-        if colony.max_spawn_depth > 0 {
-            self.drawer_cache.colony.settings.max_depth = colony.max_spawn_depth;
+        if max_spawn_depth > 0 {
+            self.drawer_cache.colony.settings.max_depth = max_spawn_depth;
         }
-        if colony.max_autonomous_hops > 0 {
-            self.drawer_cache.colony.settings.autonomous_turn_cap = colony.max_autonomous_hops;
+        if max_autonomous_hops > 0 {
+            self.drawer_cache.colony.settings.autonomous_turn_cap = max_autonomous_hops;
         }
-        self.drawer_cache.colony.settings.ephemeral_auto_archive = match colony.ephemeral_auto_archive_seconds {
-            None => EphemeralAutoArchive::Manual,
-            Some(secs) if secs <= 300 => EphemeralAutoArchive::Minutes5,
-            Some(secs) if secs <= 900 => EphemeralAutoArchive::Minutes15,
-            Some(_) => EphemeralAutoArchive::Hour1,
+        self.drawer_cache.colony.settings.ephemeral_auto_archive = match ephemeral_auto_archive {
+            ColonyArchivePolicy::Manual => EphemeralAutoArchive::Manual,
+            ColonyArchivePolicy::AfterSeconds(secs) if secs <= 300 => EphemeralAutoArchive::Minutes5,
+            ColonyArchivePolicy::AfterSeconds(secs) if secs <= 900 => EphemeralAutoArchive::Minutes15,
+            ColonyArchivePolicy::AfterSeconds(_) => EphemeralAutoArchive::Hour1,
         };
         self.sync_colony_inbox_entries();
     }
 
-    /// Applies one typed [`ColonyDeskDirective`] sent from `ViewerBridge` (`PatchStage` / `InboxStage`) or
-    /// `AgentBridge` (direct `0`-token `/` tool invocation).
+    /// Applies one typed [`ColonyDeskDirective`] sent from `ViewerBridge` (`PatchStage` / `InboxStage`).
     pub fn apply_colony_directive(
         &mut self,
         directive: ColonyDeskDirective,
@@ -760,8 +823,14 @@ impl Desk {
                 self.open_agent_code(turn, u64::from(agent_id.raw()))?;
             }
             ColonyDeskDirective::FocusActorChat { path, from_label } => {
-                if let Some(agent_id) =
-                    self.stage_hub.colony.agents.iter().find(|agent| agent.path == path).map(|agent| agent.agent_id)
+                if let Some(agent_id) = self
+                    .drawer_cache
+                    .colony
+                    .snapshot
+                    .agents
+                    .iter()
+                    .find(|agent| agent.path == path)
+                    .map(|agent| agent.agent_id)
                 {
                     self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)?;
                     self.drawer_tab = DrawerTab::Chat;
@@ -775,8 +844,14 @@ impl Desk {
                 }
             }
             ColonyDeskDirective::FocusActorCode { path } => {
-                if let Some(agent_id) =
-                    self.stage_hub.colony.agents.iter().find(|agent| agent.path == path).map(|agent| agent.agent_id)
+                if let Some(agent_id) = self
+                    .drawer_cache
+                    .colony
+                    .snapshot
+                    .agents
+                    .iter()
+                    .find(|agent| agent.path == path)
+                    .map(|agent| agent.agent_id)
                 {
                     self.open_agent_code(turn, u64::from(agent_id.raw()))?;
                 }
@@ -784,63 +859,52 @@ impl Desk {
             ColonyDeskDirective::OpenHumanCode => {
                 self.open_human_code(turn)?;
             }
-            ColonyDeskDirective::ToolResult(result) => {
-                let now_secs = turn.wall_time().secs();
-                self.wall_now_secs = now_secs;
-                let status = if result.succeeded {
-                    "ok"
-                } else {
-                    "error"
-                };
-                self.thread.notice(
-                    text!("`/{}` ({status}, 0 tokens): {}", result.tool_name.as_str(), result.output.as_str()),
-                    now_secs,
-                );
-            }
         }
         Ok(())
     }
 
     fn send_colony_settings_update(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let settings = &self.drawer_cache.colony.settings;
-        let ephemeral_auto_archive_seconds = match settings.ephemeral_auto_archive {
-            EphemeralAutoArchive::Minutes5 => Some(300),
-            EphemeralAutoArchive::Minutes15 => Some(900),
-            EphemeralAutoArchive::Hour1 => Some(3600),
-            EphemeralAutoArchive::Manual => None,
+        let ephemeral_auto_archive = match settings.ephemeral_auto_archive {
+            EphemeralAutoArchive::Minutes5 => ColonyArchivePolicy::AfterSeconds(300),
+            EphemeralAutoArchive::Minutes15 => ColonyArchivePolicy::AfterSeconds(900),
+            EphemeralAutoArchive::Hour1 => ColonyArchivePolicy::AfterSeconds(3600),
+            EphemeralAutoArchive::Manual => ColonyArchivePolicy::Manual,
         };
-        let compact_after_tokens = settings.model_ttl_rules.first().map(|r| match r.compaction {
-            CompactionThreshold::Percent60 => 60_000,
-            CompactionThreshold::Percent75 => 75_000,
-            CompactionThreshold::Percent85 => 85_000,
-            CompactionThreshold::Off => 0,
+        let compact_after_tokens = settings.model_ttl_rules.first().map_or(ColonyCompactThreshold::Unchanged, |r| {
+            ColonyCompactThreshold::Tokens(match r.compaction {
+                CompactionThreshold::Percent60 => 60_000,
+                CompactionThreshold::Percent75 => 75_000,
+                CompactionThreshold::Percent85 => 85_000,
+                CompactionThreshold::Off => 0,
+            })
         });
-        let idle_hibernate_seconds = settings.model_ttl_rules.first().map(|r| match r.idle_cache_ttl {
-            IdleCacheTtl::Minutes5 => 300,
-            IdleCacheTtl::Minutes15 => 900,
-            IdleCacheTtl::Hour1 => 3600,
+        let idle_hibernate = settings.model_ttl_rules.first().map_or(ColonyIdleHibernate::Unchanged, |r| {
+            ColonyIdleHibernate::Seconds(match r.idle_cache_ttl {
+                IdleCacheTtl::Minutes5 => 300,
+                IdleCacheTtl::Minutes15 => 900,
+                IdleCacheTtl::Hour1 => 3600,
+            })
         });
-        self.send_stage_command(
-            &StageBusCommand::Colony(StageColonyAction::UpdateSettings {
-                max_spawn_depth: settings.max_depth,
-                max_autonomous_hops: settings.autonomous_turn_cap,
-                ephemeral_auto_archive_seconds,
-                compact_after_tokens,
-                idle_hibernate_seconds,
-            }),
-            turn,
-        )
+        let action = ColonyAction::UpdateSettings {
+            max_spawn_depth: settings.max_depth,
+            max_autonomous_hops: settings.autonomous_turn_cap,
+            ephemeral_auto_archive,
+            compact_after_tokens,
+            idle_hibernate,
+        };
+        self.send_colony_action(&action, turn)
     }
 
     /// The colony's live record of `agent_id`, as the host's last snapshot has it.
     #[must_use]
-    pub fn colony_agent(&self, agent_id: AgentId) -> Option<&StageColonyAgent> {
-        self.stage_hub.colony.agents.iter().find(|agent| agent.agent_id == agent_id)
+    pub fn colony_agent(&self, agent_id: AgentId) -> Option<&ColonyAgent> {
+        self.drawer_cache.colony.snapshot.agents.iter().find(|agent| agent.agent_id == agent_id)
     }
 
     /// The same record, for what the desk shows at once of a command it sends, until the host's next snapshot.
-    fn colony_agent_mut(&mut self, agent_id: AgentId) -> Option<&mut StageColonyAgent> {
-        self.stage_hub.colony.agents.iter_mut().find(|agent| agent.agent_id == agent_id)
+    fn colony_agent_mut(&mut self, agent_id: AgentId) -> Option<&mut ColonyAgent> {
+        self.drawer_cache.colony.snapshot.agents.iter_mut().find(|agent| agent.agent_id == agent_id)
     }
 
     /// Resolves the effective [`AgentLifecycleState`] for `summary`.
@@ -867,13 +931,13 @@ impl Desk {
 
     /// How long `agent`, done, stays before it is archived: the whole time while it is the one selected, which holds
     /// its countdown.
-    fn done_seconds_left(&self, agent: &StageColonyAgent) -> u32 {
+    fn done_seconds_left(&self, agent: &ColonyAgent) -> u32 {
         let whole = self.drawer_cache.colony.settings.ephemeral_auto_archive.duration_seconds();
         if let Some(whole) = whole.filter(|_| self.active_agent.is_agent(agent.agent_id)) {
             return whole;
         }
 
-        agent.done_deadline_millis.map_or(300, |deadline| {
+        agent.archive_countdown.deadline_millis().map_or(300, |deadline| {
             let now_millis = self.wall_now_secs.saturating_mul(1000);
             u32::try_from(deadline.saturating_sub(now_millis) / 1000).unwrap_or(u32::MAX)
         })
@@ -888,7 +952,7 @@ impl Desk {
     /// Returns the supervising parent agent id for `agent_id`, if this agent is a spawned child.
     #[must_use]
     pub fn agent_parent_id(&self, agent_id: AgentId) -> Option<AgentId> {
-        self.colony_agent(agent_id).and_then(|agent| agent.parent)
+        self.colony_agent(agent_id).and_then(|agent| agent.parent.agent_id())
     }
 
     /// Where `agent_id`'s code is written, on its own `codeBranch`, or on the ancestor's it follows, or on
@@ -896,8 +960,8 @@ impl Desk {
     #[must_use]
     pub fn agent_code(&self, agent_id: AgentId) -> Option<AgentCode> {
         let agent = self.colony_agent(agent_id).filter(|agent| !agent.source_file.is_empty())?;
-        let followed = agent.inherited_from.and_then(|ancestor| self.colony_agent(ancestor));
-        let branch = agent.code_branch.as_ref().or_else(|| followed?.code_branch.as_ref());
+        let followed = agent.code_override.ancestor().and_then(|ancestor| self.colony_agent(ancestor));
+        let branch = agent.code_override.local_branch().or_else(|| followed?.code_override.local_branch());
 
         Some(AgentCode {
             branch: branch.unwrap_or(&HeadRef::EngineMain).to_ref_name(),
@@ -1853,11 +1917,11 @@ impl Desk {
         let Some(agent) = self.active_agent.agent_id().and_then(|agent_id| self.colony_agent(agent_id)) else {
             return CodeSourceState::FollowingMain;
         };
-        if agent.code_branch.is_some() {
+        if agent.code_override.local_branch().is_some() {
             return CodeSourceState::LocalOverride;
         }
 
-        agent.inherited_from.map_or(CodeSourceState::FollowingMain, |ancestor_id| {
+        agent.code_override.ancestor().map_or(CodeSourceState::FollowingMain, |ancestor_id| {
             let label = self.colony_agent(ancestor_id).map(|ancestor| ancestor.label.clone());
             CodeSourceState::FollowingAncestor { ancestor: label.unwrap_or_else(|| text!("{ancestor_id}")) }
         })
@@ -1875,7 +1939,7 @@ impl Desk {
 
     /// Real offered tools for the active agent (empty unless the agent actually exposes live tools).
     #[must_use]
-    pub fn active_agent_offered_tools(&self) -> Vec<StageColonyTool> {
+    pub fn active_agent_offered_tools(&self) -> Vec<ColonyTool> {
         let agent = self.active_agent.agent_id().and_then(|agent_id| self.colony_agent(agent_id));
 
         agent.map_or_else(Vec::new, |agent| agent.tools.clone())
@@ -1892,15 +1956,15 @@ impl Desk {
         let needle =
             trimmed.strip_prefix('/').unwrap_or("").split_whitespace().next().unwrap_or("").to_ascii_lowercase();
         let mut all = self.active_agent_offered_tools();
-        all.push(StageColonyTool {
+        all.push(ColonyTool {
             name: Str::from_static("compact"),
             description: Str::from_static("Summarize conversation history"),
         });
-        all.push(StageColonyTool {
+        all.push(ColonyTool {
             name: Str::from_static("hibernate"),
             description: Str::from_static("Pause idle agent subprocess"),
         });
-        let filtered: Vec<StageColonyTool> = all
+        let filtered: Vec<ColonyTool> = all
             .into_iter()
             .filter(|spec| needle.is_empty() || spec.name.as_str().to_ascii_lowercase().starts_with(needle.as_str()))
             .take(6)
@@ -2011,12 +2075,8 @@ impl Desk {
             text!(" `{}`", raw_args.as_str())
         };
         if let Some(agent_id) = self.active_agent.agent_id() {
-            self.send_stage_command(
-                &StageBusCommand::Colony(StageColonyAction::InvokeAgentTool {
-                    agent_id,
-                    tool_name: spec.name.clone(),
-                    arguments_json: raw_args,
-                }),
+            self.send_colony_action(
+                &ColonyAction::InvokeAgentTool { agent_id, tool_name: spec.name.clone(), arguments_json: raw_args },
                 turn,
             )?;
             if self.is_sandbox() {
@@ -2209,7 +2269,7 @@ impl Desk {
     #[must_use]
     pub fn all_create_archetypes(&self) -> Vec<(Str, Str, Str)> {
         let mut items: Vec<(Str, Str, Str)> = Vec::new();
-        for deployed in &self.stage_hub.colony.deployed_agents {
+        for deployed in &self.drawer_cache.colony.snapshot.deployed_agents {
             let name = if deployed.label.is_empty() {
                 Str::copy_str(deployed.actor_kind.as_str())
             } else {
@@ -2597,7 +2657,7 @@ impl Desk {
                 agent.status = AgentStatus::Resting;
             }
         }
-        self.send_stage_command(&StageBusCommand::Colony(StageColonyAction::KeepAgent { agent_id }), turn)
+        self.send_colony_action(&ColonyAction::KeepAgent { agent_id }, turn)
     }
 
     pub fn keep_active_agent_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -2610,10 +2670,7 @@ impl Desk {
     pub fn restore_active_agent_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Some(agent_id) = self.active_agent.agent_id() {
             self.keep_agent_persistent(turn, u64::from(agent_id.raw()))?;
-            self.send_stage_command(
-                &StageBusCommand::Colony(StageColonyAction::RestoreAgent { agent_id, restore_subtree: true }),
-                turn,
-            )?;
+            self.send_colony_action(&ColonyAction::RestoreAgent { agent_id, restore_subtree: true }, turn)?;
             self.restore_agent_clicked(turn, u64::from(agent_id.raw()))?;
         }
         Ok(())
@@ -2635,21 +2692,13 @@ impl Desk {
             };
         }
         if is_paused {
-            self.send_stage_command(
-                &StageBusCommand::Colony(StageColonyAction::ControlAgent {
-                    agent_id,
-                    control: AgentControl::Resume,
-                    reason: None,
-                }),
+            self.send_colony_action(
+                &ColonyAction::ControlAgent { agent_id, control: AgentControl::Resume, reason: Str::empty() },
                 turn,
             )?;
         } else {
-            self.send_stage_command(
-                &StageBusCommand::Colony(StageColonyAction::ControlAgent {
-                    agent_id,
-                    control: AgentControl::Pause,
-                    reason: None,
-                }),
+            self.send_colony_action(
+                &ColonyAction::ControlAgent { agent_id, control: AgentControl::Pause, reason: Str::empty() },
                 turn,
             )?;
             self.send_stage_command(&StageBusCommand::Agent(StageAgentAction::Stop { agent_id }), turn)?;
@@ -2659,12 +2708,8 @@ impl Desk {
 
     pub fn archive_colony_agent(&mut self, turn: &mut Turn<'_, Self>, raw_agent_id: u64) -> Result<(), Fault> {
         let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
-        self.send_stage_command(
-            &StageBusCommand::Colony(StageColonyAction::ControlAgent {
-                agent_id,
-                control: AgentControl::Archive,
-                reason: None,
-            }),
+        self.send_colony_action(
+            &ColonyAction::ControlAgent { agent_id, control: AgentControl::Archive, reason: Str::empty() },
             turn,
         )?;
         self.archive_agent_by_id(raw_agent_id, turn)
@@ -2677,12 +2722,8 @@ impl Desk {
                 agent.status = AgentStatus::Resting;
             }
         }
-        self.send_stage_command(
-            &StageBusCommand::Colony(StageColonyAction::ControlAgent {
-                agent_id,
-                control: AgentControl::StopTurn,
-                reason: None,
-            }),
+        self.send_colony_action(
+            &ColonyAction::ControlAgent { agent_id, control: AgentControl::StopTurn, reason: Str::empty() },
             turn,
         )?;
         self.send_stage_command(&StageBusCommand::Agent(StageAgentAction::Stop { agent_id }), turn)
@@ -2810,10 +2851,7 @@ impl Desk {
     ) -> Result<(), Fault> {
         let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
         self.keep_agent_persistent(turn, raw_agent_id)?;
-        self.send_stage_command(
-            &StageBusCommand::Colony(StageColonyAction::RestoreAgent { agent_id, restore_subtree: true }),
-            turn,
-        )?;
+        self.send_colony_action(&ColonyAction::RestoreAgent { agent_id, restore_subtree: true }, turn)?;
         self.restore_agent_clicked(turn, raw_agent_id)
     }
 

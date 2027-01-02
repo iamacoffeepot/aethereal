@@ -542,6 +542,7 @@ fn started_with(
         .root::<StageBus>()
         .root::<Screens>()
         .root::<Toolbox<(DaemonsTools, ScreensTools), Tools>>()
+        .root::<crate::runtime::Colony>()
         .root_with::<ViewerBridge<()>>(viewer)
         .draws::<(Screens,)>()
         .build()
@@ -1851,8 +1852,8 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
     use aethereal_bloomery_stage::{
         ACTIVE_STAGES, AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary,
         AttentionVerdict, CostEntrySummary, CostProofTier, CostSummary, DomainReviewCard, MergeStatus, PatchDiffStats,
-        QueuedPatch, ReviewDomain, StageColonySnapshot, StageColonySync, StageInputKind, StageQueueSync, StageSet,
-        StageTabKind, SteeringCadence, TrajectoryPhase,
+        QueuedPatch, ReviewDomain, StageInputKind, StageQueueSync, StageSet, StageTabKind, SteeringCadence,
+        TrajectoryPhase,
     };
     use aethereal_data::FixedStr;
 
@@ -1966,15 +1967,16 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
     };
     let diff_blob = StageBus::queued_patch_diff_blob(&queued);
     harness.tell(bus, &StageQueueSync { patches: vec![queued], ..Default::default() })?;
+    let colony = harness.root::<crate::runtime::Colony>();
     harness.tell(
-        bus,
-        &StageColonySync {
-            snapshot: StageColonySnapshot {
+        colony,
+        &aethereal_bloomery_agent::SyncColonySnapshot {
+            snapshot: aethereal_bloomery_agent::ColonySnapshot {
                 inbox: HumanInbox {
                     entries: vec![InboxEntry {
                         id: InboxEntryId::new(1),
                         sender: colony_agent_path(
-                            &aethereal_data::ActorPath::new("bloomery.agent_bridge.actor"),
+                            &aethereal_data::ActorPath::new("bloomery.colony.runtime"),
                             aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
                             1,
                         ),
@@ -2231,6 +2233,7 @@ fn ichor_publish_auto_starts_baker_daemon_shared_by_viewers_and_reconnects_on_re
         .root::<StageBus>()
         .root::<Screens>()
         .root::<Toolbox<(DaemonsTools, ScreensTools), Tools>>()
+        .root::<crate::runtime::Colony>()
         .root_with::<ViewerBridge<()>>(ViewerBridgeSettings::default())
         .draws::<(Screens,)>()
         .build()

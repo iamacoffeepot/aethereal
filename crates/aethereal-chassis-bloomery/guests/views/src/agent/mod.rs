@@ -20,22 +20,23 @@ pub use events::{
     AgentPrompted, AgentRenamed, AgentRescoped, AgentRosterChanged,
 };
 pub use snapshot::{
-    AgentAnswer, AgentDetail, AgentGeneration, AgentQuery, AgentRosterSnapshot, AgentSummary, AgentTimelineItem,
-    LinkedPatch,
+    AgentAnswer, AgentColonyEntry, AgentColonySnapshot, AgentDetail, AgentGeneration, AgentLastTurn, AgentQuery,
+    AgentRosterSnapshot, AgentSavedState, AgentSummary, AgentTimelineItem, LinkedPatch,
 };
 pub use types::{
     AgentConfig, AgentId, AgentModelChoice, AgentPhase, AgentRole, AgentRosterState, AgentScope, AgentSessionId,
     AgentThoughtLevel, DEFAULT_ACTIVE_LRU_CAP, HeadRef, ProjectId, StageId, SwarmRunId, agent_wire_session_id,
 };
 
+use aethereal_bloomery_agent::{AgentPauseChanged, AgentStateSaved};
 use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, Ref, Seq, Symbol};
 use aethereal_bloomery_llm::{
     SessionCancelled, SessionCompacted, SessionFaulted, SessionId, ToolCallSettled, TurnCompleted, UserPrompted,
 };
 use aethereal_bloomery_reactor::view;
 use aethereal_bloomery_tree::Commit;
-use aethereal_data::{KindId, SchemaNodes, Str};
-use alloc::collections::BTreeMap;
+use aethereal_data::{ActorPath, KindId, SchemaNodes, Str};
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 /// Internal per-agent state folded by [`AgentView`].
@@ -61,6 +62,10 @@ struct AgentRecord {
     generations: Vec<AgentGeneration>,
     patches: Vec<LinkedPatch>,
     timeline: Vec<AgentTimelineItem>,
+    last_turn: AgentLastTurn,
+    last_prompt_seq: Seq,
+    last_settle_seq: Seq,
+    archive_count: u32,
 }
 
 impl AgentRecord {
@@ -119,6 +124,8 @@ pub struct AgentView {
     by_session: BTreeMap<SessionId, (AgentId, u32)>,
     main_commit: Option<Ref<Commit>>,
     branch_commits: BTreeMap<Symbol, Ref<Commit>>,
+    paused: BTreeSet<AgentId>,
+    saved_states: BTreeMap<ActorPath, Vec<u8>>,
 }
 
 impl AgentView {
@@ -246,6 +253,37 @@ impl AgentView {
         }
         buckets
     }
+
+    /// Computes the durable colony snapshot for [`AgentQuery::Colony`].
+    #[must_use]
+    pub fn colony_snapshot(&self) -> AgentColonySnapshot {
+        let buckets = self.effective_buckets(u32::MAX);
+        let agents = self
+            .agents
+            .values()
+            .map(|record| {
+                let effective = buckets.get(&record.agent_id).copied().unwrap_or(record.roster_state);
+                AgentColonyEntry {
+                    summary: record.summary(effective, self.main_commit, &self.branch_commits),
+                    paused: self.paused.contains(&record.agent_id),
+                    last_turn: record.last_turn.clone(),
+                    last_prompt_seq: record.last_prompt_seq,
+                    last_settle_seq: record.last_settle_seq,
+                    archive_count: record.archive_count,
+                }
+            })
+            .collect();
+        let paused = self.paused.iter().copied().collect();
+        let saved_states = self
+            .saved_states
+            .iter()
+            .map(|(actor, state_envelope)| AgentSavedState {
+                actor: actor.clone(),
+                state_envelope: state_envelope.clone(),
+            })
+            .collect();
+        AgentColonySnapshot { agents, paused, saved_states }
+    }
 }
 
 #[view(
@@ -265,6 +303,7 @@ impl AgentView {
                 Ok(AgentAnswer::Detail(self.detail(*agent_id, *max_timeline)))
             }
             AgentQuery::BySession(session) => Ok(AgentAnswer::Summary(self.summary_by_session(session))),
+            AgentQuery::Colony => Ok(AgentAnswer::Colony(self.colony_snapshot())),
         }
     }
 
@@ -367,6 +406,18 @@ impl AgentView {
     #[on]
     fn handle_head_moved(&mut self, ev: HeadMoved) -> Result<()> {
         let _ = fold::on_head_moved(self, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_pause_changed(&mut self, ev: AgentPauseChanged) -> Result<()> {
+        let _ = fold::on_pause_changed(self, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_state_saved(&mut self, ev: AgentStateSaved) -> Result<()> {
+        let _ = fold::on_state_saved(self, ev);
         Ok(())
     }
 }

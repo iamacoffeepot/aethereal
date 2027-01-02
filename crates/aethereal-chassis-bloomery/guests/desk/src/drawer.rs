@@ -639,10 +639,11 @@ impl Desk {
         self.stage_hub.patches.iter().filter(|patch| self.is_queue_filter_all() || active == patch.stage).collect()
     }
 
-    fn filtered_colony_patches(&self) -> Vec<&aethereal_bloomery_stage::LoadPatch> {
+    fn filtered_colony_patches(&self) -> Vec<&aethereal_bloomery_agent::ColonyPatchSummary> {
         let active = self.active_stage_id();
-        self.stage_hub
+        self.drawer_cache
             .colony
+            .snapshot
             .patches
             .iter()
             .filter(|loaded| {
@@ -654,8 +655,9 @@ impl Desk {
                     return true;
                 }
                 let owner_project = self
-                    .stage_hub
+                    .drawer_cache
                     .colony
+                    .snapshot
                     .agents
                     .iter()
                     .find(|a| a.agent_id == loaded.patch.author)
@@ -1608,8 +1610,9 @@ impl Desk {
                 .any(|tab| tab.tab_kind == aethereal_bloomery_stage::StageTabKind::Patch(pid));
             let (added, removed) = count_changes(loaded.diff_text.as_str().lines());
             let owner_project = self
-                .stage_hub
+                .drawer_cache
                 .colony
+                .snapshot
                 .agents
                 .iter()
                 .find(|a| a.agent_id == loaded.patch.author)

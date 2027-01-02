@@ -22,6 +22,10 @@ use super::{program, report_demo_stages, run};
 use crate::Desk;
 use crate::tests::{Bench, desk_of};
 use aethereal_actor::{ActorRef, Answered};
+use aethereal_bloomery_agent::{
+    Colony, ColonyAgent, ColonyArchiveCountdown, ColonyArchivePolicy, ColonyCodeOverride, ColonyKnownGoodWasm,
+    ColonyParent, ColonySnapshot, ColonyTool, SyncColonySnapshot,
+};
 use aethereal_bloomery_desk::styles::STAGE_LENS_STRIP_HEIGHT_PIXELS;
 use aethereal_bloomery_desk::{
     ActiveAgent, AgentLifecycleState, AttentionLevel, ChatPaneNode, ChatPatchRef, ColonyCommand, ColonyNodeId,
@@ -32,8 +36,7 @@ use aethereal_bloomery_desk::{
 use aethereal_bloomery_stage::{
     AgentId, AgentLifetime, AgentStatus, CostSummary, DEFAULT_AGENT_KIND_NAME, HeadRef, MergeStatus, ProjectId,
     QueuedPatch, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary, StageBus,
-    StageColonyAgent, StageColonySnapshot, StageColonySync, StageColonyTool, StageId, StageQueueSync,
-    StageThoughtLevel, SteeringCadence, colony_agent_path,
+    StageId, StageQueueSync, StageThoughtLevel, SteeringCadence, colony_agent_path,
 };
 use aethereal_data::{ActorPath, KindName, Str, text};
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -117,17 +120,17 @@ pub fn colony_agent(
     lifetime: AgentLifetime,
     status: AgentStatus,
     source_file: &'static str,
-) -> StageColonyAgent {
-    StageColonyAgent {
+) -> ColonyAgent {
+    ColonyAgent {
         agent_id: AgentId::new(id),
         path: colony_agent_path(
-            &ActorPath::new("bloomery.agent_bridge.actor"),
+            &ActorPath::new("bloomery.colony.runtime"),
             KindName::new(DEFAULT_AGENT_KIND_NAME),
             u64::from(id),
         ),
         crate_name: Str::from_static("colony"),
         label: text!("Agent {id}"),
-        parent: parent.map(AgentId::new),
+        parent: parent.map_or(ColonyParent::Root, |p| ColonyParent::Agent(AgentId::new(p))),
         project: StageId::Project(ProjectId::new(1)),
         depth: 0,
         lifetime,
@@ -136,12 +139,11 @@ pub fn colony_agent(
         archived: false,
         provider: Str::from_static("claude"),
         model: Str::from_static("claude-sonnet"),
-        code_branch: None,
-        inherited_from: None,
+        code_override: ColonyCodeOverride::FollowingMain,
         source_file: Str::from_static(source_file),
         tools: Vec::new(),
-        done_deadline_millis: None,
-        last_known_good_wasm: None,
+        archive_countdown: ColonyArchiveCountdown::Inactive,
+        last_known_good_wasm: ColonyKnownGoodWasm::Absent,
     }
 }
 
@@ -194,34 +196,37 @@ fn seed_colony_agents(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
 
     // Wire 4-level supervision tree: Overseer (1) -> Architect (2) -> Builder (3) -> {ShaderLeaf (4), AudioLeaf (5)}
     let (persistent, ephemeral) = (AgentLifetime::Persistent, AgentLifetime::Ephemeral);
-    let tool = |name, description| StageColonyTool {
-        name: Str::from_static(name),
-        description: Str::from_static(description),
-    };
+    let tool =
+        |name, description| ColonyTool { name: Str::from_static(name), description: Str::from_static(description) };
     let agents = vec![
-        StageColonyAgent {
+        ColonyAgent {
             tools: vec![tool("status", "Inspect colony status at 0 tokens")],
             ..colony_agent((1, None), persistent, AgentStatus::Reflex, "src/overseer.rs")
         },
-        StageColonyAgent {
-            inherited_from: Some(AgentId::new(1)),
+        ColonyAgent {
+            code_override: ColonyCodeOverride::FollowingAncestor(AgentId::new(1)),
             ..colony_agent((2, Some(1)), persistent, AgentStatus::Resting, "src/architect.rs")
         },
-        StageColonyAgent {
-            code_branch: Some(HeadRef::DeskAgent(AgentId::new(3))),
+        ColonyAgent {
+            code_override: ColonyCodeOverride::LocalBranch(HeadRef::DeskAgent(AgentId::new(3))),
             ..colony_agent((3, Some(2)), persistent, AgentStatus::Thinking, "src/builder.rs")
         },
-        StageColonyAgent {
-            code_branch: Some(HeadRef::DeskAgent(AgentId::new(4))),
+        ColonyAgent {
+            code_override: ColonyCodeOverride::LocalBranch(HeadRef::DeskAgent(AgentId::new(4))),
             tools: vec![tool("lint_shader", "Run WGSL validation at 0 tokens")],
             ..colony_agent((4, Some(3)), ephemeral, AgentStatus::NeedsYou, "src/shader_leaf.rs")
         },
         colony_agent((5, Some(3)), ephemeral, AgentStatus::Done, "src/audio_leaf.rs"),
         colony_agent((6, None), persistent, AgentStatus::Error, "src/watchdog.rs"),
     ];
-    let snapshot =
-        StageColonySnapshot { revision: 1, agents, ephemeral_auto_archive_seconds: Some(900), ..Default::default() };
-    harness.tell(bus, &StageColonySync { snapshot })?;
+    let colony = harness.root::<Colony>();
+    let snapshot = ColonySnapshot {
+        revision: 1,
+        agents,
+        ephemeral_auto_archive: ColonyArchivePolicy::AfterSeconds(900),
+        ..Default::default()
+    };
+    harness.tell(colony, &SyncColonySnapshot { snapshot })?;
     run(harness, 2);
     Ok(())
 }

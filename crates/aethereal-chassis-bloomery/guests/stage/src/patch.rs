@@ -1,18 +1,14 @@
-//! Shared colony runtime bridge and typed `Patch` / `Inbox` stage protocols over [`StageBus`](crate::StageBus)
-//! (Bloomery ADR-0005, ADR-0006, ADR-0007).
+//! Typed `PatchStage` and `InboxStage` hydration, action, and viewer-to-Desk navigation protocols
+//! (Bloomery ADR-0006, ADR-0007).
 //!
-//! Keeps [`StageGuest`](crate::StageGuest) ABI-stable for existing user stages while giving host `AgentBridge`,
-//! `ViewerBridge`, `Desk`, `PatchStage`, and `InboxStage` one typed actor-message seam with zero stringly-typed IDs.
+//! Keeps [`StageGuest`](crate::StageGuest) ABI-stable for existing user stages while giving `ViewerBridge`, `Desk`,
+//! `PatchStage`, and `InboxStage` one typed actor-message seam with zero stringly-typed IDs.
 
 use crate::review::DomainReviewCard;
 use crate::sabi::{AttentionFrameId, AttentionSummary, AttentionVerdict, CostSummary};
 use aethereal_actor::protocol;
-use aethereal_bloomery_agent::{
-    AgentControl, AgentId, AgentLifetime, AgentStatus, AutoTriagePolicy, DataLink, HeadRef, HumanInbox, InboxEntryId,
-    InboxEntryKind, Patch, PatchId, StageId,
-};
-use aethereal_bloomery_journal::{Blob, Ref, Seq};
-use aethereal_data::{ActorPath, KindName, Plain, Str};
+use aethereal_bloomery_agent::{AgentId, DataLink, HeadRef, HumanInbox, InboxEntryId, InboxEntryKind, Patch, PatchId};
+use aethereal_data::{ActorPath, Plain, Str};
 
 /// Hydrates `PatchStage` with a typed [`Patch`], its unified diff text, and optional Sabi / review evidence.
 #[derive(Debug, Clone, PartialEq, Plain)]
@@ -157,96 +153,12 @@ pub struct SubscribeInboxActions;
 #[protocol(LoadInbox, SubscribeInboxActions)]
 pub struct InboxStageActor;
 
-/// One `#[tool]` exported by a live colony agent, surfaced in Desk's `/` direct tool invocation menu.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.colony.stage_tool")]
-pub struct StageColonyTool {
-    pub name: Str,
-    pub description: Str,
-}
-
-/// One live colony agent record projected from host `AgentBridge` into `StageHubSnapshot`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.colony.stage_agent")]
-pub struct StageColonyAgent {
-    pub agent_id: AgentId,
-    pub path: ActorPath,
-    pub crate_name: Str,
-    pub label: Str,
-    pub parent: Option<AgentId>,
-    pub project: StageId,
-    pub depth: u8,
-    pub lifetime: AgentLifetime,
-    pub status: AgentStatus,
-    pub status_detail: Str,
-    pub archived: bool,
-    pub provider: Str,
-    pub model: Str,
-    pub code_branch: Option<HeadRef>,
-    pub inherited_from: Option<AgentId>,
-    pub source_file: Str,
-    pub tools: Vec<StageColonyTool>,
-    pub done_deadline_millis: Option<u64>,
-    pub last_known_good_wasm: Option<Ref<Blob>>,
-}
-
-/// One deployed `#[agent]` archetype discovered from `ACTIVE_AGENTS` (`bloomery.agents` WASM section).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.colony.deployed_agent")]
-pub struct StageDeployedAgent {
-    pub actor_kind: KindName,
-    pub label: Str,
-    pub default_prompt: Str,
-    pub offers_tooling: bool,
-}
-
-/// Authoritative colony snapshot pushed from host `AgentBridge` through [`StageBus`](crate::StageBus) to `Desk`.
-#[derive(Debug, Clone, Default, PartialEq, Plain)]
-#[kind(name = "bloomery.colony.stage_snapshot")]
-pub struct StageColonySnapshot {
-    pub revision: u64,
-    pub agents: Vec<StageColonyAgent>,
-    pub selected: Option<AgentId>,
-    pub inbox: HumanInbox,
-    pub patches: Vec<LoadPatch>,
-    pub deployed_agents: Vec<StageDeployedAgent>,
-    pub circuit_breaker_hops: u32,
-    pub circuit_breaker_tripped: bool,
-    pub max_spawn_depth: u8,
-    pub max_autonomous_hops: u32,
-    pub ephemeral_auto_archive_seconds: Option<u64>,
-    pub human_source_path: Str,
-}
-
-/// Sent by host `AgentBridge` on startup to receive [`StageColonyAction`] deliveries from [`StageBus`](crate::StageBus).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.colony.subscribe_agent_bridge")]
-pub struct SubscribeAgentBridge;
-
-/// Sent by `Desk` on startup to receive [`ColonyDeskDirective`] deliveries from [`StageBus`](crate::StageBus).
+/// Sent by `Desk` on startup to receive [`ColonyDeskDirective`] navigation deliveries from [`StageBus`](crate::StageBus).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.colony.subscribe_desk_directives")]
 pub struct SubscribeColonyDirectives;
 
-/// Authoritative colony state sync sent from host `AgentBridge` into [`StageBus`](crate::StageBus).
-#[derive(Debug, Clone, Default, PartialEq, Plain)]
-#[kind(name = "bloomery.colony.stage_sync")]
-pub struct StageColonySync {
-    pub snapshot: StageColonySnapshot,
-}
-
-/// Result of a direct `0`-token `/` tool invocation executed by host `AgentBridge` against a live agent's `Tooling`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.colony.tool_result")]
-pub struct StageColonyToolResult {
-    pub agent_id: AgentId,
-    pub tool_name: Str,
-    pub succeeded: bool,
-    pub output: Str,
-}
-
-/// Typed host-to-Desk navigation or feedback directive emitted by `ViewerBridge` (`PatchStage` / `InboxStage`) or
-/// `AgentBridge` (direct `/` tool execution).
+/// Typed viewer-to-Desk navigation directive emitted by `ViewerBridge` (`PatchStage` / `InboxStage`).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.colony.desk_directive")]
 pub enum ColonyDeskDirective {
@@ -260,58 +172,4 @@ pub enum ColonyDeskDirective {
     FocusActorCode { path: ActorPath },
     /// Open `Human`'s programmable mailbox actor source (`HumanActor`'s `human.rs`).
     OpenHumanCode,
-    /// Deliver the output of a direct `0`-token `/` tool invocation into `Desk`'s active agent transcript.
-    ToolResult(StageColonyToolResult),
-}
-
-/// Typed colony runtime commands forwarded from `Desk` or `ViewerBridge` through [`StageBus`](crate::StageBus) to
-/// host `AgentBridge`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.colony.stage_action")]
-pub enum StageColonyAction {
-    /// Create a new root colony agent under `project`.
-    CreateAgent {
-        project: StageId,
-        label: Str,
-        archetype: Option<KindName>,
-        provider: Str,
-        model: Str,
-        lifetime: AgentLifetime,
-    },
-    /// Promote an ephemeral agent to [`AgentLifetime::Persistent`] (`Keep`).
-    KeepAgent { agent_id: AgentId },
-    /// Restore an archived agent as [`AgentLifetime::Persistent`].
-    RestoreAgent { agent_id: AgentId, restore_subtree: bool },
-    /// Apply a lifecycle control (`Pause`, `Resume`, `StopTurn`, `Archive`, `Wake`) with subtree cascades.
-    ControlAgent { agent_id: AgentId, control: AgentControl, reason: Option<Str> },
-    /// Notify `AgentBridge` which agent is currently selected (holds `Done` ephemeral auto-archive countdown).
-    SelectAgent { agent_id: Option<AgentId> },
-    /// Lazily open a local `codeBranch` override on a persistent agent.
-    OpenCodeBranch { agent_id: AgentId, branch: HeadRef },
-    /// Reset an agent's local `codeBranch` override back to inheriting its nearest code ancestor or `engine/main`.
-    ResetCodeBranch { agent_id: AgentId },
-    /// Monotonically promote an agent's `codeBranch` override (to nearest code ancestor or as a `Patch` to `HumanInbox`).
-    PromoteCodeBranch { agent_id: AgentId, summary: Str, diff_text: Str, diff_blob: Ref<Blob>, build_ids: Vec<Seq> },
-    /// Request a live hot-swap rebuild of an agent's `codeBranch`.
-    HotSwapCodeBranch { agent_id: AgentId },
-    /// Deliver human mail to `target`, resetting the autonomous turn circuit breaker.
-    SendHumanMail { target: AgentId, body: Str },
-    /// Directly invoke an agent's exported `#[tool]` at `0` LLM tokens via Composer `/`.
-    InvokeAgentTool { agent_id: AgentId, tool_name: Str, arguments_json: Str },
-    /// Mark one `HumanInbox` entry as read.
-    MarkInboxRead { entry_id: InboxEntryId },
-    /// Mark one `HumanInbox` entry as resolved.
-    ResolveInboxEntry { entry_id: InboxEntryId },
-    /// Mark any `HumanInbox` entry matching `patch_id` as resolved (after `Apply` or `Dismiss`).
-    ResolvePatch { patch_id: PatchId },
-    /// Update the live `HumanActor`'s `AutoTriagePolicy`.
-    SetHumanAutoTriage { policy: AutoTriagePolicy },
-    /// Update colony guardrails, ephemeral auto-archive timer, and default compaction/idle policy.
-    UpdateSettings {
-        max_spawn_depth: u8,
-        max_autonomous_hops: u32,
-        ephemeral_auto_archive_seconds: Option<u64>,
-        compact_after_tokens: Option<u32>,
-        idle_hibernate_seconds: Option<u64>,
-    },
 }

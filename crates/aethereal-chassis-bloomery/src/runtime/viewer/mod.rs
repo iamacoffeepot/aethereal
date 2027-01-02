@@ -33,7 +33,10 @@ use super::vfs::BranchMount;
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, Fault, Held, Level, ProtocolRef, Reply, Spawn, Turn, actor, path,
 };
-use aethereal_bloomery_agent::{HumanInbox, InboxEntryKind, Patch, is_human_actor_path};
+use aethereal_bloomery_agent::{
+    Colony, ColonyAction, ColonySnapshot, ColonyToolResult, HumanInbox, InboxEntryKind, Patch, SubscribeColony,
+    is_human_actor_path,
+};
 use aethereal_bloomery_journal::{
     Advanced, ArtifactRead, Blob, EntriesRead, Entry, HeadMoved, HeadRef, Journal, JournalSettings, Listen,
     ReadArtifact, ReadEntries, Ref, Seq, StageId, Symbol,
@@ -42,12 +45,11 @@ use aethereal_bloomery_stage::{
     ACTIVE_STAGES, BuiltinViewer, ColonyDeskDirective, InboxAction, InboxStageActor, LoadInbox, LoadPatch,
     MAX_VIEWER_STATE_BYTES, OpenReason, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PatchAction,
     PatchStageActor, PlaybackStage, ProbePin, ProbePinReply, PublishStageState, ResolvedFileViewer, SaveViewerState,
-    SetViewerActive, SetViewerRect, StageAction, StageActor, StageBus, StageBusCommand, StageColonyAction,
-    StageControl, StageInputKind, StageManifest, StagePlayback, StageRect, StageSet, StageTabId, StageTabKind,
-    StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync,
-    SubscribeInboxActions, SubscribePatchActions, SubscribeViewerBridge, ViewerActiveSlot, ViewerActor,
-    ViewerCandidate, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey, ViewerSpec, ViewerTargetKind,
-    read_stage_manifest,
+    SetViewerActive, SetViewerRect, StageAction, StageActor, StageBus, StageBusCommand, StageControl, StageInputKind,
+    StageManifest, StagePlayback, StageRect, StageSet, StageTabId, StageTabKind, StageViewerAction, StageViewerEvent,
+    StageViewerProbeResult, StageViewerSnapshot, StageViewerSync, SubscribeInboxActions, SubscribePatchActions,
+    SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerKind, ViewerMatcher, ViewerOrigin,
+    ViewerSlotKey, ViewerSpec, ViewerTargetKind, read_stage_manifest,
 };
 use aethereal_bloomery_tree::{BranchLink, Commit, LinkTarget, Node, Tree, TreePath};
 use aethereal_data::{
@@ -541,6 +543,7 @@ struct ViewerBridgeState {
     pending_stage_reports: Vec<PendingStageReport>,
     cached_patches: BTreeMap<u64, LoadPatch>,
     cached_inbox: Option<LoadInbox>,
+    cached_colony_inbox: HumanInbox,
     theme_dark: bool,
 }
 
@@ -1361,6 +1364,21 @@ impl<D: DefaultPins> ViewerBridge<D> {
         Ok(())
     }
 
+    fn effective_load_inbox(&self) -> LoadInbox {
+        let mut entries = self.state.cached_colony_inbox.entries.clone();
+        if let Some(stage_inbox) = self.state.cached_inbox.as_ref() {
+            for entry in &stage_inbox.inbox.entries {
+                let already_present = entry.attachments.first().is_some_and(|link| {
+                    entries.iter().any(|existing| existing.attachments.iter().any(|att| att.blob == link.blob))
+                });
+                if !already_present {
+                    entries.push(entry.clone());
+                }
+            }
+        }
+        LoadInbox { inbox: HumanInbox { entries } }
+    }
+
     fn hydrate_stage_tab(&self, tab_id: StageTabId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(record) = self.state.get_stage_tab(tab_id) else {
             return Ok(());
@@ -1376,9 +1394,10 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 }
             }
             StageTabKind::Inbox => {
-                if let (Some(actor), Some(payload)) = (inbox_stage, self.state.cached_inbox.as_ref()) {
+                if let Some(actor) = inbox_stage {
+                    let payload = self.effective_load_inbox();
                     turn.to(*actor).send(&SubscribeInboxActions)?;
-                    turn.to(*actor).send(payload)?;
+                    turn.to(*actor).send(&payload)?;
                 }
             }
             StageTabKind::Standalone => {}
@@ -1992,7 +2011,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
     }
 }
 
-#[actor(depends(Journal, Files, Library, StageBus, Screens<D>), spawns(PrefsWriter))]
+#[actor(depends(Journal, Files, Library, StageBus, Colony, Screens<D>), spawns(PrefsWriter))]
 impl<D: DefaultPins> ViewerBridge<D> {
     fn begin(config: ViewerBridgeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let (prefs, prefs_file) = Self::open_prefs(config.prefs_path, turn);
@@ -2000,6 +2019,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         registry.register_all(config.initial_specs);
 
         turn.to(path::<StageBus>(())).send(&SubscribeViewerBridge)?;
+        turn.to(path::<Colony>(())).send(&SubscribeColony)?;
         turn.to(path::<Screens<D>>(())).send(&BoardSubscribe)?;
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<Journal>(()))
@@ -2046,6 +2066,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 pending_stage_reports: Vec::new(),
                 cached_patches: BTreeMap::new(),
                 cached_inbox: None,
+                cached_colony_inbox: HumanInbox::default(),
                 theme_dark: true,
             },
             board: PhantomData,
@@ -2136,6 +2157,30 @@ impl<D: DefaultPins> ViewerBridge<D> {
         }
     }
 
+    /// Projects live [`ColonySnapshot`] human inbox entries directly into any open `InboxStage` tab.
+    #[tell]
+    fn on_colony_snapshot(&mut self, snapshot: ColonySnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.state.cached_colony_inbox = snapshot.inbox;
+        let matching: Vec<StageTabId> = self
+            .state
+            .stage_tabs
+            .iter()
+            .filter(|tab| tab.tab_kind == StageTabKind::Inbox)
+            .map(|tab| tab.tab_id)
+            .collect();
+        for tab_id in matching {
+            self.hydrate_stage_tab(tab_id, turn)?;
+        }
+        Ok(())
+    }
+
+    /// Ignores direct `/` tool invocation replies broadcast to [`Colony`] subscribers (consumed by `Desk`).
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+    fn on_colony_tool_result(&mut self, _: ColonyToolResult) -> Result<(), Fault> {
+        Ok(())
+    }
+
     /// Routes typed [`PatchAction`] emissions from a live deployed `PatchStage` to host merge/dismiss/chat/Sabi handlers.
     #[tell]
     #[allow(clippy::unused_self, reason = "actor tell handler takes &mut self")]
@@ -2144,8 +2189,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
             PatchAction::Apply(apply) => {
                 let raw_id = apply.patch_id.raw();
                 turn.to(path::<StageBus>(())).send(&StageBusCommand::CompletePatch(raw_id))?;
-                turn.to(path::<StageBus>(()))
-                    .send(&StageBusCommand::Colony(StageColonyAction::ResolvePatch { patch_id: apply.patch_id }))?;
+                turn.to(path::<Colony>(())).send(&ColonyAction::ResolvePatch { patch_id: apply.patch_id })?;
                 self.state.cached_patches.remove(&raw_id);
                 let tabs: Vec<(PaneId, StageTabId)> = self
                     .state
@@ -2161,8 +2205,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
             PatchAction::Dismiss(dismiss) => {
                 let raw_id = dismiss.patch_id.raw();
                 turn.to(path::<StageBus>(())).send(&StageBusCommand::DiscardPatch(raw_id))?;
-                turn.to(path::<StageBus>(()))
-                    .send(&StageBusCommand::Colony(StageColonyAction::ResolvePatch { patch_id: dismiss.patch_id }))?;
+                turn.to(path::<Colony>(())).send(&ColonyAction::ResolvePatch { patch_id: dismiss.patch_id })?;
                 self.state.cached_patches.remove(&raw_id);
                 let tabs: Vec<(PaneId, StageTabId)> = self
                     .state
@@ -2195,7 +2238,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         Ok(())
     }
 
-    /// Routes typed [`InboxAction`] emissions from a live deployed `InboxStage` to `PatchStage`, `Desk`, or `AgentBridge`.
+    /// Routes typed [`InboxAction`] emissions from a live deployed `InboxStage` to `PatchStage`, `Desk`, or `Colony`.
     #[tell]
     fn on_inbox_action(&mut self, action: InboxAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match action {
@@ -2232,9 +2275,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 }
             }
             InboxAction::ResolveEntry(resolve) => {
-                turn.to(path::<StageBus>(())).send(&StageBusCommand::Colony(StageColonyAction::ResolveInboxEntry {
-                    entry_id: resolve.entry_id,
-                }))?;
+                turn.to(path::<Colony>(())).send(&ColonyAction::ResolveInboxEntry { entry_id: resolve.entry_id })?;
             }
             InboxAction::OpenHumanCode(_) => {
                 turn.to(path::<StageBus>(()))

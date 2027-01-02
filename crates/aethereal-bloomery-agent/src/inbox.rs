@@ -6,8 +6,8 @@
 use crate::DataLink;
 use aethereal_bloomery_journal::{AgentId, Blob, ErasedRef, HeadRef, Ref, Seq};
 use aethereal_data::{ActorPath, Key, KindKey, Migrate, Plain, Str};
+use alloc::vec::Vec;
 use core::fmt;
-use std::vec::Vec;
 
 /// Stable numeric identifier for one reviewable [`Patch`] artifact.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
@@ -268,7 +268,7 @@ mod tests {
     use super::*;
     use aethereal_bloomery_journal::Batch;
     use aethereal_data::{Budget, Kind, from_bytes, to_bytes};
-    use std::vec;
+    use alloc::vec;
 
     #[derive(Debug, Clone, PartialEq, Eq, Plain)]
     #[kind(name = "bloomery.agent.test.sample_evidence")]
