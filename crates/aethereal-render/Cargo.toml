@@ -31,8 +31,9 @@ shaders = ["dep:wesl-core", "dep:wesl"]
 tools = ["host", "aethereal-tools/host", "dep:aethereal-pace", "dep:aethereal-files", "dep:openh264"]
 # Synthetic resource-ID constructors for unit tests outside `aethereal-render`.
 testing = []
-# The GPU a test of a crate that draws opens, or is skipped without: never part of a release build.
-harness = ["host", "dep:pollster"]
+# The GPU a test of a crate that draws opens, or is skipped without, and the renderer's bootstrap on a test's desk
+# (ADR-0036): never part of a release build.
+harness = ["host", "dep:aethereal-substrate", "dep:pollster", "wgpu/noop"]
 
 # Writes PNGs of glyphs' distance fields, and of text drawn from them, for eyes to judge (ADR-0052).
 [[example]]
@@ -69,7 +70,8 @@ wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl"
 # found, and the C++ alone encodes where it is not (ADR-0045). A browser's engine has no encoder, and records no clip.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 openh264 = { version = "=0.9.9", default-features = false, features = ["source"], optional = true }
-# What `harness` opens an adapter with.
+# What `harness` bootstraps the renderer with, and opens an adapter with.
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
 pollster = { workspace = true, optional = true }
 
 # A browser's GPU is WebGPU, used on the page's one thread, so what it makes is never shared between threads: that is

@@ -1,7 +1,6 @@
 //! End-to-end `Screen::inspect`, `SandboxInput`, WCAG AA contrast, focus-trap, layout-stability, wheel-zoom,
 //! drag-to-pan, and stepping contract tests for the unified `Palette`-themed [`Lightbox`] across every [`Theme`].
 
-use super::super::driving::{Screened, inspect, run_frames, send_action};
 use super::{
     Lightbox, LightboxAction, LightboxFitMode, LightboxItem, LightboxState, active_control_surface, badge_surface,
     bar_surface, hover_control_surface,
@@ -11,93 +10,23 @@ use crate::styles::{mono_small, pad, surfaced};
 use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Services, Tick, actor};
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
+use aethereal_render::Renderer;
 use aethereal_render::frame::Frame;
 use aethereal_render::pass::Interface;
-use aethereal_render::shape::ColourFormat;
-use aethereal_render::stats::FrameBudget;
-use aethereal_render::surface::{Front, WindowFormat};
-use aethereal_render::{Gpu, Renderer, RendererConfig};
-use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
+use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
+use aethereal_ui::harness::{Desk, Opened, Screened, inspect, run_frames, send_action};
 use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
 use aethereal_ui::{
     LayoutFindingKind, LayoutSeverity, MotionPolicy, SandboxAction, ScreenInspected, Target, Viewport,
     assert_no_layout_shift, contrast_ratio,
 };
-use aethereal_window::{
-    Button as MouseButton, InitialWindows, Mode, Opening, Over, Pointed, PointerEvent, Surface as WinSurface,
-    WindowFeed, Windows,
-};
-use core::any::Any;
+use aethereal_window::{Button as MouseButton, InitialWindows, Over, Pointed, PointerEvent, Windows};
 use std::sync::Arc;
 
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 640;
-
-desk!(
-    struct Bench(Kept);
-);
-
-#[derive(Default)]
-struct Kept {
-    windows: Vec<WindowFeed>,
-    ends: Vec<Box<dyn Any>>,
-}
-
-impl Bootstrap<Bench> for Windows {
-    const SECTION: &'static str = "windows";
-    type Settings = ();
-    type Needs = ();
-    type Provides = (InitialWindows,);
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Bench, Self>) -> Result<(InitialWindows,), Unbuilt> {
-        let mut opening = Opening::new(cx.source(), cx.controller());
-        let surface = WinSurface { width: WIDTH, height: HEIGHT, scale: 1.0 };
-        let window = opening.open(text!("lattice-lightbox"), surface, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        let windows = InitialWindows::found(cx, window.window(), &[])?;
-        cx.host().windows.push(window);
-        cx.host().ends.push(Box::new(hosting));
-        Ok((windows,))
-    }
-}
-
-impl Bootstrap<Bench> for Renderer {
-    const SECTION: &'static str = "renderer";
-    type Settings = ();
-    type Needs = (InitialWindows,);
-    type Provides = ();
-
-    async fn bootstrap(
-        (): (),
-        (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, Bench, Self>,
-    ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device, queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let drawn = vec![WindowFormat { window: windows.first().id(), format: ColourFormat::Bgra8 }];
-        let renderer =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
-        cx.begin(&(), renderer)?;
-        let ends: [Box<dyn Any>; 5] = [
-            Box::new(fronting),
-            Box::new(presents),
-            Box::new(mapping_requests),
-            Box::new(mapped_feed),
-            Box::new(surfaced_feed),
-        ];
-        cx.host().ends.extend(ends);
-        Ok(())
-    }
-}
 
 #[derive(Debug, Clone, Copy, Plain)]
 #[kind(name = "lattice.test.lightbox_config")]
@@ -314,7 +243,7 @@ impl LightboxTestScreen {
 
 impl Controls for LightboxTestScreen {}
 
-impl Bootstrap<Bench> for LightboxTestScreen {
+impl Bootstrap<Desk> for LightboxTestScreen {
     const SECTION: &'static str = "lightbox_test";
     type Settings = ();
     type Needs = (InitialWindows,);
@@ -323,19 +252,19 @@ impl Bootstrap<Bench> for LightboxTestScreen {
     async fn bootstrap(
         (): (),
         (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, Bench, Self>,
+        cx: &mut Bootstrapping<'_, Desk, Self>,
     ) -> Result<(), Unbuilt> {
         cx.begin(&(), LightboxTestConfig { window: windows.first().id() })?;
         Ok(())
     }
 }
 
-fn boot(standalone: bool) -> Result<(Harness<Bench>, ActorRef<LightboxTestScreen>), Unheard> {
+fn boot(standalone: bool) -> Result<(Harness<Desk>, ActorRef<LightboxTestScreen>), Unheard> {
     let settings = EngineSettings { blob_bytes: 1 << 24, ..Default::default() };
-    let program = Bench::program()
+    let program = Desk::program()
         .with_cycle::<(Tick, Prepare, Render)>()
         .with_engine(settings)
-        .root::<Windows>()
+        .root_with::<Windows>(Opened { width: WIDTH, height: HEIGHT })
         .root::<Renderer>()
         .root::<LightboxTestScreen>();
     let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
@@ -555,7 +484,7 @@ fn wheel_zoom_drag_pan_and_strict_audit_pass_across_all_four_themes() -> Result<
 
         let moved = canvas_center + Vec2::new(45.0, -30.0);
         let entry = canvas_entry_of(&harness.state(actor)?.ui, &open_report);
-        let window = harness.host().kept().windows[0].window();
+        let window = harness.host().kept().feed().window();
         for event in [
             PointerEvent::PointerDown { x: canvas_center.x, y: canvas_center.y, button: MouseButton::Main },
             PointerEvent::PointerMoved { x: moved.x, y: moved.y },

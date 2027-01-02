@@ -2,7 +2,6 @@
 //! `TreeView` stress benchmark across every [`Theme`] for the Track D1 studio core widgets: [`NumberField`],
 //! [`Vec2Field`], [`Vec3Field`], [`SegmentedControl`], [`Checkbox`], [`SplitPane`], and [`TreeView`] / [`TreeRow`].
 
-use super::driving::{Driver, Screened, run_frames, send_action};
 use super::{
     Checkbox, NumberField, SegmentItem, SegmentItems, SegmentedControl, SplitCollapse, SplitPane, TreeItem, TreeRow,
     TreeSelect, TreeView, Vec2Field, Vec3Field, tree_scroll_style,
@@ -13,94 +12,23 @@ use crate::styles::{Spacing, mono_small, surfaced};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Services, Tick, Time, actor};
 use aethereal_data::{Bound, Plain, text};
 use aethereal_math::{Rect2, Vec2, Vec3};
+use aethereal_render::Renderer;
 use aethereal_render::frame::Frame;
 use aethereal_render::pass::Interface;
-use aethereal_render::shape::ColourFormat;
-use aethereal_render::stats::FrameBudget;
-use aethereal_render::surface::{Front, WindowFormat};
-use aethereal_render::{Gpu, Renderer, RendererConfig};
-use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
+use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
+use aethereal_ui::harness::{Desk, Driver, Opened, Screened, run_frames, send_action};
 use aethereal_ui::prelude::*;
 use aethereal_ui::{
     Axis, SandboxAction, ScreenDriver, ScreenInspected, Target, Viewport, assert_disabled_inert, assert_focus_shown,
     assert_lands, assert_no_layout_shift, assert_screen_clean,
 };
-use aethereal_window::{InitialWindows, Mode, Opening, Surface as WinSurface, WindowFeed, WindowId, Windows};
-use core::any::Any;
+use aethereal_window::{InitialWindows, WindowId, Windows};
 use core::time::Duration;
 use std::sync::Arc;
 
 const WIDTH: u32 = 1040;
 const HEIGHT: u32 = 720;
-
-desk!(
-    struct StudioBench(Kept);
-);
-
-#[derive(Default)]
-struct Kept {
-    windows: Vec<WindowFeed>,
-    ends: Vec<Box<dyn Any>>,
-}
-
-impl Bootstrap<StudioBench> for Windows {
-    const SECTION: &'static str = "windows";
-    type Settings = ();
-    type Needs = ();
-    type Provides = (InitialWindows,);
-
-    async fn bootstrap(
-        (): (),
-        (): (),
-        cx: &mut Bootstrapping<'_, StudioBench, Self>,
-    ) -> Result<(InitialWindows,), Unbuilt> {
-        let mut opening = Opening::new(cx.source(), cx.controller());
-        let surface = WinSurface { width: WIDTH, height: HEIGHT, scale: 1.0 };
-        let window = opening.open(text!("lattice-studio"), surface, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        let windows = InitialWindows::found(cx, window.window(), &[])?;
-        cx.host().windows.push(window);
-        cx.host().ends.push(Box::new(hosting));
-        Ok((windows,))
-    }
-}
-
-impl Bootstrap<StudioBench> for Renderer {
-    const SECTION: &'static str = "renderer";
-    type Settings = ();
-    type Needs = (InitialWindows,);
-    type Provides = ();
-
-    async fn bootstrap(
-        (): (),
-        (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, StudioBench, Self>,
-    ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device, queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let drawn = vec![WindowFormat { window: windows.first().id(), format: ColourFormat::Bgra8 }];
-        let renderer =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
-        cx.begin(&(), renderer)?;
-        let ends: [Box<dyn Any>; 5] = [
-            Box::new(fronting),
-            Box::new(presents),
-            Box::new(mapping_requests),
-            Box::new(mapped_feed),
-            Box::new(surfaced_feed),
-        ];
-        cx.host().ends.extend(ends);
-        Ok(())
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "lattice.studio_test.row_id")]
@@ -531,7 +459,7 @@ impl StudioScreen {
     }
 }
 
-impl Bootstrap<StudioBench> for StudioScreen {
+impl Bootstrap<Desk> for StudioScreen {
     const SECTION: &'static str = "studio";
     type Settings = ();
     type Needs = (InitialWindows,);
@@ -540,19 +468,19 @@ impl Bootstrap<StudioBench> for StudioScreen {
     async fn bootstrap(
         (): (),
         (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, StudioBench, Self>,
+        cx: &mut Bootstrapping<'_, Desk, Self>,
     ) -> Result<(), Unbuilt> {
         cx.begin(&(), StudioConfig { window: windows.first().id() })?;
         Ok(())
     }
 }
 
-fn boot_studio() -> Result<(Harness<StudioBench>, ActorRef<StudioScreen>), Unheard> {
+fn boot_studio() -> Result<(Harness<Desk>, ActorRef<StudioScreen>), Unheard> {
     let settings = EngineSettings { blob_bytes: 1 << 24, ..Default::default() };
-    let program = StudioBench::program()
+    let program = Desk::program()
         .with_cycle::<(Tick, Prepare, Render)>()
         .with_engine(settings)
-        .root::<Windows>()
+        .root_with::<Windows>(Opened { width: WIDTH, height: HEIGHT })
         .root::<Renderer>()
         .root::<StudioScreen>();
     let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
@@ -781,68 +709,6 @@ fn bench_1000_row_windowed_tree_view() -> Result<(), Unheard> {
     Ok(())
 }
 
-desk!(
-    struct TreeWindowDesk(Kept);
-);
-
-impl Bootstrap<TreeWindowDesk> for Windows {
-    const SECTION: &'static str = "windows";
-    type Settings = ();
-    type Needs = ();
-    type Provides = (InitialWindows,);
-
-    async fn bootstrap(
-        (): (),
-        (): (),
-        cx: &mut Bootstrapping<'_, TreeWindowDesk, Self>,
-    ) -> Result<(InitialWindows,), Unbuilt> {
-        let mut opening = Opening::new(cx.source(), cx.controller());
-        let surface = WinSurface { width: WIDTH, height: HEIGHT, scale: 1.0 };
-        let window = opening.open(text!("lattice-tree-window"), surface, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        let windows = InitialWindows::found(cx, window.window(), &[])?;
-        cx.host().windows.push(window);
-        cx.host().ends.push(Box::new(hosting));
-        Ok((windows,))
-    }
-}
-
-impl Bootstrap<TreeWindowDesk> for Renderer {
-    const SECTION: &'static str = "renderer";
-    type Settings = ();
-    type Needs = (InitialWindows,);
-    type Provides = ();
-
-    async fn bootstrap(
-        (): (),
-        (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, TreeWindowDesk, Self>,
-    ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device, queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let drawn = vec![WindowFormat { window: windows.first().id(), format: ColourFormat::Bgra8 }];
-        let renderer =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
-        cx.begin(&(), renderer)?;
-        let ends: [Box<dyn Any>; 5] = [
-            Box::new(fronting),
-            Box::new(presents),
-            Box::new(mapping_requests),
-            Box::new(mapped_feed),
-            Box::new(surfaced_feed),
-        ];
-        cx.host().ends.extend(ends);
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, Plain)]
 #[kind(name = "lattice.studio_test.set_tree_count")]
 struct SetTreeCount(u32);
@@ -915,7 +781,7 @@ impl TreeWindowScreen {
     }
 }
 
-impl Bootstrap<TreeWindowDesk> for TreeWindowScreen {
+impl Bootstrap<Desk> for TreeWindowScreen {
     const SECTION: &'static str = "tree_window";
     type Settings = ();
     type Needs = (InitialWindows,);
@@ -924,7 +790,7 @@ impl Bootstrap<TreeWindowDesk> for TreeWindowScreen {
     async fn bootstrap(
         (): (),
         (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, TreeWindowDesk, Self>,
+        cx: &mut Bootstrapping<'_, Desk, Self>,
     ) -> Result<(), Unbuilt> {
         cx.begin(&(), StudioConfig { window: windows.first().id() })?;
         Ok(())
@@ -935,10 +801,10 @@ impl Bootstrap<TreeWindowDesk> for TreeWindowScreen {
 fn tree_view_in_view_macro_windows_500_rows_automatically() -> Result<(), Unheard> {
     // Catches TreeView eagerly building all 500 TreeRow subtrees in view! instead of windowing through Screen::rows.
     let settings = EngineSettings { blob_bytes: 1 << 24, ..Default::default() };
-    let program = TreeWindowDesk::program()
+    let program = Desk::program()
         .with_cycle::<(Tick, Prepare, Render)>()
         .with_engine(settings)
-        .root::<Windows>()
+        .root_with::<Windows>(Opened { width: WIDTH, height: HEIGHT })
         .root::<Renderer>()
         .root::<TreeWindowScreen>();
     let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;

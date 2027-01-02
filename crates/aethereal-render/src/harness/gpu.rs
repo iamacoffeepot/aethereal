@@ -54,6 +54,13 @@ pub fn vulkan(purpose: &str) -> Option<(wgpu::Device, wgpu::Queue, String)> {
     open(described, purpose)
 }
 
+/// A device that draws nothing and its queue, for a test that looks at no pixels: what it is asked to make is checked as
+/// a GPU checks it.
+#[must_use]
+pub fn noop() -> (wgpu::Device, wgpu::Queue) {
+    wgpu::Device::noop(&wgpu::DeviceDescriptor::default())
+}
+
 fn open(described: wgpu::InstanceDescriptor, purpose: &str) -> Option<(wgpu::Device, wgpu::Queue, String)> {
     match try_open(described) {
         Ok((device, queue, adapter)) => {

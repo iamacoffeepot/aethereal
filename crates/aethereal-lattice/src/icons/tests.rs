@@ -2,93 +2,19 @@
 
 use super::Icon;
 use aethereal_actor::{Answered, Prepare, Render, Services, Tick};
-use aethereal_data::text;
+use aethereal_render::Renderer;
 use aethereal_render::mark::{CreateMark, Marked};
-use aethereal_render::shape::ColourFormat;
-use aethereal_render::stats::FrameBudget;
-use aethereal_render::surface::{Front, WindowFormat};
-use aethereal_render::{Gpu, Renderer, RendererConfig};
-use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
-use aethereal_window::{InitialWindows, Mode, Opening, Surface, WindowFeed, Windows};
-use core::any::Any;
+use aethereal_substrate::harness::{Harness, Steps, Unheard};
+use aethereal_substrate::{EngineSettings, Host, Inline, InlineBlocking};
+use aethereal_ui::harness::Desk;
+use aethereal_window::Windows;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-desk!(
-    /// A desk that keeps what the roots' bootstraps kept on it, while the test steps it.
-    struct Bench(Kept);
-);
-
-/// What the roots' bootstraps kept on the desk, so the chassis's ends of the window and the renderer stay open while the
-/// program runs.
-#[derive(Default)]
-struct Kept {
-    windows: Vec<WindowFeed>,
-    ends: Vec<Box<dyn Any>>,
-}
-
-impl Bootstrap<Bench> for Windows {
-    const SECTION: &'static str = "windows";
-    type Settings = ();
-    type Needs = ();
-    type Provides = (InitialWindows,);
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Bench, Self>) -> Result<(InitialWindows,), Unbuilt> {
-        let mut opening = Opening::new(cx.source(), cx.controller());
-        let surface = Surface { width: 320, height: 240, scale: 1.0 };
-        let window = opening.open(text!("icons"), surface, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        let windows = InitialWindows::found(cx, window.window(), &[])?;
-        cx.host().windows.push(window);
-        cx.host().ends.push(Box::new(hosting));
-
-        Ok((windows,))
-    }
-}
-
-impl Bootstrap<Bench> for Renderer {
-    const SECTION: &'static str = "renderer";
-    type Settings = ();
-    type Needs = (InitialWindows,);
-    type Provides = ();
-
-    async fn bootstrap(
-        (): (),
-        (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, Bench, Self>,
-    ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device, queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
-        let drawn = vec![WindowFormat { window: windows.first().id(), format: ColourFormat::Bgra8 }];
-        let renderer =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
-        cx.begin(&(), renderer)?;
-
-        let ends: [Box<dyn Any>; 5] = [
-            Box::new(fronting),
-            Box::new(presents),
-            Box::new(mapping_requests),
-            Box::new(mapped_feed),
-            Box::new(surfaced_feed),
-        ];
-        cx.host().ends.extend(ends);
-
-        Ok(())
-    }
-}
-
 /// A program of the renderer and the window it draws, on a GPU that draws nothing, its jobs run inline.
-fn renderer() -> Result<Harness<Bench>, Unheard> {
+fn renderer() -> Result<Harness<Desk>, Unheard> {
     let settings = EngineSettings { blob_bytes: 1 << 24, ..Default::default() };
-    let program = Bench::program()
+    let program = Desk::program()
         .with_cycle::<(Tick, Prepare, Render)>()
         .with_engine(settings)
         .root::<Windows>()

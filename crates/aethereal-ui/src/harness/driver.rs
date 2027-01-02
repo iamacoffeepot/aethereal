@@ -1,11 +1,11 @@
-//! How the controls' tests drive a screen on a harness: one action at a time, each of which must land.
+//! How a test drives a screen on a harness: one action at a time, each of which must land.
 
-use aethereal_actor::{ActorRef, Answered};
-use aethereal_substrate::harness::{Askable, Benched, Harness, Steps, Unheard};
-use aethereal_ui::{
+use crate::{
     InspectScreen, SandboxAction, SandboxInput, SandboxInputApplied, Screen, ScreenDriver, ScreenInspected,
     assert_lands,
 };
+use aethereal_actor::{ActorRef, Answered};
+use aethereal_substrate::harness::{Askable, Benched, Harness, Steps, Unheard};
 use core::time::Duration;
 
 /// A test's actor that keeps a screen.

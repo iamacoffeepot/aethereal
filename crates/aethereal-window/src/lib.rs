@@ -35,6 +35,8 @@ mod clipboard;
 mod cursor;
 mod event;
 mod file_picker;
+#[cfg(feature = "harness")]
+pub mod harness;
 #[cfg(feature = "host")]
 mod host;
 mod keys;
