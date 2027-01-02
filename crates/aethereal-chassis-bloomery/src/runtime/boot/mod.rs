@@ -28,7 +28,10 @@ use super::release::{
 use super::source::made_kinds;
 use super::viewer::{AwaitStageSet, StageSetSettled, ViewerBridge};
 use crate::splash::{self, BootError, UpdateBootSplash};
-use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, Slept, Spawn, Turn, actor, path};
+use aethereal_actor::{
+    ActorRef, Answered, Beginning, Bytes, Fault, Guard, Level, ProtocolRef, Slept, Spawn, Turn, actor, path,
+};
+use aethereal_bloomery_desk::{Desk, GrantDaemonsControl};
 use aethereal_bloomery_effects::https::HttpsEffects;
 use aethereal_bloomery_effects::library::LibraryEffects;
 use aethereal_bloomery_effects::lifecycle::Booted;
@@ -44,6 +47,7 @@ use aethereal_bloomery_stage::{
     SyncProjectRoster,
 };
 use aethereal_bloomery_views::{DeskId, DeskPrewarm, DeskSession};
+use aethereal_daemons::DaemonsControl;
 use aethereal_data::text;
 use aethereal_data::{
     Bound, Boundary, Budget, Decode, DecodeError, Digest, Encode, EncodeError, Field, Kind, KindName, Plain, Reader,
@@ -106,8 +110,9 @@ impl BootSettings {
     }
 }
 
-/// What [`Boot`] begins with: optional genesis source to seed a fresh journal.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
+/// What [`Boot`] begins with: optional genesis source to seed a fresh journal and the capability-gated
+/// [`ProtocolRef<DaemonsControl>`] token forwarded directly to pinned [`Desk`] screens.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.boot_config")]
 pub struct BootConfig {
     /// Where to load the genesis source ball from when the journal has no [`RELEASE_HEAD`](super::RELEASE_HEAD) yet.
@@ -115,6 +120,8 @@ pub struct BootConfig {
     /// Whether the board's default screens run the release's code alone.
     pub shipped_guests: bool,
     pub prewarm_desk: bool,
+    /// Host-provided [`DaemonsControl`] capability handed to pinned [`Desk`] screens via [`GrantDaemonsControl`].
+    pub daemons_control: ProtocolRef<DaemonsControl>,
 }
 
 /// Context kept for [`Boot`]'s ask of the engine's tools.
@@ -314,6 +321,7 @@ pub struct Boot<D = ()> {
     attempted_rebuilds: BTreeSet<Str>,
     active_rebuild: ActiveRebuild,
     rebuild_generation: u32,
+    daemons_control: ProtocolRef<DaemonsControl>,
     board: PhantomData<fn() -> D>,
 }
 
@@ -350,6 +358,7 @@ impl<D> Schema for Boot<D> {
             Field { name: "attempted_rebuilds", shape: BTreeSet::<Str>::SHAPE },
             Field { name: "active_rebuild", shape: ActiveRebuild::SHAPE },
             Field { name: "rebuild_generation", shape: u32::SHAPE },
+            Field { name: "daemons_control", shape: ProtocolRef::<DaemonsControl>::SHAPE },
         ],
     };
 }
@@ -377,6 +386,7 @@ where
     Vec<PendingStageRebuild>: Encode<B>,
     BTreeSet<Str>: Encode<B>,
     ActiveRebuild: Encode<B>,
+    ProtocolRef<DaemonsControl>: Encode<B>,
 {
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
         self.stage.encode(out)?;
@@ -399,7 +409,8 @@ where
         self.pending_rebuilds.encode(out)?;
         self.attempted_rebuilds.encode(out)?;
         self.active_rebuild.encode(out)?;
-        self.rebuild_generation.encode(out)
+        self.rebuild_generation.encode(out)?;
+        self.daemons_control.encode(out)
     }
 }
 
@@ -421,6 +432,7 @@ where
     Vec<PendingStageRebuild>: Decode<B>,
     BTreeSet<Str>: Decode<B>,
     ActiveRebuild: Decode<B>,
+    ProtocolRef<DaemonsControl>: Decode<B>,
 {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
         Ok(Self {
@@ -445,6 +457,7 @@ where
             attempted_rebuilds: BTreeSet::<Str>::decode(input)?,
             active_rebuild: ActiveRebuild::decode(input)?,
             rebuild_generation: u32::decode(input)?,
+            daemons_control: ProtocolRef::<DaemonsControl>::decode(input)?,
             board: PhantomData,
         })
     }
@@ -454,16 +467,21 @@ where
 impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
     const SECTION: &'static str = "boot";
     type Settings = BootSettings;
-    type Needs = ();
+    type Needs = (ProtocolRef<DaemonsControl>,);
     type Provides = ();
 
-    async fn bootstrap(settings: BootSettings, (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+    async fn bootstrap(
+        settings: BootSettings,
+        (daemons_control,): Self::Needs,
+        cx: &mut Bootstrapping<'_, H, Self>,
+    ) -> Result<(), Unbuilt> {
         cx.begin(
             &(),
             BootConfig {
                 genesis: settings.genesis_source(),
                 shipped_guests: settings.shipped_guests,
                 prewarm_desk: settings.prewarm_desk,
+                daemons_control,
             },
         )?;
 
@@ -522,6 +540,7 @@ impl<D: DefaultPins> Boot<D> {
             attempted_rebuilds: BTreeSet::new(),
             active_rebuild: ActiveRebuild::Idle,
             rebuild_generation: 0,
+            daemons_control: config.daemons_control,
             board: PhantomData,
         })
     }
@@ -538,6 +557,17 @@ impl<D: DefaultPins> Boot<D> {
         if let Some(fault) = board_screen_fault_notice(&event) {
             let _ = turn.to(path::<StageBus>(())).send(&fault);
             return Ok(());
+        }
+        match &event {
+            BoardEvent::Ready { screens } => {
+                for screen in screens {
+                    self.grant_daemons_control_if_desk(screen, turn)?;
+                }
+            }
+            BoardEvent::ScreenPinned(screen) => {
+                self.grant_daemons_control_if_desk(screen, turn)?;
+            }
+            _ => {}
         }
         if self.stage != Stage::WaitingBoard {
             return Ok(());
@@ -1262,6 +1292,26 @@ impl<D: DefaultPins> Boot<D> {
         };
         turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending::Boot)?;
         self.stage = Stage::Appending { started_millis };
+
+        Ok(())
+    }
+
+    /// Grants [`Desk`] its host-owned [`ProtocolRef<DaemonsControl>`] token whenever a `Desk` screen pins.
+    fn grant_daemons_control_if_desk<G: Guard<Self>>(
+        &self,
+        screen: &PinnedScreen,
+        turn: &mut Turn<'_, Self, G>,
+    ) -> Result<(), Fault> {
+        if screen.kind != Desk::NAME {
+            return Ok(());
+        }
+        let Some(actor) = turn.resolve(&screen.actor) else {
+            return Ok(());
+        };
+        let Some(desk) = turn.cast::<(GrantDaemonsControl,)>(actor) else {
+            return Ok(());
+        };
+        turn.to(desk).send(&GrantDaemonsControl { control: self.daemons_control })?;
 
         Ok(())
     }

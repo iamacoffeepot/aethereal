@@ -78,6 +78,17 @@ impl Daemons {
         Ok(())
     }
 
+    /// Removes the sending actor from live [`DaemonEvent`] subscribers.
+    pub fn handle_unsubscribe_daemons(&mut self, turn: &Turn<'_, Self>) {
+        self.subscribers.unsubscribe(turn.sender());
+    }
+
+    /// Number of actors currently subscribed to live [`DaemonEvent`] notifications.
+    #[must_use]
+    pub fn subscriber_count(&self) -> usize {
+        self.subscribers.references().len()
+    }
+
     /// Starts a single daemon, automatically bringing up any missing transitive singleton `parent = Daemons`
     /// dependencies in earlier topological waves using their configured presets.
     pub(crate) fn handle_start<G: Guard<Self>>(

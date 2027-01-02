@@ -19,6 +19,7 @@ use aethereal_bloomery_stage::{
     StageControl, StageHubSnapshot, StagePlayback,
 };
 use aethereal_bloomery_tree::git::remote::{GitRemote, GitRemoteConfig as RemoteActorConfig};
+use aethereal_daemons::{Daemons, DaemonsSettings};
 use aethereal_data::{ActorId, ActorPath, Budget, Kind, KindName, PathSegment, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_environments::{
     CapabilityProvider, ChildEngineBuilder, EnvironmentHost, EnvironmentHostBuilder, ProviderError,
@@ -194,6 +195,9 @@ impl CapabilityProvider for BloomeryScreensProvider {
         builder
             .add_root::<GitRemote>(&(), RemoteActorConfig::default())
             .map_err(|refused| ProviderError::Failed(text!("could not start child GitRemote root: {refused:?}")))?;
+        builder
+            .add_root::<Daemons>(&(), DaemonsSettings::default())
+            .map_err(|refused| ProviderError::Failed(text!("could not start child Daemons root: {refused:?}")))?;
         builder
             .add_root::<StageBus>(&(), StageBusConfig)
             .map_err(|refused| ProviderError::Failed(text!("could not start child StageBus root: {refused:?}")))?;

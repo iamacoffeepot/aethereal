@@ -729,10 +729,11 @@ impl Desk {
     }
 
     /// Opens the centered Settings modal directly to `SettingsTab::GitRemotes` pre-targeted to `self.file_branch`.
-    pub fn toggle_git_remote_editor(&mut self) {
+    pub fn toggle_git_remote_editor(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
         self.settings_open = true;
         self.settings_tab = SettingsTab::GitRemotes;
+        self.open_daemons_subscription(turn)?;
 
         if let Some(remote) = self.active_git_remote().cloned() {
             let editor = &mut self.drawer_cache.git_editor;
@@ -751,6 +752,8 @@ impl Desk {
         }
 
         self.settle_focus();
+
+        Ok(())
     }
 
     /// Opens the Add Git Remote form inside `Settings -> Git Remotes` pre-selecting the current project/head.

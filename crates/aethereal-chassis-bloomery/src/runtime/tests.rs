@@ -430,6 +430,7 @@ pub mod booting {
             .root::<Files>()
             .root::<Library>()
             .root::<Tools>()
+            .root::<aethereal_daemons::Daemons>()
             .root::<Tcp>()
             .root::<Http>()
             .root::<Journal>()
@@ -1581,6 +1582,84 @@ pub mod booting {
     }
 
     #[test]
+    fn boot_grants_daemons_control_directly_to_pinned_wasm_desk_with_zero_idle_subscription() -> Result<(), Unheard> {
+        // Catches broken `Boot::board_event` -> `GrantDaemonsControl` delivery to bundled WASM `Desk`, or `Desk`
+        // subscribing to `Daemons` before Settings opens / leaking subscriptions after Settings closes.
+        use aethereal_bloomery_desk::{DeskNode, SettingsModalNode, TitlebarNode};
+        use aethereal_daemons::Daemons;
+        use aethereal_ui::{BoardDriveReply, BoardInspectReply, DriveBoardScreen, InspectBoardScreen, SandboxAction};
+
+        let vault = Arc::new(Memory::default());
+        let mut harness = launched(&vault, 1_000)?;
+        let daemons = harness.root::<Daemons>();
+        let board = harness.root::<Screens<Board>>();
+
+        // Zero Daemons subscribers while Settings is closed.
+        assert_eq!(harness.state(daemons)?.subscriber_count(), 0, "bundled WASM Desk must stay unsubscribed at boot");
+
+        // Advance initial frames so the bundled WASM Desk lays out its titlebar before synthetic input.
+        run(&mut harness, 3);
+        let desk_pin = PinName::new("desk");
+        let prefs_path = DeskNode::Titlebar(TitlebarNode::PrefsBtn).path().format_str();
+        let open_ask = harness.ask(
+            board,
+            &DriveBoardScreen { name: desk_pin.clone(), action: SandboxAction::ClickPath { path: prefs_path } },
+        )?;
+        let open_reply = harness.answer(open_ask)?;
+        assert!(
+            matches!(open_reply, Answered::Yes(BoardDriveReply::Applied(ref applied)) if applied.applied),
+            "open_reply={open_reply:?}"
+        );
+        run(&mut harness, 4);
+        assert_eq!(
+            harness.state(daemons)?.subscriber_count(),
+            1,
+            "opening Settings on bundled WASM Desk must subscribe directly to Daemons"
+        );
+
+        let tab_path = DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn).path().format_str();
+        let tab_ask = harness.ask(
+            board,
+            &DriveBoardScreen { name: desk_pin.clone(), action: SandboxAction::ClickPath { path: tab_path } },
+        )?;
+        let tab_reply = harness.answer(tab_ask)?;
+        assert!(matches!(tab_reply, Answered::Yes(BoardDriveReply::Applied(applied)) if applied.applied));
+        run(&mut harness, 3);
+
+        // Inspecting Settings -> Daemons confirms Boot granted DaemonsControl (active helper copy, not read-only).
+        let inspect_ask = harness.ask(
+            board,
+            &InspectBoardScreen { name: desk_pin.clone(), focus_path: None, include_non_interactive: Some(true) },
+        )?;
+        let Answered::Yes(BoardInspectReply::Inspected(inspected)) = harness.answer(inspect_ask)? else {
+            panic!("InspectBoardScreen on bundled WASM Desk must succeed");
+        };
+        assert!(
+            inspected.nodes.iter().any(|node| node.text.as_str().contains("shared across projects")),
+            "Boot must grant ProtocolRef<DaemonsControl> to pinned WASM Desk (not ReadOnly)"
+        );
+        assert!(
+            !inspected.nodes.iter().any(|node| node.text.as_str().contains("read-only")),
+            "pinned WASM Desk must not show ReadOnly copy after Boot grants control"
+        );
+
+        // Closing Settings unsubscribes bundled WASM Desk immediately.
+        let close_path = DeskNode::settings(SettingsModalNode::SettingsCloseBtn).path().format_str();
+        let close_ask = harness
+            .ask(board, &DriveBoardScreen { name: desk_pin, action: SandboxAction::ClickPath { path: close_path } })?;
+        let close_reply = harness.answer(close_ask)?;
+        assert!(matches!(close_reply, Answered::Yes(BoardDriveReply::Applied(applied)) if applied.applied));
+        run(&mut harness, 4);
+        assert_eq!(
+            harness.state(daemons)?.subscriber_count(),
+            0,
+            "closing Settings on bundled WASM Desk must send UnsubscribeDaemons"
+        );
+
+        Ok(())
+    }
+
+    #[test]
     fn a_deployed_desk_that_faults_is_left_by_the_next_launch() -> Result<(), Unheard> {
         // Catches a desk that faults restored at every launch, which leaves no desk to undo it with: as its session
         // deploys it, and as a launch restores one no session ran.
@@ -2281,6 +2360,7 @@ pub mod booting {
             .root::<Files>()
             .root::<Library>()
             .root::<Tools>()
+            .root::<aethereal_daemons::Daemons>()
             .root::<Tcp>()
             .root::<Http>()
             .root::<Journal>()
@@ -3158,6 +3238,7 @@ pub mod booting {
             .root::<Files>()
             .root::<Library>()
             .root::<Tools>()
+            .root::<aethereal_daemons::Daemons>()
             .root::<Tcp>()
             .root::<Http>()
             .root::<Journal>()
@@ -3272,6 +3353,7 @@ pub mod booting {
             .root::<Files>()
             .root::<Library>()
             .root::<Tools>()
+            .root::<aethereal_daemons::Daemons>()
             .root::<Tcp>()
             .root::<Http>()
             .root::<Journal>()

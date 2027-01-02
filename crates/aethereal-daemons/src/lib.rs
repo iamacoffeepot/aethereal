@@ -30,7 +30,8 @@ pub use protocol::{
     BatchRefused, BatchResult, ConfigureDaemon, DaemonConfigured, DaemonEvent, DaemonList, DaemonRestarted,
     DaemonStarted, DaemonStopped, DaemonsControl, DaemonsQuery, ListDaemons, RestartDaemon, RestartDaemonInput,
     RestartRefused, RestartResult, StartBatch, StartDaemon, StartDaemonInput, StartRefused, StartResult, Stop,
-    StopDaemon, StopDaemonInput, StopRefused, StopResult, SubscribeDaemons, Supervised, acknowledge_stop,
+    StopDaemon, StopDaemonInput, StopRefused, StopResult, SubscribeDaemons, Supervised, UnsubscribeDaemons,
+    acknowledge_stop,
 };
 pub use root::Daemons;
 pub use spec::{

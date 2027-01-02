@@ -14,6 +14,7 @@ use aethereal_daemons::{
     BatchResult, ConfigureDaemon, DaemonConfigured, DaemonEntry, DaemonEvent, DaemonId, DaemonList, DaemonPreset,
     DaemonSpec, Daemons, DaemonsControl, DaemonsQuery, DaemonsSettings, DaemonsTools, ListDaemons, RestartDaemon,
     RestartResult, StartBatch, StartDaemon, StartResult, StopDaemon, StopMode, StopResult, SubscribeDaemons,
+    UnsubscribeDaemons,
 };
 use aethereal_data::{ActorPath, Bound, Budget, Json, KeyName, Kind, KindName, Plain, Str, from_bytes, to_bytes};
 use aethereal_files::Files;
@@ -155,12 +156,33 @@ pub struct ObservedEvents {
     pub events: Vec<DaemonEvent>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.daemons.test.observer_subscription")]
+pub enum ObserverSubscription {
+    Subscribe,
+    Unsubscribe,
+}
+
 #[actor(depends(Daemons as DaemonsQuery))]
 impl EventObserver {
     fn begin(_: EventObserverConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path_as::<Daemons, DaemonsQuery>(())).send(&SubscribeDaemons)?;
 
         Ok(Self { events: Vec::new() })
+    }
+
+    #[tell]
+    fn set_subscription(&mut self, mode: ObserverSubscription, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match mode {
+            ObserverSubscription::Subscribe => {
+                turn.to(path_as::<Daemons, DaemonsQuery>(())).send(&SubscribeDaemons)?;
+            }
+            ObserverSubscription::Unsubscribe => {
+                turn.to(path_as::<Daemons, DaemonsQuery>(())).send(&UnsubscribeDaemons)?;
+            }
+        }
+
+        Ok(())
     }
 
     #[tell]
@@ -387,6 +409,14 @@ impl Env {
             Answered::Yes(ObservedEvents { events }) => Ok(events),
             Answered::No(why) => panic!("EventObserver unanswered: {why:?}"),
         }
+    }
+
+    /// Tells `EventObserver` to subscribe to or unsubscribe from `DaemonsQuery` and settles delivery.
+    pub fn set_observer_subscription(&mut self, mode: ObserverSubscription) -> Result<(), Unheard> {
+        let observer = self.harness.root::<EventObserver>();
+        self.harness.tell(observer, &mode)?;
+        self.harness.settle();
+        Ok(())
     }
 
     /// Spawns a guest caller (`CallerActor` or `PinHolder`) beneath `CallerHost`.

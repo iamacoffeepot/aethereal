@@ -38,7 +38,7 @@ use aethereal_guest_daemons_sample::{
 use aethereal_library::BytesPublished;
 use aethereal_substrate::harness::Unheard;
 use aethereal_tools::{Offered, unfit_sheets};
-use common::{Env, SAMPLE_WASM, SAMPLE_WASM_V2, json};
+use common::{Env, ObserverSubscription, SAMPLE_WASM, SAMPLE_WASM_V2, json};
 
 #[test]
 fn singleton_and_instanced_spawning_with_default_and_custom_json_config_and_validation() -> Result<(), Unheard> {
@@ -914,6 +914,65 @@ fn administratively_stopped_daemon_stays_stopped_across_publishes_until_explicit
     let leaf = env.resolve::<LeafDaemon>(&path).expect("LeafDaemon live after explicit StartDaemon");
     let asked = env.harness.ask(leaf, &DepCheck)?;
     assert!(matches!(env.harness.answer(asked)?, Answered::Yes(_)));
+
+    Ok(())
+}
+
+#[test]
+fn unsubscribe_daemons_stops_event_delivery_and_resubscribe_sends_fresh_snapshot() -> Result<(), Unheard> {
+    // Catches `UnsubscribeDaemons` leaving the sender registered on `Daemons::subscribers`, failing to stop live
+    // `DaemonEvent` traffic after unsubscribe, or breaking idempotency and subsequent re-subscription.
+    let mut env = Env::new("daemons_unsubscribe")?;
+    let daemons = env.harness.root::<Daemons>();
+    assert_eq!(env.harness.state(daemons)?.subscriber_count(), 1, "EventObserver subscribes on begin");
+    let initial = env.drain_events()?;
+    assert!(
+        initial.iter().any(|event| matches!(event, DaemonEvent::Snapshot { .. })),
+        "initial SubscribeDaemons must deliver Snapshot: {initial:?}"
+    );
+
+    // Unsubscribe and confirm subscriber_count drops to zero and idempotent repeat is a clean no-op.
+    env.set_observer_subscription(ObserverSubscription::Unsubscribe)?;
+    assert_eq!(env.harness.state(daemons)?.subscriber_count(), 0);
+    env.set_observer_subscription(ObserverSubscription::Unsubscribe)?;
+    assert_eq!(env.harness.state(daemons)?.subscriber_count(), 0);
+
+    // Lifecycle transitions while unsubscribed must deliver zero events.
+    let StartResult::Started { .. } = env.start_daemon(DaemonSpec::singleton(SingletonDaemon::NAME))? else {
+        panic!("SingletonDaemon should start cleanly");
+    };
+    assert!(matches!(
+        env.restart_daemon(SingletonDaemon::NAME, None, StopMode::Unused)?,
+        RestartResult::Restarted { .. }
+    ));
+    env.harness.settle();
+    assert!(
+        env.drain_events()?.is_empty(),
+        "unsubscribed actor must receive zero DaemonEvent notifications during start/restart"
+    );
+
+    // Re-subscribing resumes live events with an immediate fresh Snapshot containing the running daemon.
+    env.set_observer_subscription(ObserverSubscription::Subscribe)?;
+    assert_eq!(env.harness.state(daemons)?.subscriber_count(), 1);
+    let snapshot_events = env.drain_events()?;
+    assert!(
+        snapshot_events.iter().any(|event| matches!(
+            event,
+            DaemonEvent::Snapshot { daemons } if daemons.iter().any(|entry| entry.kind == SingletonDaemon::NAME)
+        )),
+        "re-subscribing must deliver a fresh Snapshot including SingletonDaemon: {snapshot_events:?}"
+    );
+
+    assert_eq!(env.stop_daemon(SingletonDaemon::NAME, None, StopMode::Unused)?, StopResult::Stopped);
+    env.harness.settle();
+    let stop_events = env.drain_events()?;
+    assert!(
+        stop_events.iter().any(|event| matches!(
+            event,
+            DaemonEvent::Stopped { id, clean: true } if id.kind == SingletonDaemon::NAME
+        )),
+        "re-subscribed actor must receive subsequent DaemonEvent::Stopped: {stop_events:?}"
+    );
 
     Ok(())
 }

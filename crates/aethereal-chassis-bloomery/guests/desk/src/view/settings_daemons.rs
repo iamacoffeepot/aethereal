@@ -35,7 +35,7 @@ aethereal_ui::subview! { SettingsDaemonsPane for Desk, ui,
             }
             Text {
                 style: settings_helper_text(self.theme),
-                "Supervised user-space WASM daemons shared across projects. Lifecycle state, code freshness, and live holders update reactively."
+                "{self.settings_daemons_helper_copy()}"
             }
         }
         InlineAlert {

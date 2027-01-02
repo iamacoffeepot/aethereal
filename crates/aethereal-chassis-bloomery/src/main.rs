@@ -49,10 +49,9 @@ mod native {
     };
     use aethereal_chassis_bloomery::runtime::{
         AudioBridgeSettings, AudioOutputBridge, BloomeryEnvironments, BloomeryEnvironmentsSettings, Boot, BuildTools,
-        Colony, ColonyRuntime, DaemonsBridge, EnvironmentScreenTools, EnvironmentTools, GitBridge, HostWriteTool,
-        JournalMount, JournalMountSettings, MOST_BLOB_BYTES, ProofTools, QueueBridge, ReactorTools, RuntimeSettings,
-        SabiSeed, SabiSeedSettings, SourceTools, StorageBridge, StorageBridgeSettings, ViewerBridge,
-        ViewerBridgeSettings,
+        Colony, ColonyRuntime, EnvironmentScreenTools, EnvironmentTools, GitBridge, HostWriteTool, JournalMount,
+        JournalMountSettings, MOST_BLOB_BYTES, ProofTools, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed,
+        SabiSeedSettings, SourceTools, StorageBridge, StorageBridgeSettings, ViewerBridge, ViewerBridgeSettings,
     };
     use aethereal_chassis_bloomery::{AgentBus, BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -242,7 +241,6 @@ mod native {
             .root::<AgentBus>()
             .root::<StageBus>()
             .root::<GitBridge>()
-            .root::<DaemonsBridge>()
             .root::<Colony>()
             .root::<ColonyRuntime>()
             .root::<StudioBoard>()
