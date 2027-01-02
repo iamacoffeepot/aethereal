@@ -8,7 +8,9 @@
 //! that takes the keys lists `KeySet::All` with `blocks: true` while it wants them.
 //!
 //! - **A key that is down keeps whom its press was sent to:** its repeats and its release go there, however the
-//!   entries changed since. The window losing the keyboard forgets every key down, as their releases never come.
+//!   entries changed since.
+//! - **The window losing the keyboard lets every key go:** whoever holds one hears it come up then, as its release may
+//!   never come, and not again when it does.
 //! - **Typed text follows the `KeyDown` that typed it,** to wherever the latest key that went down was sent, as a host
 //!   sends a key's text after it (ADR-0051).
 //!
@@ -23,6 +25,7 @@ use crate::event::Event;
 use crate::window::WindowId;
 use aethereal_actor::ProtocolRef;
 use aethereal_data::{Bound, Plain, Str};
+use core::mem;
 use std::collections::BTreeMap;
 
 /// The keys an entry hears, each by its place on the keyboard, its `code`, as the W3C UI Events name it (`"KeyW"`,
@@ -97,7 +100,7 @@ pub struct Keyed {
 pub enum KeyEvent {
     /// A key went down, or repeats as it is held, as [`Event::KeyDown`] says.
     KeyDown { code: Str, key: Str, repeat: bool },
-    /// A key came up, as [`Event::KeyUp`] says.
+    /// A key came up, as [`Event::KeyUp`] says, or the window lost the keyboard with it down.
     KeyUp { code: Str, key: Str },
     /// Text typed, as [`Event::Text`] says: sent where the key that typed it was.
     Text { text: Str },
@@ -128,13 +131,24 @@ struct Reached {
     entry: u32,
 }
 
+/// A key whose press the window heard and whose release it has not.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+enum Down {
+    /// It is held, `key` what it last meant under the layout, and its repeats and its release go to `reached`, which
+    /// its press was sent to.
+    Held { key: Str, reached: Vec<Reached> },
+    /// The window lost the keyboard with it down, and those who held it were told it came up: its own release, if one
+    /// comes, goes to no one, and its next press is a new one.
+    LetGo,
+}
+
 /// A window's keys, as its actor keeps them: the `Keys` entries as they were last listed, the last called first; each
-/// key that is down, by its `code`, with the entries its press was sent to; and the entries the latest key that went
-/// down was sent to, which typed text follows.
+/// key whose release has not come, by its `code`; and the entries the latest key that went down was sent to, which
+/// typed text follows.
 #[derive(Debug, Default, Bound)]
 pub struct KeyCascade {
     listed: Vec<KeysEntry>,
-    down: BTreeMap<Str, Vec<Reached>>,
+    down: BTreeMap<Str, Down>,
     typing: Vec<Reached>,
 }
 
@@ -145,33 +159,25 @@ impl KeyCascade {
         self.listed = listed.entries;
     }
 
-    /// Forgets every key recorded as down, as when the window loses the keyboard.
-    pub fn clear_down(&mut self) {
-        self.down.clear();
-    }
-
     /// Takes in `event`, heard by `window`, and answers whom it is sent to, in order: a press goes through the entries
     /// and is recorded, unless its key is down already, when it goes as its record says, as a repeat does; a release
     /// goes as its press did, and its record is dropped; typed text goes where the latest press went. The window losing
-    /// the keyboard forgets every key down. Any other event is not the keys'.
+    /// the keyboard lets every key held go, each to whoever holds it. Any other event is not the keys'.
     pub fn heard(&mut self, window: WindowId, event: &Event) -> Vec<(ProtocolRef<KeyHearer>, Keyed)> {
         let (reached, event) = match event {
             Event::KeyDown { code, key, repeat } => {
-                let reached = self.press(code);
+                let reached = self.press(code, key);
                 (reached, KeyEvent::KeyDown { code: code.clone(), key: key.clone(), repeat: *repeat })
             }
             Event::KeyUp { code, key } => {
-                let reached = self.down.remove(code).unwrap_or_else(|| cascade(&self.listed, code));
+                let reached = self.release(code);
                 (reached, KeyEvent::KeyUp { code: code.clone(), key: key.clone() })
             }
             Event::Text { text } => (self.text_targets(), KeyEvent::Text { text: text.clone() }),
             Event::Composing { text, caret } => {
                 (self.text_targets(), KeyEvent::Composing { text: text.clone(), caret: *caret })
             }
-            Event::FocusLost => {
-                self.clear_down();
-                return Vec::new();
-            }
+            Event::FocusLost => return self.let_go(window),
             Event::PointerMoved { .. }
             | Event::PointerDown { .. }
             | Event::PointerUp { .. }
@@ -184,25 +190,50 @@ impl KeyCascade {
             | Event::Closed => return Vec::new(),
         };
 
-        reached.into_iter().map(|to| (to.actor, Keyed { window, entry: to.entry, event: event.clone() })).collect()
+        keyed(window, &reached, &event).collect()
     }
 
-    /// The entries a press of the key at `code` is sent to: those its record says, when it is down already, or those it
-    /// reaches through the entries, recorded unless the record is full. Typed text follows them from here.
-    fn press(&mut self, code: &Str) -> Vec<Reached> {
-        let reached = if let Some(pressed) = self.down.get(code) {
-            pressed.clone()
-        } else {
-            let reached = cascade(&self.listed, code);
-            let is_full = self.down.len() >= MOST_KEYS_DOWN;
-            if !is_full {
-                self.down.insert(code.clone(), reached.clone());
-            }
-            reached
+    /// The entries a press of the key at `code`, which means `key`, is sent to: those that hold it, when it is down
+    /// already, or those it reaches through the entries. It is recorded as held by them, unless the record is full.
+    /// Typed text follows them from here.
+    fn press(&mut self, code: &Str, key: &Str) -> Vec<Reached> {
+        let reached = match self.down.get(code) {
+            Some(Down::Held { reached, .. }) => reached.clone(),
+            Some(Down::LetGo) | None => cascade(&self.listed, code),
         };
+        let has_room = self.down.len() < MOST_KEYS_DOWN;
+        let is_recorded = self.down.contains_key(code);
+        if is_recorded || has_room {
+            self.down.insert(code.clone(), Down::Held { key: key.clone(), reached: reached.clone() });
+        }
         self.typing.clone_from(&reached);
 
         reached
+    }
+
+    /// The entries the release of the key at `code` is sent to, its record dropped: those that hold it; none, when the
+    /// window let it go already; or with no record, those it reaches through the entries.
+    fn release(&mut self, code: &Str) -> Vec<Reached> {
+        match self.down.remove(code) {
+            Some(Down::Held { reached, .. }) => reached,
+            Some(Down::LetGo) => Vec::new(),
+            None => cascade(&self.listed, code),
+        }
+    }
+
+    /// Lets every key held go, as `window` loses the keyboard, and answers a release of each for the entries that hold
+    /// it. A key let go before is told no one again.
+    fn let_go(&mut self, window: WindowId) -> Vec<(ProtocolRef<KeyHearer>, Keyed)> {
+        let mut sent = Vec::new();
+        for (code, down) in &mut self.down {
+            let Down::Held { key, reached } = mem::replace(down, Down::LetGo) else {
+                continue;
+            };
+            let event = KeyEvent::KeyUp { code: code.clone(), key };
+            sent.extend(keyed(window, &reached, &event));
+        }
+
+        sent
     }
 
     /// Recipients for committed or composed text: follows the active pressed key when held or still listed,
@@ -214,11 +245,21 @@ impl KeyCascade {
                 .typing
                 .iter()
                 .any(|target| self.listed.iter().any(|item| item.actor == target.actor && item.entry == target.entry));
-        if !self.down.is_empty() || typing_still_listed {
+        let is_held = self.down.values().any(|down| matches!(down, Down::Held { .. }));
+        if is_held || typing_still_listed {
             return self.typing.clone();
         }
         cascade_typing(&self.listed)
     }
+}
+
+/// `event`, heard by `window`, as sent to each entry of `reached`.
+fn keyed<'a>(
+    window: WindowId,
+    reached: &'a [Reached],
+    event: &'a KeyEvent,
+) -> impl Iterator<Item = (ProtocolRef<KeyHearer>, Keyed)> + use<'a> {
+    reached.iter().map(move |to| (to.actor, Keyed { window, entry: to.entry, event: event.clone() }))
 }
 
 /// Entries in `listed` that accept arbitrary text (`KeySet::All`), stopping at the first blocking one.

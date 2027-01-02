@@ -14,7 +14,9 @@
 //!   and [`DropOutcome::Refused`] when none does ([`Landing::Refused`]); on it the source raises its `drop_accepted`
 //!   or its `drop_outside` ([`Screen::answered`]);
 //! - **on nothing, on what nothing takes, on an actor that takes no drops, or refused:** the source raises its
-//!   `drop_outside` with the payload.
+//!   `drop_outside` with the payload;
+//! - **nowhere, as the window lost the keyboard with the button down:** the drag ends, and the source raises nothing, so
+//!   what it dragged stays where it was.
 //!
 //! So the source hears a drop taken the same way wherever it landed. In its own screen it hears it first: the source
 //! lets go of what moved before the target takes it in, so a drop back onto the list it came from moves the item
@@ -146,11 +148,15 @@ impl Screen {
     /// Lands `payload`, dragged from the widget at `source`, where its release was over, `me` the screen's actor: on a
     /// hit of its own, the innermost target around it that takes it raises its drop, after the source raises its
     /// `drop_accepted`; on another actor's entry, it is left in `heard` to mail; and where nothing takes it, the source
-    /// raises its `drop_outside`.
+    /// raises its `drop_outside`. A drag the window's loss of the keyboard ended lands nowhere, and raises nothing.
     pub(super) fn land(&self, source: &KeyPath, payload: Payload, over: Over, me: ActorId, heard: &mut Heard) {
-        let Over::Entry { actor, entry, x, y } = over else {
-            heard.raised.extend(self.outside(source, payload));
-            return;
+        let (actor, entry, x, y) = match over {
+            Over::Entry { actor, entry, x, y } => (actor, entry, x, y),
+            Over::Nothing => {
+                heard.raised.extend(self.outside(source, payload));
+                return;
+            }
+            Over::Lost => return,
         };
         let ours = actor.id() == me;
         if !ours {
