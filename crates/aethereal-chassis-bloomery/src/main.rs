@@ -49,9 +49,10 @@ mod native {
     };
     use aethereal_chassis_bloomery::runtime::{
         AgentBridge, AudioBridgeSettings, AudioOutputBridge, BloomeryEnvironments, BloomeryEnvironmentsSettings, Boot,
-        BuildTools, DaemonsBridge, EnvironmentScreenTools, EnvironmentTools, GitBridge, HostWriteTool, JournalMount,
+        BuildTools, EnvironmentScreenTools, EnvironmentTools, GitBridge, HostWriteTool, JournalMount,
         JournalMountSettings, MOST_BLOB_BYTES, ProofTools, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed,
-        SabiSeedSettings, SourceTools, StorageBridge, StorageBridgeSettings, ViewerBridge, ViewerBridgeSettings,
+        SabiSeedSettings, SourceTools, Storage, StudioDaemons, ViewerBridge, ViewerBridgeSettings,
+        resolved_storage_settings,
     };
     use aethereal_chassis_bloomery::{AgentBus, BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -241,7 +242,7 @@ mod native {
             .root::<AgentBus>()
             .root::<StageBus>()
             .root::<GitBridge>()
-            .root::<DaemonsBridge>()
+            .root::<StudioDaemons>()
             .root::<AgentBridge>()
             .root::<StudioBoard>()
             .root_by::<BloomeryEnvironments>(BloomeryEnvironmentsSettings::default())
@@ -274,7 +275,7 @@ mod native {
                 let wasi = WasiSettings::take(&mut config, "wasi")?;
                 let reactors = ReactorSettings::take(&mut config, "reactors")?;
                 let sabi = SabiSeedSettings::take(&mut config, "sabi")?;
-                let storage = StorageBridgeSettings::from_resolved(&journal, &wasi, &reactors, &sabi);
+                let storage = resolved_storage_settings(&journal, &wasi, &reactors, &sabi);
                 let viewer = ViewerBridgeSettings::from_journal(&journal);
                 let audio_bridge = AudioBridgeSettings::from_journal(&journal);
                 let mut beside_journal = Overlay::new("beside the journal");
@@ -283,7 +284,7 @@ mod native {
                 let program = ready
                     .layer(beside_journal)
                     .root_with::<JournalMount>(mount)
-                    .root_with::<StorageBridge>(storage)
+                    .root_with::<Storage>(storage)
                     .root_with::<AudioOutputBridge>(audio_bridge);
                 Launched::Ran(program.run()?)
             }

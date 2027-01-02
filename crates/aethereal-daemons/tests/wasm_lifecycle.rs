@@ -917,3 +917,25 @@ fn administratively_stopped_daemon_stays_stopped_across_publishes_until_explicit
 
     Ok(())
 }
+
+#[test]
+fn unsubscribe_daemons_stops_subsequent_lifecycle_event_broadcasts() -> Result<(), Unheard> {
+    // Catches `UnsubscribeDaemons` failing to remove a subscriber from `Daemons`'s broadcast list, which would leak
+    // idle `DaemonEvent` traffic after UI panels close.
+    let mut env = Env::boot("daemons_unsubscribe", DaemonsSettings::default())?;
+    let initial = env.drain_events()?;
+    assert!(matches!(initial.as_slice(), [DaemonEvent::Snapshot { daemons }] if daemons.is_empty()));
+
+    let observer = env.harness.root::<common::EventObserver>();
+    env.harness.tell(observer, &common::UnsubscribeEvents)?;
+    env.harness.settle();
+
+    let published = env.publish_bytes_raw(SAMPLE_WASM)?;
+    assert!(matches!(published, BytesPublished::Published { publish: 1, .. }), "{published:?}");
+    assert!(
+        env.drain_events()?.is_empty(),
+        "unsubscribed observer must receive zero DaemonEvent broadcasts on later publishes"
+    );
+
+    Ok(())
+}

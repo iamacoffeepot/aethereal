@@ -30,6 +30,7 @@ aethereal-bloomery-desk-ui = { path = "../desk-ui" }
 aethereal-bloomery-git = { path = "../../../aethereal-bloomery-git", default-features = false, features = ["mail"] }
 aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal" }
 aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
+aethereal-bloomery-ops = { path = "../../../aethereal-bloomery-ops", default-features = false }
 aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", default-features = false }
 aethereal-bloomery-reactor = { path = "../../../aethereal-bloomery-reactor", default-features = false, features = ["mail"] }
 aethereal-bloomery-stage = { path = "../stage" }

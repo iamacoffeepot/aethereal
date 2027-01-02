@@ -92,6 +92,7 @@ use aethereal_actor::{
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, ProfileModels};
 use aethereal_bloomery_git::{GitActivitySnapshot, GitBridge};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, Journal, Ref, Staged};
+use aethereal_bloomery_ops::{DaemonsSnapshot, Storage, StorageSnapshot, StudioDaemons};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried, ViewUpdated, ViewWatched};
 use aethereal_bloomery_stage::{
     ProbePinReply, ProjectId, StageBus, StageBusCommand, StageHubSnapshot, StageId, StageRuntimeFault,
@@ -167,6 +168,8 @@ struct DrawerViewCache {
     project_open_files: ProjectOpenFiles,
     git_editor: git::GitRemoteEditor,
     git_state: git::GitWorkbenchState,
+    daemons: daemons::DaemonsWorkbenchState,
+    storage: storage::StorageWorkbenchState,
     expanded_code_blocks: Vec<(u64, u32)>,
     copied_code_block: CopiedCodeBlock,
     file_diff: diff::FileDiffState,
@@ -513,23 +516,30 @@ impl Desk {
     }
 
     /// Toggles the centered Studio Settings modal from the titlebar gear icon.
-    pub fn toggle_settings_modal(&mut self) {
+    pub fn toggle_settings_modal(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.settings_open {
-            self.close_settings_modal();
+            self.close_settings_modal(turn)?;
         } else {
             self.close_popovers();
             self.settings_open = true;
             self.settings_tab = SettingsTab::Appearance;
             self.drawer_cache.git_editor.reset_to_list();
+            self.subscribe_daemons(turn)?;
             self.settle_focus();
         }
+
+        Ok(())
     }
 
-    /// Closes the centered Studio Settings modal and resets any open Git remote form.
-    pub fn close_settings_modal(&mut self) {
+    /// Closes the centered Studio Settings modal, unsubscribes from live operational feeds, and resets any open Git
+    /// remote form.
+    pub fn close_settings_modal(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.settings_open = false;
         self.drawer_cache.git_editor.reset_to_list();
+        self.unsubscribe_daemons(turn)?;
+        self.unsubscribe_storage(turn)?;
         self.settle_focus();
+        Ok(())
     }
 
     /// Whether the Studio Settings modal (`Theme`, `UI Scale`, `Dock Side`, etc.) is open.
@@ -693,7 +703,7 @@ impl Controls for Desk {
         match key.key_code() {
             Some(KeyCode::Escape) => {
                 if self.settings_open {
-                    self.close_settings_modal();
+                    self.close_settings_modal(turn)?;
                     self.settle_focus();
                 } else if self.tool.captures() {
                     self.cancel_active_tool();
@@ -812,7 +822,7 @@ impl Desk {
     fn toggle_desk_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.pen_preview.clear();
         if self.settings_open {
-            self.close_settings_modal();
+            self.close_settings_modal(turn)?;
         } else if self.any_popover_open() {
             self.close_popovers();
             self.settle_focus();
@@ -828,7 +838,7 @@ impl Desk {
 #[actor(
     parent = Anywhere,
     key = u64,
-    depends(Journal, Reactors, AcpSessions, Tools, StageBus, GitBridge),
+    depends(Journal, Reactors, AcpSessions, Tools, StageBus, GitBridge, Storage, StudioDaemons),
     with(aethereal_ui::screen)
 )]
 impl Desk {
@@ -1040,7 +1050,6 @@ impl Desk {
             }
         }
 
-        let prev_storage_loaded = self.stage_hub.storage.loaded;
         let prev_stage = self.stage_hub.active_stage;
         let next_stage = snapshot.active_stage;
         let prev_active_phase = self.active_agent_summary().map(|a| a.phase);
@@ -1080,7 +1089,6 @@ impl Desk {
         }
         self.sync_active_agent_running_state(prev_active_phase, turn)?;
         self.sync_colony_snapshot();
-        self.reconcile_storage_refresh(prev_storage_loaded);
 
         if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
             self.query_agent_detail(agent_id, true, turn)?;
@@ -1206,6 +1214,16 @@ impl Desk {
     #[tell]
     fn git_activity(&mut self, snapshot: GitActivitySnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.on_git_activity(snapshot, turn)
+    }
+
+    #[tell]
+    fn daemons_snapshot(&mut self, snapshot: DaemonsSnapshot) {
+        self.on_daemons_snapshot(snapshot);
+    }
+
+    #[tell]
+    fn storage_snapshot(&mut self, snapshot: StorageSnapshot) {
+        self.on_storage_snapshot(snapshot);
     }
 
     #[answer]

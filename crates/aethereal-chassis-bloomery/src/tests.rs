@@ -494,7 +494,10 @@ fn boot_bench(
     let builder = builder
         .root_with::<Windows>(BenchWindowsSettings { controls })
         .root_with::<Renderer>(BenchRendererSettings { real_gpu })
+        .root::<aethereal_files::Files>()
+        .root::<aethereal_library::Library>()
         .root::<Tools>()
+        .root::<aethereal_daemons::Daemons>()
         .root::<aethereal_tcp::Tcp>()
         .root::<aethereal_http::Http>()
         .root::<Journal>()
@@ -506,7 +509,9 @@ fn boot_bench(
         .root::<Mcp>()
         .root::<AcpSessions>()
         .root::<StageBus>()
-        .root::<crate::runtime::GitBridge>();
+        .root::<crate::runtime::GitBridge>()
+        .root::<crate::runtime::Storage>()
+        .root::<crate::runtime::StudioDaemons>();
     let built = if with_queue_bridge {
         builder
             .root::<Toolbox<(QueueBridge,), Tools>>()

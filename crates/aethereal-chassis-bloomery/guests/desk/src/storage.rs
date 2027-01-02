@@ -1,13 +1,30 @@
-//! `Settings -> Storage` view-model projection, human-readable byte/count formatting, and refresh command wiring.
+//! `Settings -> Storage` view-model projection, human-readable byte/count formatting, and direct [`Storage`]
+//! subscription and refresh command wiring.
 
 use crate::Desk;
 use crate::desk_state::SettingsTab;
 use crate::styles::StorageBarTone;
-use aethereal_actor::{Fault, Turn};
-use aethereal_bloomery_stage::{
-    StageBusCommand, StageStorageSnapshot, StorageLocationKind, StorageLocationStat, StorageLocationStatus,
+use aethereal_actor::{Fault, Turn, path};
+use aethereal_bloomery_ops::{
+    RefreshStorage, Storage, StorageLocationKind, StorageLocationStat, StorageLocationStatus, StorageSnapshot,
+    SubscribeStorage, UnsubscribeStorage,
 };
 use aethereal_data::{Str, text};
+
+/// Direct subscription lifecycle against host [`Storage`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum StorageSubscription {
+    #[default]
+    Unsubscribed,
+    Subscribed,
+}
+
+/// Ephemeral live storage stats and direct [`Storage`] subscription state owned by [`Desk`].
+#[derive(Debug, Default)]
+pub struct StorageWorkbenchState {
+    pub snapshot: StorageSnapshot,
+    pub subscription: StorageSubscription,
+}
 
 /// One colored proportional slice rendered inside the horizontal stacked disk-usage bar.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,6 +95,7 @@ pub fn format_count(value: u64) -> Str {
     if digits.len() <= 3 {
         return raw;
     }
+
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (idx, ch) in digits.bytes().enumerate() {
         if idx > 0 && (digits.len() - idx).is_multiple_of(3) {
@@ -85,6 +103,7 @@ pub fn format_count(value: u64) -> Str {
         }
         out.push(char::from(ch));
     }
+
     Str::from_owned(out)
 }
 
@@ -102,7 +121,7 @@ pub fn format_percent(part: u64, total: u64) -> Str {
     text!("{}%", pct.min(100))
 }
 
-fn breakdown_buckets(snapshot: &StageStorageSnapshot) -> [(u64, StorageBarTone, &'static str, u64); 5] {
+fn breakdown_buckets(snapshot: &StorageSnapshot) -> [(u64, StorageBarTone, &'static str, u64); 5] {
     let journal = snapshot.locations.iter().find(|loc| loc.kind == StorageLocationKind::JournalRoot);
     let wasi = snapshot.locations.iter().find(|loc| loc.kind == StorageLocationKind::WasiCache);
     let reactors = snapshot.locations.iter().find(|loc| loc.kind == StorageLocationKind::ReactorsCache);
@@ -158,6 +177,41 @@ fn format_folder_stats(loc: &StorageLocationStat) -> (Str, Str, bool) {
     }
 }
 
+impl Desk {
+    /// Subscribes directly to [`Storage`] when `Settings -> Storage` opens.
+    pub fn subscribe_storage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() || self.drawer_cache.storage.subscription == StorageSubscription::Subscribed {
+            return Ok(());
+        }
+
+        self.drawer_cache.storage.subscription = StorageSubscription::Subscribed;
+        turn.to(path::<Storage>(())).send(&SubscribeStorage)?;
+        Ok(())
+    }
+
+    /// Unsubscribes from [`Storage`] when the Settings modal closes.
+    pub fn unsubscribe_storage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() || self.drawer_cache.storage.subscription == StorageSubscription::Unsubscribed {
+            return Ok(());
+        }
+
+        self.drawer_cache.storage.subscription = StorageSubscription::Unsubscribed;
+        turn.to(path::<Storage>(())).send(&UnsubscribeStorage)?;
+        Ok(())
+    }
+
+    /// Applies one direct [`StorageSnapshot`] pushed by [`Storage`] and settles pending refresh state.
+    pub fn on_storage_snapshot(&mut self, snapshot: StorageSnapshot) {
+        let prev_loaded = self.drawer_cache.storage.snapshot.loaded;
+        self.drawer_cache.storage.snapshot = snapshot;
+        self.storage_refresh.reconcile(
+            prev_loaded,
+            self.drawer_cache.storage.snapshot.loaded,
+            self.drawer_cache.storage.snapshot.revision,
+        );
+    }
+}
+
 #[aethereal_ui::events]
 impl Desk {
     /// Whether `Settings -> Storage` is the active Settings modal tab.
@@ -166,10 +220,16 @@ impl Desk {
         matches!(self.settings_tab, SettingsTab::Storage)
     }
 
+    /// Latest live storage snapshot received directly from [`Storage`].
+    #[must_use]
+    pub fn storage_snapshot(&self) -> &StorageSnapshot {
+        &self.drawer_cache.storage.snapshot
+    }
+
     /// Whether the host has delivered at least one live storage stats measurement.
     #[must_use]
-    pub const fn has_storage_stats(&self) -> bool {
-        self.stage_hub.storage.loaded
+    pub fn has_storage_stats(&self) -> bool {
+        self.drawer_cache.storage.snapshot.loaded
     }
 
     /// Whether a storage refresh request is currently awaiting a fresh snapshot.
@@ -201,15 +261,21 @@ impl Desk {
     /// Human-readable total on-disk footprint (`"412.4 MB"`).
     #[must_use]
     pub fn storage_total_footprint_label(&self) -> Str {
-        format_bytes(self.stage_hub.storage.total_bytes)
+        format_bytes(self.drawer_cache.storage.snapshot.total_bytes)
     }
 
     /// Summary caption counting configured vs disabled Bloomery storage locations.
     #[must_use]
     pub fn storage_location_summary_label(&self) -> Str {
-        let total = self.stage_hub.storage.locations.len();
-        let active =
-            self.stage_hub.storage.locations.iter().filter(|loc| loc.status != StorageLocationStatus::Disabled).count();
+        let total = self.drawer_cache.storage.snapshot.locations.len();
+        let active = self
+            .drawer_cache
+            .storage
+            .snapshot
+            .locations
+            .iter()
+            .filter(|loc| loc.status != StorageLocationStatus::Disabled)
+            .count();
         let disabled = total.saturating_sub(active);
         if disabled == 0 {
             text!("{active} active locations")
@@ -221,7 +287,7 @@ impl Desk {
     /// Non-zero proportional segments for the horizontal stacked disk-usage bar.
     #[must_use]
     pub fn storage_bar_segments(&self) -> Vec<StorageBarSegmentItem> {
-        let buckets = breakdown_buckets(&self.stage_hub.storage);
+        let buckets = breakdown_buckets(&self.drawer_cache.storage.snapshot);
         let sum: u64 = buckets.iter().map(|(_, _, _, bytes)| *bytes).sum();
         if sum == 0 {
             return Vec::new();
@@ -242,7 +308,7 @@ impl Desk {
     /// Color-coded legend entries matching the proportional stacked bar.
     #[must_use]
     pub fn storage_legend_items(&self) -> Vec<StorageLegendItem> {
-        let buckets = breakdown_buckets(&self.stage_hub.storage);
+        let buckets = breakdown_buckets(&self.drawer_cache.storage.snapshot);
         let total: u64 = buckets.iter().map(|(_, _, _, bytes)| *bytes).sum();
         buckets
             .into_iter()
@@ -260,43 +326,43 @@ impl Desk {
 
     #[must_use]
     pub fn storage_entries_value(&self) -> Str {
-        format_count(self.stage_hub.storage.journal.entry_count)
+        format_count(self.drawer_cache.storage.snapshot.journal.entry_count)
     }
 
     #[must_use]
     pub fn storage_head_seq_label(&self) -> Str {
-        text!("seq #{}", format_count(self.stage_hub.storage.journal.head_seq))
+        text!("seq #{}", format_count(self.drawer_cache.storage.snapshot.journal.head_seq))
     }
 
     #[must_use]
     pub fn storage_heads_value(&self) -> Str {
-        format_count(u64::from(self.stage_hub.storage.journal.head_count))
+        format_count(u64::from(self.drawer_cache.storage.snapshot.journal.head_count))
     }
 
     #[must_use]
     pub fn storage_schemas_value(&self) -> Str {
-        format_count(u64::from(self.stage_hub.storage.journal.schema_count))
+        format_count(u64::from(self.drawer_cache.storage.snapshot.journal.schema_count))
     }
 
     #[must_use]
     pub fn storage_blobs_count_value(&self) -> Str {
-        format_count(self.stage_hub.storage.journal.blob_count)
+        format_count(self.drawer_cache.storage.snapshot.journal.blob_count)
     }
 
     #[must_use]
     pub fn storage_blobs_bytes_label(&self) -> Str {
-        format_bytes(self.stage_hub.storage.journal.blob_bytes)
+        format_bytes(self.drawer_cache.storage.snapshot.journal.blob_bytes)
     }
 
     #[must_use]
     pub fn has_storage_blob_categories(&self) -> bool {
-        !self.stage_hub.storage.journal.blob_categories.is_empty()
+        !self.drawer_cache.storage.snapshot.journal.blob_categories.is_empty()
     }
 
     /// Sorted blob breakdown rows with mini proportion bar weights.
     #[must_use]
     pub fn storage_blob_category_items(&self) -> Vec<StorageBlobCategoryItem> {
-        let categories = &self.stage_hub.storage.journal.blob_categories;
+        let categories = &self.drawer_cache.storage.snapshot.journal.blob_categories;
         let total_bytes: u64 = categories.iter().map(|cat| cat.bytes).sum();
         let max_bytes = categories.iter().map(|cat| cat.bytes).max().unwrap_or(0).max(1);
         #[allow(clippy::cast_precision_loss, reason = "mini proportion bar uses relative ratios")]
@@ -331,8 +397,9 @@ impl Desk {
     /// Ordered Bloomery folder rows (`Journal Root`, `WASI Module Cache`, `Reactors Cache`, `Sabi Assets`).
     #[must_use]
     pub fn storage_folder_items(&self) -> Vec<StorageFolderItem> {
-        self.stage_hub
+        self.drawer_cache
             .storage
+            .snapshot
             .locations
             .iter()
             .enumerate()
@@ -349,24 +416,26 @@ impl Desk {
             .collect()
     }
 
-    /// Switches to `Settings -> Storage` and requests fresh live stats from `StorageBridge`.
+    /// Switches to `Settings -> Storage`, subscribes to [`Storage`], and requests fresh live stats directly.
     pub fn select_settings_tab_storage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.settings_tab = SettingsTab::Storage;
+        self.subscribe_storage(turn)?;
         self.refresh_storage_stats(turn)
     }
 
-    /// Triggers an asynchronous storage stats refresh via `StageBusCommand::RefreshStorageStats`.
+    /// Triggers an asynchronous storage stats refresh directly on [`Storage`].
     pub fn refresh_storage_stats(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.storage_refresh.is_refreshing() {
             return Ok(());
         }
-        self.storage_refresh.begin(self.stage_hub.storage.revision);
-        self.send_stage_command(&StageBusCommand::RefreshStorageStats, turn)
-    }
 
-    /// Reconciles pending refresh state after a new `StageHubSnapshot` lands.
-    pub fn reconcile_storage_refresh(&mut self, prev_loaded: bool) {
-        self.storage_refresh.reconcile(prev_loaded, self.stage_hub.storage.loaded, self.stage_hub.storage.revision);
+        self.subscribe_storage(turn)?;
+        self.storage_refresh.begin(self.drawer_cache.storage.snapshot.revision);
+        if !self.is_sandbox() {
+            turn.to(path::<Storage>(())).send(&RefreshStorage)?;
+        }
+
+        Ok(())
     }
 }
 
@@ -422,7 +491,7 @@ mod tests {
     #[test]
     fn breakdown_buckets_do_not_double_count_shared_reactors_cache() {
         // Catches proportional stacked bar double-counting when Reactors Cache shares WASI Cache's directory.
-        let snapshot = StageStorageSnapshot {
+        let snapshot = StorageSnapshot {
             loaded: true,
             revision: 1,
             total_bytes: 1_500,
@@ -455,7 +524,7 @@ mod tests {
                     blob_dir_bytes: 0,
                 },
             ],
-            ..StageStorageSnapshot::default()
+            ..StorageSnapshot::default()
         };
 
         let buckets = breakdown_buckets(&snapshot);

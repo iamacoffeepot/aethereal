@@ -1,0 +1,25 @@
+[package]
+name = "aethereal-bloomery-ops"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Direct Bloomery operational root actors (`StudioDaemons` and `Storage`) and their no_std mail vocabulary"
+
+[features]
+default = ["host"]
+# The host side: runs `StudioDaemons` over `Daemons` (`DaemonsQuery` + capability-gated `DaemonsControl`) and
+# `Storage` over `Journal` and an off-thread blocking folder scanner (`StorageScanner`). Without it, this crate is
+# pure `no_std` vocabulary and guest-addressable actor markers (`run(with = "host")`) so WASM UI guests address
+# `path::<StudioDaemons>(())` and `path::<Storage>(())` directly without linking host or substrate crates (ADR-0006).
+host = ["aethereal-daemons/host", "dep:aethereal-substrate"]
+
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor" }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal" }
+aethereal-daemons = { path = "../aethereal-daemons", default-features = false }
+aethereal-data = { path = "../aethereal-data" }
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
+
+[lints]
+workspace = true

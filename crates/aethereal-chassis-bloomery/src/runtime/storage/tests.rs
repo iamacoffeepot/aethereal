@@ -1,17 +1,79 @@
-//! Unit and actor integration tests for [`StorageBridge`] and off-thread folder scanning.
+//! Unit and actor integration tests for direct [`Storage`] and off-thread folder scanning.
 #![allow(clippy::disallowed_methods, reason = "tests stage temporary directories to verify storage byte accounting")]
 
 use super::*;
 use crate::host::NativeJournal;
-use aethereal_actor::Answered;
-use aethereal_bloomery_journal::{Append, Batch, Blob, Cause, Head, Seq, Symbol, Text};
-use aethereal_bloomery_stage::{BlobCategory, ReadStageSnapshot, StageBusCommand};
+use aethereal_actor::{Beginning, Fault, Turn, actor, path};
+use aethereal_bloomery_journal::{Append, Batch, Blob, Cause, Head, Journal, Seq, Symbol, Text, VaultStats};
+use aethereal_bloomery_ops::{
+    BlobCategory, RefreshStorage, ScanStorageLocations, StorageLocationKind, StorageLocationStatus, StorageSnapshot,
+    SubscribeStorage, UnsubscribeStorage, build_storage_snapshot, scan_locations,
+};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
-use aethereal_data::{text, to_bytes};
-use aethereal_substrate::Host;
+use aethereal_data::{Plain, Str, text, to_bytes};
 use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use std::fs;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.test.storage_observer_config")]
+struct StorageObserverConfig;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.test.storage_observer_cmd")]
+enum StorageObserverCmd {
+    Subscribe,
+    Unsubscribe,
+    Refresh,
+}
+
+#[derive(Debug, Default, Plain)]
+#[kind(name = "bloomery.test.storage_observer")]
+struct StorageObserver {
+    snapshots: Vec<StorageSnapshot>,
+}
+
+#[actor(depends(Storage))]
+impl StorageObserver {
+    fn begin(_: StorageObserverConfig, _turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self::default())
+    }
+
+    #[tell]
+    fn on_cmd(&mut self, cmd: StorageObserverCmd, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match cmd {
+            StorageObserverCmd::Subscribe => {
+                turn.to(path::<Storage>(())).send(&SubscribeStorage)?;
+            }
+            StorageObserverCmd::Unsubscribe => {
+                turn.to(path::<Storage>(())).send(&UnsubscribeStorage)?;
+            }
+            StorageObserverCmd::Refresh => {
+                turn.to(path::<Storage>(())).send(&RefreshStorage)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    #[tell]
+    fn on_snapshot(&mut self, snapshot: StorageSnapshot) {
+        self.snapshots.push(snapshot);
+    }
+}
+
+impl<H: Host> Bootstrap<H> for StorageObserver {
+    const SECTION: &'static str = "storage_observer";
+    type Settings = ();
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), StorageObserverConfig)?;
+        Ok(())
+    }
+}
 
 #[test]
 fn scan_locations_avoids_double_counting_nested_caches_and_shared_cache_dirs() {
@@ -63,16 +125,16 @@ fn scan_locations_avoids_double_counting_nested_caches_and_shared_cache_dirs() {
 }
 
 #[test]
-fn storage_bridge_answers_refresh_command_and_publishes_snapshot_to_stage_bus() -> Result<(), Unheard> {
-    // Catches broken StageBusCommand::RefreshStorageStats -> StorageBridge -> Journal::ReadStats + StorageScanner ->
-    // StageStorageSync -> StageHubSnapshot.storage round-trip.
-    let base = Scratch::new("storage-bridge");
+fn storage_collects_stats_on_demand_and_pushes_directly_to_subscribers() -> Result<(), Unheard> {
+    // Catches idle scans on startup or broken RefreshStorage -> Storage -> Journal::ReadStats + StorageScanner ->
+    // direct StorageSnapshot delivery (zero StageBus, zero Journal::Listen).
+    let base = Scratch::new("storage-direct");
     let wasi_dir = base.path("wasi");
     fs::create_dir_all(&wasi_dir).expect("wasi dir");
     fs::write(wasi_dir.join("cached.cwasm"), vec![42_u8; 4_096]).expect("write cwasm");
 
     let journal_root = base.path("journal").to_string_lossy().into_owned();
-    let settings = StorageBridgeSettings {
+    let settings = StorageSettings {
         journal_root: journal_root.clone(),
         wasi_cache_dir: wasi_dir.to_string_lossy().into_owned(),
         reactors_cache_dir: String::new(),
@@ -85,12 +147,17 @@ fn storage_bridge_answers_refresh_command_and_publishes_snapshot_to_stage_bus() 
 
     let program = Headless::program()
         .root_by::<NativeJournal>(journal_settings)
-        .root::<StageBus>()
-        .root_with::<StorageBridge>(settings);
+        .root_with::<Storage>(settings)
+        .root::<StorageObserver>();
     let mut harness = Harness::of(program)?;
     let journal = harness.root::<Journal>();
-    let bus = harness.root::<StageBus>();
+    let storage_root = harness.root::<Storage>();
+    let observer = harness.root::<StorageObserver>();
     harness.settle();
+
+    // Zero idle scans or subscribers at startup.
+    assert_eq!(harness.state(storage_root)?.subscriber_count(), 0);
+    assert_eq!(harness.state(storage_root)?.revision(), 0);
 
     let mut batch = Batch::new();
     let note = batch.stage(&Text(text!("hello storage")))?;
@@ -104,18 +171,17 @@ fn storage_bridge_answers_refresh_command_and_publishes_snapshot_to_stage_bus() 
     let _ = harness.answer(appended)?;
     harness.settle();
 
-    harness.tell(bus, &StageBusCommand::RefreshStorageStats)?;
+    // Appending to Journal must NOT trigger any Storage scan (zero Journal::Listen).
+    assert_eq!(harness.state(storage_root)?.revision(), 0);
+
+    harness.tell(observer, &StorageObserverCmd::Subscribe)?;
+    harness.tell(observer, &StorageObserverCmd::Refresh)?;
     harness.settle_blocking();
-    let snapshot = harness.wait_until(|h| {
+    let storage = harness.wait_until(|h| {
         h.settle_blocking();
-        let asked = h.ask(bus, &ReadStageSnapshot)?;
-        let Answered::Yes(snap) = h.answer(asked)? else {
-            return Ok(None);
-        };
-        Ok(snap.storage.loaded.then_some(snap))
+        Ok(h.state(observer)?.snapshots.last().filter(|snap| snap.loaded).cloned())
     })?;
-    let storage = &snapshot.storage;
-    assert!(storage.loaded, "StorageBridge must publish loaded=true snapshot");
+    assert!(storage.loaded, "Storage must push loaded=true snapshot directly to subscriber");
     assert_eq!(storage.revision, 1);
     assert_eq!(storage.journal.entry_count, 2);
     assert_eq!(storage.journal.head_seq, 2);
@@ -135,6 +201,10 @@ fn storage_bridge_answers_refresh_command_and_publishes_snapshot_to_stage_bus() 
         .find(|loc| loc.kind == StorageLocationKind::ReactorsCache)
         .expect("reactors location present");
     assert_eq!(reactors.status, StorageLocationStatus::Disabled);
+
+    harness.tell(observer, &StorageObserverCmd::Unsubscribe)?;
+    harness.settle();
+    assert_eq!(harness.state(storage_root)?.subscriber_count(), 0);
 
     Ok(())
 }

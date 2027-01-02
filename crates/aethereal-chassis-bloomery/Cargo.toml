@@ -33,6 +33,7 @@ aethereal-guest-build = { path = "../aethereal-guest-build" }
 aethereal-bloomery-backdrop = { path = "guests/backdrop" }
 aethereal-bloomery-desk = { path = "guests/desk" }
 aethereal-bloomery-git = { path = "../aethereal-bloomery-git", default-features = false, features = ["mail"] }
+aethereal-bloomery-ops = { path = "../aethereal-bloomery-ops", default-features = false }
 aethereal-bloomery-stage = { path = "guests/stage" }
 
 # Native-only desktop application chassis dependencies (ADR-0001).
@@ -51,6 +52,7 @@ aethereal-bloomery-ichor = { path = "guests/ichor" }
 aethereal-bloomery-kind = { path = "guests/kind" }
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
 aethereal-bloomery-llm = { path = "../aethereal-bloomery-llm" }
+aethereal-bloomery-ops = { path = "../aethereal-bloomery-ops" }
 aethereal-bloomery-patch = { path = "../aethereal-bloomery-patch" }
 aethereal-bloomery-pong = { path = "guests/pong" }
 aethereal-bloomery-program = { path = "../aethereal-bloomery-program" }

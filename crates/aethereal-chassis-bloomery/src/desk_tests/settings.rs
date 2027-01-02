@@ -8,9 +8,9 @@ use super::driving::{
 use super::git::{commit_bench_batch, deploy_git_view};
 use super::{program, report_demo_stages, run};
 use crate::Desk;
-use crate::runtime::GitBridge;
+use crate::runtime::{GitBridge, Storage, StudioDaemons};
 use crate::tests::{Bench, desk_of};
-use aethereal_actor::{ActorRef, Answered};
+use aethereal_actor::ActorRef;
 use aethereal_bloomery_desk::{
     DeskNode, FilesPaneNode, RightPanelNode, SettingsAudioPaneNode, SettingsDaemonsPaneNode, SettingsModalNode,
     SettingsStoragePaneNode, SettingsTab, TitlebarNode,
@@ -19,13 +19,14 @@ use aethereal_bloomery_git::{
     GitAction, GitLinkPolicy, GitRemoteConfig, GitRemoteConfigured, GitSyncDirection, GitSynced, SyncedNames,
 };
 use aethereal_bloomery_journal::{Batch, Cause, Symbol};
+use aethereal_bloomery_ops::{
+    BlobCategory, BlobCategoryStat, DaemonAction, DaemonControlPhase, DaemonNotice, DaemonRecord, DaemonsAvailability,
+    DaemonsSnapshot, JournalStorageStats, StorageLocationKind, StorageLocationStat, StorageLocationStatus,
+    StorageSnapshot,
+};
 use aethereal_bloomery_stage::{
     AudioDeviceSelection, AudioInactiveReason, AudioOutputDevice, AudioOutputNotice, AudioOutputStatus,
-    AudioSettingsSnapshot, BlobCategory, BlobCategoryStat, JournalStorageStats, StageAudioAction, StageAudioSync,
-    StageBus, StageDaemonAction, StageDaemonControlPhase, StageDaemonNotice, StageDaemonRecord,
-    StageDaemonsAvailability, StageDaemonsSnapshot, StageDaemonsSync, StageHibernationPolicy, StageStorageAction,
-    StageStorageSnapshot, StageStorageSync, StorageLocationKind, StorageLocationStat, StorageLocationStatus,
-    SubscribeAudioBridge, SubscribeDaemonsBridge, SubscribeStorageBridge,
+    AudioSettingsSnapshot, StageAudioAction, StageAudioSync, StageBus, StageHibernationPolicy, SubscribeAudioBridge,
 };
 use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::{Commit, Tree};
@@ -344,35 +345,33 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitCancelBtn))?;
 
             // Storage tab: initial loading state.
-            harness.tell(bus, &StageStorageSync { snapshot: StageStorageSnapshot::default() })?;
-            run(&mut harness, 2);
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabStorageBtn))?;
+            harness.tell(desk, &StorageSnapshot::default())?;
+            run(&mut harness, 2);
             assert_clean_audit(
                 &inspect(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Storage (loading)"),
             );
 
-            // Daemons tab: empty connected state.
+            // Daemons tab: empty connected state delivered live from StudioDaemons -> Daemons.
+            click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn))?;
             harness.tell(
-                bus,
-                &StageDaemonsSync {
-                    snapshot: StageDaemonsSnapshot {
-                        availability: StageDaemonsAvailability::Connected,
-                        revision: 1,
-                        daemons: Vec::new(),
-                        global_notice: StageDaemonNotice::None,
-                    },
+                desk,
+                &DaemonsSnapshot {
+                    availability: DaemonsAvailability::Connected,
+                    revision: 1,
+                    daemons: Vec::new(),
+                    global_notice: DaemonNotice::None,
                 },
             )?;
             run(&mut harness, 2);
-            click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn))?;
             assert_clean_audit(
                 &inspect(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Daemons (empty)"),
             );
 
             // Daemons tab: populated multi-state list with stale code, holders, long fault text, and refusal alert.
-            harness.tell(bus, &StageDaemonsSync { snapshot: sample_daemons_snapshot(2) })?;
+            harness.tell(desk, &sample_daemons_snapshot(2))?;
             run(&mut harness, 2);
             assert_clean_audit(
                 &inspect(&mut harness, desk)?,
@@ -410,9 +409,9 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
             );
 
             // Storage tab: populated stats + proportional breakdown bar + blob categories + folders.
-            harness.tell(bus, &StageStorageSync { snapshot: sample_storage_snapshot(1) })?;
-            run(&mut harness, 2);
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabStorageBtn))?;
+            harness.tell(desk, &sample_storage_snapshot(100))?;
+            run(&mut harness, 2);
             assert_clean_audit(
                 &inspect(&mut harness, desk)?,
                 &format!("{viewport_label} {theme:?} Settings Storage (populated)"),
@@ -423,8 +422,8 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
     Ok(())
 }
 
-fn sample_storage_snapshot(revision: u64) -> StageStorageSnapshot {
-    StageStorageSnapshot {
+fn sample_storage_snapshot(revision: u64) -> StorageSnapshot {
+    StorageSnapshot {
         loaded: true,
         revision,
         total_bytes: 432_450_000,
@@ -485,69 +484,46 @@ fn sample_storage_snapshot(revision: u64) -> StageStorageSnapshot {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
-#[kind(name = "bloomery.desk_tests.storage_probe_config")]
-struct StorageProbeConfig;
-
-#[derive(Debug, Default, aethereal_data::Plain)]
-#[kind(name = "bloomery.desk_tests.storage_probe")]
-struct StorageProbe {
-    refresh_count: u32,
-}
-
-#[aethereal_actor::actor(depends(StageBus))]
-impl StorageProbe {
-    fn begin(
-        _: StorageProbeConfig,
-        turn: &mut aethereal_actor::Beginning<'_, Self>,
-    ) -> Result<Self, aethereal_actor::Fault> {
-        turn.to(aethereal_actor::path::<StageBus>(())).send(&SubscribeStorageBridge)?;
-        Ok(Self { refresh_count: 0 })
-    }
-
-    #[tell]
-    fn on_action(
-        &mut self,
-        action: StageStorageAction,
-        turn: &mut aethereal_actor::Turn<'_, Self>,
-    ) -> Result<(), aethereal_actor::Fault> {
-        if matches!(action, StageStorageAction::Refresh) {
-            self.refresh_count = self.refresh_count.saturating_add(1);
-            let snapshot = sample_storage_snapshot(u64::from(self.refresh_count));
-            turn.to(aethereal_actor::path::<StageBus>(())).send(&StageStorageSync { snapshot })?;
-        }
-        Ok(())
-    }
-}
-
 #[test]
 fn settings_storage_tab_dispatches_refresh_and_renders_live_stats() -> Result<(), Unheard> {
-    use aethereal_bloomery_stage::{ReadStageSnapshot, StageBusCommand, StageBusConfig};
-    use aethereal_substrate::Engine;
-    use aethereal_substrate::harness::Bench as BareBench;
-    use core::num::NonZeroUsize;
-
-    // Catches broken Settings -> Storage tab switching, missing RefreshStorageStats dispatch on tab open or Refresh
-    // click, stuck Refreshing state, or missing proportional bar / folder / journal readouts.
+    // Catches idle Storage subscriptions while Settings is closed, broken direct Desk -> Storage -> Journal +
+    // StorageScanner round-trip, stuck Refreshing state, or missing proportional bar / folder / journal readouts.
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
+    let storage = harness.root::<Storage>();
 
-    // Open Settings -> Storage without a bridge first: enters loading + Refreshing state cleanly.
+    // Zero idle traffic while Settings is closed, and still zero when Settings opens on Appearance.
+    assert_eq!(harness.state(storage)?.subscriber_count(), 0);
+    assert_eq!(harness.state(storage)?.revision(), 0);
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    assert_eq!(harness.state(storage)?.subscriber_count(), 0);
+    assert_eq!(harness.state(storage)?.revision(), 0);
+
+    // Opening Settings -> Storage subscribes directly to Storage, runs an on-demand scan, and settles Refreshing.
     click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabStorageBtn))?;
     assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::Storage);
-    assert!(!harness.state(desk)?.has_storage_stats());
-    assert!(harness.state(desk)?.is_storage_refreshing());
-    assert_eq!(harness.state(desk)?.storage_refresh_button_label(), "Refreshing…");
-
-    // Host publishes populated storage stats -> Refreshing settles and visuals render.
-    harness.tell(bus, &StageStorageSync { snapshot: sample_storage_snapshot(1) })?;
-    run(&mut harness, 3);
+    assert_eq!(harness.state(storage)?.subscriber_count(), 1);
+    assert_eq!(harness.state(storage)?.revision(), 1);
     assert!(harness.state(desk)?.has_storage_stats());
     assert!(!harness.state(desk)?.is_storage_refreshing());
     assert_eq!(harness.state(desk)?.storage_refresh_button_label(), "Refresh");
+    assert_eq!(harness.state(desk)?.storage_snapshot().revision, 1);
+
+    // Clicking Refresh sends RefreshStorage directly to Storage, increments revision to 2, and settles cleanly.
+    click_desk_node(
+        &mut harness,
+        desk,
+        DeskNode::settings_storage(SettingsStoragePaneNode::SettingsStorageRefreshBtn),
+    )?;
+    assert_eq!(harness.state(storage)?.revision(), 2);
+    assert_eq!(harness.state(desk)?.storage_snapshot().revision, 2);
+    assert!(!harness.state(desk)?.is_storage_refreshing());
+
+    // Verify rich populated readout formatting (proportional bar, blob categories, folders, and Disabled state).
+    harness.tell(desk, &sample_storage_snapshot(10))?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.has_storage_stats());
     assert_eq!(harness.state(desk)?.storage_entries_value().as_str(), "1,482");
     assert_eq!(harness.state(desk)?.storage_heads_value().as_str(), "14");
     assert_eq!(harness.state(desk)?.storage_schemas_value().as_str(), "42");
@@ -556,52 +532,24 @@ fn settings_storage_tab_dispatches_refresh_and_renders_live_stats() -> Result<()
     assert_eq!(harness.state(desk)?.storage_blob_category_items().len(), 5);
     assert_eq!(harness.state(desk)?.storage_folder_items().len(), 4);
 
-    // Clicking Refresh dispatches StageBusCommand::RefreshStorageStats and transitions back to Refreshing… until
-    // the next revision arrives.
-    click_desk_node(
-        &mut harness,
-        desk,
-        DeskNode::settings_storage(SettingsStoragePaneNode::SettingsStorageRefreshBtn),
-    )?;
-    assert!(harness.state(desk)?.is_storage_refreshing());
-
-    // Push revision 2 with a disabled Reactors Cache and verify Refresh settles and disabled label displays.
-    let mut rev2 = sample_storage_snapshot(2);
-    rev2.locations[2].status = StorageLocationStatus::Disabled;
-    rev2.locations[2].path = Str::empty();
-    rev2.locations[2].bytes = 0;
-    harness.tell(bus, &StageStorageSync { snapshot: rev2 })?;
-    run(&mut harness, 3);
-    assert!(!harness.state(desk)?.is_storage_refreshing());
+    let mut rev11 = sample_storage_snapshot(11);
+    rev11.locations[2].status = StorageLocationStatus::Disabled;
+    rev11.locations[2].path = Str::empty();
+    rev11.locations[2].bytes = 0;
+    harness.tell(desk, &rev11)?;
+    run(&mut harness, 2);
     let folders = harness.state(desk)?.storage_folder_items();
     assert_eq!(folders[2].stats_line.as_str(), "Disabled / in-memory");
 
-    // Verify end-to-end StageBusCommand::RefreshStorageStats delivery to a subscribed host StorageProbe.
-    let probe_engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
-        .with_cycle::<()>()
-        .add_root::<StageBus>(&(), StageBusConfig)?
-        .add_root::<StorageProbe>(&(), StorageProbeConfig)?
-        .ready();
-    let mut probe_harness = Harness::<BareBench>::bare(probe_engine)?;
-    let probe_bus = probe_harness.root::<StageBus>();
-    let probe = probe_harness.root::<StorageProbe>();
-    probe_harness.settle();
-    probe_harness.tell(probe_bus, &StageBusCommand::RefreshStorageStats)?;
-    probe_harness.settle();
-    assert_eq!(probe_harness.state(probe)?.refresh_count, 1);
-    let asked = probe_harness.ask(probe_bus, &ReadStageSnapshot)?;
-    probe_harness.settle();
-    let Answered::Yes(snap) = probe_harness.answer(asked)? else {
-        panic!("expected StageHubSnapshot answer");
-    };
-    assert!(snap.storage.loaded);
-    assert_eq!(snap.storage.revision, 1);
+    // Closing Settings unsubscribes Desk cleanly from Storage.
+    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+    assert_eq!(harness.state(storage)?.subscriber_count(), 0);
 
     Ok(())
 }
 
-fn sample_daemons_snapshot(revision: u64) -> StageDaemonsSnapshot {
-    let running_baker = StageDaemonRecord {
+fn sample_daemons_snapshot(revision: u64) -> DaemonsSnapshot {
+    let running_baker = DaemonRecord {
         entry: DaemonEntry {
             kind: KindName::new("ichor.mesh.baker"),
             key: None,
@@ -625,14 +573,14 @@ fn sample_daemons_snapshot(revision: u64) -> StageDaemonsSnapshot {
                 path: Some(ActorPath::new("screens/ichor.viewer:1")),
             }],
         },
-        control_phase: StageDaemonControlPhase::Idle,
-        notice: StageDaemonNotice::Refused {
+        control_phase: DaemonControlPhase::Idle,
+        notice: DaemonNotice::Refused {
             message: Str::from_static(
                 "Cannot restart while relied on by 1 active holder: screens/ichor.viewer:1/workspace/very_long_unbroken_actor_segment_name_that_must_wrap_cleanly_inside_the_card.",
             ),
         },
     };
-    let starting_worker = StageDaemonRecord {
+    let starting_worker = DaemonRecord {
         entry: DaemonEntry {
             kind: KindName::new("bloomery.indexer.worker"),
             key: Some(KeyName::new("shard-7")),
@@ -646,10 +594,10 @@ fn sample_daemons_snapshot(revision: u64) -> StageDaemonsSnapshot {
             code_status: CodeStatus::UpToDate,
             holders: Vec::new(),
         },
-        control_phase: StageDaemonControlPhase::Idle,
-        notice: StageDaemonNotice::None,
+        control_phase: DaemonControlPhase::Idle,
+        notice: DaemonNotice::None,
     };
-    let backoff_sync = StageDaemonRecord {
+    let backoff_sync = DaemonRecord {
         entry: DaemonEntry {
             kind: KindName::new("bloomery.sync.relay"),
             key: Some(KeyName::new("primary")),
@@ -663,10 +611,10 @@ fn sample_daemons_snapshot(revision: u64) -> StageDaemonsSnapshot {
             code_status: CodeStatus::UpToDate,
             holders: Vec::new(),
         },
-        control_phase: StageDaemonControlPhase::Restarting,
-        notice: StageDaemonNotice::None,
+        control_phase: DaemonControlPhase::Restarting,
+        notice: DaemonNotice::None,
     };
-    let unresponsive_probe = StageDaemonRecord {
+    let unresponsive_probe = DaemonRecord {
         entry: DaemonEntry {
             kind: KindName::new("bloomery.physics.solver"),
             key: None,
@@ -680,10 +628,10 @@ fn sample_daemons_snapshot(revision: u64) -> StageDaemonsSnapshot {
             code_status: CodeStatus::UpToDate,
             holders: Vec::new(),
         },
-        control_phase: StageDaemonControlPhase::Idle,
-        notice: StageDaemonNotice::None,
+        control_phase: DaemonControlPhase::Idle,
+        notice: DaemonNotice::None,
     };
-    let faulted_daemon = StageDaemonRecord {
+    let faulted_daemon = DaemonRecord {
         entry: DaemonEntry {
             kind: KindName::new("bloomery.shader.compiler"),
             key: None,
@@ -702,87 +650,46 @@ fn sample_daemons_snapshot(revision: u64) -> StageDaemonsSnapshot {
             code_status: CodeStatus::UpToDate,
             holders: Vec::new(),
         },
-        control_phase: StageDaemonControlPhase::Idle,
-        notice: StageDaemonNotice::None,
+        control_phase: DaemonControlPhase::Idle,
+        notice: DaemonNotice::None,
     };
 
-    StageDaemonsSnapshot {
-        availability: StageDaemonsAvailability::Connected,
+    DaemonsSnapshot {
+        availability: DaemonsAvailability::Connected,
         revision,
         daemons: vec![running_baker, starting_worker, backoff_sync, unresponsive_probe, faulted_daemon],
-        global_notice: StageDaemonNotice::None,
-    }
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
-#[kind(name = "bloomery.desk_tests.daemons_probe_config")]
-struct DaemonsProbeConfig;
-
-#[derive(Debug, Default, aethereal_data::Plain)]
-#[kind(name = "bloomery.desk_tests.daemons_probe")]
-struct DaemonsProbe {
-    actions: Vec<StageDaemonAction>,
-}
-
-#[aethereal_actor::actor(depends(StageBus))]
-impl DaemonsProbe {
-    fn begin(
-        _: DaemonsProbeConfig,
-        turn: &mut aethereal_actor::Beginning<'_, Self>,
-    ) -> Result<Self, aethereal_actor::Fault> {
-        turn.to(aethereal_actor::path::<StageBus>(())).send(&SubscribeDaemonsBridge)?;
-        Ok(Self { actions: Vec::new() })
-    }
-
-    #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
-    fn on_action(&mut self, action: StageDaemonAction) -> Result<(), aethereal_actor::Fault> {
-        self.actions.push(action);
-        Ok(())
+        global_notice: DaemonNotice::None,
     }
 }
 
 #[test]
 fn settings_daemons_tab_renders_live_states_controls_and_routes_actions() -> Result<(), Unheard> {
-    use aethereal_bloomery_stage::{StageBusCommand, StageBusConfig};
-    use aethereal_substrate::Engine;
-    use aethereal_substrate::harness::Bench as BareBench;
-    use core::num::NonZeroUsize;
-
-    // Catches broken Settings -> Daemons tab navigation, missing empty/populated rows, enabled/disabled button
-    // invariants across daemon states, long unbroken error overflow, or dropped StageDaemonAction commands.
+    // Catches idle StudioDaemons subscriptions while Settings is closed, broken Settings -> Daemons navigation,
+    // missing empty/populated rows, enabled/disabled button invariants across daemon states, long unbroken error
+    // overflow, or dropped direct DaemonAction control round-trips.
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    let bus = harness.root::<StageBus>();
+    let studio_daemons = harness.root::<StudioDaemons>();
 
-    // Open Settings -> Daemons while pending/empty.
+    // Zero idle traffic while Settings is closed.
+    assert_eq!(harness.state(studio_daemons)?.subscriber_count(), 0);
+    assert!(!harness.state(studio_daemons)?.is_feed_subscribed());
+
+    // Opening Settings subscribes Desk to StudioDaemons and immediately receives a Connected snapshot from Daemons.
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    assert_eq!(harness.state(studio_daemons)?.subscriber_count(), 1);
+    assert!(harness.state(studio_daemons)?.is_feed_subscribed());
     click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabDaemonsBtn))?;
     assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::Daemons);
-    assert!(!harness.state(desk)?.has_any_daemons());
-    assert_clean_audit(&inspect(&mut harness, desk)?, "Settings -> Daemons (pending empty)");
-
-    // Push a connected empty snapshot.
-    harness.tell(
-        bus,
-        &StageDaemonsSync {
-            snapshot: StageDaemonsSnapshot {
-                availability: StageDaemonsAvailability::Connected,
-                revision: 1,
-                daemons: Vec::new(),
-                global_notice: StageDaemonNotice::None,
-            },
-        },
-    )?;
-    run(&mut harness, 3);
+    assert_eq!(harness.state(desk)?.daemons_snapshot().availability, DaemonsAvailability::Connected);
     assert!(!harness.state(desk)?.has_any_daemons());
     let empty_report = assert_screen_clean(&harness.state(desk)?.ui);
     assert_clean_audit(&empty_report, "Settings -> Daemons (connected empty)");
 
     // Push populated multi-state snapshot with stale code, holders, faulted unbroken error text, and refusal alert.
-    harness.tell(bus, &StageDaemonsSync { snapshot: sample_daemons_snapshot(2) })?;
-    run(&mut harness, 3);
+    harness.tell(desk, &sample_daemons_snapshot(10))?;
+    run(&mut harness, 2);
     assert!(harness.state(desk)?.has_any_daemons());
     assert_eq!(harness.state(desk)?.settings_daemon_count_label().as_str(), "1/5");
 
@@ -854,38 +761,27 @@ fn settings_daemons_tab_renders_live_states_controls_and_routes_actions() -> Res
         let _ = assert_screen_clean(&harness.state(desk)?.ui);
     }
 
-    // Clicking Refresh button is interactive and clean.
+    // Clicking Refresh sends DaemonAction::Refresh directly to StudioDaemons -> Daemons -> returns live empty snapshot.
     click_desk_node(
         &mut harness,
         desk,
         DeskNode::settings_daemons(SettingsDaemonsPaneNode::SettingsDaemonsRefreshBtn),
     )?;
+    assert!(!harness.state(desk)?.has_any_daemons());
+    assert_eq!(harness.state(desk)?.daemons_snapshot().availability, DaemonsAvailability::Connected);
     let _ = assert_screen_clean(&harness.state(desk)?.ui);
 
-    // Verify end-to-end StageBusCommand::Daemon delivery to a subscribed host DaemonsProbe.
-    let probe_engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
-        .with_cycle::<()>()
-        .add_root::<StageBus>(&(), StageBusConfig)?
-        .add_root::<DaemonsProbe>(&(), DaemonsProbeConfig)?
-        .ready();
-    let mut probe_harness = Harness::<BareBench>::bare(probe_engine)?;
-    let probe_bus = probe_harness.root::<StageBus>();
-    let probe = probe_harness.root::<DaemonsProbe>();
-    probe_harness.settle();
+    // Direct Restart for an absent daemon routes through StudioDaemons -> DaemonsControl and pushes refusal to Desk.
+    let missing = DaemonId::singleton(KindName::new("ichor.mesh.baker"));
+    harness.tell(studio_daemons, &DaemonAction::Restart { id: missing, mode: StopMode::Unused })?;
+    run(&mut harness, 3);
+    assert!(harness.state(desk)?.settings_daemons_has_global_notice());
+    assert!(harness.state(desk)?.settings_daemons_global_notice().as_str().contains("ichor.mesh.baker"));
 
-    let baker_id = DaemonId::singleton(KindName::new("ichor.mesh.baker"));
-    let expected = vec![
-        StageDaemonAction::Refresh,
-        StageDaemonAction::Restart { id: baker_id.clone(), mode: StopMode::Unused },
-        StageDaemonAction::Stop { id: baker_id.clone(), mode: StopMode::Force },
-        StageDaemonAction::DismissNotice { id: baker_id },
-        StageDaemonAction::DismissGlobalNotice,
-    ];
-    for action in &expected {
-        probe_harness.tell(probe_bus, &StageBusCommand::Daemon(action.clone()))?;
-    }
-    probe_harness.settle();
-    assert_eq!(probe_harness.state(probe)?.actions, expected);
+    // Closing Settings unsubscribes Desk and detaches StudioDaemons from Daemons (zero idle traffic).
+    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+    assert_eq!(harness.state(studio_daemons)?.subscriber_count(), 0);
+    assert!(!harness.state(studio_daemons)?.is_feed_subscribed());
 
     Ok(())
 }

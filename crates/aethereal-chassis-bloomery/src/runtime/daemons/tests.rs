@@ -1,21 +1,21 @@
-//! Focused unit and live-engine integration tests for [`DaemonsBridge`] and [`DaemonsProjection`].
+//! Focused unit and live-engine integration tests for [`StudioDaemons`] and [`DaemonsProjection`].
 
-use super::{DaemonsBridge, DaemonsProjection, ListSyncNeeded};
-use aethereal_actor::Answered;
-use aethereal_bloomery_stage::{
-    ReadStageSnapshot, StageBus, StageBusCommand, StageDaemonAction, StageDaemonControlPhase, StageDaemonNotice,
-    StageDaemonsAvailability,
+use super::StudioDaemons;
+use aethereal_actor::{Beginning, Fault, Turn, actor, path};
+use aethereal_bloomery_ops::{
+    DaemonAction, DaemonControlPhase, DaemonNotice, DaemonsAvailability, DaemonsProjection, DaemonsSnapshot,
+    ListSyncNeeded, SubscribeStudioDaemons, UnsubscribeStudioDaemons,
 };
 use aethereal_chassis_headless::Headless;
 use aethereal_daemons::{
     CodeStatus, DaemonEntry, DaemonEvent, DaemonId, DaemonState, Daemons, DependencyRestart, HolderSummary,
     RestartPolicy, RestartRefused, RestartResult, StartRefused, StopMode, StopRefused, StopResult,
 };
-use aethereal_data::{ActorId, ActorPath, Digest, KeyName, KindName, Str};
+use aethereal_data::{ActorId, ActorPath, Digest, KeyName, KindName, Plain, Str};
 use aethereal_files::Files;
 use aethereal_library::Library;
-use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::Tools;
 
 fn sample_entry(
@@ -43,11 +43,70 @@ fn sample_entry(
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.test.daemons_observer_config")]
+struct DaemonsObserverConfig;
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.test.daemons_observer_cmd")]
+enum ObserverCmd {
+    Subscribe,
+    Unsubscribe,
+    Action(DaemonAction),
+}
+
+#[derive(Debug, Default, Plain)]
+#[kind(name = "bloomery.test.daemons_observer")]
+struct DaemonsObserver {
+    snapshots: Vec<DaemonsSnapshot>,
+}
+
+#[actor(depends(StudioDaemons))]
+impl DaemonsObserver {
+    fn begin(_: DaemonsObserverConfig, _turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self::default())
+    }
+
+    #[tell]
+    fn on_cmd(&mut self, cmd: ObserverCmd, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match cmd {
+            ObserverCmd::Subscribe => {
+                turn.to(path::<StudioDaemons>(())).send(&SubscribeStudioDaemons)?;
+            }
+            ObserverCmd::Unsubscribe => {
+                turn.to(path::<StudioDaemons>(())).send(&UnsubscribeStudioDaemons)?;
+            }
+            ObserverCmd::Action(action) => {
+                turn.to(path::<StudioDaemons>(())).send(&action)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    #[tell]
+    fn on_snapshot(&mut self, snapshot: DaemonsSnapshot) {
+        self.snapshots.push(snapshot);
+    }
+}
+
+impl<H: Host> Bootstrap<H> for DaemonsObserver {
+    const SECTION: &'static str = "daemons_observer";
+    type Settings = ();
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), DaemonsObserverConfig)?;
+        Ok(())
+    }
+}
+
 #[test]
 fn projection_sorts_deterministically_and_applies_reactive_daemon_events() {
     // Catches unsorted daemon snapshots, stale state after DaemonEvent transitions, or lost CodeStatus updates.
     let mut projection = DaemonsProjection::default();
-    assert_eq!(projection.snapshot().availability, StageDaemonsAvailability::Pending);
+    assert_eq!(projection.snapshot().availability, DaemonsAvailability::Pending);
 
     let alpha_b = sample_entry(
         "bloomery.alpha",
@@ -86,7 +145,7 @@ fn projection_sorts_deterministically_and_applies_reactive_daemon_events() {
     );
 
     let snap = projection.snapshot();
-    assert_eq!(snap.availability, StageDaemonsAvailability::Connected);
+    assert_eq!(snap.availability, DaemonsAvailability::Connected);
     let ordered_ids: Vec<DaemonId> = snap.daemons.iter().map(|record| record.entry.id()).collect();
     assert_eq!(
         ordered_ids,
@@ -161,36 +220,36 @@ fn projection_tracks_control_phases_and_surfaces_refusal_notices() {
         CodeStatus::UpToDate,
     )]);
 
-    assert!(projection.begin_control(&baker, StageDaemonControlPhase::Restarting));
-    assert!(!projection.begin_control(&baker, StageDaemonControlPhase::Stopping), "second concurrent op ignored");
-    assert_eq!(projection.snapshot().daemons[0].control_phase, StageDaemonControlPhase::Restarting);
+    assert!(projection.begin_control(&baker, DaemonControlPhase::Restarting));
+    assert!(!projection.begin_control(&baker, DaemonControlPhase::Stopping), "second concurrent op ignored");
+    assert_eq!(projection.snapshot().daemons[0].control_phase, DaemonControlPhase::Restarting);
 
     let holder = HolderSummary { actor: ActorId::new(7), path: Some(ActorPath::new("screens/ichor.viewer:1")) };
     projection.finish_restart(&baker, Ok(RestartResult::Refused(RestartRefused::InUse { holders: vec![holder] })));
 
     let after_refused = projection.snapshot();
-    assert_eq!(after_refused.daemons[0].control_phase, StageDaemonControlPhase::Idle);
+    assert_eq!(after_refused.daemons[0].control_phase, DaemonControlPhase::Idle);
     assert!(after_refused.daemons[0].notice.is_refused());
     let detail = after_refused.daemons[0].notice.message();
     assert!(detail.as_str().contains("1 active holder"), "expected holder count in refusal: {detail}");
     assert!(detail.as_str().contains("screens/ichor.viewer:1"), "expected holder path in refusal: {detail}");
 
     assert!(projection.dismiss_notice(&baker));
-    assert_eq!(projection.snapshot().daemons[0].notice, StageDaemonNotice::None);
+    assert_eq!(projection.snapshot().daemons[0].notice, DaemonNotice::None);
 
     // Stop refusal for a daemon no longer in the tracked list surfaces on global_notice instead of being dropped.
     let missing = DaemonId::singleton(KindName::new("bloomery.gone"));
-    assert!(projection.begin_control(&missing, StageDaemonControlPhase::Stopping));
+    assert!(projection.begin_control(&missing, DaemonControlPhase::Stopping));
     projection.finish_stop(&missing, Ok(StopResult::Refused(StopRefused::NotRunning(missing.clone()))));
     let global = projection.snapshot().global_notice;
     assert!(global.is_refused());
     assert!(global.message().as_str().contains("bloomery.gone"));
 
     assert!(projection.dismiss_global_notice());
-    assert_eq!(projection.snapshot().global_notice, StageDaemonNotice::None);
+    assert_eq!(projection.snapshot().global_notice, DaemonNotice::None);
 
     // RespawnFailed refusal carries underlying StartRefused detail.
-    assert!(projection.begin_control(&baker, StageDaemonControlPhase::Restarting));
+    assert!(projection.begin_control(&baker, DaemonControlPhase::Restarting));
     projection.finish_restart(
         &baker,
         Ok(RestartResult::Refused(RestartRefused::RespawnFailed(StartRefused::NotPublished(KindName::new(
@@ -201,61 +260,60 @@ fn projection_tracks_control_phases_and_surfaces_refusal_notices() {
 }
 
 #[test]
-fn daemons_bridge_connects_to_live_daemons_and_routes_refusals_through_stage_bus() -> Result<(), Unheard> {
-    // Catches broken Daemons::bootstrap -> DaemonsBridge(Needs = ProtocolRef<DaemonsControl>) -> StageBus sync
-    // or dropped StopRefused / RestartRefused replies across live actors.
+fn studio_daemons_subscribes_on_demand_routes_control_refusals_and_detaches_when_idle() -> Result<(), Unheard> {
+    // Catches idle `SubscribeDaemons` traffic when zero UI subscribers exist, broken on-demand `Daemons::bootstrap`
+    // -> `StudioDaemons` -> direct subscriber delivery, dropped control refusals, or leaked subscriptions on detach.
     let program = Headless::program()
         .root::<Files>()
         .root::<Library>()
         .root::<Tools>()
         .root::<Daemons>()
-        .root::<StageBus>()
-        .root::<DaemonsBridge>();
+        .root::<StudioDaemons>()
+        .root::<DaemonsObserver>();
     let mut harness = Harness::of(program)?;
     harness.settle();
 
-    let bus = harness.root::<StageBus>();
-    let ask = harness.ask(bus, &ReadStageSnapshot)?;
-    harness.settle();
-    let Answered::Yes(initial) = harness.answer(ask)? else {
-        panic!("StageBus must answer ReadStageSnapshot");
-    };
-    assert_eq!(
-        initial.daemons.availability,
-        StageDaemonsAvailability::Connected,
-        "DaemonsBridge must receive initial DaemonEvent::Snapshot on begin and sync StageBus"
-    );
-    assert!(initial.daemons.daemons.is_empty());
+    let studio_daemons = harness.root::<StudioDaemons>();
+    let observer = harness.root::<DaemonsObserver>();
 
-    // Sending Restart for an absent daemon via StageBus must flow through DaemonsBridge -> DaemonsControl and
-    // surface NotRunning on global_notice.
+    // Zero UI subscribers at startup -> StudioDaemons stays detached from Daemons with zero idle traffic.
+    assert_eq!(harness.state(studio_daemons)?.subscriber_count(), 0);
+    assert!(!harness.state(studio_daemons)?.is_feed_subscribed());
+    assert!(harness.state(observer)?.snapshots.is_empty());
+
+    // First UI subscriber attaches -> StudioDaemons subscribes on demand and delivers Connected snapshot directly.
+    harness.tell(observer, &ObserverCmd::Subscribe)?;
+    harness.settle();
+    assert_eq!(harness.state(studio_daemons)?.subscriber_count(), 1);
+    assert!(harness.state(studio_daemons)?.is_feed_subscribed());
+    let initial = harness.state(observer)?.snapshots.last().expect("initial DaemonsSnapshot delivered");
+    assert_eq!(initial.availability, DaemonsAvailability::Connected);
+    assert!(initial.daemons.is_empty());
+
+    // Direct Restart for an absent daemon flows through StudioDaemons -> DaemonsControl and surfaces NotRunning.
     let missing = DaemonId::singleton(KindName::new("bloomery.nonexistent.daemon"));
-    harness.tell(bus, &StageBusCommand::Daemon(StageDaemonAction::Restart { id: missing, mode: StopMode::Unused }))?;
+    harness.tell(observer, &ObserverCmd::Action(DaemonAction::Restart { id: missing, mode: StopMode::Unused }))?;
     harness.settle();
-
-    let ask = harness.ask(bus, &ReadStageSnapshot)?;
-    harness.settle();
-    let Answered::Yes(after_restart) = harness.answer(ask)? else {
-        panic!("StageBus must answer ReadStageSnapshot");
-    };
-    assert!(after_restart.daemons.global_notice.is_refused());
+    let after_restart = harness.state(observer)?.snapshots.last().expect("snapshot after restart refusal");
+    assert!(after_restart.global_notice.is_refused());
     assert!(
-        after_restart.daemons.global_notice.message().as_str().contains("bloomery.nonexistent.daemon"),
+        after_restart.global_notice.message().as_str().contains("bloomery.nonexistent.daemon"),
         "refusal notice must name the missing daemon: {}",
-        after_restart.daemons.global_notice.message()
+        after_restart.global_notice.message()
     );
 
-    // Refresh clears the global notice and re-queries ListDaemons.
-    harness.tell(bus, &StageBusCommand::Daemon(StageDaemonAction::Refresh))?;
+    // Refresh clears the global notice and re-queries ListDaemons directly.
+    harness.tell(observer, &ObserverCmd::Action(DaemonAction::Refresh))?;
     harness.settle();
+    let after_refresh = harness.state(observer)?.snapshots.last().expect("snapshot after refresh");
+    assert_eq!(after_refresh.global_notice, DaemonNotice::None);
+    assert_eq!(after_refresh.availability, DaemonsAvailability::Connected);
 
-    let ask = harness.ask(bus, &ReadStageSnapshot)?;
+    // Last subscriber detaches -> StudioDaemons unsubscribes from Daemons so zero idle events arrive.
+    harness.tell(observer, &ObserverCmd::Unsubscribe)?;
     harness.settle();
-    let Answered::Yes(after_refresh) = harness.answer(ask)? else {
-        panic!("StageBus must answer ReadStageSnapshot");
-    };
-    assert_eq!(after_refresh.daemons.global_notice, StageDaemonNotice::None);
-    assert_eq!(after_refresh.daemons.availability, StageDaemonsAvailability::Connected);
+    assert_eq!(harness.state(studio_daemons)?.subscriber_count(), 0);
+    assert!(!harness.state(studio_daemons)?.is_feed_subscribed());
 
     Ok(())
 }

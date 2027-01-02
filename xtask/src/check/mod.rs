@@ -76,8 +76,13 @@ const ECHO_MANIFEST: &str = "crates/aethereal-chassis-headless/guests/echo/Cargo
 /// "host"))]`) write their state erased without it, the WASI root, whose state holds nothing of its host's, keeps
 /// its one layout, and the build driver's crate, whose journal vocabulary a guest reads without the driver
 /// (ADR-0006, ADR-0059, ADR-0071).
-const ADDRESSED_WITHOUT_HOST: [&str; 4] =
-    ["aethereal-bloomery-acp", "aethereal-bloomery-build", "aethereal-render", "aethereal-wasi"];
+const ADDRESSED_WITHOUT_HOST: [&str; 5] = [
+    "aethereal-bloomery-acp",
+    "aethereal-bloomery-build",
+    "aethereal-bloomery-ops",
+    "aethereal-render",
+    "aethereal-wasi",
+];
 
 /// Packages whose `build.rs` compiles test-only `wasm32` guests consumed solely by their own tests or examples: when a
 /// narrowed test selection does not include one of these packages, stubbing its nested guests avoids compiling unused
@@ -87,13 +92,14 @@ const TEST_ONLY_WASM_PACKAGES: [&str; 3] =
 
 /// Capability crates a wasm guest names for their mail kinds without their host/GPU side (ADR-0001), plus Ichor crates
 /// packed into the Sabi base.
-const GUEST_NAMED_PACKAGES: [&str; 11] = [
+const GUEST_NAMED_PACKAGES: [&str; 12] = [
     "aethereal-render",
     "aethereal-window",
     "aethereal-pace",
     "aethereal-bloomery-acp",
     "aethereal-bloomery-build",
     "aethereal-bloomery-git",
+    "aethereal-bloomery-ops",
     "aethereal-wasi",
     "aethereal-ichor-asset",
     "aethereal-ichor-mesh",
@@ -120,6 +126,8 @@ const GUEST_NAMED_LINT: &[&str] = &[
     "aethereal-bloomery-build",
     "-p",
     "aethereal-bloomery-git",
+    "-p",
+    "aethereal-bloomery-ops",
     "-p",
     "aethereal-wasi",
     "-p",

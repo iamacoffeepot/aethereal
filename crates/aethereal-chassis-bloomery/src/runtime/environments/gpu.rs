@@ -9,6 +9,7 @@ use aethereal_actor::{Guests, Service, Table};
 use aethereal_bloomery_acp::{AcpSessions, AcpSessionsSettings};
 use aethereal_bloomery_git::{GitBridge, GitBridgeConfig};
 use aethereal_bloomery_journal::{Journal, JournalSettings, OverlayVault, Vault};
+use aethereal_bloomery_ops::{Storage, StorageConfig, StudioDaemons, StudioDaemonsConfig};
 use aethereal_bloomery_programs::{
     EnvironmentActorLogs, EnvironmentPinSelection, EnvironmentStageCommand, InspectFocus,
 };
@@ -18,6 +19,7 @@ use aethereal_bloomery_stage::{
     StageControl, StageHubSnapshot, StagePlayback,
 };
 use aethereal_bloomery_tree::git::remote::{GitRemote, GitRemoteConfig as RemoteActorConfig};
+use aethereal_daemons::{Daemons, DaemonsSettings};
 use aethereal_data::{ActorId, ActorPath, Budget, Kind, KindName, PathSegment, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_environments::{
     CapabilityProvider, ChildEngineBuilder, EnvironmentHost, EnvironmentHostBuilder, ProviderError,
@@ -196,9 +198,21 @@ impl CapabilityProvider for BloomeryScreensProvider {
         builder
             .add_root::<StageBus>(&(), StageBusConfig)
             .map_err(|refused| ProviderError::Failed(text!("could not start child StageBus root: {refused:?}")))?;
+        let daemons_path = ActorPath::from_root(&PathSegment::new(Daemons::NAME, &()));
+        if Table::resolve(builder.engine_mut().table(), &daemons_path).is_none() {
+            builder
+                .add_root::<Daemons>(&(), DaemonsSettings::default())
+                .map_err(|refused| ProviderError::Failed(text!("could not start child Daemons root: {refused:?}")))?;
+        }
         builder
             .add_root::<GitBridge>(&(), GitBridgeConfig)
             .map_err(|refused| ProviderError::Failed(text!("could not start child GitBridge root: {refused:?}")))?;
+        builder
+            .add_root::<Storage>(&(), StorageConfig::default())
+            .map_err(|refused| ProviderError::Failed(text!("could not start child Storage root: {refused:?}")))?;
+        builder
+            .add_root::<StudioDaemons>(&(), StudioDaemonsConfig::read_only())
+            .map_err(|refused| ProviderError::Failed(text!("could not start child StudioDaemons root: {refused:?}")))?;
         builder
             .add_root::<Screens<()>>(&(), ScreensConfig::offscreen(window))
             .map_err(|refused| ProviderError::Failed(text!("could not start child Screens root: {refused:?}")))?;

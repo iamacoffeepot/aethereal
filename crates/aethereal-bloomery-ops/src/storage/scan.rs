@@ -4,61 +4,16 @@
     reason = "host storage scanner inspects configured local directories on BlockingCrew"
 )]
 
-use aethereal_bloomery_stage::{StorageLocationKind, StorageLocationStat, StorageLocationStatus};
-use aethereal_data::{Plain, Str};
-use std::collections::BTreeSet;
+use super::{
+    ScanStorageLocations, StorageLocationKind, StorageLocationStat, StorageLocationStatus, StorageLocationsScanned,
+    disabled_location,
+};
+use aethereal_data::Str;
+use alloc::collections::BTreeSet;
+use alloc::vec;
+use alloc::vec::Vec;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// Configured Bloomery paths handed to [`StorageScanner`](super::StorageScanner).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.storage_bridge.scan_locations")]
-pub struct ScanStorageLocations {
-    pub journal_root: Str,
-    pub wasi_cache_dir: Str,
-    pub reactors_cache_dir: Str,
-    pub sabi_toolchain_dir: Str,
-    pub sabi_programs_dir: Str,
-    pub sabi_sysroot_bundle: Str,
-    pub sabi_libraries_bundle: Str,
-}
-
-/// Measured on-disk folder totals returned by [`StorageScanner`](super::StorageScanner).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.storage_bridge.locations_scanned")]
-pub struct StorageLocationsScanned {
-    pub journal_root_path: Str,
-    pub journal_exists: bool,
-    pub journal_extra_files: u64,
-    pub wasi: StorageLocationStat,
-    pub reactors: StorageLocationStat,
-    pub sabi: StorageLocationStat,
-}
-
-impl Default for StorageLocationsScanned {
-    fn default() -> Self {
-        Self {
-            journal_root_path: Str::empty(),
-            journal_exists: false,
-            journal_extra_files: 0,
-            wasi: disabled_location(StorageLocationKind::WasiCache),
-            reactors: disabled_location(StorageLocationKind::ReactorsCache),
-            sabi: disabled_location(StorageLocationKind::SabiAssets),
-        }
-    }
-}
-
-fn disabled_location(kind: StorageLocationKind) -> StorageLocationStat {
-    StorageLocationStat {
-        kind,
-        status: StorageLocationStatus::Disabled,
-        path: Str::empty(),
-        file_count: 0,
-        bytes: 0,
-        database_bytes: 0,
-        blob_dir_bytes: 0,
-    }
-}
 
 /// Normalizes a path for equality/containment checks, falling back to the raw path when it does not yet exist.
 fn normalize_path(raw: &str) -> Option<PathBuf> {
@@ -66,6 +21,7 @@ fn normalize_path(raw: &str) -> Option<PathBuf> {
     if trimmed.is_empty() {
         return None;
     }
+
     let path = PathBuf::from(trimmed);
     Some(fs::canonicalize(&path).unwrap_or(path))
 }
@@ -76,6 +32,7 @@ fn display_path(raw: &str) -> Str {
     if trimmed.is_empty() {
         return Str::empty();
     }
+
     let path = Path::new(trimmed);
     let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     Str::copy_str(&resolved.to_string_lossy())

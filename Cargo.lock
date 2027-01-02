@@ -177,6 +177,7 @@ dependencies = [
  "aethereal-bloomery-git",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-llm",
+ "aethereal-bloomery-ops",
  "aethereal-bloomery-program",
  "aethereal-bloomery-reactor",
  "aethereal-bloomery-stage",
@@ -308,6 +309,17 @@ dependencies = [
  "aethereal-substrate",
  "aethereal-tcp",
  "aethereal-tls",
+]
+
+[[package]]
+name = "aethereal-bloomery-ops"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-journal",
+ "aethereal-daemons",
+ "aethereal-data",
+ "aethereal-substrate",
 ]
 
 [[package]]
@@ -460,7 +472,6 @@ dependencies = [
  "aethereal-bloomery-llm",
  "aethereal-bloomery-program",
  "aethereal-bloomery-tree",
- "aethereal-daemons",
  "aethereal-data",
  "aethereal-files",
  "aethereal-math",
@@ -540,6 +551,7 @@ dependencies = [
  "aethereal-bloomery-journal",
  "aethereal-bloomery-kind",
  "aethereal-bloomery-llm",
+ "aethereal-bloomery-ops",
  "aethereal-bloomery-patch",
  "aethereal-bloomery-pong",
  "aethereal-bloomery-program",

@@ -100,7 +100,7 @@ pub use boot::{
     Staging, TrialOutcome,
 };
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
-pub use daemons::{DaemonsBridge, DaemonsBridgeConfig};
+pub use daemons::{DaemonsControlBinding, StudioDaemons, StudioDaemonsConfig};
 pub use data::Platform;
 pub use environments::{
     BLOOMERY_JOURNAL_OVERLAY_KIND, BLOOMERY_SCREENS_KIND, BLOOMERY_TREE_OVERLAY_KIND, BloomeryEnvironments,
@@ -124,7 +124,7 @@ pub use release::{
     PreparedGenesis, RELEASE_HEAD, Release, ReleaseVersion, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
 pub use source::{SourceTools, SourceToolsConfig};
-pub use storage::{StorageBridge, StorageBridgeSettings};
+pub use storage::{Storage, StorageConfig, StorageSettings, resolved_storage_settings};
 pub use vfs::{
     BranchMount, HostWriteTool, HostWriteToolConfig, JournalMount, JournalMountConfig, JournalMountSettings,
 };

@@ -14,6 +14,7 @@ use aethereal_daemons::{
     BatchResult, ConfigureDaemon, DaemonConfigured, DaemonEntry, DaemonEvent, DaemonId, DaemonList, DaemonPreset,
     DaemonSpec, Daemons, DaemonsControl, DaemonsQuery, DaemonsSettings, DaemonsTools, ListDaemons, RestartDaemon,
     RestartResult, StartBatch, StartDaemon, StartResult, StopDaemon, StopMode, StopResult, SubscribeDaemons,
+    UnsubscribeDaemons,
 };
 use aethereal_data::{ActorPath, Bound, Budget, Json, KeyName, Kind, KindName, Plain, Str, from_bytes, to_bytes};
 use aethereal_files::Files;
@@ -149,6 +150,10 @@ pub struct EventObserverConfig;
 #[kind(name = "aether.daemons.test.drain_events")]
 pub struct DrainEvents;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.daemons.test.unsubscribe_events")]
+pub struct UnsubscribeEvents;
+
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.daemons.test.observed_events")]
 pub struct ObservedEvents {
@@ -166,6 +171,13 @@ impl EventObserver {
     #[tell]
     fn on_event(&mut self, event: DaemonEvent) -> Result<(), Fault> {
         self.events.push(event);
+
+        Ok(())
+    }
+
+    #[tell]
+    fn unsubscribe(&mut self, _: UnsubscribeEvents, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path_as::<Daemons, DaemonsQuery>(())).send(&UnsubscribeDaemons)?;
 
         Ok(())
     }
