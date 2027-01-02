@@ -2039,3 +2039,36 @@ fn a_project_moved_on_the_roster_is_journaled_for_the_next_launch() -> Result<()
 
     Ok(())
 }
+
+#[test]
+fn a_prompt_cancelled_before_it_is_recorded_gets_no_worker_card() -> Result<(), Unheard> {
+    // Catches a card made for a prompt its session never runs, which then shows as working for good.
+    use aethereal_bloomery_llm::{SessionCancelled, SessionId, UserPrompted};
+    use aethereal_bloomery_stage::{ProjectRosterChanged, ProjectRosterState};
+
+    let (mut harness, _dir) = harness_with_queue("cancelled_before_prompt")?;
+    let observer = harness.root::<Observer>();
+    let prompt = |name: &str| UserPrompted {
+        session: SessionId::parse(name).expect("a session's identifier"),
+        content: Str::from_static("go"),
+        attachments: Vec::new(),
+    };
+    let cancelled = SessionCancelled { session: prompt("stopped").session, reason: Str::empty() };
+    let request = ProjectRosterChanged { project: ProjectId::new(3), state: ProjectRosterState::Active };
+
+    let mut asked = Batch::new();
+    asked.event(&request, Cause::Seed).expect("stage an entry for the prompts to answer");
+    let asked = append_batch(&mut harness, Seq::ZERO, &asked)?;
+    let mut stopped = Batch::new();
+    stopped.event(&cancelled, Cause::Seed).expect("stage the cancel");
+    let head = append_batch(&mut harness, asked, &stopped)?;
+    let mut prompted = Batch::new();
+    prompted.event(&prompt("stopped"), Cause::Entry(asked)).expect("stage the cancelled prompt");
+    prompted.event(&prompt("running"), Cause::Entry(asked)).expect("stage the other prompt");
+    append_batch(&mut harness, head, &prompted)?;
+    wait_for_snapshot(&mut harness, observer, |snapshot| !snapshot.workers.is_empty())?;
+
+    assert_eq!(harness.state(observer)?.latest.workers.len(), 1, "only the session still running has a card");
+
+    Ok(())
+}

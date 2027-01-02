@@ -1,4 +1,4 @@
-//! Live runtime wiring for [`Desk`]: appends [`DeskRequested`] and [`SessionCancelled`] into `Journal`, listens for
+//! Live runtime wiring for [`Desk`]: appends [`DeskRequested`] and [`SessionCancelled`](aethereal_bloomery_llm::SessionCancelled) into `Journal`, listens for
 //! journal advances, queries [`GenesisView`] and [`SessionView`](aethereal_bloomery_llm::SessionView) through `Reactors`, subscribes to live
 //! [`AcpStreamEvent`](aethereal_bloomery_acp::AcpStreamEvent)s from `AcpSessions`, and captures viewport/stage snapshots for annotated prompts and interactive
 //! step-recording frames.
@@ -14,17 +14,17 @@ mod stream;
 
 use crate::desk_state::StageRectSync;
 use crate::{Desk, Moment};
-use aethereal_actor::{Beginning, Bytes, Fault, Turn, path};
+use aethereal_actor::{Beginning, Bytes, Fault, Portability, Portable, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, QueryProfileModels};
-use aethereal_bloomery_journal::{Journal, Listen, Ref};
-use aethereal_bloomery_llm::{AgentProfileName, MediaRef, SessionCancelled, SessionId};
+use aethereal_bloomery_journal::{Journal, Lane, Listen, Ref};
+use aethereal_bloomery_llm::{AgentProfileName, MediaRef, SessionId};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View};
 use aethereal_bloomery_stage::{
     AgentId, StageBus, StageBusCommand, StageRect, SubscribeColonyDirectives, SubscribeObserver,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery, GenesisView};
-use aethereal_data::{Digest, Plain, Str, to_bytes};
+use aethereal_data::{Bound, Digest, Plain, Str, to_bytes};
 use aethereal_render::Capture;
 use aethereal_tools::{Sheets, Subscribe as SubscribeTools, ToolSpec as _, Tools};
 
@@ -57,11 +57,6 @@ pub enum DeskStageMedia {
     /// Staging a captured PNG for one interactive step-recording frame.
     RecordFrame { session_id: u64, frame_index: u32 },
 }
-
-/// Context kept while asking `Journal` for its current head ahead of appending an event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.head")]
-pub struct DeskHead;
 
 /// Context kept while asking `Journal` to append a batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -114,16 +109,6 @@ pub enum DeskArtifactRead {
     /// Peeking a candidate binary [`Blob`](aethereal_bloomery_journal::Blob) artifact for its framed / `Envelope` kind
     /// badge in the Files tree.
     PeekKind { digest: Digest },
-}
-
-/// Where [`DeskLink`]'s sequential journal-append lane stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
-#[kind(name = "bloomery.desk.append_phase")]
-pub enum AppendPhase {
-    #[default]
-    Idle,
-    ReadingHead,
-    Appending,
 }
 
 /// Prompt payload held while an annotated viewport PNG is captured and staged before dispatch.
@@ -223,6 +208,11 @@ impl SessionLink {
         matches!(self, Self::Following { id, .. } if id == session)
     }
 
+    /// Whether `session` is the latest the desk asked for.
+    fn is_latest(&self, session: &DeskSession) -> bool {
+        matches!(self, Self::Following { sessions, .. } if sessions.last == *session)
+    }
+
     /// The session the desk's next request goes to: its latest while that runs, else the one after, else its first.
     fn next_request(&self, desk: &DeskId) -> DeskSession {
         match self {
@@ -249,30 +239,48 @@ impl SessionLink {
     }
 }
 
-/// One outbound journal event queued on [`Desk`]'s sequential CAS append lane.
-#[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "bloomery.desk.pending_event")]
-enum PendingJournalEvent {
-    Requested(DeskRequested),
-    Cancelled(SessionCancelled),
+/// What one of the desk's appends is for.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.outbound")]
+enum Outbound {
+    /// A request of the person's, to `session`.
+    Request { session: DeskSession },
+    /// The cancel of the session the desk followed.
+    Cancel,
 }
 
 /// Live runtime connection state kept inside [`Desk`] (preserved across hot-reloads).
-#[derive(Debug, Clone, PartialEq, Default, Plain)]
+#[derive(Debug, Clone, PartialEq, Default, Bound, Portability)]
 #[kind(name = "bloomery.desk.link")]
 #[allow(clippy::struct_excessive_bools, reason = "independent capability and status flags on DeskLink")]
 pub struct DeskLink {
-    append_phase: AppendPhase,
+    /// The requests and cancels on their way into the journal, in the order the person asked for them.
+    lane: Lane<Outbound>,
     capture_phase: CapturePhase,
     tools_revision: u64,
     has_capture_tool: bool,
-    pending: Vec<PendingJournalEvent>,
     session: SessionLink,
     settled_turns: u32,
     auth_notice_shown: bool,
 }
 
 impl DeskLink {
+    /// The link an older desk left, each field it has carried on: a field added later begins at its default, and never
+    /// unlinks the desk from its session.
+    pub fn carried(old: Portable<'_, Self>) -> Self {
+        let old = old.form;
+
+        Self {
+            lane: old.lane.ok().flatten().unwrap_or_default(),
+            capture_phase: old.capture_phase.ok().flatten().unwrap_or_default(),
+            tools_revision: old.tools_revision.ok().flatten().unwrap_or_default(),
+            has_capture_tool: old.has_capture_tool.ok().flatten().unwrap_or_default(),
+            session: old.session.ok().flatten().unwrap_or_default(),
+            settled_turns: old.settled_turns.ok().flatten().unwrap_or_default(),
+            auth_notice_shown: old.auth_notice_shown.ok().flatten().unwrap_or_default(),
+        }
+    }
+
     /// Latest `Tools` revision received from `SubscribeTools`.
     #[must_use]
     pub const fn tools_revision(&self) -> u64 {

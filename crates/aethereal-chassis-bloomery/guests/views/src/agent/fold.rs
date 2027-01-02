@@ -224,8 +224,14 @@ pub fn on_user_prompted(view: &mut AgentView, entry: &Entry, prompted: UserPromp
     let Some(record) = view.agents.get_mut(&agent_id) else {
         return false;
     };
-    record.phase = AgentPhase::Running;
-    record.detail = Str::from_static("Running turn");
+    // A session that has ended takes no prompt, such as one its reactor recorded after the agent was stopped.
+    let has_ended = matches!(record.phase, AgentPhase::Stopped | AgentPhase::Faulted);
+    let is_taken = !has_ended || record.session != prompted.session;
+    if is_taken {
+        record.phase = AgentPhase::Running;
+        record.detail = Str::from_static("Running turn");
+    }
+
     record.timeline.push(AgentTimelineItem::UserTurn {
         seq: entry.seq,
         recorded_at_millis: entry.recorded_at_millis,
