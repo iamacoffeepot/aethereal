@@ -9,12 +9,12 @@
 
 use super::super::code::{ResolvedCodeSource, effective_code_source, record_good_wasm};
 use super::super::loader::AGENT_JOURNAL_DECODE_BUDGET_BYTES;
-use super::super::roster::KnownGoodWasm;
+use super::super::roster::{AgentRecord, KnownGoodWasm};
 use super::{AgentBridge, OpeningAgentLibrary, ReadingAgents};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Origin, ProtocolRef, Refused, Spawn, Turn, path};
 use aethereal_bloomery_agent::{
-    AgentActor, AgentBundleManifest, AgentBus, AgentIdentity, AgentStateRestore, CodeSource, DeliverIdentity,
-    SessionScope, SupervisionScope, colony_agent_path, colony_human_path, read_agent_manifest,
+    AgentActor, AgentBundleManifest, AgentBus, AgentControl, AgentIdentity, AgentStateRestore, CodeSource,
+    DeliverIdentity, SessionScope, SupervisionScope, colony_agent_path, colony_human_path, read_agent_manifest,
 };
 use aethereal_bloomery_agents::{HumanActor, HumanActorConfig, HumanMailbox};
 use aethereal_bloomery_journal::{AgentId, ArtifactRead, Blob, HeadRef, Journal, ReadArtifact, Ref, Seq};
@@ -970,6 +970,11 @@ impl AgentBridge {
                     && let Ok(state_envelope) = turn.put(raw_state.clone())
                 {
                     turn.to(new_actor).send(&AgentStateRestore { state_envelope })?;
+                }
+                // A pause sent while the slot stood empty reached nobody. It goes ahead of all other mail, and after
+                // the saved state, which may predate it.
+                if self.roster.get(agent_id).is_some_and(AgentRecord::is_held) {
+                    turn.to(new_actor).send(&AgentControl::Pause)?;
                 }
 
                 self.live_actors.insert(
