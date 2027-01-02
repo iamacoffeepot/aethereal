@@ -6,6 +6,7 @@
 pub mod bus;
 pub mod code;
 pub mod loader;
+mod patch_diff;
 pub mod policy;
 pub mod roster;
 #[cfg(test)]

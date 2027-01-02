@@ -503,13 +503,11 @@ mod vault_diff {
     use crate::programs::{DiffTreesOutput, fault, text_blob};
     use crate::{MemoryError, Node, Tree, TreeChange, TreePath, TreeRead, diff, lookup};
     use aethereal_bloomery_journal::{Blob, Found, Ref, Stored, Vault};
-    use aethereal_bloomery_program::FaultError;
-    use aethereal_data::{Budget, Digest, Kind, KindId, Plain, Str, from_bytes, text, verify_framed};
+    use aethereal_bloomery_program::{FaultError, unpack};
+    use aethereal_data::{Digest, Kind, KindId, Plain, Str, text, verify_framed};
     use alloc::collections::BTreeMap;
     use alloc::vec;
     use alloc::vec::Vec;
-
-    const VAULT_DECODE_BUDGET_BYTES: usize = 16 * 1024 * 1024;
 
     fn decode_vault_entry<T: Kind + Plain>(digest: Digest, found: Found<Stored>) -> Result<T, FaultError> {
         let stored = match found {
@@ -518,7 +516,7 @@ mod vault_diff {
         };
         let payload = verify_framed(&stored.framed, digest, T::KEY, KindId::of::<T>())
             .map_err(|_| FaultError::new(text!("corrupt or mismatched artifact {digest} in vault")))?;
-        from_bytes::<T>(payload, &mut Budget::new(VAULT_DECODE_BUDGET_BYTES))
+        unpack::<T>(payload)
             .map_err(|error| FaultError::new(text!("failed to decode vault artifact {digest}: {error}")))
     }
 

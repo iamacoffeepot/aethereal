@@ -1,12 +1,11 @@
 //! Native `Vault`-backed Merkle tree search and batched tree-edit jobs for [`SourceTools`](super::SourceTools).
 
 use aethereal_actor::{Fault, Held, Job, Runner, Running};
-use aethereal_bloomery_journal::{KindSchema, Vault};
+use aethereal_bloomery_journal::{Vault, stage_batch};
 use aethereal_bloomery_programs::{ApplyTreeEdits, TreeEditsApplied};
 use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput, edit_files_in_vault, search_tree_in_vault};
-use aethereal_data::{Bound, KindId, Plain, Str, text};
+use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_tools::Called;
-use std::collections::BTreeMap;
 
 /// I/O job running [`search_tree_in_vault`] directly against the host [`Vault`] without WASM round-trips.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -93,26 +92,8 @@ impl Job for ApplyTreeEditsJob {
             Err(error) => return Ok(ApplyTreeEditsDone::Failed(text!("{error}"))),
         };
 
-        let (artifacts, _, schemas) = batch.into_parts();
-        let schema_by_id: BTreeMap<KindId, KindSchema> =
-            schemas.into_iter().map(|schema| (schema.kind_id, schema)).collect();
-        for artifact in artifacts {
-            let reference = artifact.reference();
-            let Some(schema) = schema_by_id.get(&reference.kind_id()) else {
-                return Ok(ApplyTreeEditsDone::Failed(text!(
-                    "missing schema for staged tree artifact `{:?}`",
-                    reference.kind_key()
-                )));
-            };
-            let staged = vault.stage(schema.clone(), artifact.payload().to_vec(), self.recorded_at_millis).await;
-            let Ok(kept) = staged else {
-                return Ok(ApplyTreeEditsDone::Failed(Str::from_static("vault failed to stage edited tree artifact")));
-            };
-            if kept.digest != reference.digest() {
-                return Ok(ApplyTreeEditsDone::Failed(Str::from_static(
-                    "vault staged digest mismatch for edited tree artifact",
-                )));
-            }
+        if let Err(error) = stage_batch(vault, batch, self.recorded_at_millis).await {
+            return Ok(ApplyTreeEditsDone::Failed(text!("the edited tree was not kept: {error}")));
         }
 
         Ok(ApplyTreeEditsDone::Applied(TreeEditsApplied { new_tree, edits_applied, inferred_crate_dir }))
