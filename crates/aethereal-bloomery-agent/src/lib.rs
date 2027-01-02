@@ -71,10 +71,10 @@ pub use inbox::{
 };
 #[cfg(feature = "mail")]
 pub use mail::{
-    AgentControl, AgentEvent, AgentIdentity, AgentLifetime, AgentMail, AgentStateRestore, AgentStatus, AgentTimer,
-    CompactionPolicy, DEFAULT_COMPACT_AFTER_TOKENS, DEFAULT_IDLE_HIBERNATE_SECONDS, DataLink, DataLinkPatch,
-    InitialPrompt, MailAttachment, MailPayload, PromptRequest, SessionScope, SpawnAgentSpec, SupervisionScope,
-    TimerToken, TurnDone, TurnOutcome,
+    AgentCompacted, AgentControl, AgentEvent, AgentIdentity, AgentLifetime, AgentMail, AgentStateRestore, AgentStatus,
+    AgentTimer, CompactionPolicy, DEFAULT_COMPACT_AFTER_TOKENS, DEFAULT_IDLE_HIBERNATE_SECONDS, DataLink,
+    DataLinkPatch, InitialPrompt, MailAttachment, MailPayload, PromptRequest, SessionScope, SpawnAgentSpec,
+    SupervisionScope, TimerToken, TurnDone, TurnOutcome,
 };
 #[cfg(feature = "actor")]
 pub use manifest::{

@@ -13,9 +13,9 @@ mod tools;
 use crate::host::locks::SlotLocks;
 use crate::mail::{
     AgentToolsWorker, ApplyColonySnapshot, ApplySessionColony, ApplySessionConfig, ApplySessionRemote,
-    ApplySessionSlots, ApplySessionStage, ApplySessionTools, ApplyStageTools, ColonySnapshot, Prewarm, Registered,
-    RemoteEndpointTarget, RunEnded, RunOutcome, RunPrompt, SessionColony, SessionConfig, SessionKey, SessionStage,
-    StageToolSnapshot, StopSession, Undriven,
+    ApplySessionSlots, ApplySessionStage, ApplySessionTools, ApplyStageTools, ColonySnapshot, InterruptTurn, Prewarm,
+    Registered, RemoteEndpointTarget, RunCompact, RunEnded, RunOutcome, RunPrompt, SessionColony, SessionConfig,
+    SessionKey, SessionStage, StageToolSnapshot, StopSession, Undriven,
 };
 use crate::root::Appending;
 use crate::telemetry::TurnTrace;
@@ -214,6 +214,24 @@ pub(super) enum Commit {
     Recorded,
 }
 
+/// Whether the client explicitly requested an in-flight turn interrupt without ending the durable session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+enum TurnInterrupt {
+    #[default]
+    Active,
+    Interrupted,
+}
+
+/// Strategy used when running summary-preserving compaction on a live ACP connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum CompactMode {
+    /// Native in-session `/compact` (Claude CLI `stream-json`): compacts in place and keeps the live session bound.
+    NativeInPlace,
+    /// Generic ACP provider: summarizes live context, preserves summary in `SessionCompacted`, resets the subprocess,
+    /// and prepends the summary to the next fresh session.
+    SummarizeAndReset,
+}
+
 /// Where the session's prompt stands.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 enum Turning {
@@ -222,7 +240,15 @@ enum Turning {
     /// The prompt of the entry `trigger` waits for the session's tools, its agent, and its attachments.
     Starting { trigger: Seq, prompted: UserPrompted, attachments: Vec<Attachment>, started_at: Time },
     /// The prompt runs: what the agent has said of it so far, each `toolCallId`'s programmatic name, and live trace.
-    Running { trigger: Seq, chunks: Vec<Str>, tool_names: BTreeMap<Str, Str>, trace: TurnTrace },
+    Running {
+        trigger: Seq,
+        chunks: Vec<Str>,
+        tool_names: BTreeMap<Str, Str>,
+        trace: TurnTrace,
+        interrupted: TurnInterrupt,
+    },
+    /// Summary-preserving compaction is executing on the live ACP connection.
+    Compacting { through_seq: Seq, mode: CompactMode, chunks: Vec<Str> },
     /// The agent ended the prompt, as `stop` says, and the calls it made settle before it is recorded.
     Finishing { trigger: Seq, stop: AcpStopReason, chunks: Vec<Str>, telemetry: AcpTurnTelemetry },
     /// The session ended, cancelled or faulted: the worker ends once what it appends has committed.
@@ -236,7 +262,7 @@ impl Turning {
             Self::Starting { trigger, .. } | Self::Running { trigger, .. } | Self::Finishing { trigger, .. } => {
                 Some(*trigger)
             }
-            Self::Idle | Self::Ending => None,
+            Self::Idle | Self::Compacting { .. } | Self::Ending => None,
         }
     }
 }
@@ -321,6 +347,7 @@ pub struct AcpSession {
     remote: Option<RemoteEndpointTarget>,
     settings: AcpSessionsSettings,
     bound_external_session: WorkerExternalSession,
+    pending_compaction_summary: Str,
     desired_thought_level: ConfiguredThoughtLevel,
     desired_model: DesiredModel,
     desired_mode: DesiredMode,
@@ -389,6 +416,7 @@ impl AcpSession {
             remote: config.remote,
             settings: config.settings,
             bound_external_session,
+            pending_compaction_summary: Str::empty(),
             desired_thought_level,
             desired_model,
             desired_mode,
@@ -490,6 +518,18 @@ impl AcpSession {
     #[tell]
     fn run_prompt(&mut self, run: RunPrompt, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.start_prompt(run, turn)
+    }
+
+    /// Runs summary-preserving compaction on this idle worker's live ACP connection.
+    #[tell]
+    fn run_compact(&mut self, compact: RunCompact, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.start_compact(compact.through_seq, turn)
+    }
+
+    /// Interrupts the active turn cleanly without ending the durable session.
+    #[tell]
+    fn interrupt_turn(&mut self, _: InterruptTurn, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.interrupt(turn)
     }
 
     /// The session was cancelled.

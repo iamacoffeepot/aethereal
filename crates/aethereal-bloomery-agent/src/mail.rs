@@ -406,6 +406,14 @@ impl TimerToken {
 
 impl Key for TimerToken {}
 
+/// Completion event delivered to an agent actor once its ACP session compaction actually commits to the journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "bloomery.agent.compacted")]
+pub struct AgentCompacted {
+    /// Durable ACP session generation that completed compaction.
+    pub session: AgentSessionId,
+}
+
 /// Delayed non-blocking self-wakeup delivered to an agent actor after `schedule_after` elapses (Bloomery ADR-0005).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.agent.timer")]

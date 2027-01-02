@@ -18,8 +18,8 @@ pub const AGY_COMPACT_AFTER_TOKENS: u64 = DEFAULT_COMPACT_AFTER_TOKENS;
 /// Default idle prompt-cache TTL hibernation window in seconds for `agy` sessions.
 pub const AGY_IDLE_HIBERNATE_SECONDS: u64 = DEFAULT_IDLE_HIBERNATE_SECONDS;
 
-/// Default context token threshold before a `claude` session triggers transcript compaction (75% of 200k context).
-pub const CLAUDE_COMPACT_AFTER_TOKENS: u64 = 150_000;
+/// Default context token threshold before a `claude` session triggers transcript compaction.
+pub const CLAUDE_COMPACT_AFTER_TOKENS: u64 = 400_000;
 
 /// Default idle prompt-cache TTL hibernation window in seconds for `claude` sessions (5-minute prompt-cache TTL).
 pub const CLAUDE_IDLE_HIBERNATE_SECONDS: u64 = DEFAULT_IDLE_HIBERNATE_SECONDS;

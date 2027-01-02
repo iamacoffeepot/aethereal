@@ -90,8 +90,19 @@ pub struct ToolResultBlock {
 /// Final outcome decoded from a Claude `result` frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResultOutcome {
-    Stopped { stop_reason: AcpStopReason, usage: WireUsage },
-    Failed { code: i32, message: Str, usage: WireUsage },
+    Stopped {
+        stop_reason: AcpStopReason,
+        usage: WireUsage,
+        last_iteration_context_tokens: u64,
+        context_limit_tokens: u64,
+    },
+    Failed {
+        code: i32,
+        message: Str,
+        usage: WireUsage,
+        last_iteration_context_tokens: u64,
+        context_limit_tokens: u64,
+    },
 }
 
 /// One decoded Claude CLI `stream-json` NDJSON frame.
@@ -108,13 +119,20 @@ pub enum ClaudeFrame {
     /// `system` frame with `subtype: "init"` reporting the live session identifier and metadata.
     SystemInit { session_id: WireText, model: WireText, permission_mode: WireText },
     /// Start of a new streamed assistant message (`stream_event` / `message_start`).
-    MessageStart,
+    MessageStart { usage: WireUsage, single_call_context_tokens: u64 },
+    /// Streamed message delta carrying updated single-call usage (`stream_event` / `message_delta`).
+    MessageDelta { usage: WireUsage, single_call_context_tokens: u64 },
     /// Streamed assistant text delta (`stream_event` / `content_block_delta` / `text_delta`).
     TextDelta { session_id: WireText, text: Str },
     /// Streamed assistant thinking delta (`stream_event` / `content_block_delta` / `thinking_delta`).
     ThinkingDelta { session_id: WireText, text: Str },
-    /// Complete assistant message frame (used for `tool_use` blocks and non-streamed text/thinking fallback).
-    AssistantMessage { session_id: WireText, blocks: Vec<AssistantBlock> },
+    /// Complete assistant message frame (used for `tool_use` blocks, non-streamed fallback, and single-call usage).
+    AssistantMessage {
+        session_id: WireText,
+        blocks: Vec<AssistantBlock>,
+        usage: WireUsage,
+        single_call_context_tokens: u64,
+    },
     /// User frame carrying completed `tool_result` blocks emitted by Claude after tool execution.
     UserToolResults { session_id: WireText, results: Vec<ToolResultBlock> },
     /// Terminal turn result frame with stop reason, error status, and token usage.
@@ -263,7 +281,16 @@ fn decode_stream_event(root: JsonView<'_, '_>) -> ClaudeFrame {
     };
 
     match event_type {
-        "message_start" => ClaudeFrame::MessageStart,
+        "message_start" => {
+            let msg = event.field("message");
+            let usage = msg.map_or(WireUsage::Absent, decode_usage);
+            let single_call_context_tokens = msg.map_or(0, decode_last_iteration_context);
+            ClaudeFrame::MessageStart { usage, single_call_context_tokens }
+        }
+        "message_delta" => ClaudeFrame::MessageDelta {
+            usage: decode_usage(event),
+            single_call_context_tokens: decode_last_iteration_context(event),
+        },
         "content_block_delta" => decode_content_block_delta(session_id, event),
         _ => ClaudeFrame::Ignored,
     }
@@ -295,10 +322,15 @@ fn decode_content_block_delta(session_id: WireText, event: JsonView<'_, '_>) -> 
     }
 }
 
-/// Decodes an `assistant` message frame into its text, thinking, and `tool_use` blocks.
+/// Decodes an `assistant` message frame into its text, thinking, `tool_use` blocks, and single-call usage.
 fn decode_assistant(root: JsonView<'_, '_>) -> ClaudeFrame {
     let session_id = wire_text_of(root, "session_id");
-    let Some(content) = root.field("message").and_then(|msg| msg.field("content")).and_then(|c| c.elements()) else {
+    let Some(message) = root.field("message") else {
+        return ClaudeFrame::Ignored;
+    };
+    let usage = decode_usage(message);
+    let single_call_context_tokens = decode_last_iteration_context(message);
+    let Some(content) = message.field("content").and_then(|c| c.elements()) else {
         return ClaudeFrame::Ignored;
     };
 
@@ -330,7 +362,7 @@ fn decode_assistant(root: JsonView<'_, '_>) -> ClaudeFrame {
         }
     }
 
-    ClaudeFrame::AssistantMessage { session_id, blocks }
+    ClaudeFrame::AssistantMessage { session_id, blocks, usage, single_call_context_tokens }
 }
 
 /// Decodes a `user` frame containing `tool_result` blocks emitted after Claude executes tools.
@@ -370,11 +402,23 @@ fn decode_result(root: JsonView<'_, '_>) -> ClaudeFrame {
     let is_error = root.field("is_error").and_then(|value| value.boolean()).unwrap_or(false);
     let stop_reason_raw = root.field("stop_reason").and_then(|value| value.text());
     let usage = decode_usage(root);
+    let last_iteration_context_tokens = decode_last_iteration_context(root);
+    let context_limit_tokens = extract_context_window(root);
 
     let outcome = if subtype == "interrupted" || stop_reason_raw == Some("cancelled") {
-        ResultOutcome::Stopped { stop_reason: AcpStopReason::Cancelled, usage }
+        ResultOutcome::Stopped {
+            stop_reason: AcpStopReason::Cancelled,
+            usage,
+            last_iteration_context_tokens,
+            context_limit_tokens,
+        }
     } else if subtype == "error_max_turns" {
-        ResultOutcome::Stopped { stop_reason: AcpStopReason::MaxTurnRequests, usage }
+        ResultOutcome::Stopped {
+            stop_reason: AcpStopReason::MaxTurnRequests,
+            usage,
+            last_iteration_context_tokens,
+            context_limit_tokens,
+        }
     } else if is_error || subtype.starts_with("error") {
         let message = extract_result_error(root, subtype);
         let code = if looks_like_auth_error(message.as_str()) {
@@ -382,10 +426,10 @@ fn decode_result(root: JsonView<'_, '_>) -> ClaudeFrame {
         } else {
             -32001
         };
-        ResultOutcome::Failed { code, message, usage }
+        ResultOutcome::Failed { code, message, usage, last_iteration_context_tokens, context_limit_tokens }
     } else {
         let stop_reason = map_stop_reason(stop_reason_raw);
-        ResultOutcome::Stopped { stop_reason, usage }
+        ResultOutcome::Stopped { stop_reason, usage, last_iteration_context_tokens, context_limit_tokens }
     };
 
     ClaudeFrame::TurnResult { session_id, outcome }
@@ -423,6 +467,34 @@ fn decode_usage(root: JsonView<'_, '_>) -> WireUsage {
         cached_write_tokens,
         thought_tokens,
         total_tokens,
+    })
+}
+
+/// Extracts the single-request context window occupancy from the final entry in `usage.iterations` when present.
+fn decode_last_iteration_context(root: JsonView<'_, '_>) -> u64 {
+    let Some(usage) = root.field("usage").filter(|value| value.members().is_some()) else {
+        return 0;
+    };
+    let Some(iterations) = usage.field("iterations").and_then(|value| value.elements()) else {
+        return 0;
+    };
+    let Some(last) = iterations.last() else {
+        return 0;
+    };
+    whole_field(last, "input_tokens")
+        .saturating_add(whole_field(last, "cache_read_input_tokens"))
+        .saturating_add(whole_field(last, "cache_creation_input_tokens"))
+        .saturating_add(whole_field(last, "output_tokens"))
+}
+
+/// Extracts the largest `contextWindow` reported across Claude's `modelUsage` entries (`0` when absent).
+fn extract_context_window(root: JsonView<'_, '_>) -> u64 {
+    let Some(models) = root.field("modelUsage").and_then(|value| value.members()) else {
+        return 0;
+    };
+    models.fold(0u64, |acc, (_, entry)| {
+        let window = whole_field(entry, "contextWindow").max(whole_field(entry, "context_window"));
+        acc.max(window)
     })
 }
 

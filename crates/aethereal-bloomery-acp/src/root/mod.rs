@@ -11,9 +11,10 @@
 mod tests;
 
 use crate::mail::{
-    BindSessionColony, BindSessionRemote, BindSessionStage, ColonySnapshot, HibernateSession, McpListening,
-    ProfileModels, QueryProfileModels, Register, Registered, RemoteEndpointTarget, SessionConfig, SessionKey,
-    SetSessionConfig, SetThoughtLevel, StageToolSnapshot, UpdateColonySnapshot, UpdateStageTools,
+    BindSessionColony, BindSessionRemote, BindSessionStage, CancelTurn, ColonySnapshot, CompactSession, CompactSettled,
+    HibernateSession, McpListening, ProfileModels, PromptSession, QueryProfileModels, Register, Registered,
+    RemoteEndpointTarget, SessionConfig, SessionKey, SetSessionConfig, SetThoughtLevel, StageToolSnapshot,
+    UpdateColonySnapshot, UpdateStageTools,
 };
 use crate::stream::{AcpStreamEvent, AcpStreamEvents, ReportedModels, SubscribeStream, UnsubscribeStream};
 use crate::tracker::Tracker;
@@ -204,6 +205,8 @@ pub struct AcpSessions {
     pub session_colonies: BTreeMap<SessionId, AgentId>,
     pub colony_snapshot: ColonySnapshot,
     pub(crate) hibernated: BTreeSet<SessionId>,
+    pub pending_prompts: BTreeMap<SessionId, Vec<Str>>,
+    pub compacting: BTreeSet<SessionId>,
     pub(crate) next: SessionKey,
 }
 
@@ -282,6 +285,30 @@ impl AcpSessions {
     #[tell]
     fn set_thought_level(&mut self, set: SetThoughtLevel, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_set_thought_level(set, turn)
+    }
+
+    /// Submits a prompt turn to `session` (appending `UserPrompted` immediately when idle, or queuing until idle).
+    #[tell]
+    fn prompt_session(&mut self, prompt: PromptSession, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_prompt_session(prompt, turn)
+    }
+
+    /// Interrupts the active turn running on `session` without cancelling the durable journal session.
+    #[tell]
+    fn cancel_turn(&mut self, cancel: CancelTurn, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_cancel_turn(&cancel.session, turn)
+    }
+
+    /// Compacts `session` when idle via summary-preserving compaction without cold-wiping context.
+    #[tell]
+    fn compact_session(&mut self, compact: CompactSession, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_compact_session(&compact.session, turn)
+    }
+
+    /// Clears the in-flight compaction marker when a worker finishes compaction without committing `SessionCompacted`.
+    #[tell]
+    fn compact_settled(&mut self, settled: CompactSettled, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_compact_settled(&settled.session, turn)
     }
 
     /// Hibernates `session`'s idle ACP subprocess without cancelling the durable journal session.

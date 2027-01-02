@@ -920,6 +920,7 @@ fn default_compaction_table_registers_agy_and_claude_provider_defaults() {
     assert_eq!(agy_policy.idle_hibernate_seconds, AGY_IDLE_HIBERNATE_SECONDS);
 
     let claude_policy = table.policy_for(&claude, &ModelSelection::ProviderDefault);
+    assert_eq!(CLAUDE_COMPACT_AFTER_TOKENS, 400_000);
     assert_eq!(claude_policy.compact_after_tokens, CLAUDE_COMPACT_AFTER_TOKENS);
     assert_eq!(claude_policy.idle_hibernate_seconds, CLAUDE_IDLE_HIBERNATE_SECONDS);
     assert!(
@@ -1090,9 +1091,8 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
         },
     )?;
     harness.settle();
-    let Answered::Yes(SpawnedNestedProbe { actor: grandchild_ref, path: grandchild_path }) =
-        harness.answer(grandchild_ask)?
-    else {
+    let answer = harness.answer(grandchild_ask)?;
+    let Answered::Yes(SpawnedNestedProbe { actor: grandchild_ref, path: grandchild_path }) = answer else {
         panic!("nested grandchild probe failed");
     };
     harness.tell(child_ref, &SetProbeRelay { relay: ProbeRelay::ForwardTo(grandchild_path.clone()) })?;
@@ -1516,9 +1516,8 @@ impl DirectWorkerCaller {
         answered: Answered<aethereal_bloomery_agent::AgentToolsSnapshot>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let DirectCallPending::Waiting { held, tool, input, caller } =
-            core::mem::replace(&mut self.pending, DirectCallPending::Idle)
-        else {
+        let pending = core::mem::replace(&mut self.pending, DirectCallPending::Idle);
+        let DirectCallPending::Waiting { held, tool, input, caller } = pending else {
             return Ok(());
         };
         let Answered::Yes(snap) = answered else {
@@ -1536,8 +1535,8 @@ impl DirectWorkerCaller {
 
     #[answer]
     fn on_called(&mut self, answered: Answered<Called>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let DirectCallPending::Waiting { held, .. } = core::mem::replace(&mut self.pending, DirectCallPending::Idle)
-        else {
+        let pending = core::mem::replace(&mut self.pending, DirectCallPending::Idle);
+        let DirectCallPending::Waiting { held, .. } = pending else {
             return Ok(());
         };
         let reply = match answered {
@@ -1982,18 +1981,20 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
         let record = harness.state(bridge).ok().and_then(|bridge| bridge.roster().get(agent_a));
         if let Some(last_known_good_wasm) = record.map(|record| record.last_known_good_wasm) {
             if last_known_good_wasm == KnownGoodWasm::Verified(wasm_1_ref) {
-                if let Ok(res) = call_agent_worker_directly(
+                let res = call_agent_worker_directly(
                     &mut harness,
                     agent_a,
                     "read_self_state",
                     &ReadSelfStateIn {},
                     Caller::Scoped { scope: scope_a },
-                ) && let Called::Output(_) = res
-                {
-                    let state: ReadSelfStateOut = output_of(&mut harness, &res);
-                    if state.last_note.as_str() == "before-swap" {
-                        swapped_to_v1 = true;
-                        return true;
+                );
+                if let Ok(res) = res {
+                    if matches!(res, Called::Output(_)) {
+                        let state: ReadSelfStateOut = output_of(&mut harness, &res);
+                        if state.last_note.as_str() == "before-swap" {
+                            swapped_to_v1 = true;
+                            return true;
+                        }
                     }
                 }
             }
@@ -2116,18 +2117,20 @@ fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively()
         let bridge = harness.state(bridge).ok();
         if let Some(Ok(effective_source)) = bridge.map(|bridge| effective_code_source(bridge.roster(), agent_a)) {
             if effective_source == ResolvedCodeSource::EngineMain {
-                if let Ok(res) = call_agent_worker_directly(
+                let res = call_agent_worker_directly(
                     &mut harness,
                     agent_a,
                     "read_self_state",
                     &ReadSelfStateIn {},
                     Caller::Scoped { scope: scope_a },
-                ) && let Called::Output(_) = res
-                {
-                    let state: ReadSelfStateOut = output_of(&mut harness, &res);
-                    if state.last_note.as_str() == "locked-v1" {
-                        swapped_to_inherit = true;
-                        return true;
+                );
+                if let Ok(res) = res {
+                    if matches!(res, Called::Output(_)) {
+                        let state: ReadSelfStateOut = output_of(&mut harness, &res);
+                        if state.last_note.as_str() == "locked-v1" {
+                            swapped_to_inherit = true;
+                            return true;
+                        }
                     }
                 }
             }
@@ -2843,9 +2846,9 @@ fn live_default_agent_send_patch_verifies_in_human_actor_and_bounces_compile_fai
         .with_crate_dir(Str::from_static("crates/demo-agent"))
         .with_build(good_build_seq);
     let send_in = SendPatchIn { reviewer: PatchReviewer::DefaultSupervisor, proposal };
-    let Called::Output(out_bytes) =
-        call_actor_worker_directly(&mut harness, expected_logical.clone(), "send_patch", &send_in, Caller::Owner)?
-    else {
+    let call_res =
+        call_actor_worker_directly(&mut harness, expected_logical.clone(), "send_patch", &send_in, Caller::Owner)?;
+    let Called::Output(out_bytes) = call_res else {
         panic!("send_patch on live WASM DefaultAgent must succeed");
     };
     let sent: SendPatchOut =
@@ -4481,13 +4484,14 @@ fn live_wasm_default_agent_resolves_relative_mail_and_persists_state_across_rest
         let mut observed = None;
         waiting::until(BUDGET, || {
             harness.settle();
-            let Ok(res) = call_agent_worker_directly(
+            let call = call_agent_worker_directly(
                 &mut harness,
                 agent_id,
                 "read_self_state",
                 &ReadSelfStateIn {},
                 Caller::Owner,
-            ) else {
+            );
+            let Ok(res) = call else {
                 return false;
             };
             if !matches!(res, Called::Output(_)) {
@@ -4517,13 +4521,14 @@ fn live_wasm_default_agent_resolves_relative_mail_and_persists_state_across_rest
         let mut restored_state = None;
         waiting::until(BUDGET, || {
             restarted.settle();
-            let Ok(res) = call_agent_worker_directly(
+            let call = call_agent_worker_directly(
                 &mut restarted,
                 agent_id,
                 "read_self_state",
                 &ReadSelfStateIn {},
                 Caller::Owner,
-            ) else {
+            );
+            let Ok(res) = call else {
                 return false;
             };
             if !matches!(res, Called::Output(_)) {
@@ -4644,11 +4649,12 @@ fn live_turn_events_update_stage_colony_and_list_agents_thinking_status() -> Res
                 Ok(Answered::Yes(snap))
                     if snap.agents.iter().any(|a| a.agent_id == worker_id && a.status == expected)
             );
-            let Ok(listed_call) = call_fixed_tool(
+            let listed = call_fixed_tool(
                 harness,
                 &main_session,
                 &ListAgents { parent_path: None, archetype: None, include_archived: None, limit: None },
-            ) else {
+            );
+            let Ok(listed_call) = listed else {
                 return false;
             };
             let listed: AgentList = output_of(harness, &listed_call);
@@ -5319,11 +5325,11 @@ fn cold_restart_replay_never_leaves_historical_or_crashed_turns_stuck_in_thinkin
             return false;
         };
         restarted.settle();
-        if let Ok(Answered::Yes(snap)) = restarted.answer(snap_ask)
-            && snap.agents.len() == 3
-        {
-            synced = true;
-            return true;
+        if let Ok(Answered::Yes(snap)) = restarted.answer(snap_ask) {
+            if snap.agents.len() == 3 {
+                synced = true;
+                return true;
+            }
         }
         false
     });
@@ -5405,11 +5411,11 @@ fn actor_cortex_prompt_and_stop_turn_update_thinking_status() -> Result<(), Unhe
             return false;
         };
         harness.settle();
-        if let Ok(Answered::Yes(snap)) = harness.answer(snap_ask)
-            && snap.agents.iter().any(|a| a.agent_id == agent_id && a.status == AgentStatus::Thinking)
-        {
-            thinking = true;
-            return true;
+        if let Ok(Answered::Yes(snap)) = harness.answer(snap_ask) {
+            if snap.agents.iter().any(|a| a.agent_id == agent_id && a.status == AgentStatus::Thinking) {
+                thinking = true;
+                return true;
+            }
         }
         false
     });
@@ -5512,5 +5518,947 @@ fn colony_runtime_retries_view_watches_until_reactors_deploy() -> Result<(), Unh
         false
     });
     assert!(synced, "Colony must retry NotDeployed view watches and sync durable agents to Colony");
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "end-to-end verification of Prompt/Interrupt/Compact/Hibernate and multi-tool context_tokens"
+)]
+fn agent_cortex_verbs_and_multi_tool_compaction_end_to_end() -> Result<(), Unheard> {
+    // Catches:
+    // 1. Multi-tool turns over-counting context_tokens from cumulative Claude `result.usage` cache reads.
+    // 2. Premature `compaction_count` incrementing on request rather than completed compaction.
+    // 3. `AgentBusEvent::{PromptRequested, InterruptRequested, CompactRequested, HibernateRequested}` not being
+    //    dispatched to the agent's live ACP session.
+    use aethereal_acp::{AgentProfile, AgentProtocol};
+    use aethereal_bloomery_acp::{AcpStreamEvent, AcpStreamEvents, AcpTurnTelemetry, StreamEvent, SubscribeStream};
+    use aethereal_bloomery_agents::{ReadSelfStateIn, ReadSelfStateOut};
+    use aethereal_bloomery_journal::{EntriesRead, ReadEntries};
+    use aethereal_bloomery_llm::{SessionCompacted, SessionFaulted, TurnCompleted, UserPrompted};
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentModelChoice, AgentRole, AgentScope, AgentThoughtLevel, agent_wire_session_id,
+    };
+    use aethereal_data::from_bytes;
+
+    #[derive(Bound)]
+    #[kind(name = "bloomery.colony_test.stream_recorder")]
+    struct StreamRecorder {
+        events: Vec<StreamEvent>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.colony_test.stream_recorder_cfg")]
+    struct StreamRecorderCfg;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.colony_test.watch_session")]
+    struct WatchSession(SessionId);
+
+    #[actor(parent = Anywhere, depends(AcpSessions))]
+    impl StreamRecorder {
+        fn begin(_: StreamRecorderCfg, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            Ok(Self { events: Vec::new() })
+        }
+
+        #[tell]
+        fn watch(&mut self, watch: WatchSession, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            let listener = turn.me().protocol::<AcpStreamEvents>();
+            turn.to(path::<AcpSessions>(())).send(&SubscribeStream { session: watch.0, listener })?;
+            Ok(())
+        }
+
+        #[tell]
+        fn on_stream(&mut self, event: AcpStreamEvent) -> Result<(), Fault> {
+            self.events.push(event.event);
+            Ok(())
+        }
+    }
+
+    const FAKE_CLAUDE_SCRIPT: &str = r#"
+import json, sys
+
+session_id = "claude-e2e-1"
+blocked = False
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    t = msg.get("type")
+    if t == "control_request":
+        req_id = msg.get("request_id", "")
+        sub = msg.get("request", {}).get("subtype", "")
+        if sub == "initialize":
+            emit({
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": req_id,
+                    "response": {
+                        "models": [{"value": "claude-sonnet-4-6"}],
+                        "current_permission_mode": "default",
+                        "account": {"loggedIn": True},
+                    },
+                },
+            })
+            emit({"type": "system", "subtype": "init", "session_id": session_id, "model": "claude-sonnet-4-6", "permissionMode": "default"})
+        elif sub == "interrupt":
+            emit({"type": "control_response", "response": {"subtype": "success", "request_id": req_id}})
+            if blocked:
+                blocked = False
+                emit({"type": "result", "subtype": "interrupted", "is_error": False, "stop_reason": "cancelled", "session_id": session_id})
+        else:
+            emit({"type": "control_response", "response": {"subtype": "success", "request_id": req_id}})
+    elif t == "user":
+        blocks = msg.get("message", {}).get("content", [])
+        text = " ".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+        if "multi-tool-turn" in text:
+            rounds = [
+                (100, 25000, 5000, 300),
+                (60, 30300, 400, 250),
+                (50, 30900, 450, 220),
+                (45, 31500, 400, 230),
+                (40, 32000, 400, 500),
+            ]
+            for idx, (inp, cr, cw, out) in enumerate(rounds):
+                emit({
+                    "type": "assistant",
+                    "session_id": session_id,
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": f"round-{idx} "}],
+                        "usage": {
+                            "input_tokens": inp,
+                            "cache_read_input_tokens": cr,
+                            "cache_creation_input_tokens": cw,
+                            "output_tokens": out,
+                        },
+                    },
+                })
+            emit({
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "stop_reason": "end_turn",
+                "session_id": session_id,
+                "usage": {
+                    "input_tokens": 295,
+                    "output_tokens": 1500,
+                    "cache_read_input_tokens": 149700,
+                    "cache_creation_input_tokens": 6650,
+                },
+            })
+        elif "heavy-turn" in text:
+            emit({
+                "type": "assistant",
+                "session_id": session_id,
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "heavy done"}],
+                    "usage": {
+                        "input_tokens": 1000,
+                        "cache_read_input_tokens": 115000,
+                        "cache_creation_input_tokens": 3000,
+                        "output_tokens": 1000,
+                    },
+                },
+            })
+            emit({
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "stop_reason": "end_turn",
+                "session_id": session_id,
+                "usage": {
+                    "input_tokens": 1000,
+                    "output_tokens": 1000,
+                    "cache_read_input_tokens": 115000,
+                    "cache_creation_input_tokens": 3000,
+                },
+            })
+        elif "block-until-interrupt" in text:
+            blocked = True
+            emit({"type": "stream_event", "session_id": session_id, "event": {"type": "message_start"}})
+            emit({
+                "type": "stream_event",
+                "session_id": session_id,
+                "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "working..."}},
+            })
+        elif text.strip() == "/compact":
+            emit({
+                "type": "assistant",
+                "session_id": session_id,
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "Compacted summary: preserved task state"}]},
+            })
+            emit({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn", "session_id": session_id})
+        else:
+            emit({
+                "type": "assistant",
+                "session_id": session_id,
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+            })
+            emit({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn", "session_id": session_id})
+"#;
+
+    let dir = Scratch::new("colony_cortex_verbs_e2e");
+    let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
+    let claude_profile =
+        aethereal_acp::protocol::AgentProfileName::parse(Str::from_static("claude")).expect("claude profile");
+    let fake_profile = AgentProfile {
+        program: Str::from_static("python3"),
+        args: vec![Str::from_static("-u"), Str::from_static("-c"), Str::from_static(FAKE_CLAUDE_SCRIPT)],
+        working_dir: None,
+        env_set: Vec::new(),
+        env_remove: Vec::new(),
+        client_capabilities: aethereal_acp::protocol::ClientCapabilities::default(),
+        protocol: AgentProtocol::ClaudeStreamJson,
+    };
+    let acp_settings = AcpSettings::default().with_profile(claude_profile, fake_profile);
+    let acp_sessions = AcpSessionsSettings { prewarm: false, ..AcpSessionsSettings::default() };
+
+    let mut harness = Harness::of(
+        Headless::program()
+            .with_guests(std::sync::Arc::new(aethereal_chassis_headless::guest::Runtime::default()))
+            .with_engine(EngineSettings { read_limit: 16 << 20, ..EngineSettings::default() })
+            .root::<Files>()
+            .root::<Library>()
+            .root::<aethereal_tools::Tools>()
+            .root::<Tcp>()
+            .root_by::<NativeJournal>(journal)
+            .root_by_default::<NativeDriver>()
+            .root_by_default::<ReplayedColonyReactors>()
+            .root::<Processes>()
+            .root_with::<Acp>(acp_settings)
+            .root::<Mcp>()
+            .root_by::<NativeAcpSessions>(acp_sessions)
+            .root_with::<AcpStack>(acp_stack_defaults()),
+    )?;
+    let custom_policy =
+        CompactionPolicy { compact_after_tokens: 100_000, idle_hibernate_seconds: 1, compact_before_hibernate: false };
+    mount_colony_roots(
+        &mut harness,
+        ColonyConfig { compaction: CompactionTable::with_default(custom_policy), ..ColonyConfig::default() },
+    )?;
+    harness.add_root::<DirectWorkerCaller>(&(), DirectCallerCfg)?;
+    harness.add_root::<StreamRecorder>(&(), StreamRecorderCfg)?;
+    let recorder = harness.root::<StreamRecorder>();
+    harness.settle();
+
+    let bridge = harness.root::<Colony>();
+    let agent_id = AgentId::new(71);
+    let session = agent_wire_session_id(agent_id.session(1)).expect("agent session");
+
+    let mut batch = Batch::new();
+    let starter_ref = batch.stage(&Blob(aethereal_bloomery_agents::wasm().to_vec())).expect("stage starter");
+    let mut bundles = BTreeMap::new();
+    bundles.insert(FixedStr::<64>::try_from_str("starter_agents").expect("key"), starter_ref);
+    let set_ref = batch.stage(&AgentSet { bundles }).expect("stage AgentSet");
+    batch
+        .event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set_ref.erase() }, Cause::Seed)
+        .expect("stage ACTIVE_AGENTS");
+    batch
+        .event(
+            &AgentCreated {
+                agent_id,
+                session: session.clone(),
+                generation: 1,
+                branch: HeadRef::DeskAgent(agent_id),
+                role: AgentRole::Main,
+                scope: AgentScope::General,
+                title: Str::from_static("Cortex E2E"),
+                config: AgentConfig {
+                    profile: profile("claude"),
+                    model: AgentModelChoice::ProviderDefault,
+                    thought_level: AgentThoughtLevel::ProviderDefault,
+                },
+                initial_prompt: None,
+                initial_media: Vec::new(),
+                system_prompt: Str::empty(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage AgentCreated");
+    batch
+        .event(
+            &SessionOpened {
+                session: session.clone(),
+                driver: SessionDriver::Acp(AcpDriver {
+                    agent: profile("claude"),
+                    model: None,
+                    mode: None,
+                    external_session_id: None,
+                }),
+                system: Str::empty(),
+                slots: BTreeMap::new(),
+                tools: Vec::new(),
+                max_tool_result_bytes: 0,
+            },
+            Cause::Seed,
+        )
+        .expect("stage SessionOpened");
+    let _ = append_events(&mut harness, Seq::ZERO, &batch)?;
+    harness.tell(recorder, &WatchSession(session.clone()))?;
+
+    let mut ready = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        if matches!(
+            call_agent_worker_directly(&mut harness, agent_id, "read_self_state", &ReadSelfStateIn {}, Caller::Owner),
+            Ok(Called::Output(_))
+        ) {
+            ready = true;
+            return true;
+        }
+        false
+    });
+    assert!(ready, "live WASM DefaultAgent did not boot");
+
+    let read_entries = |h: &mut Harness<Headless>| -> Vec<aethereal_bloomery_journal::Entry> {
+        let j = h.root::<Journal>();
+        let ask = h.ask(j, &ReadEntries { since: Seq::ZERO, limit: 256 }).expect("ask entries");
+        h.settle();
+        match h.answer(ask).expect("answer entries") {
+            Answered::Yes(EntriesRead::Read { entries, .. }) => from_bytes::<Vec<aethereal_bloomery_journal::Entry>>(
+                h.read(&entries).expect("read entries"),
+                &mut Budget::new(1 << 22),
+            )
+            .expect("decode entries"),
+            _ => panic!("unexpected ReadEntries answer"),
+        }
+    };
+
+    // 1. Prompt via AgentMail -> DefaultAgent::on_mail -> prompt_with -> AcpSessions -> fake Claude (5-tool turn).
+    harness
+        .tell(bridge, &ColonyAction::SendHumanMail { target: agent_id, body: Str::from_static("multi-tool-turn") })?;
+
+    let mut turn1_state: Option<ReadSelfStateOut> = None;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let call =
+            call_agent_worker_directly(&mut harness, agent_id, "read_self_state", &ReadSelfStateIn {}, Caller::Owner);
+        let Ok(res) = call else {
+            return false;
+        };
+        if !matches!(res, Called::Output(_)) {
+            return false;
+        }
+        let state: ReadSelfStateOut = output_of(&mut harness, &res);
+        if state.turn_count >= 1 {
+            turn1_state = Some(state);
+            return true;
+        }
+        false
+    });
+    let turn1_state = turn1_state.expect("multi-tool prompt must deliver to live ACP session and finish turn 1");
+    assert_eq!(
+        turn1_state.compaction_count, 0,
+        "multi-tool turn at 32.9k single-call context (149.7k cumulative cache reads) must NOT trigger compaction"
+    );
+
+    let entries_after_t1 = read_entries(&mut harness);
+    assert!(
+        entries_after_t1.iter().any(|e| {
+            e.kind_key == UserPrompted::KEY
+                && from_bytes::<UserPrompted>(&e.payload, &mut Budget::new(1 << 20))
+                    .is_ok_and(|p| p.session == session && p.content.as_str() == "multi-tool-turn")
+        }),
+        "PromptRequested must append UserPrompted for the live ACP session"
+    );
+    let t1_telemetry = entries_after_t1
+        .iter()
+        .filter(|e| e.kind_key == AcpTurnTelemetry::KEY)
+        .filter_map(|e| from_bytes::<AcpTurnTelemetry>(&e.payload, &mut Budget::new(1 << 20)).ok())
+        .next()
+        .expect("turn 1 AcpTurnTelemetry must be recorded");
+    assert_eq!(t1_telemetry.context_tokens, 32_940);
+    assert!(
+        !entries_after_t1.iter().any(|e| e.kind_key == SessionCompacted::KEY),
+        "no SessionCompacted may be emitted after 32.9k multi-tool turn"
+    );
+
+    // 2. Heavy turn crossing 100k threshold -> CompactRequested -> AcpSessions::CompactSession -> SessionCompacted ->
+    //    ColonySessionCompacted -> AgentCompacted -> DefaultAgent.compaction_count == 1!
+    harness.tell(bridge, &ColonyAction::SendHumanMail { target: agent_id, body: Str::from_static("heavy-turn") })?;
+    let mut turn2_compacted = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let call =
+            call_agent_worker_directly(&mut harness, agent_id, "read_self_state", &ReadSelfStateIn {}, Caller::Owner);
+        let Ok(res) = call else {
+            return false;
+        };
+        if !matches!(res, Called::Output(_)) {
+            return false;
+        }
+        let state: ReadSelfStateOut = output_of(&mut harness, &res);
+        if state.turn_count >= 2 && state.compaction_count == 1 {
+            turn2_compacted = true;
+            return true;
+        }
+        false
+    });
+    assert!(turn2_compacted, "heavy turn must trigger real SessionCompacted and increment compaction_count to 1");
+    let entries_after_t2 = read_entries(&mut harness);
+    assert!(
+        entries_after_t2.iter().any(|e| {
+            e.kind_key == SessionCompacted::KEY
+                && from_bytes::<SessionCompacted>(&e.payload, &mut Budget::new(1 << 20)).is_ok_and(|c| {
+                    c.session == session
+                        && c.summary_messages.iter().any(|m| {
+                            m.content.iter().any(|b| {
+                                matches!(
+                                    b,
+                                    aethereal_bloomery_llm::ContentBlock::Text(t)
+                                        if t.as_str().contains("Compacted summary: preserved task state")
+                                )
+                            })
+                        })
+                })
+        }),
+        "CompactRequested must run real /compact and commit SessionCompacted with non-empty summary to Journal"
+    );
+
+    // 3. Blocking turn -> AgentControl::StopTurn -> InterruptRequested -> AcpSessions::CancelTurn -> clean
+    //    TurnCompleted with ZERO SessionFaulted!
+    harness.tell(
+        bridge,
+        &ColonyAction::SendHumanMail { target: agent_id, body: Str::from_static("block-until-interrupt") },
+    )?;
+    let mut streaming = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(rec) = harness.state(recorder) else {
+            return false;
+        };
+        if rec.events.iter().any(|ev| {
+            matches!(
+                ev,
+                StreamEvent::Update(aethereal_acp::protocol::SessionUpdate::AgentMessageChunk { text, .. })
+                    if text.as_str() == "working..."
+            )
+        }) {
+            streaming = true;
+            return true;
+        }
+        false
+    });
+    assert!(streaming, "blocking turn did not start streaming from fake Claude");
+
+    control_agent(&mut harness, agent_id, AgentControl::StopTurn)?;
+    let mut interrupted_cleanly = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let entries = read_entries(&mut harness);
+        let completed_count = entries
+            .iter()
+            .filter(|e| e.kind_key == TurnCompleted::KEY)
+            .filter_map(|e| from_bytes::<TurnCompleted>(&e.payload, &mut Budget::new(1 << 20)).ok())
+            .filter(|c| c.session == session)
+            .count();
+        if completed_count >= 3 {
+            interrupted_cleanly = true;
+            return true;
+        }
+        false
+    });
+    assert!(interrupted_cleanly, "InterruptRequested must cancel active turn cleanly and record TurnCompleted");
+    let entries_after_t3 = read_entries(&mut harness);
+    assert!(
+        !entries_after_t3.iter().any(|e| e.kind_key == SessionFaulted::KEY),
+        "client-requested turn interrupt must NOT fault the durable session"
+    );
+
+    // 4. Idle timer fires -> HibernateRequested -> AcpSessions::HibernateSession -> StreamEvent::SessionHibernated.
+    let mut hibernated = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(rec) = harness.state(recorder) else {
+            return false;
+        };
+        if rec.events.iter().any(|ev| matches!(ev, StreamEvent::SessionHibernated)) {
+            hibernated = true;
+            return true;
+        }
+        false
+    });
+    assert!(hibernated, "HibernateRequested must hibernate the live ACP session and emit SessionHibernated");
+    Ok(())
+}
+
+#[test]
+fn spawned_child_appears_in_colony_ui_snapshot_inherits_parent_branch_and_cleans_up_on_terminate() -> Result<(), Unheard>
+{
+    // Catches dynamically spawned WASM children (`spawn_child`) being omitted from `self.roster` / `ColonySnapshot`,
+    // missing ancestor `CodeSource::Branch` inheritance, or lingering after `terminate_child`.
+    use aethereal_bloomery_agent::{ColonyCodeOverride, ColonyParent};
+    use aethereal_bloomery_agents::{
+        BuildMedic, ChildSpawnConfig, ReadSelfStateIn, SetCodeSourceIn, SpawnChildIn, TerminateChildIn,
+    };
+    use aethereal_bloomery_journal::ProjectId;
+    use aethereal_bloomery_stage::StageId;
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentModelChoice, AgentRole, AgentScope, AgentThoughtLevel, agent_wire_session_id,
+    };
+
+    let dir = Scratch::new("colony_spawned_child_ui_and_branch");
+    let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
+    let acp_sessions = AcpSessionsSettings { prewarm: false, ..AcpSessionsSettings::default() };
+    let mut harness = Harness::of(
+        Headless::program()
+            .with_guests(std::sync::Arc::new(aethereal_chassis_headless::guest::Runtime::default()))
+            .with_engine(EngineSettings { read_limit: 16 << 20, ..EngineSettings::default() })
+            .root::<Files>()
+            .root::<Library>()
+            .root::<aethereal_tools::Tools>()
+            .root::<Tcp>()
+            .root_by::<NativeJournal>(journal)
+            .root_by_default::<NativeDriver>()
+            .root_by_default::<ReplayedColonyReactors>()
+            .root::<Processes>()
+            .root_with::<Acp>(AcpSettings::default())
+            .root::<Mcp>()
+            .root_by::<NativeAcpSessions>(acp_sessions)
+            .root_with::<AcpStack>(acp_stack_defaults()),
+    )?;
+    mount_colony_roots(&mut harness, ColonyConfig::default())?;
+    harness.add_root::<DirectWorkerCaller>(&(), DirectCallerCfg)?;
+    harness.settle();
+
+    let bridge = harness.root::<Colony>();
+    let parent_id = AgentId::new(54);
+    let project_id = ProjectId::new(7);
+    let session = agent_wire_session_id(parent_id.session(1)).expect("parent session");
+
+    let mut batch = Batch::new();
+    let starter_ref = batch.stage(&Blob(aethereal_bloomery_agents::wasm().to_vec())).expect("stage starter");
+    let mut bundles = BTreeMap::new();
+    bundles.insert(FixedStr::<64>::try_from_str("starter_agents").expect("key"), starter_ref);
+    let set_ref = batch.stage(&AgentSet { bundles }).expect("stage AgentSet");
+    batch
+        .event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set_ref.erase() }, Cause::Seed)
+        .expect("stage ACTIVE_AGENTS");
+    batch
+        .event(
+            &AgentCreated {
+                agent_id: parent_id,
+                session,
+                generation: 1,
+                branch: HeadRef::DeskAgent(parent_id),
+                role: AgentRole::Main,
+                scope: AgentScope::Project(project_id),
+                title: Str::from_static("Parent On Branch"),
+                config: AgentConfig {
+                    profile: profile("claude"),
+                    model: AgentModelChoice::ProviderDefault,
+                    thought_level: AgentThoughtLevel::ProviderDefault,
+                },
+                initial_prompt: None,
+                initial_media: Vec::new(),
+                system_prompt: Str::empty(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage AgentCreated");
+    let _ = append_events(&mut harness, Seq::ZERO, &batch)?;
+
+    let mut parent_live = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        if matches!(
+            call_agent_worker_directly(&mut harness, parent_id, "read_self_state", &ReadSelfStateIn {}, Caller::Owner),
+            Ok(Called::Output(_))
+        ) {
+            parent_live = true;
+            return true;
+        }
+        false
+    });
+    assert!(parent_live, "parent DefaultAgent did not boot");
+
+    // Put parent on its own `CodeSource::Branch(HeadRef::DeskAgent(54))`.
+    let set_src = call_agent_worker_directly(
+        &mut harness,
+        parent_id,
+        "set_code_source",
+        &SetCodeSourceIn { source: CodeSource::Branch(HeadRef::DeskAgent(parent_id)) },
+        Caller::Owner,
+    )?;
+    assert!(matches!(set_src, Called::Output(_)), "set_code_source failed: {set_src:?}");
+    harness.settle();
+
+    // Spawn a dynamic WASM child via the parent's live `spawn_child` tool.
+    let spawn_res = call_agent_worker_directly(
+        &mut harness,
+        parent_id,
+        "spawn_child",
+        &SpawnChildIn { archetype: BuildMedic::NAME, key: 7, config: ChildSpawnConfig::Default },
+        Caller::Owner,
+    )?;
+    assert!(matches!(spawn_res, Called::Output(_)), "spawn_child failed: {spawn_res:?}");
+
+    // Verify the child appears in the Desk UI `ColonySnapshot` with parent, project, and ancestor code branch!
+    let mut found_child = None;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(ask) = harness.ask(bridge, &ReadColonySnapshot) else {
+            return false;
+        };
+        harness.settle();
+        if let Ok(Answered::Yes(snap)) = harness.answer(ask) {
+            if let Some(child) = snap.agents.iter().find(|a| a.parent == ColonyParent::Agent(parent_id)) {
+                found_child = Some(child.clone());
+                return true;
+            }
+        }
+        false
+    });
+    let child = found_child.expect("spawned child must appear in ColonySnapshot with ColonyParent::Agent(parent_id)");
+    assert_eq!(child.parent, ColonyParent::Agent(parent_id));
+    assert_eq!(child.project, StageId::Project(project_id));
+    assert_eq!(child.lifetime, AgentLifetime::Ephemeral);
+    assert_eq!(child.code_override, ColonyCodeOverride::FollowingAncestor(parent_id));
+    assert_eq!(
+        effective_code_source(harness.state(bridge)?.roster(), child.agent_id),
+        Ok(ResolvedCodeSource::Branch { owner: parent_id, branch: HeadRef::DeskAgent(parent_id) })
+    );
+
+    // Terminate child via parent's `terminate_child` tool and verify it disappears cleanly from UI snapshot & roster!
+    let term_res = call_agent_worker_directly(
+        &mut harness,
+        parent_id,
+        "terminate_child",
+        &TerminateChildIn { archetype: BuildMedic::NAME, key: 7 },
+        Caller::Owner,
+    )?;
+    assert!(matches!(term_res, Called::Output(_)), "terminate_child failed: {term_res:?}");
+
+    let mut removed = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(ask) = harness.ask(bridge, &ReadColonySnapshot) else {
+            return false;
+        };
+        harness.settle();
+        if let Ok(Answered::Yes(snap)) = harness.answer(ask) {
+            if !snap.agents.iter().any(|a| a.agent_id == child.agent_id) {
+                removed = true;
+                return true;
+            }
+        }
+        false
+    });
+    assert!(removed, "terminated dynamic child must disappear cleanly from ColonySnapshot");
+    assert!(harness.state(bridge)?.roster().get(child.agent_id).is_none());
+    Ok(())
+}
+
+#[test]
+fn legacy_agent_bridge_saved_state_restores_onto_colony_agent() -> Result<(), Unheard> {
+    // Catches `AgentStateSaved` checkpoints keyed under the legacy `bloomery.agent_bridge/...` supervisor root being
+    // orphaned after the `AgentBridge` -> `Colony` host rename.
+    use aethereal_bloomery_agent::AgentStateSaved;
+    use aethereal_bloomery_agents::{DefaultAgentState, PolicySource, ReadSelfStateIn, ReadSelfStateOut};
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentModelChoice, AgentRole, AgentScope, AgentThoughtLevel, agent_wire_session_id,
+    };
+    use aethereal_data::to_envelope_bytes;
+
+    let dir = Scratch::new("colony_legacy_agent_bridge_state_restore");
+    let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
+    let acp_sessions = AcpSessionsSettings { prewarm: false, ..AcpSessionsSettings::default() };
+    let mut harness = Harness::of(
+        Headless::program()
+            .with_guests(std::sync::Arc::new(aethereal_chassis_headless::guest::Runtime::default()))
+            .with_engine(EngineSettings { read_limit: 16 << 20, ..EngineSettings::default() })
+            .root::<Files>()
+            .root::<Library>()
+            .root::<aethereal_tools::Tools>()
+            .root::<Tcp>()
+            .root_by::<NativeJournal>(journal)
+            .root_by_default::<NativeDriver>()
+            .root_by_default::<ReplayedColonyReactors>()
+            .root::<Processes>()
+            .root_with::<Acp>(AcpSettings::default())
+            .root::<Mcp>()
+            .root_by::<NativeAcpSessions>(acp_sessions)
+            .root_with::<AcpStack>(acp_stack_defaults()),
+    )?;
+    mount_colony_roots(&mut harness, ColonyConfig::default())?;
+    harness.add_root::<DirectWorkerCaller>(&(), DirectCallerCfg)?;
+    harness.settle();
+
+    let agent_id = AgentId::new(1);
+    let session = agent_wire_session_id(agent_id.session(1)).expect("session");
+    let legacy_state = DefaultAgentState {
+        turn_count: 7,
+        reflex_count: 3,
+        timer_count: 1,
+        event_count: 2,
+        mail_count: 4,
+        last_note: Str::from_static("migrated from agent_bridge"),
+        auto_reply_enabled: true,
+        code_source: CodeSource::Inherit,
+        policy: CompactionPolicy::default(),
+        policy_source: PolicySource::HostDefault,
+        compaction_count: 2,
+        hibernation_count: 1,
+    };
+    let state_envelope = to_envelope_bytes(&legacy_state).expect("encode DefaultAgentState envelope");
+
+    let mut batch = Batch::new();
+    let starter_ref = batch.stage(&Blob(aethereal_bloomery_agents::wasm().to_vec())).expect("stage starter");
+    let mut bundles = BTreeMap::new();
+    bundles.insert(FixedStr::<64>::try_from_str("starter_agents").expect("key"), starter_ref);
+    let set_ref = batch.stage(&AgentSet { bundles }).expect("stage AgentSet");
+    batch
+        .event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set_ref.erase() }, Cause::Seed)
+        .expect("stage ACTIVE_AGENTS");
+    batch
+        .event(
+            &AgentCreated {
+                agent_id,
+                session,
+                generation: 1,
+                branch: HeadRef::DeskAgent(agent_id),
+                role: AgentRole::Main,
+                scope: AgentScope::General,
+                title: Str::from_static("Legacy Restored"),
+                config: AgentConfig {
+                    profile: profile("claude"),
+                    model: AgentModelChoice::ProviderDefault,
+                    thought_level: AgentThoughtLevel::ProviderDefault,
+                },
+                initial_prompt: None,
+                initial_media: Vec::new(),
+                system_prompt: Str::empty(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage AgentCreated");
+    batch
+        .event(
+            &AgentStateSaved {
+                actor: ActorPath::new("bloomery.agent_bridge/bloomery.agents.default_agent:1"),
+                state_envelope,
+            },
+            Cause::Seed,
+        )
+        .expect("stage legacy AgentStateSaved");
+    let _ = append_events(&mut harness, Seq::ZERO, &batch)?;
+
+    let mut restored: Option<ReadSelfStateOut> = None;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let call =
+            call_agent_worker_directly(&mut harness, agent_id, "read_self_state", &ReadSelfStateIn {}, Caller::Owner);
+        let Ok(res) = call else {
+            return false;
+        };
+        if !matches!(res, Called::Output(_)) {
+            return false;
+        }
+        let state: ReadSelfStateOut = output_of(&mut harness, &res);
+        if state.last_note.as_str() == "migrated from agent_bridge" {
+            restored = Some(state);
+            return true;
+        }
+        false
+    });
+    let restored = restored.expect("Colony must restore legacy bloomery.agent_bridge saved state onto bloomery.colony");
+    assert_eq!(restored.turn_count, 7);
+    assert_eq!(restored.mail_count, 4);
+    assert_eq!(restored.compaction_count, 2);
+    assert!(restored.auto_reply_enabled);
+    Ok(())
+}
+
+#[test]
+fn agent_state_save_retries_and_commits_after_head_moved_conflict() -> Result<(), Unheard> {
+    // Catches `Colony::flush_agent_saves` dropping `dirty_state_saves` when `Journal::Append` returns
+    // `Appended::HeadMoved`: the failed actors must be re-queued, retried against `actual`, and committed cleanly.
+    use aethereal_bloomery_agent::AgentStateSaved;
+    use aethereal_bloomery_agents::{
+        AutoReplyUpdate, DefaultAgentState, ReadSelfStateIn, ReadSelfStateOut, SetSelfNoteIn,
+    };
+    use aethereal_bloomery_journal::{EntriesRead, ReadEntries};
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentModelChoice, AgentRole, AgentScope, AgentThoughtLevel, agent_wire_session_id,
+    };
+    use aethereal_data::{from_bytes, from_envelope_bytes};
+
+    let dir = Scratch::new("colony_state_save_head_moved_retry");
+    let journal_root = dir.named("journal");
+    let agent_id = AgentId::new(19);
+    let session = agent_wire_session_id(agent_id.session(1)).expect("session");
+
+    let build_harness = |root: String| -> Result<Harness<Headless>, Unheard> {
+        let journal = JournalSettings { root, ..JournalSettings::default() };
+        let acp_sessions = AcpSessionsSettings { prewarm: false, ..AcpSessionsSettings::default() };
+        let mut harness = Harness::of(
+            Headless::program()
+                .with_guests(std::sync::Arc::new(aethereal_chassis_headless::guest::Runtime::default()))
+                .with_engine(EngineSettings { read_limit: 16 << 20, ..EngineSettings::default() })
+                .root::<Files>()
+                .root::<Library>()
+                .root::<aethereal_tools::Tools>()
+                .root::<Tcp>()
+                .root_by::<NativeJournal>(journal)
+                .root_by_default::<NativeDriver>()
+                .root_by_default::<ReplayedColonyReactors>()
+                .root::<Processes>()
+                .root_with::<Acp>(AcpSettings::default())
+                .root::<Mcp>()
+                .root_by::<NativeAcpSessions>(acp_sessions)
+                .root_with::<AcpStack>(acp_stack_defaults()),
+        )?;
+        mount_colony_roots(&mut harness, ColonyConfig::default())?;
+        harness.add_root::<DirectWorkerCaller>(&(), DirectCallerCfg)?;
+        harness.settle();
+        Ok(harness)
+    };
+
+    {
+        let mut harness = build_harness(journal_root.clone())?;
+        let bridge = harness.root::<Colony>();
+
+        let mut batch = Batch::new();
+        let starter_ref = batch.stage(&Blob(aethereal_bloomery_agents::wasm().to_vec())).expect("stage starter");
+        let mut bundles = BTreeMap::new();
+        bundles.insert(FixedStr::<64>::try_from_str("starter_agents").expect("key"), starter_ref);
+        let set_ref = batch.stage(&AgentSet { bundles }).expect("stage AgentSet");
+        batch
+            .event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set_ref.erase() }, Cause::Seed)
+            .expect("stage ACTIVE_AGENTS");
+        batch
+            .event(
+                &AgentCreated {
+                    agent_id,
+                    session: session.clone(),
+                    generation: 1,
+                    branch: HeadRef::DeskAgent(agent_id),
+                    role: AgentRole::Main,
+                    scope: AgentScope::General,
+                    title: Str::from_static("Retry Agent"),
+                    config: AgentConfig {
+                        profile: profile("claude"),
+                        model: AgentModelChoice::ProviderDefault,
+                        thought_level: AgentThoughtLevel::ProviderDefault,
+                    },
+                    initial_prompt: None,
+                    initial_media: Vec::new(),
+                    system_prompt: Str::empty(),
+                },
+                Cause::Seed,
+            )
+            .expect("stage AgentCreated");
+        let _ = append_events(&mut harness, Seq::ZERO, &batch)?;
+
+        let mut ready = false;
+        waiting::until(BUDGET, || {
+            harness.settle();
+            if matches!(
+                call_agent_worker_directly(
+                    &mut harness,
+                    agent_id,
+                    "read_self_state",
+                    &ReadSelfStateIn {},
+                    Caller::Owner,
+                ),
+                Ok(Called::Output(_))
+            ) {
+                ready = true;
+                return true;
+            }
+            false
+        });
+        assert!(ready, "DefaultAgent did not boot");
+
+        // Advance the Journal head directly WITHOUT letting Colony's views observe the new head first, so the
+        // concurrent `AgentStateSaved` flush hits `Appended::HeadMoved { actual }` and MUST retry!
+        let head = current_journal_head(&mut harness)?;
+        let mut bump = Batch::new();
+        let blob_ref = bump.stage(&Blob(b"head-bump".to_vec())).expect("stage bump");
+        bump.event(
+            &HeadMoved { symbol: aethereal_bloomery_journal::Symbol::new("test.head_bump"), to: blob_ref.erase() },
+            Cause::Seed,
+        )
+        .expect("stage HeadMoved");
+        let journal = harness.root::<Journal>();
+        let raw_bump = to_bytes(&bump).expect("encode bump");
+        let bump_bytes = harness.put(raw_bump)?;
+        let _ = harness.ask(journal, &Append { expect_head: head, batch: bump_bytes })?;
+
+        let note_res = call_agent_worker_directly(
+            &mut harness,
+            agent_id,
+            "set_self_note",
+            &SetSelfNoteIn { note: Str::from_static("survives head conflict"), auto_reply: AutoReplyUpdate::Keep },
+            Caller::Owner,
+        )?;
+        assert!(matches!(note_res, Called::Output(_)), "set_self_note failed: {note_res:?}");
+
+        let mut committed = false;
+        waiting::until(BUDGET, || {
+            harness.settle();
+            if harness.state(bridge).is_ok_and(|s| s.has_pending_state_saves()) {
+                return false;
+            }
+            let Ok(ask) = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 256 }) else {
+                return false;
+            };
+            harness.settle();
+            let Ok(Answered::Yes(EntriesRead::Read { entries, .. })) = harness.answer(ask) else {
+                return false;
+            };
+            let decoded = from_bytes::<Vec<aethereal_bloomery_journal::Entry>>(
+                harness.read(&entries).expect("read entries"),
+                &mut Budget::new(1 << 22),
+            );
+            let Ok(entries) = decoded else {
+                return false;
+            };
+            if entries.iter().filter(|e| e.kind_key == AgentStateSaved::KEY).any(|e| {
+                from_bytes::<AgentStateSaved>(&e.payload, &mut Budget::new(1 << 20)).ok().is_some_and(|saved| {
+                    from_envelope_bytes::<DefaultAgentState>(&saved.state_envelope, &mut Budget::new(1 << 20))
+                        .is_ok_and(|state| state.last_note.as_str() == "survives head conflict")
+                })
+            }) {
+                committed = true;
+                return true;
+            }
+            false
+        });
+        assert!(committed, "AgentStateSaved must retry after Appended::HeadMoved and commit to Journal");
+    }
+
+    // Confirm cold restart reads the retried checkpoint cleanly.
+    let mut restarted = build_harness(journal_root)?;
+    let mut restored_note = Str::empty();
+    waiting::until(BUDGET, || {
+        restarted.settle();
+        let call =
+            call_agent_worker_directly(&mut restarted, agent_id, "read_self_state", &ReadSelfStateIn {}, Caller::Owner);
+        let Ok(res) = call else {
+            return false;
+        };
+        if !matches!(res, Called::Output(_)) {
+            return false;
+        }
+        let state: ReadSelfStateOut = output_of(&mut restarted, &res);
+        if state.last_note.as_str() == "survives head conflict" {
+            restored_note = state.last_note;
+            return true;
+        }
+        false
+    });
+    assert_eq!(restored_note.as_str(), "survives head conflict");
     Ok(())
 }

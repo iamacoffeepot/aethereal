@@ -6,10 +6,11 @@ use super::worker::{AcpSession, WorkerConfig};
 use crate::mail::{
     AgentToolsWorker, ApplyColonySnapshot, ApplySessionColony, ApplySessionConfig, ApplySessionRemote,
     ApplySessionSlots, ApplySessionStage, ApplySessionTools, ApplyStageTools, BindSessionColony, BindSessionRemote,
-    BindSessionStage, ColonySessionScope, ColonySnapshot, ColonyTurnTelemetry, ColonyWorker, McpListening, Prewarm,
-    Register, Registered, RunEnded, RunPrompt, SessionColony, SessionConfig, SessionKey, SessionStage,
-    SetSessionConfig, SetThoughtLevel, StageToolSnapshot, StageToolsWorker, StopSession, ThoughtLevel, Unscoped,
-    Unspawned, Untracked, UpdateColonySnapshot, UpdateStageTools,
+    BindSessionStage, ColonySessionCompacted, ColonySessionScope, ColonySnapshot, ColonyTurnTelemetry, ColonyWorker,
+    InterruptTurn, McpListening, Prewarm, PromptSession, Register, Registered, RunCompact, RunEnded, RunPrompt,
+    SessionColony, SessionConfig, SessionKey, SessionStage, SetSessionConfig, SetThoughtLevel, StageToolSnapshot,
+    StageToolsWorker, StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked, UpdateColonySnapshot,
+    UpdateStageTools,
 };
 use crate::root::{
     AcpSessions, Appending, Bearer, Booting, Following, IdleCheck, Page, Paging, Port, Subscriber, Waiting, Worker,
@@ -24,7 +25,7 @@ use aethereal_bloomery_journal::{
     Advanced, Appended, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Landed, Lane, Listen, ProjectId,
     ReadEntries, Seq,
 };
-use aethereal_bloomery_llm::{SessionFaulted, SessionId};
+use aethereal_bloomery_llm::{SessionFaulted, SessionId, UserPrompted};
 use aethereal_bloomery_program::unpack;
 use aethereal_data::{text, to_bytes};
 use aethereal_tools::ToolScope;
@@ -62,6 +63,8 @@ impl AcpSessions {
             session_colonies: BTreeMap::new(),
             colony_snapshot: ColonySnapshot::default(),
             hibernated: BTreeSet::new(),
+            pending_prompts: BTreeMap::new(),
+            compacting: BTreeSet::new(),
             next: SessionKey(0),
         })
     }
@@ -493,6 +496,7 @@ impl AcpSessions {
             }
         }
 
+        self.flush_all_pending_prompts(turn)?;
         self.pump(turn)
     }
 
@@ -515,7 +519,7 @@ impl AcpSessions {
                     let worker = self.worker(&session, turn)?;
                     turn.to(worker).send(&Prewarm)?;
                 }
-                Ok(())
+                self.flush_pending_prompt(&session, turn)
             }
             Folded::Prompted { session, trigger, prompted } => {
                 self.hibernated.remove(&session);
@@ -526,15 +530,24 @@ impl AcpSessions {
             }
             Folded::TurnCompleted { session } => {
                 self.schedule_idle_hibernation(&session, turn)?;
-                Ok(())
+                self.flush_pending_prompt(&session, turn)
             }
-            Folded::TurnTelemetry { session, context_tokens } => {
+            Folded::TurnTelemetry { session, context_tokens, context_limit_tokens } => {
                 if let ColonyWorker::Active(dispatcher) = self.colony_snapshot.dispatcher {
-                    turn.to(dispatcher).send(&ColonyTurnTelemetry { session, context_tokens })?;
+                    turn.to(dispatcher).send(&ColonyTurnTelemetry { session, context_tokens, context_limit_tokens })?;
                 }
                 Ok(())
             }
+            Folded::SessionCompacted { session } => {
+                self.compacting.remove(&session);
+                if let ColonyWorker::Active(dispatcher) = self.colony_snapshot.dispatcher {
+                    turn.to(dispatcher).send(&ColonySessionCompacted { session: session.clone() })?;
+                }
+                self.flush_pending_prompt(&session, turn)
+            }
             Folded::Cancelled { session } => {
+                self.pending_prompts.remove(&session);
+                self.compacting.remove(&session);
                 self.mark_worker_active(&session, turn);
                 let found = self.workers.iter_mut().find(|(_, worker)| worker.session == session);
                 if let Some((_, worker)) = found {
@@ -631,6 +644,123 @@ impl AcpSessions {
             }
             IdleHibernation::Disabled | IdleHibernation::AfterSeconds(_) => WorkerIdle::Idle { since: now },
         };
+        Ok(())
+    }
+
+    /// Submits a prompt turn to `session`, appending `UserPrompted` immediately when idle or queuing until idle/open.
+    pub fn handle_prompt_session(&mut self, prompt: PromptSession, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if prompt.content.as_str().trim().is_empty() {
+            return Ok(());
+        }
+        if self.following == Following::Live
+            && self.tracker.is_idle(&prompt.session)
+            && !self.compacting.contains(&prompt.session)
+        {
+            return self.append_user_prompted(prompt.session, prompt.content, turn);
+        }
+        if self.tracker.session(&prompt.session).is_some()
+            && !self.tracker.is_idle(&prompt.session)
+            && !self.tracker.running().any(|(running, _)| *running == prompt.session)
+        {
+            return Ok(());
+        }
+        let queue = self.pending_prompts.entry(prompt.session).or_default();
+        if queue.len() < 16 {
+            queue.push(prompt.content);
+        }
+        Ok(())
+    }
+
+    /// Interrupts the active turn running on `session` without ending the durable journal session.
+    pub fn handle_cancel_turn(&mut self, session: &SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.pending_prompts.remove(session);
+        if let Some(worker) = self.workers.values().find(|worker| worker.session == *session) {
+            turn.to(worker.actor).send(&InterruptTurn)?;
+        }
+        Ok(())
+    }
+
+    /// Runs summary-preserving compaction on an idle live ACP worker (native `/compact` for Claude CLI, or
+    /// summarize-and-handoff for generic ACP providers), never cold-wiping context.
+    pub fn handle_compact_session(&mut self, session: &SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.following != Following::Live || !self.tracker.is_idle(session) {
+            return Ok(());
+        }
+        let found = self.workers.values().find(|worker| worker.session == *session).map(|w| w.actor);
+        let Some(worker_actor) = found else {
+            return Ok(());
+        };
+        if !self.compacting.insert(session.clone()) {
+            return Ok(());
+        }
+        self.mark_worker_active(session, turn);
+        turn.to(worker_actor).send(&RunCompact { through_seq: self.cursor })?;
+        Ok(())
+    }
+
+    /// Clears the in-flight compaction marker if a worker aborted/skipped compaction without committing
+    /// `SessionCompacted`, then resumes any queued prompts.
+    pub fn handle_compact_settled(&mut self, session: &SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.compacting.remove(session);
+        self.flush_pending_prompt(session, turn)
+    }
+
+    /// Appends one `UserPrompted` entry to `Journal` on the peer driver's serialized append lane.
+    fn append_user_prompted(
+        &mut self,
+        session: SessionId,
+        content: aethereal_data::Str,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let mut batch = Batch::new();
+        batch.event(&UserPrompted { session: session.clone(), content, attachments: Vec::new() }, Cause::Seed)?;
+        match turn.put(to_bytes(&batch)?) {
+            Ok(bytes) => {
+                self.lane.push(bytes, ());
+                self.pump(turn)
+            }
+            Err(refused) => {
+                turn.log(
+                    Level::Error,
+                    format_args!("the engine had no room to stage UserPrompted for {session}: {refused:?}"),
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// Flushes the next queued prompt for `session` once it is idle and not compacting.
+    fn flush_pending_prompt(&mut self, session: &SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.following != Following::Live || !self.tracker.is_idle(session) || self.compacting.contains(session) {
+            return Ok(());
+        }
+        let next = self.pending_prompts.get_mut(session).and_then(|queue| {
+            if queue.is_empty() {
+                None
+            } else {
+                Some(queue.remove(0))
+            }
+        });
+        if self.pending_prompts.get(session).is_some_and(Vec::is_empty) {
+            self.pending_prompts.remove(session);
+        }
+        if let Some(content) = next {
+            self.append_user_prompted(session.clone(), content, turn)?;
+        }
+        Ok(())
+    }
+
+    /// Flushes queued prompts for every currently idle session once catch-up completes.
+    fn flush_all_pending_prompts(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let ready: Vec<SessionId> = self
+            .pending_prompts
+            .keys()
+            .filter(|session| self.tracker.is_idle(session) && !self.compacting.contains(*session))
+            .cloned()
+            .collect();
+        for session in ready {
+            self.flush_pending_prompt(&session, turn)?;
+        }
         Ok(())
     }
 

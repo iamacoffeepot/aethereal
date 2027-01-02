@@ -32,11 +32,11 @@ use aethereal_tools::{OfferScoped, Offered, Output, ToolSheet, Tooling};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most bytes the codec writes for the session's tool declarations.
-pub(super) const DECLARATION_BUDGET_BYTES: usize = 1 << 20;
+pub const DECLARATION_BUDGET_BYTES: usize = 1 << 20;
 
 impl AcpSession {
     /// Asks the driver for each of the session's bundles' manifests, once.
-    pub(super) fn read_tools(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn read_tools(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.toolbox != Toolbox::Unread {
             return Ok(());
         }
@@ -54,7 +54,7 @@ impl AcpSession {
     }
 
     /// A bundle's manifest: its programs kept; once every bundle is read, the offers are checked and declared.
-    pub(super) fn take_manifest(
+    pub fn take_manifest(
         &mut self,
         bundle: Ref<Blob>,
         generation: u64,
@@ -119,7 +119,7 @@ impl AcpSession {
 
     /// Draws the session's bearer, to offer its tools and open its agent once they are declared; a session that offers
     /// no tools opens its agent at once, told of no server.
-    pub(super) fn connect(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn connect(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.opened.tools.is_empty() && !self.stage_scope.is_project() && !self.colony_scope.is_bound() {
             return self.open(Vec::new(), turn);
         }
@@ -130,7 +130,7 @@ impl AcpSession {
     }
 
     /// The bearer drawn: registered with the root, which lets a request bearing it in as the session's scope.
-    pub(super) fn take_bearer(&mut self, answered: &Answered<Drawn>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn take_bearer(&mut self, answered: &Answered<Drawn>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let token = match answered {
             Answered::Yes(Drawn::Bytes(bytes)) => Token::of(*bytes),
             Answered::Yes(Drawn::Unavailable) => {
@@ -150,7 +150,7 @@ impl AcpSession {
 
     /// The stack listens: the session's tools are offered to `Mcp` in its scope, each by the JSON Schema of its
     /// arguments, answering JSON, and this worker answering each call of them.
-    pub(super) fn take_registration(
+    pub fn take_registration(
         &mut self,
         answered: Answered<Registered>,
         turn: &mut Turn<'_, Self>,
@@ -189,7 +189,7 @@ impl AcpSession {
 
     /// `Mcp` holds the session's tools: the agent is started, told of them as its MCP server `bloomery`, called with the
     /// session's bearer.
-    pub(super) fn take_offered(
+    pub fn take_offered(
         &mut self,
         answered: &Answered<Offered>,
         static_sheets: Vec<ToolSheet>,
@@ -246,7 +246,7 @@ impl AcpSession {
 
     /// Opens the ACP connection once every initial secondary `OfferScoped` (`StageSync`, `ColonySync`, and
     /// `LocalAgentSync`) has settled in `Mcp`, guaranteeing `tools/list` observes the complete toolset on Turn 1.
-    pub(super) fn maybe_open_after_initial_sync(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn maybe_open_after_initial_sync(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Link::SyncingInitialTools { url, bearer } = &self.link else {
             return Ok(());
         };
@@ -270,10 +270,10 @@ impl AcpSession {
 
     /// Closes an idle (or pre-send starting) ACP connection when the session's `Mcp` toolset changed after the
     /// connection opened so the next prompt reconnects with a fresh `tools/list` snapshot. When a turn is already
-    /// running, marks [`LinkRecycle::PendingOnIdle`] so the connection recycles as soon as the turn finishes.
-    pub(super) fn recycle_idle_link_for_tool_change(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// running, marks `LinkRecycle::PendingOnIdle` so the connection recycles as soon as the turn finishes.
+    pub fn recycle_idle_link_for_tool_change(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match self.turning {
-            Turning::Running { .. } | Turning::Finishing { .. } => {
+            Turning::Running { .. } | Turning::Compacting { .. } | Turning::Finishing { .. } => {
                 self.link_recycle = LinkRecycle::PendingOnIdle;
                 return Ok(());
             }
@@ -326,11 +326,7 @@ impl AcpSession {
 
     /// The agent runs: it is initialized, offered none of the client's methods, so it reads and writes nothing of the
     /// host's but through the session's tools.
-    pub(super) fn take_connection(
-        &mut self,
-        answered: Answered<Opened>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
+    pub fn take_connection(&mut self, answered: Answered<Opened>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Link::Opening { servers } = &self.link else {
             if let Answered::Yes(Opened::Connected(connection)) = answered {
                 turn.to(connection).send(&aethereal_acp::Close)?;
@@ -363,7 +359,7 @@ impl AcpSession {
 
     /// The agent initialized: its session is opened, the agent's own loaded again when the session names one and the
     /// agent can, told of the servers it was started for.
-    pub(super) fn take_initialized(
+    pub fn take_initialized(
         &mut self,
         answered: Answered<Initialized>,
         turn: &mut Turn<'_, Self>,
@@ -409,7 +405,7 @@ impl AcpSession {
 
     /// The agent's session opened, and the prompt waiting is sent; or it was refused, as one that wants a sign-in
     /// first is, which subscribers are told so a UI offers it.
-    pub(super) fn take_joined(
+    pub fn take_joined(
         &mut self,
         answered: Answered<AcpSessionOpened>,
         turn: &mut Turn<'_, Self>,
@@ -514,7 +510,7 @@ impl AcpSession {
     }
 
     /// Moves through any pending initial [`SessionConfig`] options into `Ready`.
-    pub(super) fn take_configured(
+    pub fn take_configured(
         &mut self,
         answered: &Answered<ConfigOptionSet>,
         turn: &mut Turn<'_, Self>,
@@ -564,7 +560,7 @@ impl AcpSession {
     }
 
     /// Starts reading tools and opening the ACP subprocess ahead of the first prompt.
-    pub(super) fn start_prewarm(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn start_prewarm(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !matches!(self.link, Link::Closed) {
             return Ok(());
         }
@@ -608,7 +604,7 @@ impl AcpSession {
 
     /// Moves prewarm or the prompt waiting on: once the tools are declared it draws the bearer; once the agent's
     /// session is open and the prompt's attachments are read, it sends the prompt.
-    pub(super) fn advance(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn advance(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let starting = matches!(self.turning, Turning::Starting { .. });
         if !starting && !self.prewarming {
             return Ok(());
@@ -631,7 +627,7 @@ impl AcpSession {
     }
 
     /// Closes the agent's connection, when there is one: its program is stopped, and none is left behind.
-    pub(super) fn close_link(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn close_link(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Some(connection) = self.link.connection() {
             turn.to(connection).send(&aethereal_acp::Close)?;
             self.closing_links = self.closing_links.saturating_add(1);
@@ -644,7 +640,7 @@ impl AcpSession {
 }
 
 /// Builds the `Mcp` [`ToolSheet`] list for `declarations` from `offers` and `manifests`.
-pub(super) fn static_tool_sheets(
+pub fn static_tool_sheets(
     offers: &[ToolOffer],
     manifests: &BTreeMap<aethereal_bloomery_program::ProgramRef, aethereal_bloomery_program::ProgramManifest>,
     declarations: &[ToolDeclaration],

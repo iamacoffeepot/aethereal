@@ -3,9 +3,11 @@
 
 use super::Commit;
 use super::tools::LinkRecycle;
-use super::{AcpSession, Attachment, Fetching, Link, Linking, Turning};
+use super::{
+    AcpSession, Attachment, CompactMode, Fetching, Link, Linking, TurnInterrupt, Turning, WorkerExternalSession,
+};
 use crate::Verdict;
-use crate::mail::RunPrompt;
+use crate::mail::{CompactSettled, RunPrompt};
 use crate::stream::{AcpStreamEvent, StreamEvent};
 use crate::telemetry::TurnTarget;
 use crate::telemetry::{TurnTrace, elapsed_millis};
@@ -15,8 +17,10 @@ use aethereal_acp::protocol::{
 };
 use aethereal_acp::{AcpEvent, AnswerPermission, Cancel, Prompt};
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
-use aethereal_bloomery_journal::{ArtifactRead, Batch, Blob, Cause, Journal, ReadArtifact};
-use aethereal_bloomery_llm::{MediaType, SessionFaulted, TurnCompleted, TurnStopReason};
+use aethereal_bloomery_journal::{ArtifactRead, Batch, Blob, Cause, Journal, ReadArtifact, Seq};
+use aethereal_bloomery_llm::{
+    ContentBlock, MediaType, Message, Role, SessionCompacted, SessionFaulted, TurnCompleted, TurnStopReason,
+};
 use aethereal_bloomery_program::decode;
 use aethereal_data::{Str, base64, text};
 use core::mem;
@@ -108,9 +112,16 @@ impl AcpSession {
         }
 
         let system = &self.opened.system;
-        let mut content = Vec::with_capacity(images.len() + 2);
+        let mut content = Vec::with_capacity(images.len() + 3);
         if *fresh && !system.is_empty() {
             content.push(PromptContent::Text(system.clone()));
+        }
+        if *fresh && !self.pending_compaction_summary.is_empty() {
+            let summary = mem::take(&mut self.pending_compaction_summary);
+            content.push(PromptContent::Text(text!(
+                "[Compacted session summary]
+{summary}"
+            )));
         }
         content.push(PromptContent::Text(prompted.content.clone()));
         content.extend(images);
@@ -124,6 +135,7 @@ impl AcpSession {
             chunks: Vec::new(),
             tool_names: BTreeMap::new(),
             trace: TurnTrace::start(now, setup_millis),
+            interrupted: TurnInterrupt::Active,
         };
 
         Ok(())
@@ -140,8 +152,8 @@ impl AcpSession {
                 {
                     *mode = Some(mode_id.clone());
                 }
-                if let Turning::Running { chunks, tool_names, trace, .. } = &mut self.turning {
-                    match &update {
+                match &mut self.turning {
+                    Turning::Running { chunks, tool_names, trace, .. } => match &update {
                         SessionUpdate::AgentMessageChunk { text, .. } => {
                             chunks.push(text.clone());
                             trace.record_message(now, text);
@@ -164,10 +176,14 @@ impl AcpSession {
                             trace.record_tool_update(now, tool_call_id, label, status.as_ref());
                         }
                         _ => {}
+                    },
+                    Turning::Compacting { chunks, .. } => {
+                        if let SessionUpdate::AgentMessageChunk { text, .. } = &update {
+                            chunks.push(text.clone());
+                        }
+                        return Ok(());
                     }
-                }
-                if !matches!(self.turning, Turning::Running { .. }) {
-                    return Ok(());
+                    _ => return Ok(()),
                 }
                 StreamEvent::Update(update)
             }
@@ -225,10 +241,98 @@ impl AcpSession {
                 self.turning = Turning::Ending;
                 self.pump(turn)
             }
+            Turning::Compacting { .. } => {
+                self.turning = Turning::Idle;
+                turn.to(self.root).send(&CompactSettled { session: self.opened.session.clone() })?;
+                Ok(())
+            }
             Turning::Starting { .. } | Turning::Running { .. } | Turning::Finishing { .. } => {
                 self.fault(text!("the agent's connection ended: {reason:?}"), turn)
             }
         }
+    }
+
+    /// Runs summary-preserving compaction on this idle worker's live ACP connection.
+    pub fn start_compact(&mut self, through_seq: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.turning != Turning::Idle {
+            turn.to(self.root).send(&CompactSettled { session: self.opened.session.clone() })?;
+            return Ok(());
+        }
+        let Link::Ready { connection, external, .. } = &self.link else {
+            turn.to(self.root).send(&CompactSettled { session: self.opened.session.clone() })?;
+            return Ok(());
+        };
+        let (mode, prompt_text) = if self.agent.agent.as_str() == "claude" {
+            (CompactMode::NativeInPlace, Str::from_static("/compact"))
+        } else {
+            (
+                CompactMode::SummarizeAndReset,
+                Str::from_static(
+                    "Summarize our conversation concisely for context compaction, preserving active goals, decisions,                      modified files, and next steps.",
+                ),
+            )
+        };
+        turn.to(*connection).ask(
+            &Prompt(PromptParams { session_id: external.clone(), content: vec![PromptContent::Text(prompt_text)] }),
+            &Linking,
+        )?;
+        self.turning = Turning::Compacting { through_seq, mode, chunks: Vec::new() };
+        Ok(())
+    }
+
+    /// Finalizes a summary-preserving compaction turn, committing `SessionCompacted` only on success without
+    /// cold-wiping context.
+    fn finish_compact(&mut self, answered: Answered<Prompted>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let prev = mem::replace(&mut self.turning, Turning::Idle);
+        let Turning::Compacting { through_seq, mode, chunks } = prev else {
+            return Ok(());
+        };
+        let succeeded = matches!(
+            answered,
+            Answered::Yes(Prompted::Done(outcome)) if outcome.stop_reason != AcpStopReason::Cancelled
+        );
+        if !succeeded {
+            turn.log(
+                Level::Warn,
+                format_args!("compaction for session {} did not complete: {answered:?}", self.opened.session),
+            );
+            turn.to(self.root).send(&CompactSettled { session: self.opened.session.clone() })?;
+            return Ok(());
+        }
+        let summary_text = Str::from_owned(chunks.iter().map(Str::as_str).collect());
+        let summary = match mode {
+            CompactMode::NativeInPlace => {
+                if summary_text.as_str().trim().is_empty() {
+                    Str::from_static("Compacted in-session via /compact")
+                } else {
+                    summary_text
+                }
+            }
+            CompactMode::SummarizeAndReset => {
+                if summary_text.as_str().trim().is_empty() {
+                    turn.log(
+                        Level::Warn,
+                        format_args!(
+                            "compaction summary for session {} was empty; preserving live session",
+                            self.opened.session
+                        ),
+                    );
+                    turn.to(self.root).send(&CompactSettled { session: self.opened.session.clone() })?;
+                    return Ok(());
+                }
+                self.pending_compaction_summary = summary_text.clone();
+                self.bound_external_session = WorkerExternalSession::Unbound;
+                self.close_link(turn)?;
+                summary_text
+            }
+        };
+        let summary_messages = vec![Message { role: Role::Assistant, content: vec![ContentBlock::Text(summary)] }];
+        let mut batch = Batch::new();
+        batch.event(
+            &SessionCompacted { session: self.opened.session.clone(), summary_messages, through_seq },
+            Cause::Seed,
+        )?;
+        self.record(&batch, Commit::Recorded, turn)
     }
 
     /// The agent ended the prompt: its end is recorded once the calls it made have settled.
@@ -237,6 +341,9 @@ impl AcpSession {
         answered: Answered<Prompted>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        if matches!(self.turning, Turning::Compacting { .. }) {
+            return self.finish_compact(answered, turn);
+        }
         if !matches!(self.turning, Turning::Running { .. }) {
             return Ok(());
         }
@@ -252,9 +359,10 @@ impl AcpSession {
             }
             Answered::No(unanswered) => return self.fault(text!("the prompt was not answered: {unanswered:?}"), turn),
         };
-        // The worker cancels only as its session is cancelled, when it is already ending: a turn the agent says was
-        // cancelled otherwise was cancelled by the agent itself, and nothing says what it left done.
-        if outcome.stop_reason == AcpStopReason::Cancelled {
+        let was_interrupted = matches!(self.turning, Turning::Running { interrupted: TurnInterrupt::Interrupted, .. });
+        // A turn cancelled without an explicit client interrupt was cancelled by the agent itself, and nothing says
+        // what it left done.
+        if outcome.stop_reason == AcpStopReason::Cancelled && !was_interrupted {
             return self.fault(text!("the agent cancelled the prompt itself"), turn);
         }
         let Turning::Running { trigger, chunks, trace, .. } = mem::replace(&mut self.turning, Turning::Idle) else {
@@ -270,7 +378,14 @@ impl AcpSession {
             mode,
             thought_level: self.desired_thought_level,
         };
-        let telemetry = trace.finish(self.opened.session.clone(), target, turn.now(), outcome.usage);
+        let telemetry = trace.finish(
+            self.opened.session.clone(),
+            target,
+            turn.now(),
+            outcome.usage,
+            outcome.context_tokens,
+            outcome.context_limit_tokens,
+        );
         self.turning = Turning::Finishing { trigger, stop: outcome.stop_reason, chunks, telemetry };
 
         self.finish(turn)
@@ -321,6 +436,48 @@ impl AcpSession {
         batch.event(&telemetry, Cause::Entry(trigger))?;
 
         self.record(&batch, Commit::Recorded, turn)
+    }
+
+    /// Interrupts the active turn without ending the durable session, sending `session/cancel` when running.
+    pub fn interrupt(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match &mut self.turning {
+            Turning::Running { interrupted, .. } => {
+                *interrupted = TurnInterrupt::Interrupted;
+                if let Link::Ready { connection, external, .. } = &self.link {
+                    turn.to(*connection).send(&Cancel(CancelParams { session_id: external.clone() }))?;
+                }
+                Ok(())
+            }
+            Turning::Starting { .. } => {
+                let prev = mem::replace(&mut self.turning, Turning::Idle);
+                let Turning::Starting { trigger, started_at, .. } = prev else {
+                    return Ok(());
+                };
+                let (model, mode) = match &self.link {
+                    Link::Ready { model, mode, .. } => (model.clone(), mode.clone()),
+                    _ => (None, None),
+                };
+                let target = TurnTarget {
+                    agent: Str::copy_str(self.agent.agent.as_str()),
+                    model,
+                    mode,
+                    thought_level: self.desired_thought_level,
+                };
+                let now = turn.now();
+                let telemetry = TurnTrace::start(now, elapsed_millis(now, started_at)).finish(
+                    self.opened.session.clone(),
+                    target,
+                    now,
+                    None,
+                    0,
+                    0,
+                );
+                self.turning =
+                    Turning::Finishing { trigger, stop: AcpStopReason::Cancelled, chunks: Vec::new(), telemetry };
+                self.finish(turn)
+            }
+            Turning::Idle | Turning::Compacting { .. } | Turning::Finishing { .. } | Turning::Ending => Ok(()),
+        }
     }
 
     /// The session was cancelled: the agent's turn is cancelled, its connection closed, every call answered, and the

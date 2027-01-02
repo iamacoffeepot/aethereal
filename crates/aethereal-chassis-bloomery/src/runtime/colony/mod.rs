@@ -30,8 +30,8 @@ pub use policy::{
     DEFAULT_COMPACT_AFTER_TOKENS, DEFAULT_IDLE_HIBERNATE_SECONDS, DEFAULT_MAX_AUTONOMOUS_HOPS,
 };
 pub use roster::{
-    AgentRecord, AgentRoster, ArchiveState, CortexSession, DEFAULT_EPHEMERAL_AUTO_ARCHIVE_SECONDS,
-    DEFAULT_MAX_SPAWN_DEPTH, DEFAULT_SUPERVISOR_PATH, EffortSelection, EffortUpdate, EphemeralArchivePolicy,
-    EphemeralTimerState, KnownGoodWasm, ModelSelection, ModelUpdate, ProviderConstraint, RootAgentSpec, RosterError,
-    SelectedAgent,
+    AgentOrigin, AgentParent, AgentRecord, AgentRoster, ArchiveState, CortexSession,
+    DEFAULT_EPHEMERAL_AUTO_ARCHIVE_SECONDS, DEFAULT_MAX_SPAWN_DEPTH, DEFAULT_SUPERVISOR_PATH, EffortSelection,
+    EffortUpdate, EphemeralArchivePolicy, EphemeralTimerState, KnownGoodWasm, ModelSelection, ModelUpdate,
+    ProviderConstraint, RootAgentSpec, RosterError, SelectedAgent,
 };

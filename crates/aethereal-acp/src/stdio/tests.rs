@@ -703,6 +703,8 @@ fn claude_end_to_end_new_session_prompt_permission_cancel_resume_and_close() -> 
                 thought_tokens: 5,
                 total_tokens: 24,
             }),
+            context_tokens: 0,
+            context_limit_tokens: 0,
         }
     );
 

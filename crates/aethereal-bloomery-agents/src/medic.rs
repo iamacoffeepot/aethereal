@@ -158,7 +158,7 @@ pub struct ReadEventStatsIn {}
 pub struct ReadEventStatsOut {
     /// Count of subscribed [`AgentEvent`] notifications processed at `0` LLM tokens.
     pub events_seen: u32,
-    /// Most recent [`Seq`] delivered through [`BuildMedic::on_event`].
+    /// Most recent [`Seq`] delivered through `BuildMedic::on_event`.
     pub last_event_seq: Seq,
     /// Count of `AgentMail` messages received by this watcher.
     pub mail_seen: u32,

@@ -21,7 +21,7 @@ use crate::protocol::{
 };
 use aethereal_data::{Json, Plain, Str, text};
 use core::mem;
-use decode::{AssistantBlock, ClaudeFrame, ClaudeInitInfo, ResultOutcome, WireText};
+use decode::{AssistantBlock, ClaudeFrame, ClaudeInitInfo, ResultOutcome, WireText, WireUsage};
 use std::collections::BTreeMap;
 
 /// Option id used to allow a Claude `can_use_tool` permission request once.
@@ -110,6 +110,8 @@ enum PromptPhase {
         streamed_text: StreamedDelta,
         streamed_thinking: StreamedDelta,
         cancel_requested: CancelState,
+        last_call_input_tokens: u64,
+        last_call_context_tokens: u64,
     },
 }
 
@@ -208,6 +210,8 @@ impl ClaudeMachine {
             streamed_text: StreamedDelta::Unseen,
             streamed_thinking: StreamedDelta::Unseen,
             cancel_requested: CancelState::Active,
+            last_call_input_tokens: 0,
+            last_call_context_tokens: 0,
         };
 
         Ok(id)
@@ -305,16 +309,24 @@ impl ClaudeMachine {
                 self.maybe_adopt_session_id(&session_id);
                 Vec::new()
             }
-            ClaudeFrame::MessageStart => {
+            ClaudeFrame::MessageStart { usage, single_call_context_tokens } => {
                 if let PromptPhase::Running { streamed_text, streamed_thinking, .. } = &mut self.prompt {
                     *streamed_text = StreamedDelta::Unseen;
                     *streamed_thinking = StreamedDelta::Unseen;
                 }
+                self.record_call_usage(usage, single_call_context_tokens, false);
+                Vec::new()
+            }
+            ClaudeFrame::MessageDelta { usage, single_call_context_tokens } => {
+                self.record_call_usage(usage, single_call_context_tokens, true);
                 Vec::new()
             }
             ClaudeFrame::TextDelta { session_id, text } => self.handle_text_delta(&session_id, text),
             ClaudeFrame::ThinkingDelta { session_id, text } => self.handle_thinking_delta(&session_id, text),
-            ClaudeFrame::AssistantMessage { session_id, blocks } => self.handle_assistant_message(&session_id, blocks),
+            ClaudeFrame::AssistantMessage { session_id, blocks, usage, single_call_context_tokens } => {
+                self.record_call_usage(usage, single_call_context_tokens, false);
+                self.handle_assistant_message(&session_id, blocks)
+            }
             ClaudeFrame::UserToolResults { session_id, results } => self.handle_tool_results(&session_id, results),
             ClaudeFrame::TurnResult { session_id, outcome } => self.handle_turn_result(&session_id, outcome),
             ClaudeFrame::Ignored => Vec::new(),
@@ -530,19 +542,70 @@ impl ClaudeMachine {
         events
     }
 
+    /// Updates the current model call's single-request context window size without summing across tool rounds.
+    fn record_call_usage(&mut self, usage: WireUsage, single_call_context_tokens: u64, is_delta: bool) {
+        let PromptPhase::Running { last_call_input_tokens, last_call_context_tokens, .. } = &mut self.prompt else {
+            return;
+        };
+        if single_call_context_tokens > 0 {
+            *last_call_context_tokens = single_call_context_tokens;
+            return;
+        }
+        let WireUsage::Present(usage) = usage else {
+            return;
+        };
+        let call_input =
+            usage.input_tokens.saturating_add(usage.cached_read_tokens).saturating_add(usage.cached_write_tokens);
+        if call_input > 0 || !is_delta {
+            *last_call_input_tokens = call_input;
+        }
+        let context = last_call_input_tokens.saturating_add(usage.output_tokens);
+        if context > 0 {
+            *last_call_context_tokens = context;
+        }
+    }
+
     /// Resolves the active prompt turn when Claude emits its terminal `result` frame.
     fn handle_turn_result(&mut self, wire_session: &WireText, outcome: ResultOutcome) -> Vec<MachineEvent> {
         self.maybe_adopt_session_id(wire_session);
-        let PromptPhase::Running { request_id, cancel_requested, .. } = mem::take(&mut self.prompt) else {
+        let phase = mem::take(&mut self.prompt);
+        let PromptPhase::Running { request_id, cancel_requested, last_call_context_tokens, .. } = phase else {
             return Vec::new();
         };
 
         let prompted = match (cancel_requested, outcome) {
-            (CancelState::Requested, ResultOutcome::Stopped { usage, .. } | ResultOutcome::Failed { usage, .. }) => {
-                Prompted::Done(PromptOutcome { stop_reason: AcpStopReason::Cancelled, usage: usage.into_option() })
+            (
+                CancelState::Requested,
+                ResultOutcome::Stopped { usage, last_iteration_context_tokens, context_limit_tokens, .. }
+                | ResultOutcome::Failed { usage, last_iteration_context_tokens, context_limit_tokens, .. },
+            ) => {
+                let context_tokens = if last_call_context_tokens > 0 {
+                    last_call_context_tokens
+                } else {
+                    last_iteration_context_tokens
+                };
+                Prompted::Done(PromptOutcome {
+                    stop_reason: AcpStopReason::Cancelled,
+                    usage: usage.into_option(),
+                    context_tokens,
+                    context_limit_tokens,
+                })
             }
-            (CancelState::Active, ResultOutcome::Stopped { stop_reason, usage }) => {
-                Prompted::Done(PromptOutcome { stop_reason, usage: usage.into_option() })
+            (
+                CancelState::Active,
+                ResultOutcome::Stopped { stop_reason, usage, last_iteration_context_tokens, context_limit_tokens },
+            ) => {
+                let context_tokens = if last_call_context_tokens > 0 {
+                    last_call_context_tokens
+                } else {
+                    last_iteration_context_tokens
+                };
+                Prompted::Done(PromptOutcome {
+                    stop_reason,
+                    usage: usage.into_option(),
+                    context_tokens,
+                    context_limit_tokens,
+                })
             }
             (CancelState::Active, ResultOutcome::Failed { code, message, .. }) => {
                 let error = RpcError { code, message, data: None };

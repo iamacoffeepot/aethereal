@@ -9,9 +9,9 @@
 use crate::medic::{BuildMedic, BuildMedicConfig};
 use aethereal_actor::{Anywhere, Beginning, Fault, Level, Portability, Turn, Upgrades, actor};
 use aethereal_bloomery_agent::{
-    AgentActor, AgentControl, AgentEvent, AgentIdentity, AgentMail, AgentStateRestore, AgentStatus, CodeSource,
-    CompactionPolicy, HeadRef, MAX_AGENT_STATE_BYTES, MailAttachment, PatchProposal, PromptRequest, TimerToken,
-    TurnDone, agent, colony_human_path, colony_supervisor,
+    AgentActor, AgentCompacted, AgentControl, AgentEvent, AgentIdentity, AgentMail, AgentStateRestore, AgentStatus,
+    CodeSource, CompactionPolicy, HeadRef, MAX_AGENT_STATE_BYTES, MailAttachment, PatchProposal, PromptRequest,
+    TimerToken, TurnDone, agent, colony_human_path, colony_supervisor,
 };
 use aethereal_bloomery_journal::Seq;
 use aethereal_data::{ActorPath, Budget, Kind, KindName, Migrate, PathSegment, Plain, Str, from_envelope_bytes, text};
@@ -19,6 +19,17 @@ use aethereal_tools::{Caller, ToolError, ToolSpec, tools};
 
 /// Base token offset reserving internal idle-hibernation timer tokens away from user-scheduled timer tokens.
 const IDLE_HIBERNATE_TIMER_BASE: u64 = 0x4944_4c45_0000_0000;
+
+/// Whether [`DefaultAgent`] already has a compaction request awaiting host confirmation, preventing per-turn spam.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Migrate)]
+#[kind(name = "bloomery.agents.compaction_phase")]
+pub enum CompactionPhase {
+    /// No compaction is currently awaiting completion.
+    #[default]
+    Idle,
+    /// One `CompactSelf` request is already in flight; suppress duplicate requests until completed or context drops.
+    Pending,
+}
 
 /// Source of [`DefaultAgent`]'s active compaction and idle-hibernation policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Migrate)]
@@ -78,7 +89,7 @@ pub struct DefaultAgentConfig {
     pub policy: PolicyOverride,
 }
 
-/// Typed build notification handled by [`DefaultAgent::on_build_event`] at `0` LLM tokens.
+/// Typed build notification handled by `DefaultAgent::on_build_event` at `0` LLM tokens.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agents.default_build_event")]
 pub struct DefaultBuildEvent {
@@ -435,6 +446,8 @@ pub struct DefaultAgent {
     compaction_count: u32,
     #[upgrade(default = 0)]
     hibernation_count: u32,
+    #[upgrade(default = CompactionPhase::Idle)]
+    compaction_phase: CompactionPhase,
 }
 
 impl DefaultAgent {
@@ -533,6 +546,7 @@ impl DefaultAgent {
             idle_timer: IdleTimerState::Inactive,
             compaction_count: 0,
             hibernation_count: 0,
+            compaction_phase: CompactionPhase::Idle,
         })
     }
 
@@ -802,6 +816,12 @@ impl DefaultAgent {
 
     #[agent]
     fn on_event(&mut self, event: AgentEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if event.is_kind::<AgentCompacted>() {
+            self.compaction_phase = CompactionPhase::Idle;
+            self.compaction_count = self.compaction_count.saturating_add(1);
+            self.persist_state(turn)?;
+            return Ok(());
+        }
         self.event_count = self.event_count.saturating_add(1);
         self.reflex_count = self.reflex_count.saturating_add(1);
         self.persist_state(turn)?;
@@ -818,9 +838,15 @@ impl DefaultAgent {
     #[agent]
     fn on_turn_done(&mut self, done: TurnDone, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.turn_count = self.turn_count.saturating_add(1);
-        if done.succeeded() && self.policy.should_compact(done.context_tokens) {
-            agent::compact(turn)?;
-            self.compaction_count = self.compaction_count.saturating_add(1);
+        if done.succeeded() {
+            if self.policy.should_compact(done.context_tokens) {
+                if self.compaction_phase == CompactionPhase::Idle {
+                    self.compaction_phase = CompactionPhase::Pending;
+                    agent::compact(turn)?;
+                }
+            } else {
+                self.compaction_phase = CompactionPhase::Idle;
+            }
         }
         let idle_millis = self.policy.idle_hibernate_millis();
         if idle_millis > 0 && !self.paused {
@@ -848,9 +874,9 @@ impl DefaultAgent {
             if self.paused {
                 return Ok(());
             }
-            if self.policy.compact_before_hibernate {
+            if self.policy.compact_before_hibernate && self.compaction_phase == CompactionPhase::Idle {
+                self.compaction_phase = CompactionPhase::Pending;
                 agent::compact(turn)?;
-                self.compaction_count = self.compaction_count.saturating_add(1);
             }
             agent::hibernate(turn)?;
             self.hibernation_count = self.hibernation_count.saturating_add(1);
@@ -935,6 +961,7 @@ impl DefaultAgent {
         };
         self.compaction_count = restored.compaction_count;
         self.hibernation_count = restored.hibernation_count;
+        self.compaction_phase = CompactionPhase::Idle;
         Ok(())
     }
 }

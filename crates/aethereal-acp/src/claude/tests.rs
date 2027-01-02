@@ -208,6 +208,8 @@ fn streaming_deltas_are_not_duplicated_by_summary_assistant_frame() {
                     thought_tokens: 7,
                     total_tokens: 38,
                 }),
+                context_tokens: 0,
+                context_limit_tokens: 0,
             })),
         }]
     );
@@ -312,6 +314,8 @@ fn cancel_denies_pending_permissions_sends_interrupt_and_marks_result_cancelled(
             answer: Answer::Prompt(Prompted::Done(PromptOutcome {
                 stop_reason: AcpStopReason::Cancelled,
                 usage: None,
+                context_tokens: 0,
+                context_limit_tokens: 0,
             })),
         }]
     );
@@ -405,4 +409,96 @@ fn config_options_image_prompts_and_auth_error_results_encode_and_decode_cleanly
 fn extract_field(json: &str, key: &str) -> Str {
     let tree = read_json(json, &mut Budget::for_json(json)).expect("valid json");
     JsonView::root(&tree).field(key).and_then(|v| v.str()).expect("field present")
+}
+
+#[test]
+fn claude_machine_tracks_last_model_call_context_across_multi_tool_turn() {
+    // Catches multi-tool turns summing `cache_read_input_tokens` from `result.usage` across rounds instead of
+    // reporting the final assistant call's single-request context occupancy.
+    let mut machine = ClaudeMachine::new();
+    machine.bind_session(text!("s-multi"));
+
+    let prompt_id = machine
+        .prompt(&PromptParams { session_id: text!("s-multi"), content: vec![PromptContent::Text(text!("inspect"))] })
+        .expect("prompt");
+    let _ = machine.take_frames();
+
+    let rounds = [
+        (100_u64, 25_000_u64, 5_000_u64, 300_u64),
+        (60, 30_300, 400, 250),
+        (50, 30_900, 450, 220),
+        (45, 31_500, 400, 230),
+        (40, 32_000, 400, 500),
+    ];
+    for (idx, (input, cache_read, cache_write, output)) in rounds.iter().enumerate() {
+        let frame = format!(
+            r#"{{"type":"assistant","session_id":"s-multi","message":{{"role":"assistant","content":[{{"type":"text","text":"round {idx}"}}],"usage":{{"input_tokens":{input},"cache_read_input_tokens":{cache_read},"cache_creation_input_tokens":{cache_write},"output_tokens":{output}}}}}}}"#
+        );
+        let _ = machine.receive_frame(&frame).expect("assistant frame");
+    }
+
+    let events = machine
+        .receive_frame(
+            r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","session_id":"s-multi","usage":{"input_tokens":295,"output_tokens":1500,"cache_read_input_tokens":149700,"cache_creation_input_tokens":6650}}"#,
+        )
+        .expect("result frame");
+
+    assert_eq!(
+        events,
+        vec![MachineEvent::Answered {
+            id: prompt_id,
+            answer: Answer::Prompt(Prompted::Done(PromptOutcome {
+                stop_reason: AcpStopReason::EndTurn,
+                usage: Some(AcpUsage {
+                    input_tokens: 295,
+                    output_tokens: 1_500,
+                    cached_read_tokens: 149_700,
+                    cached_write_tokens: 6_650,
+                    thought_tokens: 0,
+                    total_tokens: 158_145,
+                }),
+                context_tokens: 32_940,
+                context_limit_tokens: 0,
+            })),
+        }]
+    );
+}
+
+#[test]
+fn claude_machine_reads_usage_iterations_and_model_context_window() {
+    // Catches providers emitting `usage.iterations` and `modelUsage.*.contextWindow` (e.g. 1M-context Claude Opus)
+    // failing to extract the last iteration's context occupancy or the reported context window limit.
+    let mut machine = ClaudeMachine::new();
+    machine.bind_session(text!("s-iter"));
+
+    let prompt_id = machine
+        .prompt(&PromptParams { session_id: text!("s-iter"), content: vec![PromptContent::Text(text!("go"))] })
+        .expect("prompt");
+    let _ = machine.take_frames();
+
+    let events = machine
+        .receive_frame(
+            r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","session_id":"s-iter","usage":{"input_tokens":500,"output_tokens":2000,"cache_read_input_tokens":900000,"cache_creation_input_tokens":5000,"iterations":[{"type":"message","input_tokens":200,"cache_read_input_tokens":440000,"cache_creation_input_tokens":3000,"output_tokens":1000},{"type":"message","input_tokens":300,"cache_read_input_tokens":460000,"cache_creation_input_tokens":2000,"output_tokens":1000}]},"modelUsage":{"claude-opus-5-6":{"inputTokens":500,"outputTokens":2000,"contextWindow":1000000}}}"#,
+        )
+        .expect("result frame");
+
+    assert_eq!(
+        events,
+        vec![MachineEvent::Answered {
+            id: prompt_id,
+            answer: Answer::Prompt(Prompted::Done(PromptOutcome {
+                stop_reason: AcpStopReason::EndTurn,
+                usage: Some(AcpUsage {
+                    input_tokens: 500,
+                    output_tokens: 2_000,
+                    cached_read_tokens: 900_000,
+                    cached_write_tokens: 5_000,
+                    thought_tokens: 0,
+                    total_tokens: 907_500,
+                }),
+                context_tokens: 463_300,
+                context_limit_tokens: 1_000_000,
+            })),
+        }]
+    );
 }
